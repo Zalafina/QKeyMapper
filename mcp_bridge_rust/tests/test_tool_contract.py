@@ -651,19 +651,33 @@ async def check_contract(exe):
                 denied = await client.call_tool("qkm_preview_changes", request)
                 assert denied.is_error is True and denied.structured_content is None
             vjoy_mouse = {"action": "configuration.set_vjoy_mouse_settings", "source_tab_ref": tab}
-            assert validator.is_valid({**vjoy_mouse, "vjoy_mouse_settings": {
-                "x_sensitivity": 0, "y_sensitivity": 50000,
-                "invert_x": True, "invert_y": False,
-                "recenter_timeout_ms": 1000, "lock_cursor": True, "direct_mode": True,
-            }})
-            assert validator.is_valid({**vjoy_mouse, "vjoy_mouse_settings": {"recenter_timeout_ms": 0}})
+            for good_vjoy_mouse in (
+                {
+                    "x_sensitivity": 0, "y_sensitivity": 50000,
+                    "invert_x": True, "invert_y": False,
+                    "recenter_timeout_ms": 1000, "lock_cursor": True, "direct_mode": True,
+                },
+                {"recenter_timeout_ms": 0},
+                {"x_sensitivity": 4000.0, "y_sensitivity": 50000.0, "recenter_timeout_ms": 0.0},
+                {"x_sensitivity": 0.0, "recenter_timeout_ms": 1000.0},
+            ):
+                request = {**vjoy_mouse, "vjoy_mouse_settings": good_vjoy_mouse}
+                validator.validate(request)
+                expect_not_connected(await client.call_tool("qkm_preview_changes", request))
             for bad_vjoy_mouse in (
                 {"vjoy_mouse_settings": {}},
                 {"vjoy_mouse_settings": {"x_sensitivity": -1}},
+                {"vjoy_mouse_settings": {"x_sensitivity": -1.0}},
                 {"vjoy_mouse_settings": {"x_sensitivity": 50001}},
+                {"vjoy_mouse_settings": {"x_sensitivity": 50001.0}},
+                {"vjoy_mouse_settings": {"x_sensitivity": 4000.5}},
+                {"vjoy_mouse_settings": {"x_sensitivity": True}},
+                {"vjoy_mouse_settings": {"x_sensitivity": None}},
                 {"vjoy_mouse_settings": {"y_sensitivity": 12.5}},
                 {"vjoy_mouse_settings": {"recenter_timeout_ms": -1}},
+                {"vjoy_mouse_settings": {"recenter_timeout_ms": -1.0}},
                 {"vjoy_mouse_settings": {"recenter_timeout_ms": 1001}},
+                {"vjoy_mouse_settings": {"recenter_timeout_ms": 1001.0}},
                 {"vjoy_mouse_settings": {"recenter_timeout_ms": 50.5}},
                 {"vjoy_mouse_settings": {"invert_x": 1}},
                 {"vjoy_mouse_settings": {"invert_y": "true"}},

@@ -1020,18 +1020,56 @@ struct Gyro2MouseParamsSettings {
     gyro2mouse_params: Gyro2MouseParamsFields,
 }
 
+fn deserialize_opt_json_int<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Value::deserialize(deserializer)?;
+    let Value::Number(num) = raw else {
+        return Err(serde::de::Error::custom("expected integer"));
+    };
+    if let Some(i) = num.as_i64() {
+        return Ok(Some(i));
+    }
+    if let Some(u) = num.as_u64() {
+        return i64::try_from(u)
+            .map(Some)
+            .map_err(|_| serde::de::Error::custom("integer out of range"));
+    }
+    if let Some(f) = num.as_f64()
+        && f.is_finite()
+        && f.fract() == 0.0
+        && (-9_007_199_254_740_992.0..=9_007_199_254_740_992.0).contains(&f)
+    {
+        return Ok(Some(f as i64));
+    }
+    Err(serde::de::Error::custom("expected integral JSON number"))
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct VJoyMouseSettingsFields {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_opt_json_int",
+        skip_serializing_if = "Option::is_none"
+    )]
     x_sensitivity: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_opt_json_int",
+        skip_serializing_if = "Option::is_none"
+    )]
     y_sensitivity: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     invert_x: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     invert_y: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_opt_json_int",
+        skip_serializing_if = "Option::is_none"
+    )]
     recenter_timeout_ms: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     lock_cursor: Option<bool>,
@@ -4047,13 +4085,43 @@ mod tests {
         });
         assert!(preview(&partial).is_ok());
 
+        let integral_float = json!({
+            "action": "configuration.set_vjoy_mouse_settings",
+            "source_tab_ref": tab,
+            "vjoy_mouse_settings": {
+                "x_sensitivity": 4000.0,
+                "y_sensitivity": 50000.0,
+                "recenter_timeout_ms": -0.0
+            }
+        });
+        let expected_canonical = json!({
+            "action": "configuration.set_vjoy_mouse_settings",
+            "source_tab_ref": tab,
+            "vjoy_mouse_settings": {
+                "x_sensitivity": 4000,
+                "y_sensitivity": 50000,
+                "recenter_timeout_ms": 0
+            }
+        });
+        assert_eq!(
+            preview(&integral_float).unwrap(),
+            *expected_canonical.as_object().unwrap()
+        );
+
         for bad in [
             json!({}),
             json!({"x_sensitivity": -1}),
+            json!({"x_sensitivity": -1.0}),
             json!({"x_sensitivity": 50001}),
+            json!({"x_sensitivity": 50001.0}),
+            json!({"x_sensitivity": 4000.5}),
             json!({"y_sensitivity": 12.5}),
+            json!({"x_sensitivity": true}),
+            json!({"x_sensitivity": null}),
             json!({"recenter_timeout_ms": -1}),
+            json!({"recenter_timeout_ms": -1.0}),
             json!({"recenter_timeout_ms": 1001}),
+            json!({"recenter_timeout_ms": 1001.0}),
             json!({"recenter_timeout_ms": 50.5}),
             json!({"invert_x": 1}),
             json!({"invert_y": "true"}),
