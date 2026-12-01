@@ -3219,12 +3219,6 @@ QKeyMapper::QKeyMapper(QWidget *parent) :
     }
     updateMinimumWindowSize();
 
-    // Set horizontal contents margins to ensure breathing room between text and sunken frame
-    ui->ViGEmBusStatusLabel->setContentsMargins(6, 0, 6, 0);
-    ui->multiInputStatusLabel->setContentsMargins(6, 0, 6, 0);
-    ui->FakerInputStatusLabel->setContentsMargins(6, 0, 6, 0);
-    ui->ibInputStatusLabel->setContentsMargins(6, 0, 6, 0);
-
     // ui->virtualgamepadGroupBox->setStyle(defaultStyle);
     // ui->multiInputGroupBox->setStyle(defaultStyle);
 
@@ -3390,11 +3384,17 @@ QKeyMapper::QKeyMapper(QWidget *parent) :
     m_CheckGlobalSettingSwitchTimer.setInterval(CHECK_GLOBALSETTING_SWITCH_TIMEOUT);
     m_CheckGlobalSettingSwitchTimer.setSingleShot(true);
 
-    ui->iconLabel->setStyle(windowsStyle);
+    if (windowsStyle) {
+        ui->iconLabel->setStyle(windowsStyle);
+        ui->pointDisplayLabel->setStyle(windowsStyle);
+        ui->ViGEmBusStatusLabel->setStyle(windowsStyle);
+        ui->multiInputStatusLabel->setStyle(windowsStyle);
+        ui->FakerInputStatusLabel->setStyle(windowsStyle);
+        ui->ibInputStatusLabel->setStyle(windowsStyle);
+    }
     ui->selectSettingCustomIconButton->setContextMenuPolicy(Qt::CustomContextMenu);
     QObject::connect(ui->selectSettingCustomIconButton, &QPushButton::customContextMenuRequested,
                      this, &QKeyMapper::showSelectSettingCustomIconButtonContextMenu);
-    ui->pointDisplayLabel->setStyle(windowsStyle);
     // setMapProcessInfo(QString(DEFAULT_NAME), QString(DEFAULT_TITLE), QString(), QString(), QIcon(":/DefaultIcon.ico"));
     // ui->processCheckBox->setChecked(true);
     // ui->titleCheckBox->setChecked(true);
@@ -4130,6 +4130,8 @@ QKeyMapper::QKeyMapper(QWidget *parent) :
         const bool nativeWindows = qobject_cast<QMenu *>(owner) || owner == menuBar()
             || owner == ui->settingTabWidget || owner == ui->keyMappingTabWidget
             || owner == ui->pushLevelSlider || owner == ui->iconLabel || owner == ui->pointDisplayLabel
+            || owner == ui->ViGEmBusStatusLabel || owner == ui->multiInputStatusLabel
+            || owner == ui->FakerInputStatusLabel || owner == ui->ibInputStatusLabel
             || name.startsWith(QStringLiteral("oriList_Select")) || name.startsWith(QStringLiteral("mapList_Select"))
             || (qobject_cast<QToolButton *>(owner) && owner != ui->keymapButton
                 && !name.startsWith(QStringLiteral("qt_")));

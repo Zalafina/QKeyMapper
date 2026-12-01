@@ -812,6 +812,38 @@ private:
     SettingSelectComboBoxPopup *m_SettingSelectPopup = Q_NULLPTR;
 };
 
+// QLabel subclass that adds horizontal breathing room via sizeHint without
+// overwriting QFrame's internal frame-width contentsMargins().
+class StatusFrameLabel : public QLabel
+{
+public:
+    explicit StatusFrameLabel(QWidget *parent = Q_NULLPTR, Qt::WindowFlags f = Qt::WindowFlags())
+        : QLabel(parent, f)
+    {}
+
+    QSize sizeHint() const override
+    {
+        QSize sz = QLabel::sizeHint();
+        sz.rwidth() += scaledHorizontalPadding() * 2;
+        return sz;
+    }
+
+    QSize minimumSizeHint() const override
+    {
+        QSize sz = QLabel::minimumSizeHint();
+        sz.rwidth() += scaledHorizontalPadding() * 2;
+        return sz;
+    }
+
+private:
+    int scaledHorizontalPadding() const
+    {
+        const qreal pt = font().pointSizeF();
+        const qreal ratio = (pt > 0.0) ? (pt / 9.0) : 1.0;
+        return qMax(2, qRound(6.0 * ratio));
+    }
+};
+
 class SettingSelectComboBoxPopup : public QFrame
 {
 public:
