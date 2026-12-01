@@ -1163,9 +1163,9 @@ __declspec(noinline)
 #endif
 static void verifyExtendedMappingChangeCapabilities(const QJsonArray &capabilities)
 {
-    QCOMPARE(capabilities.size(), 160);
+    QCOMPARE(capabilities.size(), 162);
     const auto demoCapabilities = mappingChangeCapabilities(false);
-    QCOMPARE(demoCapabilities.size(), 152);
+    QCOMPARE(demoCapabilities.size(), 154);
     QCOMPARE(capabilities.at(85).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("general.set_sound_effect.preview"));
     QCOMPARE(capabilities.at(86).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("general.set_sound_effect.apply"));
     QCOMPARE(capabilities.at(87).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("general.set_global_switch_timeout.preview"));
@@ -1278,8 +1278,14 @@ static void verifyExtendedMappingChangeCapabilities(const QJsonArray &capabiliti
     QCOMPARE(capabilities.at(152).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_gyro2mouse_params.apply"));
     QCOMPARE(capabilities.at(152).toObject().value(QStringLiteral("required_scopes")).toInt(), int(Read | Configure));
     QVERIFY(!capabilities.at(152).toObject().value(QStringLiteral("read_only")).toBool());
-    QCOMPARE(capabilities.at(157).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_auto_match_foreground.preview"));
-    QCOMPARE(capabilities.at(158).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_auto_match_foreground.apply"));
+    QCOMPARE(capabilities.at(153).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_vjoy_mouse_settings.preview"));
+    QCOMPARE(capabilities.at(153).toObject().value(QStringLiteral("required_scopes")).toInt(), int(Read | Configure));
+    QVERIFY(capabilities.at(153).toObject().value(QStringLiteral("read_only")).toBool());
+    QCOMPARE(capabilities.at(154).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_vjoy_mouse_settings.apply"));
+    QCOMPARE(capabilities.at(154).toObject().value(QStringLiteral("required_scopes")).toInt(), int(Read | Configure));
+    QVERIFY(!capabilities.at(154).toObject().value(QStringLiteral("read_only")).toBool());
+    QCOMPARE(capabilities.at(159).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_auto_match_foreground.preview"));
+    QCOMPARE(capabilities.at(160).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_auto_match_foreground.apply"));
     for (const char *demoId : {
             "general.set_floating_button_drag_coordinate.apply",
             "configuration.set_floating_button_sync_group_note.apply",
@@ -1289,6 +1295,7 @@ static void verifyExtendedMappingChangeCapabilities(const QJsonArray &capabiliti
             "configuration.set_mapping_hotkeys.apply",
             "configuration.set_description.apply",
             "configuration.set_gyro2mouse_params.apply",
+            "configuration.set_vjoy_mouse_settings.apply",
         }) {
         QVERIFY(std::any_of(demoCapabilities.begin(), demoCapabilities.end(), [demoId](const QJsonValue &item) {
             return item.toObject().value(QStringLiteral("id")).toString() == QLatin1String(demoId);
@@ -2444,6 +2451,51 @@ static void verifyGyro2MouseParamsValidation(const QString &previewMethod, const
 #ifdef Q_CC_MSVC
 __declspec(noinline)
 #endif
+static void verifyVJoyMouseSettingsValidation(const QString &previewMethod, const QJsonObject &input)
+{
+    const QString tabRef = input.value(QStringLiteral("source_tab_ref")).toString();
+    QVERIFY(previewRequestValid(previewMethod, {
+        {QStringLiteral("action"), QStringLiteral("configuration.set_vjoy_mouse_settings")},
+        {QStringLiteral("source_tab_ref"), tabRef},
+        {QStringLiteral("vjoy_mouse_settings"), QJsonObject{
+            {QStringLiteral("x_sensitivity"), 0},
+            {QStringLiteral("y_sensitivity"), 50000},
+            {QStringLiteral("invert_x"), true},
+            {QStringLiteral("invert_y"), false},
+            {QStringLiteral("recenter_timeout_ms"), 1000},
+            {QStringLiteral("lock_cursor"), true},
+            {QStringLiteral("direct_mode"), true},
+        }}}));
+    QVERIFY(previewRequestValid(previewMethod, {
+        {QStringLiteral("action"), QStringLiteral("configuration.set_vjoy_mouse_settings")},
+        {QStringLiteral("source_tab_ref"), tabRef},
+        {QStringLiteral("vjoy_mouse_settings"), QJsonObject{
+            {QStringLiteral("recenter_timeout_ms"), 0},
+        }}}));
+    for (const QJsonObject &badSettings : {
+        QJsonObject{},
+        QJsonObject{{QStringLiteral("x_sensitivity"), -1}},
+        QJsonObject{{QStringLiteral("x_sensitivity"), 50001}},
+        QJsonObject{{QStringLiteral("y_sensitivity"), 12.5}},
+        QJsonObject{{QStringLiteral("recenter_timeout_ms"), -1}},
+        QJsonObject{{QStringLiteral("recenter_timeout_ms"), 1001}},
+        QJsonObject{{QStringLiteral("recenter_timeout_ms"), 50.5}},
+        QJsonObject{{QStringLiteral("invert_x"), 1}},
+        QJsonObject{{QStringLiteral("invert_y"), QStringLiteral("true")}},
+        QJsonObject{{QStringLiteral("lock_cursor"), QJsonValue::Null}},
+        QJsonObject{{QStringLiteral("direct_mode"), 0}},
+        QJsonObject{{QStringLiteral("x_sensitivity"), 4000}, {QStringLiteral("extra"), 1}},
+    }) {
+        QVERIFY(!previewRequestValid(previewMethod, {
+            {QStringLiteral("action"), QStringLiteral("configuration.set_vjoy_mouse_settings")},
+            {QStringLiteral("source_tab_ref"), tabRef},
+            {QStringLiteral("vjoy_mouse_settings"), badSettings}}));
+    }
+}
+
+#ifdef Q_CC_MSVC
+__declspec(noinline)
+#endif
 static void verifyTabManagementArgumentsValidation(const QString &previewMethod, const QString &revision, const QString &sourceRef)
 {
     QJsonObject changed;
@@ -3313,6 +3365,7 @@ void McpControlTest::mappingChangeArguments()
     verifyGeneralBehaviorValidation(previewMethod, input);
     verifyProfileHotkeysAndDescriptionValidation(previewMethod, input);
     verifyGyro2MouseParamsValidation(previewMethod, input);
+    verifyVJoyMouseSettingsValidation(previewMethod, input);
     verifyWindowAndTrayArgumentsValidation(previewMethod, input);
     verifyWindowMatchAndStartupValidation(previewMethod, input);
     if (QTest::currentTestFailed()) return;

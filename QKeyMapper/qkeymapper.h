@@ -663,6 +663,17 @@ struct Gyro2MouseParamsSettings
     double maxThreshold = QKeyMapperConstants::GYRO2MOUSE_MAX_GYRO_THRESHOLD_DEFAULT;
 };
 
+struct VJoyMouseSettings
+{
+    int xSensitivity = QKeyMapperConstants::VIRTUAL_JOYSTICK_SENSITIVITY_DEFAULT;
+    int ySensitivity = QKeyMapperConstants::VIRTUAL_JOYSTICK_SENSITIVITY_DEFAULT;
+    bool invertX = false;
+    bool invertY = false;
+    int recenterTimeoutMs = QKeyMapperConstants::MOUSE2VJOY_RECENTER_TIMEOUT_DEFAULT;
+    bool lockCursor = false;
+    bool directMode = false;
+};
+
 struct ActiveKeyMappingRowSourceInfo
 {
     int SourceTabIndex = -1;
@@ -2392,6 +2403,10 @@ public:
     Gyro2MouseParamsSettings getGyro2MouseParamsSettings(void) const;
     bool applyGyro2MouseParamsSettings(const Gyro2MouseParamsSettings &settings);
     void resetGyro2MouseParamsToDefaults(void);
+    bool isVJoyMouseSettingsEditable(void) const;
+    VJoyMouseSettings getVJoyMouseSettings(void) const;
+    bool applyVJoyMouseSettings(const VJoyMouseSettings &settings);
+    void resetVJoyMouseSettingsToDefaults(void);
 private:
     void refreshAllKeyMappingTabWidget(void);
     QString automationSourceReadBasis(void) const;

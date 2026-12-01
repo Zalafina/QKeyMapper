@@ -650,6 +650,32 @@ async def check_contract(exe):
                 assert validator.is_valid(request), bad_precision_or_pair
                 denied = await client.call_tool("qkm_preview_changes", request)
                 assert denied.is_error is True and denied.structured_content is None
+            vjoy_mouse = {"action": "configuration.set_vjoy_mouse_settings", "source_tab_ref": tab}
+            assert validator.is_valid({**vjoy_mouse, "vjoy_mouse_settings": {
+                "x_sensitivity": 0, "y_sensitivity": 50000,
+                "invert_x": True, "invert_y": False,
+                "recenter_timeout_ms": 1000, "lock_cursor": True, "direct_mode": True,
+            }})
+            assert validator.is_valid({**vjoy_mouse, "vjoy_mouse_settings": {"recenter_timeout_ms": 0}})
+            for bad_vjoy_mouse in (
+                {"vjoy_mouse_settings": {}},
+                {"vjoy_mouse_settings": {"x_sensitivity": -1}},
+                {"vjoy_mouse_settings": {"x_sensitivity": 50001}},
+                {"vjoy_mouse_settings": {"y_sensitivity": 12.5}},
+                {"vjoy_mouse_settings": {"recenter_timeout_ms": -1}},
+                {"vjoy_mouse_settings": {"recenter_timeout_ms": 1001}},
+                {"vjoy_mouse_settings": {"recenter_timeout_ms": 50.5}},
+                {"vjoy_mouse_settings": {"invert_x": 1}},
+                {"vjoy_mouse_settings": {"invert_y": "true"}},
+                {"vjoy_mouse_settings": {"lock_cursor": None}},
+                {"vjoy_mouse_settings": {"direct_mode": 0}},
+                {"vjoy_mouse_settings": {"x_sensitivity": 4000, "extra": 1}},
+                {"vjoy_mouse_settings": {"x_sensitivity": 4000}, "extra": 1},
+            ):
+                request = {**vjoy_mouse, **bad_vjoy_mouse}
+                assert not validator.is_valid(request), bad_vjoy_mouse
+                denied = await client.call_tool("qkm_preview_changes", request)
+                assert denied.is_error is True and denied.structured_content is None
             point_keys = {"action": "configuration.set_point_display_keys", "source_tab_ref": tab}
             for fields in ({"window_point_key": "None"}, {"screen_point_key": "F10"},
                            {"window_point_key": "None", "screen_point_key": "F10"},
@@ -839,7 +865,7 @@ async def check_contract(exe):
             legacy_preview_fields = set(previews["properties"]) - {
                 "copy_to", "macro", "ignore_rule", "table_insert_mode", "table_edit_trigger", "window_display_mode", "file_name",
                 "save_window_size", "save_splitter_position", "play_sound_effect", "timeout_ms",
-                "fullscreen_global_mapping", "key2mouse", "gyro2mouse_options", "gamepad_thresholds", "gamepad_touchpad", "accept_virtual_gamepad_input", "vbutton_panel", "notification_style", "tray_icons", "floating_window", "custom_image", "crosshair", "floating_button", "show_drag_coordinate", "sync_group_note", "sync_group_move", "general_ui_preferences", "general_behavior", "mapping_hotkeys", "description", "gyro2mouse_params", "process_icon_as_tray_icon", "point_display_keys",
+                "fullscreen_global_mapping", "key2mouse", "gyro2mouse_options", "gamepad_thresholds", "gamepad_touchpad", "accept_virtual_gamepad_input", "vbutton_panel", "notification_style", "tray_icons", "floating_window", "custom_image", "crosshair", "floating_button", "show_drag_coordinate", "sync_group_note", "sync_group_move", "general_ui_preferences", "general_behavior", "mapping_hotkeys", "description", "gyro2mouse_params", "vjoy_mouse_settings", "process_icon_as_tray_icon", "point_display_keys",
                 "custom_notification", "window_match_criteria", "auto_match_foreground", "send_to_same_windows", "startup_position",
                 "display_scale", "catalog_revision", "groups", "on_conflict", "import_draft_id", "group", "target_group"}
             move_rule, = (rule for rule in previews["oneOf"]

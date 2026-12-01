@@ -253,6 +253,27 @@ struct Gyro2MouseParamsUpdate {
     }
 };
 
+struct VJoyMouseSettingsUpdate {
+    std::optional<int> xSensitivity;
+    std::optional<int> ySensitivity;
+    std::optional<bool> invertX;
+    std::optional<bool> invertY;
+    std::optional<int> recenterTimeoutMs;
+    std::optional<bool> lockCursor;
+    std::optional<bool> directMode;
+
+    bool hasAny() const
+    {
+        return xSensitivity.has_value()
+            || ySensitivity.has_value()
+            || invertX.has_value()
+            || invertY.has_value()
+            || recenterTimeoutMs.has_value()
+            || lockCursor.has_value()
+            || directMode.has_value();
+    }
+};
+
 struct MappingUpdateArguments {
     QString sourceReference;
     QString sourceRevision;
@@ -329,6 +350,7 @@ struct MappingUpdateArguments {
     std::optional<MappingHotkeysUpdate> mappingHotkeys;
     std::optional<QString> profileDescription;
     std::optional<Gyro2MouseParamsUpdate> gyro2MouseParams;
+    std::optional<VJoyMouseSettingsUpdate> vJoyMouseSettings;
     std::optional<bool> processIconAsTrayIcon;
     std::optional<QString> showWindowPointKey;
     std::optional<QString> showScreenPointKey;

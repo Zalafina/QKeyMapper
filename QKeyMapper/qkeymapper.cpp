@@ -19651,6 +19651,110 @@ void QKeyMapper::resetGyro2MouseParamsToDefaults(void)
     applyGyro2MouseParamsSettings(Gyro2MouseParamsSettings{});
 }
 
+static bool vJoyMouseSettingsEqual(const VJoyMouseSettings &a, const VJoyMouseSettings &b)
+{
+    return a.xSensitivity == b.xSensitivity
+        && a.ySensitivity == b.ySensitivity
+        && a.invertX == b.invertX
+        && a.invertY == b.invertY
+        && a.recenterTimeoutMs == b.recenterTimeoutMs
+        && a.lockCursor == b.lockCursor
+        && a.directMode == b.directMode;
+}
+
+bool QKeyMapper::isVJoyMouseSettingsEditable(void) const
+{
+#ifdef VIGEM_CLIENT_SUPPORT
+    if (!ui || !ui->vJoyXSensSpinBox || !ui->vJoyYSensSpinBox
+        || !ui->vJoyInvertXCheckBox || !ui->vJoyInvertYCheckBox
+        || !ui->vJoyRecenterSpinBox || !ui->lockCursorCheckBox || !ui->directModeCheckBox) {
+        return false;
+    }
+    return ui->vJoyXSensSpinBox->isEnabled()
+        && ui->vJoyYSensSpinBox->isEnabled()
+        && ui->vJoyInvertXCheckBox->isEnabled()
+        && ui->vJoyInvertYCheckBox->isEnabled()
+        && ui->vJoyRecenterSpinBox->isEnabled()
+        && ui->lockCursorCheckBox->isEnabled()
+        && ui->directModeCheckBox->isEnabled();
+#else
+    return false;
+#endif
+}
+
+VJoyMouseSettings QKeyMapper::getVJoyMouseSettings(void) const
+{
+    VJoyMouseSettings settings;
+    if (!ui || !ui->vJoyXSensSpinBox || !ui->vJoyYSensSpinBox
+        || !ui->vJoyInvertXCheckBox || !ui->vJoyInvertYCheckBox
+        || !ui->vJoyRecenterSpinBox || !ui->lockCursorCheckBox || !ui->directModeCheckBox) {
+        return settings;
+    }
+    settings.xSensitivity = ui->vJoyXSensSpinBox->value();
+    settings.ySensitivity = ui->vJoyYSensSpinBox->value();
+    settings.invertX = ui->vJoyInvertXCheckBox->isChecked();
+    settings.invertY = ui->vJoyInvertYCheckBox->isChecked();
+    settings.recenterTimeoutMs = ui->vJoyRecenterSpinBox->value();
+    settings.lockCursor = ui->lockCursorCheckBox->isChecked();
+    settings.directMode = ui->directModeCheckBox->isChecked();
+    return settings;
+}
+
+bool QKeyMapper::applyVJoyMouseSettings(const VJoyMouseSettings &settings)
+{
+    if (!ui || !ui->vJoyXSensSpinBox || !ui->vJoyYSensSpinBox
+        || !ui->vJoyInvertXCheckBox || !ui->vJoyInvertYCheckBox
+        || !ui->vJoyRecenterSpinBox || !ui->lockCursorCheckBox || !ui->directModeCheckBox) {
+        return false;
+    }
+    VJoyMouseSettings normalized;
+    normalized.xSensitivity = qBound(VIRTUAL_JOYSTICK_SENSITIVITY_MIN, settings.xSensitivity, VIRTUAL_JOYSTICK_SENSITIVITY_MAX);
+    normalized.ySensitivity = qBound(VIRTUAL_JOYSTICK_SENSITIVITY_MIN, settings.ySensitivity, VIRTUAL_JOYSTICK_SENSITIVITY_MAX);
+    normalized.invertX = settings.invertX;
+    normalized.invertY = settings.invertY;
+    normalized.recenterTimeoutMs = qBound(MOUSE2VJOY_RECENTER_TIMEOUT_MIN, settings.recenterTimeoutMs, MOUSE2VJOY_RECENTER_TIMEOUT_MAX);
+    normalized.lockCursor = settings.lockCursor;
+    normalized.directMode = settings.directMode;
+
+    const bool changed = !vJoyMouseSettingsEqual(getVJoyMouseSettings(), normalized);
+
+    QWidget *const widgets[7] = {
+        ui->vJoyXSensSpinBox,
+        ui->vJoyYSensSpinBox,
+        ui->vJoyInvertXCheckBox,
+        ui->vJoyInvertYCheckBox,
+        ui->vJoyRecenterSpinBox,
+        ui->lockCursorCheckBox,
+        ui->directModeCheckBox,
+    };
+    bool prevBlocked[7]{};
+    for (int i = 0; i < 7; ++i) {
+        prevBlocked[i] = widgets[i]->blockSignals(true);
+    }
+
+    ui->vJoyXSensSpinBox->setValue(normalized.xSensitivity);
+    ui->vJoyYSensSpinBox->setValue(normalized.ySensitivity);
+    ui->vJoyInvertXCheckBox->setChecked(normalized.invertX);
+    ui->vJoyInvertYCheckBox->setChecked(normalized.invertY);
+    ui->vJoyRecenterSpinBox->setValue(normalized.recenterTimeoutMs);
+    ui->lockCursorCheckBox->setChecked(normalized.lockCursor);
+    ui->directModeCheckBox->setChecked(normalized.directMode);
+
+    for (int i = 0; i < 7; ++i) {
+        widgets[i]->blockSignals(prevBlocked[i]);
+    }
+
+    if (changed) {
+        markSaveSettingDirty();
+    }
+    return changed;
+}
+
+void QKeyMapper::resetVJoyMouseSettingsToDefaults(void)
+{
+    applyVJoyMouseSettings(VJoyMouseSettings{});
+}
+
 bool QKeyMapper::setMappingTabCommonInheritance(int tabIndex, bool includeCommon)
 {
     if (tabIndex < 0 || tabIndex >= s_KeyMappingTabInfoList.size() || isCommonMappingTabIndex(tabIndex)) return false;
@@ -29305,102 +29409,38 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
     }
 
 #ifdef VIGEM_CLIENT_SUPPORT
-    if (true == settingFile.contains(settingSelectStr+MOUSE2VJOY_X_SENSITIVITY)){
-        int vJoy_X_Sensitivity = settingFile.value(settingSelectStr+MOUSE2VJOY_X_SENSITIVITY).toInt();
-        ui->vJoyXSensSpinBox->setValue(vJoy_X_Sensitivity);
+    VJoyMouseSettings vjoyMouseSettings;
+    if (true == settingFile.contains(settingSelectStr+MOUSE2VJOY_X_SENSITIVITY)) {
+        vjoyMouseSettings.xSensitivity = settingFile.value(settingSelectStr+MOUSE2VJOY_X_SENSITIVITY).toInt();
+    }
+    if (true == settingFile.contains(settingSelectStr+MOUSE2VJOY_Y_SENSITIVITY)) {
+        vjoyMouseSettings.ySensitivity = settingFile.value(settingSelectStr+MOUSE2VJOY_Y_SENSITIVITY).toInt();
+    }
+    if (true == settingFile.contains(settingSelectStr+MOUSE2VJOY_INVERT_X)) {
+        vjoyMouseSettings.invertX = settingFile.value(settingSelectStr+MOUSE2VJOY_INVERT_X).toBool();
+    }
+    if (true == settingFile.contains(settingSelectStr+MOUSE2VJOY_INVERT_Y)) {
+        vjoyMouseSettings.invertY = settingFile.value(settingSelectStr+MOUSE2VJOY_INVERT_Y).toBool();
+    }
+    if (true == settingFile.contains(settingSelectStr+MOUSE2VJOY_RECENTER_TIMEOUT)) {
+        vjoyMouseSettings.recenterTimeoutMs = settingFile.value(settingSelectStr+MOUSE2VJOY_RECENTER_TIMEOUT).toInt();
+    }
+    if (true == settingFile.contains(settingSelectStr+MOUSE2VJOY_LOCKCURSOR)) {
+        vjoyMouseSettings.lockCursor = settingFile.value(settingSelectStr+MOUSE2VJOY_LOCKCURSOR).toBool();
+    }
+    if (true == settingFile.contains(settingSelectStr+MOUSE2VJOY_DIRECTMODE)) {
+        vjoyMouseSettings.directMode = settingFile.value(settingSelectStr+MOUSE2VJOY_DIRECTMODE).toBool();
+    }
+    applyVJoyMouseSettings(vjoyMouseSettings);
 #ifdef DEBUG_LOGOUT_ON
-        qDebug() << "[loadKeyMapSetting]" << "Mouse2vJoy X Sensitivity =" << vJoy_X_Sensitivity;
+    qDebug() << "[loadKeyMapSetting] Mouse2vJoy -> xSens:" << ui->vJoyXSensSpinBox->value()
+             << "ySens:" << ui->vJoyYSensSpinBox->value()
+             << "invertX:" << ui->vJoyInvertXCheckBox->isChecked()
+             << "invertY:" << ui->vJoyInvertYCheckBox->isChecked()
+             << "recenter:" << ui->vJoyRecenterSpinBox->value()
+             << "lockCursor:" << ui->lockCursorCheckBox->isChecked()
+             << "directMode:" << ui->directModeCheckBox->isChecked();
 #endif
-    }
-    else {
-        ui->vJoyXSensSpinBox->setValue(VIRTUAL_JOYSTICK_SENSITIVITY_DEFAULT);
-    }
-
-    if (true == settingFile.contains(settingSelectStr+MOUSE2VJOY_Y_SENSITIVITY)){
-        int vJoy_Y_Sensitivity = settingFile.value(settingSelectStr+MOUSE2VJOY_Y_SENSITIVITY).toInt();
-        ui->vJoyYSensSpinBox->setValue(vJoy_Y_Sensitivity);
-#ifdef DEBUG_LOGOUT_ON
-        qDebug() << "[loadKeyMapSetting]" << "Mouse2vJoy Y Sensitivity =" << vJoy_Y_Sensitivity;
-#endif
-    }
-    else {
-        ui->vJoyYSensSpinBox->setValue(VIRTUAL_JOYSTICK_SENSITIVITY_DEFAULT);
-    }
-
-    if (true == settingFile.contains(settingSelectStr+MOUSE2VJOY_INVERT_X)){
-        bool invert_x = settingFile.value(settingSelectStr+MOUSE2VJOY_INVERT_X).toBool();
-        if (true == invert_x) {
-            ui->vJoyInvertXCheckBox->setChecked(true);
-        }
-        else {
-            ui->vJoyInvertXCheckBox->setChecked(false);
-        }
-#ifdef DEBUG_LOGOUT_ON
-        qDebug() << "[loadKeyMapSetting]" << "Mouse2vJoy InvertX =" << invert_x;
-#endif
-    }
-    else {
-        ui->vJoyInvertXCheckBox->setChecked(false);
-    }
-
-    if (true == settingFile.contains(settingSelectStr+MOUSE2VJOY_INVERT_Y)){
-        bool invert_y = settingFile.value(settingSelectStr+MOUSE2VJOY_INVERT_Y).toBool();
-        if (true == invert_y) {
-            ui->vJoyInvertYCheckBox->setChecked(true);
-        }
-        else {
-            ui->vJoyInvertYCheckBox->setChecked(false);
-        }
-#ifdef DEBUG_LOGOUT_ON
-        qDebug() << "[loadKeyMapSetting]" << "Mouse2vJoy InvertY =" << invert_y;
-#endif
-    }
-    else {
-        ui->vJoyInvertYCheckBox->setChecked(false);
-    }
-
-    if (true == settingFile.contains(settingSelectStr+MOUSE2VJOY_RECENTER_TIMEOUT)){
-        int vJoy_Recenter_Timeout = settingFile.value(settingSelectStr+MOUSE2VJOY_RECENTER_TIMEOUT).toInt();
-        ui->vJoyRecenterSpinBox->setValue(vJoy_Recenter_Timeout);
-#ifdef DEBUG_LOGOUT_ON
-        qDebug() << "[loadKeyMapSetting]" << "Mouse2vJoy Recenter Timeout =" << vJoy_Recenter_Timeout;
-#endif
-    }
-    else {
-        ui->vJoyRecenterSpinBox->setValue(MOUSE2VJOY_RECENTER_TIMEOUT_DEFAULT);
-    }
-
-    if (true == settingFile.contains(settingSelectStr+MOUSE2VJOY_LOCKCURSOR)){
-        bool lockCursorChecked = settingFile.value(settingSelectStr+MOUSE2VJOY_LOCKCURSOR).toBool();
-        if (true == lockCursorChecked) {
-            ui->lockCursorCheckBox->setChecked(true);
-        }
-        else {
-            ui->lockCursorCheckBox->setChecked(false);
-        }
-#ifdef DEBUG_LOGOUT_ON
-        qDebug() << "[loadKeyMapSetting]" << "Mouse2vJoy LockCursorChecked =" << lockCursorChecked;
-#endif
-    }
-    else {
-        ui->lockCursorCheckBox->setChecked(false);
-    }
-
-    if (true == settingFile.contains(settingSelectStr+MOUSE2VJOY_DIRECTMODE)){
-        bool directModeChecked = settingFile.value(settingSelectStr+MOUSE2VJOY_DIRECTMODE).toBool();
-        if (true == directModeChecked) {
-            ui->directModeCheckBox->setChecked(true);
-        }
-        else {
-            ui->directModeCheckBox->setChecked(false);
-        }
-#ifdef DEBUG_LOGOUT_ON
-        qDebug() << "[loadKeyMapSetting]" << "Mouse2vJoy DirectModeChecked =" << directModeChecked;
-#endif
-    }
-    else {
-        ui->directModeCheckBox->setChecked(false);
-    }
 #endif
 
     if (true == settingFile.contains(settingSelectStr+FILTER_KEYS)){
@@ -29950,13 +29990,7 @@ void QKeyMapper::loadEmptyMapSetting()
     m_Gyro2MouseOptionDialog->setGyro2Mouse_MouseYSource(GYRO2MOUSE_MOUSE_Y_INPUT_SOURCE_DEFAULT);
     m_Gyro2MouseOptionDialog->setGyro2Mouse_MouseXRevert(false);
     m_Gyro2MouseOptionDialog->setGyro2Mouse_MouseYRevert(false);
-    ui->vJoyXSensSpinBox->setValue(VIRTUAL_JOYSTICK_SENSITIVITY_DEFAULT);
-    ui->vJoyYSensSpinBox->setValue(VIRTUAL_JOYSTICK_SENSITIVITY_DEFAULT);
-    ui->vJoyInvertXCheckBox->setChecked(false);
-    ui->vJoyInvertYCheckBox->setChecked(false);
-    ui->vJoyRecenterSpinBox->setValue(MOUSE2VJOY_RECENTER_TIMEOUT_DEFAULT);
-    ui->lockCursorCheckBox->setChecked(false);
-    ui->directModeCheckBox->setChecked(false);
+    resetVJoyMouseSettingsToDefaults();
     ui->filterKeysCheckBox->setChecked(true);
     ui->dataPortSpinBox->setValue(DATA_PORT_DEFAULT);
     ui->brakeThresholdDoubleSpinBox->setValue(GRIP_THRESHOLD_BRAKE_DEFAULT);
@@ -39258,6 +39292,25 @@ static QJsonObject automationGyro2MouseParams(const Gyro2MouseParamsSettings &se
         {QStringLiteral("max_threshold"), canonicalizeGyroTenth(settings.maxThreshold)}};
 }
 
+static QJsonObject automationVJoyMouseSettings(const VJoyMouseSettings &settings)
+{
+    return {{QStringLiteral("x_sensitivity"), settings.xSensitivity},
+        {QStringLiteral("y_sensitivity"), settings.ySensitivity},
+        {QStringLiteral("invert_x"), settings.invertX},
+        {QStringLiteral("invert_y"), settings.invertY},
+        {QStringLiteral("recenter_timeout_ms"), settings.recenterTimeoutMs},
+        {QStringLiteral("lock_cursor"), settings.lockCursor},
+        {QStringLiteral("direct_mode"), settings.directMode}};
+}
+
+static QJsonObject automationVJoyMouseState(const VJoyMouseSettings &settings, bool editable, bool virtualGamepadEnabled)
+{
+    QJsonObject obj = automationVJoyMouseSettings(settings);
+    obj.insert(QStringLiteral("editable"), editable);
+    obj.insert(QStringLiteral("virtual_gamepad_enabled"), virtualGamepadEnabled);
+    return obj;
+}
+
 static QJsonObject automationGeneralUiPreferences(const GeneralUiPreferencesSettings &settings)
 {
     return {{QStringLiteral("language"), settings.language},
@@ -40145,6 +40198,9 @@ QJsonObject QKeyMapper::collectAutomationState(bool includeAssetMetadata) const
         automationProfileDescription(getProfileDescriptionSetting(), isProfileDescriptionEditable()));
     result.insert(QStringLiteral("gyro2mouse_params"),
         automationGyro2MouseParams(getGyro2MouseParamsSettings()));
+    result.insert(QStringLiteral("vjoy_mouse_settings"),
+        automationVJoyMouseState(getVJoyMouseSettings(), isVJoyMouseSettingsEditable(),
+            ui && ui->enableVirtualJoystickCheckBox && ui->enableVirtualJoystickCheckBox->isChecked()));
     const auto categoryFilter = getCurrentCategoryFilters();
     result.insert(QStringLiteral("category_view"), QJsonObject{
         {QStringLiteral("available"), m_KeyMappingDataTable && m_KeyMappingDataTable->isCategoryColumnVisible()},
@@ -42496,6 +42552,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         const bool changingMappingHotkeys = updating && update.mappingHotkeys.has_value();
         const bool changingProfileDescription = updating && update.profileDescription.has_value();
         const bool changingGyro2MouseParams = updating && update.gyro2MouseParams.has_value();
+        const bool changingVJoyMouseSettings = updating && update.vJoyMouseSettings.has_value();
         const bool addingBlankTab = updating && update.addBlankTab;
         const bool copyingTab = updating && update.copyTab;
         const bool deletingTab = updating && update.deleteTab;
@@ -42506,7 +42563,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         const bool changingCommon = updating && update.tabIncludeCommon.has_value();
         const bool collapsingCommon = updating && update.tabCommonCollapsed.has_value();
         const bool changingCommonFeature = updating && update.commonFeatureEnabled.has_value();
-        const bool editingTab = renamingTab || changingTabHotkey || changingTabNotification || changingTabNotificationColors || changingTabFloatingWindow || changingTabCustomImage || changingFloatingButtonDragCoord || changingSyncGroupNote || movingFloatingButtonSyncGroup || changingGeneralUiPreferences || changingGeneralBehavior || changingMappingHotkeys || changingProfileDescription || changingGyro2MouseParams || addingBlankTab || copyingTab || removingTabData
+        const bool editingTab = renamingTab || changingTabHotkey || changingTabNotification || changingTabNotificationColors || changingTabFloatingWindow || changingTabCustomImage || changingFloatingButtonDragCoord || changingSyncGroupNote || movingFloatingButtonSyncGroup || changingGeneralUiPreferences || changingGeneralBehavior || changingMappingHotkeys || changingProfileDescription || changingGyro2MouseParams || changingVJoyMouseSettings || addingBlankTab || copyingTab || removingTabData
             || movingTab || changingCommon || collapsingCommon || changingCommonFeature || selectingTab
             || filteringCategories || settingDisabledVisibility || changingMappingDisplay || changingGeneralPreference
             || changingWindowDisplayMode || changingKey2Mouse || changingGyro2MouseOptions || changingGamepadThresholds || changingGamepadTouchpad || changingAcceptVirtualGamepadInput || changingVButtonPanel
@@ -42544,6 +42601,22 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             }
             return false;
         };
+        auto vJoyMouseBusy = [this, changingVJoyMouseSettings]() -> bool {
+            if (!changingVJoyMouseSettings) {
+                return false;
+            }
+            if (!ui || !ui->vJoyXSensSpinBox || !ui->vJoyYSensSpinBox
+                || !ui->vJoyInvertXCheckBox || !ui->vJoyInvertYCheckBox
+                || !ui->vJoyRecenterSpinBox || !ui->lockCursorCheckBox || !ui->directModeCheckBox) {
+                return true;
+            }
+            for (QSpinBox *spin : {ui->vJoyXSensSpinBox, ui->vJoyYSensSpinBox, ui->vJoyRecenterSpinBox}) {
+                if (spin->hasFocus() && !spin->hasAcceptableInput()) {
+                    return true;
+                }
+            }
+            return false;
+        };
         if (!mappingAdditionAllowed(tab) || hasOpenMappingEditor() || QApplication::activePopupWidget()
             || m_KeyMappingDataTable->hasActiveEditor()
             || (changingGeneralPreference && !m_GeneralAdvancedDialog)
@@ -42557,7 +42630,8 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             || (changingGeneralBehavior && (!ui || !ui->startupAutoMonitoringCheckBox || !ui->closeToSystemTrayCheckBox))
             || (changingMappingHotkeys && (!ui || !ui->mappingStartKeyLineEdit || !ui->mappingStopKeyLineEdit || (update.mappingHotkeys->mappingStartKey.has_value() && ui->mappingStartKeyLineEdit->text() != s_MappingStartKeyString) || (update.mappingHotkeys->mappingStopKey.has_value() && ui->mappingStopKeyLineEdit->text() != s_MappingStopKeyString)))
             || (changingProfileDescription && (!ui || !ui->descriptionLineEdit))
-            || gyro2MouseParamsBusy()) {
+            || gyro2MouseParamsBusy()
+            || vJoyMouseBusy()) {
             reject(QStringLiteral("context_busy"), QStringLiteral("Settings updates require the current idle source and completed cleanup, with no open editor or popup."));
             return;
         }
@@ -42567,7 +42641,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             && !changingGeneralNotificationStyle && !changingCustomNotificationStyle && !changingTrayIcons && !changingProcessIconAsTrayIcon
             && !changingPointDisplayKeys && !changingCustomNotification && !changingWindowMatchCriteria
             && !changingAutoMatchForeground && !changingSendToSameWindows && !restoringProcessPath && !changingDisplayScale && !changingTabCustomImage
-            && !changingFloatingButtonDragCoord && !changingSyncGroupNote && !movingFloatingButtonSyncGroup && !changingGeneralUiPreferences && !changingGeneralBehavior && !changingMappingHotkeys && !changingProfileDescription && !changingGyro2MouseParams
+            && !changingFloatingButtonDragCoord && !changingSyncGroupNote && !movingFloatingButtonSyncGroup && !changingGeneralUiPreferences && !changingGeneralBehavior && !changingMappingHotkeys && !changingProfileDescription && !changingGyro2MouseParams && !changingVJoyMouseSettings
             && isCommonMappingTabIndex(tab)) {
             reject(QStringLiteral("unsupported_capability"), QStringLiteral("This Tab action requires the current normal source."));
             return;
@@ -42588,9 +42662,13 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         }
         if ((changingWindowDisplayMode || changingKey2Mouse || changingGyro2MouseOptions || changingGamepadThresholds || changingGamepadTouchpad || changingAcceptVirtualGamepadInput || changingVButtonPanel || changingCustomNotificationStyle || changingProcessIconAsTrayIcon
                 || changingPointDisplayKeys || changingCustomNotification || changingWindowMatchCriteria
-                || changingAutoMatchForeground || changingSendToSameWindows || restoringProcessPath || changingSyncGroupNote || changingMappingHotkeys || changingProfileDescription || changingGyro2MouseParams)
+                || changingAutoMatchForeground || changingSendToSameWindows || restoringProcessPath || changingSyncGroupNote || changingMappingHotkeys || changingProfileDescription || changingGyro2MouseParams || changingVJoyMouseSettings)
             && currentSettingSelectGroupName() != m_LoadedMappingSettingGroup) {
             reject(QStringLiteral("stale_source"), QStringLiteral("The selected configuration does not match the loaded source."));
+            return;
+        }
+        if (changingVJoyMouseSettings && !isVJoyMouseSettingsEditable()) {
+            reject(QStringLiteral("unsupported_capability"), QStringLiteral("Virtual gamepad Mouse2vJoy settings are disabled until Virtual Gamepad is enabled."));
             return;
         }
         if (changingProfileDescription && !isProfileDescriptionEditable()) {
@@ -43682,6 +43760,24 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                     {QStringLiteral("before"), automationGyro2MouseParams(before)},
                     {QStringLiteral("after"), automationGyro2MouseParams(after)},
                     {QStringLiteral("persisted"), false}};
+            } else if (changingVJoyMouseSettings) {
+                const VJoyMouseSettings before = getVJoyMouseSettings();
+                VJoyMouseSettings after = before;
+                const auto &vm = *update.vJoyMouseSettings;
+                if (vm.xSensitivity) after.xSensitivity = *vm.xSensitivity;
+                if (vm.ySensitivity) after.ySensitivity = *vm.ySensitivity;
+                if (vm.invertX) after.invertX = *vm.invertX;
+                if (vm.invertY) after.invertY = *vm.invertY;
+                if (vm.recenterTimeoutMs) after.recenterTimeoutMs = *vm.recenterTimeoutMs;
+                if (vm.lockCursor) after.lockCursor = *vm.lockCursor;
+                if (vm.directMode) after.directMode = *vm.directMode;
+                modified = !vJoyMouseSettingsEqual(before, after);
+                target.insert(QStringLiteral("scope"), QStringLiteral("loaded_configuration"));
+                target.insert(QStringLiteral("group"), m_LoadedMappingSettingGroup);
+                change = {{QStringLiteral("kind"), QStringLiteral("set_vjoy_mouse_settings")},
+                    {QStringLiteral("before"), automationVJoyMouseSettings(before)},
+                    {QStringLiteral("after"), automationVJoyMouseSettings(after)},
+                    {QStringLiteral("persisted"), false}};
             } else if (changingTabCustomImage) {
                 const auto &before = preparedTabImage.expectedBefore;
                 const auto &after = preparedTabImage.after;
@@ -44120,6 +44216,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             : changingMappingHotkeys ? QStringLiteral("configuration.set_mapping_hotkeys")
             : changingProfileDescription ? QStringLiteral("configuration.set_description")
             : changingGyro2MouseParams ? QStringLiteral("configuration.set_gyro2mouse_params")
+            : changingVJoyMouseSettings ? QStringLiteral("configuration.set_vjoy_mouse_settings")
             : changingProcessIconAsTrayIcon ? QStringLiteral("configuration.set_process_icon_as_tray_icon")
             : changingPointDisplayKeys ? QStringLiteral("configuration.set_point_display_keys")
             : changingCustomNotification ? QStringLiteral("configuration.set_custom_notification")
@@ -44397,6 +44494,20 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 }
                 if (!gyro2MouseParamsEqual(before, after)) {
                     applyGyro2MouseParamsSettings(after);
+                }
+            } else if (changingVJoyMouseSettings) {
+                const VJoyMouseSettings before = getVJoyMouseSettings();
+                VJoyMouseSettings after = before;
+                const auto &vm = *update.vJoyMouseSettings;
+                if (vm.xSensitivity) after.xSensitivity = *vm.xSensitivity;
+                if (vm.ySensitivity) after.ySensitivity = *vm.ySensitivity;
+                if (vm.invertX) after.invertX = *vm.invertX;
+                if (vm.invertY) after.invertY = *vm.invertY;
+                if (vm.recenterTimeoutMs) after.recenterTimeoutMs = *vm.recenterTimeoutMs;
+                if (vm.lockCursor) after.lockCursor = *vm.lockCursor;
+                if (vm.directMode) after.directMode = *vm.directMode;
+                if (!vJoyMouseSettingsEqual(before, after)) {
+                    applyVJoyMouseSettings(after);
                 }
             } else if (changingProcessIconAsTrayIcon) {
                 m_MappingAdvancedDialog->setProcessIconAsTrayIcon(*update.processIconAsTrayIcon);

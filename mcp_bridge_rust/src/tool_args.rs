@@ -1022,6 +1022,33 @@ struct Gyro2MouseParamsSettings {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+struct VJoyMouseSettingsFields {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    x_sensitivity: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    y_sensitivity: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    invert_x: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    invert_y: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recenter_timeout_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lock_cursor: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    direct_mode: Option<bool>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct VJoyMouseSettingsUpdate {
+    action: String,
+    source_tab_ref: String,
+    vjoy_mouse_settings: VJoyMouseSettingsFields,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct ProcessIconAsTrayIcon {
     action: String,
     source_tab_ref: String,
@@ -2188,6 +2215,30 @@ pub fn parse(tool: &str, arguments: Object) -> Result<Object, InvalidMessage> {
                             && pair_ok(f.min_x_sensitivity, f.max_x_sensitivity)
                             && pair_ok(f.min_y_sensitivity, f.max_y_sensitivity)
                             && pair_ok(f.min_threshold, f.max_threshold)
+                    });
+                }
+                Some("configuration.set_vjoy_mouse_settings") => {
+                    if arguments
+                        .get("vjoy_mouse_settings")
+                        .and_then(Value::as_object)
+                        .is_some_and(|fields| fields.values().any(Value::is_null))
+                    {
+                        return Err(InvalidMessage);
+                    }
+                    return typed(arguments, |v: &VJoyMouseSettingsUpdate| {
+                        let f = &v.vjoy_mouse_settings;
+                        let has_any = f.x_sensitivity.is_some()
+                            || f.y_sensitivity.is_some()
+                            || f.invert_x.is_some()
+                            || f.invert_y.is_some()
+                            || f.recenter_timeout_ms.is_some()
+                            || f.lock_cursor.is_some()
+                            || f.direct_mode.is_some();
+                        tab_ref(&v.source_tab_ref)
+                            && has_any
+                            && f.x_sensitivity.is_none_or(|n| (0..=50000).contains(&n))
+                            && f.y_sensitivity.is_none_or(|n| (0..=50000).contains(&n))
+                            && f.recenter_timeout_ms.is_none_or(|n| (0..=1000).contains(&n))
                     });
                 }
                 Some("configuration.set_auto_match_foreground") => {
@@ -3964,6 +4015,56 @@ mod tests {
                 "action": "configuration.set_gyro2mouse_params",
                 "source_tab_ref": tab,
                 "gyro2mouse_params": bad
+            }))
+            .is_err());
+        }
+    }
+
+    #[test]
+    fn configuration_vjoy_mouse_settings_checks_bounds_and_types() {
+        let preview =
+            |value: &Value| parse("qkm_preview_changes", value.as_object().unwrap().clone());
+        let tab = format!("{}:source:0", "a".repeat(64));
+        let wire = json!({
+            "action": "configuration.set_vjoy_mouse_settings",
+            "source_tab_ref": tab,
+            "vjoy_mouse_settings": {
+                "x_sensitivity": 0,
+                "y_sensitivity": 50000,
+                "invert_x": true,
+                "invert_y": false,
+                "recenter_timeout_ms": 1000,
+                "lock_cursor": true,
+                "direct_mode": true
+            }
+        });
+        assert_eq!(preview(&wire).unwrap(), *wire.as_object().unwrap());
+
+        let partial = json!({
+            "action": "configuration.set_vjoy_mouse_settings",
+            "source_tab_ref": tab,
+            "vjoy_mouse_settings": {"recenter_timeout_ms": 0}
+        });
+        assert!(preview(&partial).is_ok());
+
+        for bad in [
+            json!({}),
+            json!({"x_sensitivity": -1}),
+            json!({"x_sensitivity": 50001}),
+            json!({"y_sensitivity": 12.5}),
+            json!({"recenter_timeout_ms": -1}),
+            json!({"recenter_timeout_ms": 1001}),
+            json!({"recenter_timeout_ms": 50.5}),
+            json!({"invert_x": 1}),
+            json!({"invert_y": "true"}),
+            json!({"lock_cursor": null}),
+            json!({"direct_mode": 0}),
+            json!({"x_sensitivity": 4000, "extra": 1}),
+        ] {
+            assert!(preview(&json!({
+                "action": "configuration.set_vjoy_mouse_settings",
+                "source_tab_ref": tab,
+                "vjoy_mouse_settings": bad
             }))
             .is_err());
         }

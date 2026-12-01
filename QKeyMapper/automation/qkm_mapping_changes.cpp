@@ -1566,6 +1566,75 @@ static bool parseGyro2MouseParamsUpdate(const QJsonValue &raw,
 #ifdef Q_CC_MSVC
 __declspec(noinline)
 #endif
+static bool parseVJoyMouseSettingsUpdate(const QJsonValue &raw,
+    VJoyMouseSettingsUpdate &out, const char *&errorOut)
+{
+    using namespace QKeyMapperConstants;
+    const auto failMsg = [&](const char *message) {
+        errorOut = message;
+        return false;
+    };
+    const QJsonObject fields = raw.toObject();
+    if (!raw.isObject() || fields.isEmpty()) {
+        return failMsg("Provide at least one vjoy_mouse_settings field.");
+    }
+    const QSet<QString> allowedFields{
+        QStringLiteral("x_sensitivity"), QStringLiteral("y_sensitivity"),
+        QStringLiteral("invert_x"), QStringLiteral("invert_y"),
+        QStringLiteral("recenter_timeout_ms"),
+        QStringLiteral("lock_cursor"), QStringLiteral("direct_mode"),
+    };
+    for (auto it = fields.constBegin(); it != fields.constEnd(); ++it) {
+        if (!allowedFields.contains(it.key())) {
+            return failMsg("Unknown field in vjoy_mouse_settings.");
+        }
+    }
+    const auto parseIntRange = [&](const QString &key, int minVal, int maxVal, std::optional<int> &target) -> bool {
+        if (!fields.contains(key)) {
+            return true;
+        }
+        const auto val = fields.value(key);
+        const int parsed = val.toInt(minVal - 1);
+        if (!val.isDouble() || std::floor(val.toDouble()) != val.toDouble()
+            || parsed < minVal || parsed > maxVal) {
+            return false;
+        }
+        target = parsed;
+        return true;
+    };
+    const auto parseBoolField = [&](const QString &key, std::optional<bool> &target) -> bool {
+        if (!fields.contains(key)) {
+            return true;
+        }
+        const auto val = fields.value(key);
+        if (!val.isBool()) {
+            return false;
+        }
+        target = val.toBool();
+        return true;
+    };
+    if (!parseIntRange(QStringLiteral("x_sensitivity"), VIRTUAL_JOYSTICK_SENSITIVITY_MIN, VIRTUAL_JOYSTICK_SENSITIVITY_MAX, out.xSensitivity)
+        || !parseIntRange(QStringLiteral("y_sensitivity"), VIRTUAL_JOYSTICK_SENSITIVITY_MIN, VIRTUAL_JOYSTICK_SENSITIVITY_MAX, out.ySensitivity)) {
+        return failMsg("vjoy_mouse_settings x_sensitivity and y_sensitivity must be integers in 0..50000.");
+    }
+    if (!parseIntRange(QStringLiteral("recenter_timeout_ms"), MOUSE2VJOY_RECENTER_TIMEOUT_MIN, MOUSE2VJOY_RECENTER_TIMEOUT_MAX, out.recenterTimeoutMs)) {
+        return failMsg("vjoy_mouse_settings recenter_timeout_ms must be an integer in 0..1000.");
+    }
+    if (!parseBoolField(QStringLiteral("invert_x"), out.invertX)
+        || !parseBoolField(QStringLiteral("invert_y"), out.invertY)
+        || !parseBoolField(QStringLiteral("lock_cursor"), out.lockCursor)
+        || !parseBoolField(QStringLiteral("direct_mode"), out.directMode)) {
+        return failMsg("vjoy_mouse_settings boolean fields must be booleans.");
+    }
+    if (!out.hasAny()) {
+        return failMsg("Provide at least one vjoy_mouse_settings field.");
+    }
+    return true;
+}
+
+#ifdef Q_CC_MSVC
+__declspec(noinline)
+#endif
 static bool parseTabAndSettingsPreviewUpdates(const QJsonValue &action, const QJsonObject &arguments,
     const QJsonValue &reference, const QString &revision, MappingUpdateArguments &update, const char *&errorOut)
 {
@@ -1601,6 +1670,7 @@ static bool parseTabAndSettingsPreviewUpdates(const QJsonValue &action, const QJ
     const bool mappingHotkeysPreview = action == QLatin1String("configuration.set_mapping_hotkeys");
     const bool profileDescriptionPreview = action == QLatin1String("configuration.set_description");
     const bool gyro2MouseParamsPreview = action == QLatin1String("configuration.set_gyro2mouse_params");
+    const bool vJoyMouseSettingsPreview = action == QLatin1String("configuration.set_vjoy_mouse_settings");
     const bool processIconTrayPreview = action == QLatin1String("configuration.set_process_icon_as_tray_icon");
     const bool pointDisplayKeysPreview = action == QLatin1String("configuration.set_point_display_keys");
     const bool customNotificationPreview = action == QLatin1String("configuration.set_custom_notification");
@@ -1729,6 +1799,13 @@ static bool parseTabAndSettingsPreviewUpdates(const QJsonValue &action, const QJ
                 return false;
             }
             update.gyro2MouseParams = parsedGyroParams;
+        }
+        if (vJoyMouseSettingsPreview) {
+            VJoyMouseSettingsUpdate parsedVJoyMouse;
+            if (!parseVJoyMouseSettingsUpdate(arguments.value(QStringLiteral("vjoy_mouse_settings")), parsedVJoyMouse, errorOut)) {
+                return false;
+            }
+            update.vJoyMouseSettings = parsedVJoyMouse;
         }
         if (globalSwitchTimeoutPreview) {
             using namespace QKeyMapperConstants;
@@ -2351,6 +2428,7 @@ MappingChangeRequest validateMappingChangeRequest(const QString &method, const Q
     const bool mappingHotkeysPreview = preview && action == QLatin1String("configuration.set_mapping_hotkeys");
     const bool profileDescriptionPreview = preview && action == QLatin1String("configuration.set_description");
     const bool gyro2MouseParamsPreview = preview && action == QLatin1String("configuration.set_gyro2mouse_params");
+    const bool vJoyMouseSettingsPreview = preview && action == QLatin1String("configuration.set_vjoy_mouse_settings");
     const bool processIconTrayPreview = preview && action == QLatin1String("configuration.set_process_icon_as_tray_icon");
     const bool pointDisplayKeysPreview = preview && action == QLatin1String("configuration.set_point_display_keys");
     const bool customNotificationPreview = preview && action == QLatin1String("configuration.set_custom_notification");
@@ -2376,7 +2454,7 @@ MappingChangeRequest validateMappingChangeRequest(const QString &method, const Q
         || windowDisplayModePreview || saveWindowSizePreview || saveSplitterPositionPreview || playSoundEffectPreview
         || globalSwitchTimeoutPreview || fullscreenGlobalMappingPreview || key2MousePreview || gyro2MouseOptionsPreview || gamepadThresholdsPreview || gamepadTouchpadPreview || acceptVirtualGamepadInputPreview || vbuttonPanelPreview
         || generalNotificationStylePreview || customNotificationStylePreview || trayIconsPreview || tabFloatingWindowPreview || tabCustomImagePreview
-        || floatingButtonDragCoordPreview || floatingButtonSyncGroupNotePreview || floatingButtonSyncGroupMovePreview || generalUiPreferencesPreview || generalBehaviorPreview || mappingHotkeysPreview || profileDescriptionPreview || gyro2MouseParamsPreview || processIconTrayPreview
+        || floatingButtonDragCoordPreview || floatingButtonSyncGroupNotePreview || floatingButtonSyncGroupMovePreview || generalUiPreferencesPreview || generalBehaviorPreview || mappingHotkeysPreview || profileDescriptionPreview || gyro2MouseParamsPreview || vJoyMouseSettingsPreview || processIconTrayPreview
         || pointDisplayKeysPreview || customNotificationPreview || windowMatchCriteriaPreview || autoMatchForegroundPreview || sendToSameWindowsPreview || restoreProcessPathPreview || displayScalePreview || startupPositionPreview;
     const bool preferencesPreview = preview && action == QJsonValue(QStringLiteral("ibinput.preferences.update"));
     if (preview && !action.isUndefined() && (!action.isString()
@@ -2401,6 +2479,7 @@ MappingChangeRequest validateMappingChangeRequest(const QString &method, const Q
         : mappingHotkeysPreview ? "mapping_hotkeys"
         : profileDescriptionPreview ? "description"
         : gyro2MouseParamsPreview ? "gyro2mouse_params"
+        : vJoyMouseSettingsPreview ? "vjoy_mouse_settings"
         : globalSwitchTimeoutPreview ? "timeout_ms"
         : fullscreenGlobalMappingPreview ? "fullscreen_global_mapping"
         : key2MousePreview ? "key2mouse"
@@ -3485,6 +3564,51 @@ void appendGyro2MouseParamsCapabilities(QJsonArray &capabilities, const Capabili
 #ifdef Q_CC_MSVC
 __declspec(noinline)
 #endif
+void appendVJoyMouseSettingsCapabilities(QJsonArray &capabilities, const CapabilitySchemaContext &ctx)
+{
+    using namespace QKeyMapperConstants;
+    const auto intRangeSchema = [](int minVal, int maxVal) {
+        return QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("integer")},
+            {QStringLiteral("minimum"), minVal},
+            {QStringLiteral("maximum"), maxVal},
+        };
+    };
+    const QJsonObject boolSchema{{QStringLiteral("type"), QStringLiteral("boolean")}};
+    const QJsonObject sensSchema = intRangeSchema(VIRTUAL_JOYSTICK_SENSITIVITY_MIN, VIRTUAL_JOYSTICK_SENSITIVITY_MAX);
+    const QJsonObject recenterSchema = intRangeSchema(MOUSE2VJOY_RECENTER_TIMEOUT_MIN, MOUSE2VJOY_RECENTER_TIMEOUT_MAX);
+    const QJsonObject vjoyMouseSchema{
+        {QStringLiteral("type"), QStringLiteral("object")},
+        {QStringLiteral("additionalProperties"), false},
+        {QStringLiteral("minProperties"), 1},
+        {QStringLiteral("properties"), QJsonObject{
+            {QStringLiteral("x_sensitivity"), sensSchema},
+            {QStringLiteral("y_sensitivity"), sensSchema},
+            {QStringLiteral("invert_x"), boolSchema},
+            {QStringLiteral("invert_y"), boolSchema},
+            {QStringLiteral("recenter_timeout_ms"), recenterSchema},
+            {QStringLiteral("lock_cursor"), boolSchema},
+            {QStringLiteral("direct_mode"), boolSchema},
+        }},
+    };
+    auto previewCap = CapabilitySchemaContext::capability("configuration.set_vjoy_mouse_settings.preview", "qkm_preview_changes", Read | Configure, true,
+        CapabilitySchemaContext::schema({{QStringLiteral("action"), QJsonObject{{QStringLiteral("const"), QStringLiteral("configuration.set_vjoy_mouse_settings")}}},
+            {QStringLiteral("source_tab_ref"), ctx.reference},
+            {QStringLiteral("vjoy_mouse_settings"), vjoyMouseSchema}},
+            {QStringLiteral("action"), QStringLiteral("source_tab_ref"), QStringLiteral("vjoy_mouse_settings")}));
+    auto applyCap = CapabilitySchemaContext::capability("configuration.set_vjoy_mouse_settings.apply", "qkm_apply_changes", Read | Configure, false, ctx.settingsApplySchema);
+    for (auto *item : {&previewCap, &applyCap}) {
+        item->insert(QStringLiteral("limitations"), QJsonArray{QStringLiteral("loaded_configuration_profile"),
+            QStringLiteral("requires_virtual_gamepad_enabled"), QStringLiteral("no_driver_install_or_target_allocation"),
+            QStringLiteral("idle_after_completed_cleanup"), QStringLiteral("memory_only_no_save_or_start")});
+        item->insert(QStringLiteral("validation_budget_ms"), MappingChangeBudgetMs);
+        capabilities.append(*item);
+    }
+}
+
+#ifdef Q_CC_MSVC
+__declspec(noinline)
+#endif
 void appendScaleGyroThresholdAndConfigLoadCapabilities(QJsonArray &capabilities, bool standardMode, const CapabilitySchemaContext &ctx)
 {
     auto restoreProcessPathPreviewCap = CapabilitySchemaContext::capability("configuration.restore_process_path.preview", "qkm_preview_changes", Read | Configure, true,
@@ -3626,6 +3750,7 @@ void appendScaleGyroThresholdAndConfigLoadCapabilities(QJsonArray &capabilities,
     appendGeneralBehaviorCapabilities(capabilities, ctx);
     appendProfileHotkeysAndDescriptionCapabilities(capabilities, ctx);
     appendGyro2MouseParamsCapabilities(capabilities, ctx);
+    appendVJoyMouseSettingsCapabilities(capabilities, ctx);
     if (standardMode) {
         auto load = CapabilitySchemaContext::capability("configuration.load.preview", "qkm_preview_changes", Read | Configure, true,
             CapabilitySchemaContext::schema({{QStringLiteral("action"), QJsonObject{{QStringLiteral("const"), QStringLiteral("configuration.load")}}},

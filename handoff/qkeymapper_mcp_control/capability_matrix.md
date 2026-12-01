@@ -668,13 +668,13 @@ PC-W10／a8b8a6fa 的解析及 GUI 链路，当前 WRITE-64 候选不改这些�
 | `U-main/virtualGamepadNumberSpinBox` | QSpinBox | `on_virtualGamepadNumberSpinBox_valueChanged @47310` | 运行约束待核 |
 | `U-main/virtualGamepadListComboBox` | QComboBox | 手动／间接绑定待逐项定位 | 运行约束待核 |
 | `U-main/installViGEmBusButton` | QPushButton；InstallViGEm | `on_installViGEmBusButton_clicked @46408` | 运行约束待核 |
-| `U-main/directModeCheckBox` | QCheckBox；Direct Mode | 手动／间接绑定待逐项定位 | 运行约束待核 |
-| `U-main/lockCursorCheckBox` | QCheckBox；Lock Cursor | 手动／间接绑定待逐项定位 | 运行约束待核 |
-| `U-main/vJoyRecenterSpinBox` | QSpinBox | 手动／间接绑定待逐项定位 | 运行约束待核 |
-| `U-main/vJoyXSensSpinBox` | QSpinBox | 手动／间接绑定待逐项定位 | 运行约束待核 |
-| `U-main/vJoyInvertXCheckBox` | QCheckBox；InvertX | 手动／间接绑定待逐项定位 | 运行约束待核 |
-| `U-main/vJoyYSensSpinBox` | QSpinBox | 手动／间接绑定待逐项定位 | 运行约束待核 |
-| `U-main/vJoyInvertYCheckBox` | QCheckBox；InvertY | 手动／间接绑定待逐项定位 | 运行约束待核 |
+| `U-main/directModeCheckBox` | QCheckBox；Direct Mode | 手动／间接绑定待逐项定位 | `SET-VJOY-MOUSE-273 [Gemini]` 已实现共用 `getVJoyMouseSettings()`/`applyVJoyMouseSettings()` 与禁用守卫（`editable` 需 7 控件启用，未启用拒 `unsupported_capability`），私有 `run3` 与双 Qt INI 读回已选验（真实 ViGEmBus 运行与 Codex 复核待办） |
+| `U-main/lockCursorCheckBox` | QCheckBox；Lock Cursor | 手动／间接绑定待逐项定位 | `SET-VJOY-MOUSE-273 [Gemini]` 已实现共用 `getVJoyMouseSettings()`/`applyVJoyMouseSettings()` 与禁用守卫，私有 `run3` 与双 Qt INI 读回已选验（真实 ViGEmBus 运行与 Codex 复核待办） |
+| `U-main/vJoyRecenterSpinBox` | QSpinBox | 手动／间接绑定待逐项定位 | `SET-VJOY-MOUSE-273 [Gemini]` 已实现 `0..1000`（`0` 为 `Unrecenter`，默认 `50`）共用读写与禁用守卫，私有 `run3` 与双 Qt INI 读回已选验（真实 ViGEmBus 运行与 Codex 复核待办） |
+| `U-main/vJoyXSensSpinBox` | QSpinBox | 手动／间接绑定待逐项定位 | `SET-VJOY-MOUSE-273 [Gemini]` 已实现 `0..50000`（默认 `4000`）共用读写与禁用守卫，私有 `run3` 与双 Qt INI 读回已选验（真实 ViGEmBus 运行与 Codex 复核待办） |
+| `U-main/vJoyInvertXCheckBox` | QCheckBox；InvertX | 手动／间接绑定待逐项定位 | `SET-VJOY-MOUSE-273 [Gemini]` 已实现共用 `getVJoyMouseSettings()`/`applyVJoyMouseSettings()` 与禁用守卫，私有 `run3` 与双 Qt INI 读回已选验（真实 ViGEmBus 运行与 Codex 复核待办） |
+| `U-main/vJoyYSensSpinBox` | QSpinBox | 手动／间接绑定待逐项定位 | `SET-VJOY-MOUSE-273 [Gemini]` 已实现 `0..50000`（默认 `4000`）共用读写与禁用守卫，私有 `run3` 与双 Qt INI 读回已选验（真实 ViGEmBus 运行与 Codex 复核待办） |
+| `U-main/vJoyInvertYCheckBox` | QCheckBox；InvertY | 手动／间接绑定待逐项定位 | `SET-VJOY-MOUSE-273 [Gemini]` 已实现共用 `getVJoyMouseSettings()`/`applyVJoyMouseSettings()` 与禁用守卫，私有 `run3` 与双 Qt INI 读回已选验（真实 ViGEmBus 运行与 Codex 复核待办） |
 | `U-main/Gyro2MouseXSpeedSpinBox` | QDoubleSpinBox | 手动／间接绑定待逐项定位 | `SET-GYRO-PARAMS-272 [Gemini]` 已实现共用 `getGyro2MouseParamsSettings()`/`applyGyro2MouseParamsSettings()`（0..99.99、2 位小数），私有 `run4` 与双 Qt INI 读回已选验（待 Codex 复核） |
 | `U-main/Gyro2MouseMinXSensSpinBox` | QDoubleSpinBox | `connect valueChanged @34724` | `decimals=1`；`SET-GYRO-PARAMS-272 [Gemini]` 已实现 0..200.0、1 位小数、`Min<=Max` 合并校验与原子解锁写回（顺修冷启/切组静默 clamp），私有 `run4` 与双 Qt INI 已选验（待 Codex 复核） |
 | `U-main/Gyro2MouseMaxXSensSpinBox` | QDoubleSpinBox | `connect valueChanged @34727` | `decimals=1`；`SET-GYRO-PARAMS-272 [Gemini]` 已实现 0..200.0、1 位小数与 `Min<=Max` 原子写回，私有 `run4` 与双 Qt INI 已选验（待 Codex 复核） |
