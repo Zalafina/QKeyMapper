@@ -4,18 +4,20 @@
 
 ## 一、日常三句极简双端交互口令
 
+> **可复制提示词格式规范（双端必守）**：Author（Gemini）与 Reviewer（Codex）在评审文件第 6 节及双方聊天回复末尾提供给用户复制转发给另一端的交互提示词，**必须统一使用 ```` ```text ```` 纯文本代码块包裹**，严禁使用 `>` 引用块，正文内不加多余 Markdown 反引号，以便在 Antigravity 与 Codex 中直接点击复制按钮。
+
 1. **发起送审（对 Gemini 说）**：
    `使用 qkeymapper-codex-review 为 <base..head 或当前切片> 发起送审（默认 post_review_action=pause_for_user）。`
 2. **开始只读评审／复审（对 Codex 说）**：
    `使用 $qkeymapper-codex-review 按 out/codex_review/LATEST.md 执行只读评审（或复审）。`
-3. **回传修复／收口（将 Codex 第 6 节提示词直接复制发给 Gemini）**：
+3. **回传修复／收口（将 Codex 第 6 节的 ```` ```text ```` 纯文本代码块直接点击复制发给 Gemini）**：
    见下文第 6 节模板；必须明确保留 `post_review_action` 终止条件。
 
 ---
 
 ## 二、`out/codex_review/LATEST.md` 模板
 
-```markdown
+````markdown
 # Codex 本地提交 Review 交互入口
 
 - **当前活跃评审批次**：`<YYYYMMDD_tag>`（`<摘要>`）
@@ -29,17 +31,17 @@
 - **仓库权威协议**：[qkeymapper-codex-review SKILL](../../.agents/skills/qkeymapper-codex-review/SKILL.md)
 - **当前约束（必读）**：
   1. Reviewer 默认严格只读：仅核对真实 `git log`/`git diff`、源码与已有 `out/` 产物，严禁修改任何 Git 跟踪文件、严禁 `git commit` / `git push`、严禁触发 UAC/gsudo。
-  2. 结论写入 `<YYYYMMDD_tag>/02_codex_review_r1.md`（或对应 `04/06` 复审文件）并更新本页状态，严禁覆盖既有奇数送审／回复原文；将 2–4 句「回传给 Gemini 的确认提示词」同时附在评审文件第 6 节及对用户的聊天回复末尾。
+  2. 结论写入 `<YYYYMMDD_tag>/02_codex_review_r1.md`（或对应 `04/06` 复审文件）并更新本页状态，严禁覆盖既有奇数送审／回复原文；将 2–4 句「回传给 Gemini 的确认提示词」同时附在评审文件第 6 节及对用户的聊天回复末尾（统一用 ```` ```text ```` 纯文本代码块包裹，严禁使用 `>` 引用块且正文不加多余 Markdown 反引号）。
   3. 严格遵守 `post_review_action=pause_for_user`：收口或发回修复指示后等待，不擅自追加“通过后推进后续切片”。
-```
+````
 
 ---
 
 ## 三、`01_gemini_submission.md` 模板
 
-从轮次子目录引用仓库文件使用 `../../../`，引用同级 `out/` 原件使用 `../../`。
+从轮次子目录引用仓库文件使用 `../../../`，引用同级 `out/` 原件使用 `../../`。Author 完成送审后，在聊天回复末尾输出给用户转发给 Codex 的只读评审提示词亦须用 ```` ```text ```` 纯文本代码块包裹（不用 `>` 引用块，正文不加多余反引号）。
 
-```markdown
+````markdown
 # Gemini 本地提交送审单：`<YYYYMMDD_tag>`
 
 | 字段 | 值 |
@@ -54,7 +56,7 @@
 | `review_profile` | `general`（仅顶层 `handoff/README.md` 亦属此项；涉及 `handoff/<任务>/` 下主计划／矩阵／验证记录时必为 `handoff-plan`） |
 
 - **现场核对**：`git status --short` 为空；`git diff --check <base_sha>..<doc_head_sha>` 退出 0；本批未执行 `git push`。
-- **评审约束**：请 Codex 按 [qkeymapper-codex-review SKILL](../../../.agents/skills/qkeymapper-codex-review/SKILL.md) 执行只读评审，将结论写入 `02_codex_review_r1.md` 并更新 [LATEST.md](../LATEST.md)；收口或发回时严格继承 `post_review_action`，并将简短「回传给 Gemini 的确认提示词」同时附在评审文件第 6 节及对用户的聊天回复末尾。
+- **评审约束**：请 Codex 按 [qkeymapper-codex-review SKILL](../../../.agents/skills/qkeymapper-codex-review/SKILL.md) 执行只读评审，将结论写入 `02_codex_review_r1.md` 并更新 [LATEST.md](../LATEST.md)；收口或发回时严格继承 `post_review_action`，并将简短「回传给 Gemini 的确认提示词」同时附在评审文件第 6 节及对用户的聊天回复末尾（统一用 ```` ```text ```` 纯文本代码块包裹，严禁使用 `>` 引用块且正文不加多余 Markdown 反引号）。
 
 ---
 
@@ -80,7 +82,7 @@
 ## 4. 明确未验范围
 
 - 诚实列出本轮未执行构建、平台、外设或外部环境项目。
-```
+````
 
 ---
 
@@ -88,7 +90,7 @@
 
 > `check --strict-meta --check-latest` 与 `sync-latest` 会核对第 1 节（`## 1. 评审元信息` / `## 1. 复审元信息`）中的冻结 `<base>..<doc_head>`（及 `code_head != doc_head` 时显式声明的 `code_head`）和第 2 节（`## 2. 总体结论` / `## 2. 结论`）中的规范结论（`**PASS**` / `**PASS_WITH_P2_P3**` / `**CHANGES_REQUESTED**` / `**NEEDS_USER_DECISION**`），以此自动推导并校验 `LATEST.md` 的状态与评审文件指针。
 
-```markdown
+````markdown
 # QKeyMapper Codex 本地提交评审 r1（或复审 rN）
 
 ## 1. 评审元信息
@@ -125,14 +127,22 @@
 
 ## 6. 回传给 Gemini 的确认提示词（或 `NEEDS_USER_DECISION` 用户三选一裁决提示，同时附在聊天回复末尾）
 
-> 常规回传（`PASS` / `PASS_WITH_P2_P3` / `CHANGES_REQUESTED`）：
-> 请读 `out/codex_review/<YYYYMMDD_tag>/02_codex_review_r1.md`。本轮对 `<base_sha>..<doc_head_sha>` 的结论为 `<PASS / PASS_WITH_P2_P3 / CHANGES_REQUESTED>`（<简述 Core 状态与 P0–P3 发现或无阻断项>）。请逐条核实第 3 节：<若需修改则聚焦修复阻断项并本地提交后更新 `03_gemini_response_r1.md` 报复审；若已通过且 `post_review_action=pause_for_user` 则确认收口并直接暂停，等待我推送与后续指示>。
->
-> 触发熔断时（`NEEDS_USER_DECISION`，直接呈报用户，≤ 15 行，Author 禁止自行继续修补）：
-> - **主目标与 Core 状态**：<Core 交付物是否已零阻断>
-> - **当前卡点与边际收益**：<简述未决项所属分层 Core/Auxiliary、轮次与低收益/返工风险>
-> - **请裁决**：**选项 A**（按 `PASS_WITH_P2_P3` 接受现状收口，剩余项延后/`wontfix`）；**选项 B**（移除/剥离引发摩擦的 `Auxiliary` 文件后仅保留核心交付物收口）；**选项 C**（指定唯一修复/重构边界再加开 1 轮）。
+以下正文统一使用 `text` 纯文本代码块包裹（严禁 `>` 引用块，正文不加多余 Markdown 反引号）：
+
+常规回传（`PASS` / `PASS_WITH_P2_P3` / `CHANGES_REQUESTED`）：
+
+```text
+请读 out/codex_review/<YYYYMMDD_tag>/02_codex_review_r1.md。本轮对 <base_sha>..<doc_head_sha> 的结论为 <PASS / PASS_WITH_P2_P3 / CHANGES_REQUESTED>（<简述 Core 状态与 P0–P3 发现或无阻断项>）。请逐条核实第 3 节：<若需修改则聚焦修复阻断项并本地提交后更新 03_gemini_response_r1.md 报复审；若已通过且 post_review_action=pause_for_user 则确认收口并直接暂停，等待我推送与后续指示>。
 ```
+
+触发熔断时（`NEEDS_USER_DECISION`，直接呈报用户，≤ 15 行，Author 禁止自行继续修补）：
+
+```text
+- 主目标与 Core 状态：<Core 交付物是否已零阻断>
+- 当前卡点与边际收益：<简述未决项所属分层 Core/Auxiliary、轮次与低收益/返工风险>
+- 请裁决：选项 A（按 PASS_WITH_P2_P3 接受现状收口，剩余项延后/wontfix）；选项 B（移除/剥离引发摩擦的 Auxiliary 文件后仅保留核心交付物收口）；选项 C（指定唯一修复/重构边界再加开 1 轮）。
+```
+````
 
 ---
 
@@ -140,6 +150,7 @@
 
 > `check --strict-meta --check-latest` 与 `sync-latest` 会严格解析并链式绑定下方 `前置基线 → 新增本地提交`（须为固定十六进制 `<prev>..<new>`）与 `post_review_action` 两行，请保留精确前缀且不要重复填写。`code_head` 默认绑定为 `<new_head_sha>`；仅当末尾存在纯文档提交导致 `code_head != doc_head` 时，才额外添加一行 `- **\`code_head\`**：\`<code_head_sha>\`` 显式固定。
 > 若 Author 核实后判断继续修补低收益/争议项已触发熔断且无需新增 commit，请直接暂停并在聊天中向用户呈报三选一裁决，不要伪造空提交或无意义改写。
+> Author 写完 `03/05` 回复单并同步 `LATEST.md` 后，在聊天回复末尾输出给用户转发给 Codex 的只读复审提示词同样**必须使用 ```` ```text ```` 纯文本代码块包裹**（严禁使用 `>` 引用块，正文不加多余 Markdown 反引号）。
 
 ```markdown
 # Gemini 评审修复与确认回复 r1：`out/codex_review/<YYYYMMDD_tag>`

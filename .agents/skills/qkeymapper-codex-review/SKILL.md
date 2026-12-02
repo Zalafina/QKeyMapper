@@ -64,9 +64,9 @@ out/codex_review/
 
 ### Author（默认 Gemini）
 
-1. 完成当前切片全部既定开发与比例验证，在工作区干净且形成聚焦本地 commit 后（**严禁 `git push`**），用 `review_helper.py init` 生成送审目录与 `01_gemini_submission.md`，补全**本次核心目标**、**`Core / Auxiliary` 文件分层**、变更摘要、重点审阅项、证据索引与明确未验范围，并运行 `review_helper.py check --strict-meta`。
+1. 完成当前切片全部既定开发与比例验证，在工作区干净且形成聚焦本地 commit 后（**严禁 `git push`**），用 `review_helper.py init` 生成送审目录与 `01_gemini_submission.md`，补全**本次核心目标**、**`Core / Auxiliary` 文件分层**、变更摘要、重点审阅项、证据索引与明确未验范围，并运行 `review_helper.py check --strict-meta`；在聊天回复末尾输出给用户复制发给 Reviewer 的评审提示词时，**必须使用 ```` ```text ```` 纯文本代码块包裹**（严禁使用 `>` 引用块，正文不加多余 Markdown 反引号），方便在 Antigravity 和 Codex 中直接点击复制按钮。
 2. 收到 Reviewer 的 `CHANGES_REQUESTED` 后，按顺序读审阅报告，**先逐条核实真实源码再独立判断处置**，有 4 种合法应对：
-   - **采纳修复**：对核实成立的 `P0`/`P1` 及 `Core` 阻断型 `P2` 聚焦修复并比例补验，形成本地提交后写 `03_gemini_response_r1.md`（或 r2+）并更新 `LATEST.md` 报复审；
+   - **采纳修复**：对核实成立的 `P0`/`P1` 及 `Core` 阻断型 `P2` 聚焦修复并比例补验，形成本地提交后写 `03_gemini_response_r1.md`（或 r2+）并更新 `LATEST.md` 报复审；聊天末尾输出给用户复制发给 Reviewer 的复审提示词同样**必须使用 ```` ```text ```` 纯文本代码块包裹**（严禁 `>` 引用块，正文不加多余 Markdown 反引号）；
    - **有据反驳／建议降级**：对不成立、边际收益极低或属于 `Auxiliary` 非安全边缘项的意见，基于真实源码与目标给出理由，建议降级为非阻断 `P3`；
    - **止损剥离**：若某非必需 `Auxiliary` 文件（如辅助校验脚本）引发的评审返工成本已高于其价值，可直接建议移除或拆出本批次（若经用户确认删除，形成干净剥离 commit 后报复审收口）；
    - **主动暂停请示用户**：当同一非 `P0/P1` 议题连续拉扯 ≥ 2 轮、或 Author 判断继续盲修明显偏离主目标时，**允许不新增冗余 commit、不写 `03/05` 回复单，直接在聊天中暂停并向用户呈报三选一裁决**。
@@ -81,7 +81,7 @@ out/codex_review/
    - **禁止触发 UAC、调用 gsudo 修改状态或启停需要提权的产品进程**；如仅需非提权静态核验，或用户单独授权额外只读检查，须在评审单中如实写明命令与范围。
 2. 当送审批次声明 `review_profile=handoff-plan`，或提交范围涉及 `handoff/<任务目录>/` 下的主计划、`capability_matrix.md` 或验证记录时（仅改顶层导航 `handoff/README.md` 除外），额外按 [references/mcp-handoff-checklist.md](references/mcp-handoff-checklist.md) 逐项复核。
 3. 严格遵守下方**「收敛纪律、文件分层与人工熔断」**：按 `Core` 与 `Auxiliary` 分层适用阻断门槛；复审阶段只查闭环与本轮修复直接引入的真实回归，显式写明 `Core` 清零状态；触达熔断条件时果断输出 `NEEDS_USER_DECISION` 与三选一裁决摘要，**不因低收益细枝末节无限拉扯**。
-4. 将结果写入当前批次下一个偶数文件（`02_codex_review_r1.md`、`04_codex_recheck_r1.md`...）并更新 `LATEST.md`；严格遵循模板输出，并将可直接复制回传给 Author（或在 `NEEDS_USER_DECISION` 时呈报用户）的简短提示词**同时附在评审文件第 6 节及对用户的聊天回复末尾**（严格继承 `post_review_action`）。
+4. 将结果写入当前批次下一个偶数文件（`02_codex_review_r1.md`、`04_codex_recheck_r1.md`...）并更新 `LATEST.md`；严格遵循模板输出，并将可直接复制回传给 Author（或在 `NEEDS_USER_DECISION` 时呈报用户）的简短提示词**同时附在评审文件第 6 节及对用户的聊天回复末尾**（严格继承 `post_review_action`），且**必须统一使用 ```` ```text ```` 纯文本代码块包裹**（严禁使用 `>` 引用块，正文不加多余 Markdown 反引号），方便用户在 Antigravity 和 Codex 中直接点击复制按钮。
 
 ## 问题严重级与总体结论定义
 
