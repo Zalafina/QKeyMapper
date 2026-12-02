@@ -23,7 +23,7 @@
 - **本轮冻结审查范围**：`<base_sha>..<doc_head_sha>`（代码终点 `<code_head_sha>`，文档终点 `<doc_head_sha>`）
 - **终止边界（`post_review_action`）**：`pause_for_user`
 - **评审模式（`review_profile`）**：`general`（或 `handoff-plan`）
-- **当前评审状态**：**<WAITING_R1_REVIEW / CHANGES_REQUESTED / WAITING_R1_RECHECK / PASS / PASS_WITH_P2_P3>**
+- **当前评审状态**：**<WAITING_R1_REVIEW / CHANGES_REQUESTED / WAITING_R1_RECHECK / NEEDS_USER_DECISION / PASS / PASS_WITH_P2_P3>**
 - **最新送审／回复文档**：[<YYYYMMDD_tag>/01_gemini_submission.md](<YYYYMMDD_tag>/01_gemini_submission.md)
 - **最新 Codex 评审／复审**：<暂无 或 `[<YYYYMMDD_tag>/02_codex_review_r1.md](<YYYYMMDD_tag>/02_codex_review_r1.md)`>
 - **仓库权威协议**：[qkeymapper-codex-review SKILL](../../.agents/skills/qkeymapper-codex-review/SKILL.md)
@@ -66,7 +66,11 @@
 
 ## 2. 变更摘要与重点审阅项
 
-- 列出核心改动动机、架构/边界取舍与希望 Codex 重点核验的风险点（精确到仓库相对链接 `../../../...`）。
+- **本次核心目标**：1–2 句写明本批真正要交付的成果与验收初衷。
+- **文件分层（`Core` / `Auxiliary`）**：
+  - `Core`（核心交付物）：列出主源码、核心文档、配置、契约或主测试（适用完整 P0–P3 阻断标准）；
+  - `Auxiliary`（辅助／顺带文件，无则写 `无`）：列出非主链路辅助脚本／校验工具（仅安全、数据损坏或破坏仓库基线可阻断）。
+- 列出架构/边界取舍与希望 Codex 重点核验的风险点（精确到仓库相对链接 `../../../...`）。
 
 ## 3. 验证与原始证据索引
 
@@ -82,7 +86,7 @@
 
 ## 四、`02_codex_review_r1.md` / `04_codex_recheck_r*.md` 模板
 
-> `check --strict-meta --check-latest` 与 `sync-latest` 会核对第 1 节（`## 1. 评审元信息` / `## 1. 复审元信息`）中的冻结 `<base>..<doc_head>`（及 `code_head != doc_head` 时显式声明的 `code_head`）和第 2 节（`## 2. 总体结论` / `## 2. 结论`）中的规范结论（`**PASS**` / `**PASS_WITH_P2_P3**` / `**CHANGES_REQUESTED**`），以此自动推导并校验 `LATEST.md` 的状态与评审文件指针。
+> `check --strict-meta --check-latest` 与 `sync-latest` 会核对第 1 节（`## 1. 评审元信息` / `## 1. 复审元信息`）中的冻结 `<base>..<doc_head>`（及 `code_head != doc_head` 时显式声明的 `code_head`）和第 2 节（`## 2. 总体结论` / `## 2. 结论`）中的规范结论（`**PASS**` / `**PASS_WITH_P2_P3**` / `**CHANGES_REQUESTED**` / `**NEEDS_USER_DECISION**`），以此自动推导并校验 `LATEST.md` 的状态与评审文件指针。
 
 ```markdown
 # QKeyMapper Codex 本地提交评审 r1（或复审 rN）
@@ -95,7 +99,7 @@
 
 ## 2. 总体结论
 
-**<PASS / PASS_WITH_P2_P3 / CHANGES_REQUESTED>。** 总结本批结论、遗留项情况及终止动作（若 `post_review_action=pause_for_user`，明确“收口后暂停等待用户推送与后续指示”）。
+**<PASS / PASS_WITH_P2_P3 / CHANGES_REQUESTED / NEEDS_USER_DECISION>。** 总结本批结论、遗留项情况及终止动作；复审（`r1+`）必须显式写明 **Core 交付物是否已零阻断**（若第 3 轮及以后因本轮修复新引入真实可复现的 `Core` `P0`/`P1` 回归而续审，需写明精确触发点与单点收敛边界；若触达熔断则明确停机请示用户；若 `post_review_action=pause_for_user`，收口后暂停等待用户推送与后续指示）。
 
 ## 3. 发现清单（按 P0 → P3 排序）
 
@@ -106,7 +110,7 @@
 无（或同上）
 
 ### P2
-无（或同上）
+无（或同上；明确区分「阻断型 Core P2」与「非阻断可延后 P2」）
 
 ### P3
 无（或同上）
@@ -119,9 +123,15 @@
 
 - 当 `review_profile=handoff-plan` 或送审提出流程协作问题时，逐条答复防跑偏、锚点与边界结论；普通 `general` 提交可简写“不涉及主计划变更”。
 
-## 6. 回传给 Gemini 的确认提示词（同时附在评审文件第 6 节及对用户的聊天回复末尾）
+## 6. 回传给 Gemini 的确认提示词（或 `NEEDS_USER_DECISION` 用户三选一裁决提示，同时附在聊天回复末尾）
 
-> 请读 `out/codex_review/<YYYYMMDD_tag>/02_codex_review_r1.md`。本轮对 `<base_sha>..<doc_head_sha>` 的结论为 `<PASS / PASS_WITH_P2_P3 / CHANGES_REQUESTED>`（<简述 P0–P3 发现或无阻断项>）。请逐条核实第 3 节：<若需修改则修复并聚焦提交后更新 `03_gemini_response_r1.md` 报复审；若已通过且 `post_review_action=pause_for_user` 则确认收口并直接暂停，等待我推送与后续指示>。
+> 常规回传（`PASS` / `PASS_WITH_P2_P3` / `CHANGES_REQUESTED`）：
+> 请读 `out/codex_review/<YYYYMMDD_tag>/02_codex_review_r1.md`。本轮对 `<base_sha>..<doc_head_sha>` 的结论为 `<PASS / PASS_WITH_P2_P3 / CHANGES_REQUESTED>`（<简述 Core 状态与 P0–P3 发现或无阻断项>）。请逐条核实第 3 节：<若需修改则聚焦修复阻断项并本地提交后更新 `03_gemini_response_r1.md` 报复审；若已通过且 `post_review_action=pause_for_user` 则确认收口并直接暂停，等待我推送与后续指示>。
+>
+> 触发熔断时（`NEEDS_USER_DECISION`，直接呈报用户，≤ 15 行，Author 禁止自行继续修补）：
+> - **主目标与 Core 状态**：<Core 交付物是否已零阻断>
+> - **当前卡点与边际收益**：<简述未决项所属分层 Core/Auxiliary、轮次与低收益/返工风险>
+> - **请裁决**：**选项 A**（按 `PASS_WITH_P2_P3` 接受现状收口，剩余项延后/`wontfix`）；**选项 B**（移除/剥离引发摩擦的 `Auxiliary` 文件后仅保留核心交付物收口）；**选项 C**（指定唯一修复/重构边界再加开 1 轮）。
 ```
 
 ---
@@ -129,19 +139,20 @@
 ## 五、`03_gemini_response_r*.md` 修复回复模板
 
 > `check --strict-meta --check-latest` 与 `sync-latest` 会严格解析并链式绑定下方 `前置基线 → 新增本地提交`（须为固定十六进制 `<prev>..<new>`）与 `post_review_action` 两行，请保留精确前缀且不要重复填写。`code_head` 默认绑定为 `<new_head_sha>`；仅当末尾存在纯文档提交导致 `code_head != doc_head` 时，才额外添加一行 `- **\`code_head\`**：\`<code_head_sha>\`` 显式固定。
+> 若 Author 核实后判断继续修补低收益/争议项已触发熔断且无需新增 commit，请直接暂停并在聊天中向用户呈报三选一裁决，不要伪造空提交或无意义改写。
 
 ```markdown
 # Gemini 评审修复与确认回复 r1：`out/codex_review/<YYYYMMDD_tag>`
 
 - **回应对象**：[02_codex_review_r1.md](02_codex_review_r1.md)
-- **前置基线 → 新增本地提交**：`<prev_head_sha>..<new_head_sha>`（仅包含修复本轮发现的聚焦提交，未执行 `git push`）
+- **前置基线 → 新增本地提交**：`<prev_head_sha>..<new_head_sha>`（仅包含修复本轮发现或剥离低收益辅助文件的聚焦提交，未执行 `git push`）
 - **`post_review_action`**：`<继承原设定>`
 
 ## 1. 逐条核实与处理结果
 
-| 发现 ID / 级别 | 核实结论 | 处理方式／拒绝理由 | 源码／提交证据 |
+| 发现 ID / 级别 | 核实结论 | 处理方式／降级或剥离理由 | 源码／提交证据 |
 |---|---|---|---|
-| `<ID>` (`P?`) | 已核实 / 部分复现 / 不成立 | `<修复措施与边界>` | `../../../<file>#L..` · `<commit_sha>` |
+| `<ID>` (`P?`) | 已核实 / 部分复现 / 不成立 / 低收益 Auxiliary | `<修复措施 / 建议降级 P3 / 建议剥离或已移除辅助文件>` | `../../../<file>#L..` · `<commit_sha>` |
 
 ## 2. 比例补验与编码核对结果
 

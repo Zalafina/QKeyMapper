@@ -1170,6 +1170,189 @@ class ReviewHelperTests(unittest.TestCase):
         self.assertEqual(len(st1["batches"]), 1)
         self.assertEqual(st1["batches"][0]["batch"], "20261127_status")
 
+    def test_needs_user_decision_round_budget_warning_and_resume(self) -> None:
+        batch = "20261202_escalation"
+        rc_init, _, err_init = run_cli(
+            "init",
+            "--batch",
+            batch,
+            "--base",
+            self.repo.deferred_sha,
+            "--head",
+            self.repo.doc_sha,
+            "--repo-root",
+            str(self.repo.root),
+        )
+        self.assertEqual(rc_init, 0, err_init)
+        batch_dir = self.repo.root / "out" / "codex_review" / batch
+        latest_path = self.repo.root / "out" / "codex_review" / "LATEST.md"
+        sub_text = (batch_dir / "01_gemini_submission.md").read_text(encoding="utf-8")
+        self.assertIn("本次核心目标", sub_text)
+        self.assertIn("Core", sub_text)
+        self.assertIn("Auxiliary", sub_text)
+
+        def make_commit(rel_path: str, content: str, msg: str) -> str:
+            target = self.repo.root / rel_path
+            target.write_text(content, encoding="utf-8", newline="\n")
+            self.repo._git("add", rel_path)
+            self.repo._git("commit", "-m", msg)
+            return self.repo._rev_parse("HEAD")
+
+        # Round 1 (02 CHANGES_REQUESTED) -> Round 2 (04 CHANGES_REQUESTED): no soft-cap warning yet
+        _write_reviewer_md(
+            batch_dir / "02_codex_review_r1.md",
+            base_sha=self.repo.deferred_sha,
+            code_sha=self.repo.doc_sha,
+            doc_sha=self.repo.doc_sha,
+            verdict="CHANGES_REQUESTED",
+        )
+        fix1 = make_commit("src/e1.cpp", "// e1\n", "fix(ui): round 1 fix")
+        (batch_dir / "03_gemini_response_r1.md").write_text(
+            "# Response r1\n\n"
+            f"- **前置基线 → 新增本地提交**：`{self.repo.doc_sha[:8]}..{fix1[:8]}`\n"
+            "- **`post_review_action`**：`pause_for_user`\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        _write_reviewer_md(
+            batch_dir / "04_codex_recheck_r1.md",
+            base_sha=self.repo.deferred_sha,
+            code_sha=fix1,
+            doc_sha=fix1,
+            verdict="CHANGES_REQUESTED",
+        )
+        rc_s2, _, err_s2 = run_cli("sync-latest", "--batch", batch, "--repo-root", str(self.repo.root))
+        self.assertEqual(rc_s2, 0, err_s2)
+        rc_c2, out_c2, _ = run_cli(
+            "check", "--batch", batch, "--check-latest", "--strict-meta", "--json", "--repo-root", str(self.repo.root)
+        )
+        self.assertEqual(rc_c2, 0, out_c2)
+        self.assertEqual(json.loads(out_c2)["warning_count"], 0)
+
+        # Round 3 (06 CHANGES_REQUESTED): non-blocking soft round budget warning (exit 0)
+        fix2 = make_commit("src/e2.cpp", "// e2\n", "fix(ui): round 2 fix")
+        (batch_dir / "05_gemini_response_r2.md").write_text(
+            "# Response r2\n\n"
+            f"- **前置基线 → 新增本地提交**：`{fix1[:8]}..{fix2[:8]}`\n"
+            "- **`post_review_action`**：`pause_for_user`\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        r6_path = batch_dir / "06_codex_recheck_r2.md"
+        _write_reviewer_md(
+            r6_path,
+            base_sha=self.repo.deferred_sha,
+            code_sha=fix2,
+            doc_sha=fix2,
+            verdict="CHANGES_REQUESTED",
+        )
+        rc_s3, _, err_s3 = run_cli("sync-latest", "--batch", batch, "--repo-root", str(self.repo.root))
+        self.assertEqual(rc_s3, 0, err_s3)
+        rc_c3, out_c3, _ = run_cli(
+            "check", "--batch", batch, "--check-latest", "--strict-meta", "--json", "--repo-root", str(self.repo.root)
+        )
+        self.assertEqual(rc_c3, 0, out_c3)
+        c3_data = json.loads(out_c3)
+        self.assertEqual(c3_data["warning_count"], 1)
+        self.assertIn("soft round budget", c3_data["warnings"][0])
+        self.assertIn("Core P0/P1", c3_data["warnings"][0])
+
+        # Escalating with NEEDS_USER_DECISION clears the warning and sets pause constraint in LATEST.md
+        _write_reviewer_md(
+            r6_path,
+            base_sha=self.repo.deferred_sha,
+            code_sha=fix2,
+            doc_sha=fix2,
+            verdict="NEEDS_USER_DECISION",
+        )
+        rc_esc, out_esc, err_esc = run_cli("sync-latest", "--batch", batch, "--repo-root", str(self.repo.root))
+        self.assertEqual(rc_esc, 0, err_esc)
+        self.assertEqual(json.loads(out_esc)["status"], "NEEDS_USER_DECISION")
+        latest_esc = latest_path.read_text(encoding="utf-8")
+        self.assertIn("**NEEDS_USER_DECISION**", latest_esc)
+        self.assertIn("人工裁决熔断", latest_esc)
+        rc_esc_chk, out_esc_chk, _ = run_cli(
+            "check", "--batch", batch, "--check-latest", "--strict-meta", "--json", "--repo-root", str(self.repo.root)
+        )
+        self.assertEqual(rc_esc_chk, 0, out_esc_chk)
+        self.assertEqual(json.loads(out_esc_chk)["warning_count"], 0)
+
+        # User authorizes Option B/C -> 07 Author commit -> 08 PASS cleanly closes the chain
+        fix3 = make_commit("src/e3.cpp", "// e3\n", "refactor(ui): drop low-ROI helper per user decision")
+        (batch_dir / "07_gemini_response_r3.md").write_text(
+            "# Response r3\n\n"
+            f"- **前置基线 → 新增本地提交**：`{fix2[:8]}..{fix3[:8]}`\n"
+            "- **`post_review_action`**：`pause_for_user`\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        _write_reviewer_md(
+            batch_dir / "08_codex_recheck_r3.md",
+            base_sha=self.repo.deferred_sha,
+            code_sha=fix3,
+            doc_sha=fix3,
+            verdict="PASS",
+        )
+        rc_final, out_final, err_final = run_cli("sync-latest", "--batch", batch, "--repo-root", str(self.repo.root))
+        self.assertEqual(rc_final, 0, err_final)
+        self.assertEqual(json.loads(out_final)["status"], "PASS")
+        rc_fchk, out_fchk, _ = run_cli(
+            "check", "--batch", batch, "--check-latest", "--strict-meta", "--json", "--repo-root", str(self.repo.root)
+        )
+        self.assertEqual(rc_fchk, 0, out_fchk)
+        self.assertEqual(json.loads(out_fchk)["warning_count"], 0)
+
+    def test_sustained_rework_warning_at_round_five(self) -> None:
+        batch = "20261202_rework5"
+        rc_init, _, err_init = run_cli(
+            "init",
+            "--batch",
+            batch,
+            "--base",
+            self.repo.deferred_sha,
+            "--head",
+            self.repo.doc_sha,
+            "--repo-root",
+            str(self.repo.root),
+        )
+        self.assertEqual(rc_init, 0, err_init)
+        batch_dir = self.repo.root / "out" / "codex_review" / batch
+        prev_sha = self.repo.doc_sha
+        for rnd in range(1, 6):
+            rev_file = batch_dir / review_helper.expected_round_filename(rnd * 2)
+            _write_reviewer_md(
+                rev_file,
+                base_sha=self.repo.deferred_sha,
+                code_sha=prev_sha,
+                doc_sha=prev_sha,
+                verdict="CHANGES_REQUESTED",
+            )
+            if rnd < 5:
+                target = self.repo.root / "src" / f"rw{rnd}.cpp"
+                target.write_text(f"// rw{rnd}\n", encoding="utf-8", newline="\n")
+                self.repo._git("add", f"src/rw{rnd}.cpp")
+                self.repo._git("commit", "-m", f"fix(ui): rw{rnd}")
+                new_sha = self.repo._rev_parse("HEAD")
+                resp_file = batch_dir / review_helper.expected_round_filename(rnd * 2 + 1)
+                resp_file.write_text(
+                    f"# Response r{rnd}\n\n"
+                    f"- **前置基线 → 新增本地提交**：`{prev_sha[:8]}..{new_sha[:8]}`\n"
+                    "- **`post_review_action`**：`pause_for_user`\n",
+                    encoding="utf-8",
+                    newline="\n",
+                )
+                prev_sha = new_sha
+        rc_sync, _, err_sync = run_cli("sync-latest", "--batch", batch, "--repo-root", str(self.repo.root))
+        self.assertEqual(rc_sync, 0, err_sync)
+        rc_chk, out_chk, _ = run_cli(
+            "check", "--batch", batch, "--check-latest", "--strict-meta", "--json", "--repo-root", str(self.repo.root)
+        )
+        self.assertEqual(rc_chk, 0, out_chk)
+        data = json.loads(out_chk)
+        self.assertEqual(data["warning_count"], 1)
+        self.assertIn("sustained rework", data["warnings"][0])
+        self.assertIn("NEEDS_USER_DECISION", data["warnings"][0])
+
 
 if __name__ == "__main__":
     unittest.main()

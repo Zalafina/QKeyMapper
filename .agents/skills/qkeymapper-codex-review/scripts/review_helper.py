@@ -40,10 +40,12 @@ RESP_RANGE_RE = re.compile(r"^- \*\*前置基线 → 新增本地提交\*\*：\s
 RESP_POST_RE = re.compile(r"^- \*\*`post_review_action`\*\*：\s*(.+)$")
 RESP_CODE_HEAD_RE = re.compile(r"^- \*\*`code_head`\*\*：\s*(.+)$")
 
-REVIEW_VERDICTS = ("PASS", "PASS_WITH_P2_P3", "CHANGES_REQUESTED")
+REVIEW_VERDICTS = ("PASS", "PASS_WITH_P2_P3", "CHANGES_REQUESTED", "NEEDS_USER_DECISION")
 REVIEW_VERDICT_LINE_RE = re.compile(
-    r"^\*\*(PASS|PASS_WITH_P2_P3|CHANGES_REQUESTED)(?:[。.:：!！])?\*\*(?:$|\s|[。.:：!！，,])"
+    r"^\*\*(PASS|PASS_WITH_P2_P3|CHANGES_REQUESTED|NEEDS_USER_DECISION)(?:[。.:：!！])?\*\*(?:$|\s|[。.:：!！，,])"
 )
+SOFT_REVIEW_ROUND_BUDGET = 3
+REWORK_ESCALATION_ROUND_LIMIT = 5
 LATEST_STATUS_RE = re.compile(r"^\*\*([A-Z0-9_]+)\*\*(?:$|\s|[（(。.:：，,])")
 BACKTICK_RANGE_RE = re.compile(r"`([0-9a-fA-F]{7,40})\.\.([0-9a-fA-F]{7,40})`")
 DRIFT_HEAD_RANGE_RE = re.compile(r"`[^`\s]*\.\.HEAD`")
@@ -636,7 +638,11 @@ def build_submission_markdown(
 
 ## 2. 变更摘要与重点审阅项
 
-{checklist_note}- TODO(Gemini): 补充核心改动说明、边界取舍与重点核验文件路径。
+{checklist_note}- **本次核心目标**：TODO(Gemini): 用 1–2 句写明本批真正要交付的成果与验收初衷。
+- **文件分层（`Core` / `Auxiliary`）**：
+  - `Core`（核心交付物）：TODO(Gemini): 列出主源码、核心文档、配置、契约或主测试。
+  - `Auxiliary`（辅助／顺带文件）：无（或列出非主链路辅助脚本／校验工具；仅安全、数据损坏或破坏仓库基线可阻断）。
+- TODO(Gemini): 补充核心改动说明、边界取舍与重点核验文件路径。
 
 ## 3. 验证与原始证据索引
 
@@ -679,6 +685,10 @@ def build_latest_markdown(
     if status_label in ("PASS", "PASS_WITH_P2_P3") and closed_codex_rel:
         constraint_two = (
             f"  2. 本批已由 `{closed_codex_rel}` 确认 `{status_label}` 收口，严禁覆盖既有多轮原件；如需新开批次请另建目录。"
+        )
+    elif status_label == "NEEDS_USER_DECISION":
+        constraint_two = (
+            "  2. 本批已触发人工裁决熔断（`NEEDS_USER_DECISION`），严禁双方自行继续往复提交；请等待用户按三选一裁决后再决定收口、剥离辅助文件或加开新一轮。"
         )
     else:
         constraint_two = (
@@ -1457,7 +1467,7 @@ def check_reviewer_file(
 
     if len(verdicts) != 1:
         errs.append(
-            f"{review_path}: expected exactly 1 canonical verdict (**PASS**, **PASS_WITH_P2_P3**, or **CHANGES_REQUESTED**) in Section 2, found {len(verdicts)}."
+            f"{review_path}: expected exactly 1 canonical verdict (**PASS**, **PASS_WITH_P2_P3**, **CHANGES_REQUESTED**, or **NEEDS_USER_DECISION**) in Section 2, found {len(verdicts)}."
         )
         return errs, {}
 
@@ -1810,6 +1820,26 @@ def cmd_check(args: argparse.Namespace) -> int:
                 latest_author_info = chain["latest_author_info"]
                 latest_codex_name = chain["latest_codex_name"]
                 expected_status = chain["expected_status"]
+                reviewer_rounds = chain["max_seq"] // 2
+                if (
+                    not chain["errors"]
+                    and expected_status is not None
+                    and expected_status not in ("PASS", "PASS_WITH_P2_P3", "NEEDS_USER_DECISION")
+                ):
+                    if reviewer_rounds >= REWORK_ESCALATION_ROUND_LIMIT:
+                        warnings.append(
+                            f"{batch_dir}: review has reached {reviewer_rounds} reviewer rounds "
+                            f"(>= {REWORK_ESCALATION_ROUND_LIMIT}, status={expected_status}); "
+                            "sustained rework detected—prefer NEEDS_USER_DECISION to escalate a "
+                            "three-way decision to the user."
+                        )
+                    elif reviewer_rounds >= SOFT_REVIEW_ROUND_BUDGET:
+                        warnings.append(
+                            f"{batch_dir}: review has reached the soft round budget "
+                            f"({reviewer_rounds} reviewer rounds, status={expected_status}); "
+                            "continue only for genuinely newly introduced reproducible Core P0/P1 "
+                            "regressions—otherwise escalate with NEEDS_USER_DECISION."
+                        )
 
         if args.check_latest:
             try:
@@ -1922,6 +1952,11 @@ def cmd_sync_latest(args: argparse.Namespace) -> int:
         status_detail = (
             f"{latest_codex_name} 已确认 {status_label}（{sub_info['base_short']}..{doc_short}），"
             f"按 {sub_info['post_review_action']} 处理"
+        )
+    elif status_label == "NEEDS_USER_DECISION":
+        status_detail = (
+            f"{latest_codex_name} 触发人工裁决熔断（NEEDS_USER_DECISION），"
+            "暂停双端自动往复，待用户按三选一裁决后继续"
         )
     else:
         status_detail = f"{latest_codex_name} 结论为 CHANGES_REQUESTED，待 Author 核实修复后报复审"
