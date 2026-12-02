@@ -70,7 +70,9 @@ out/codex_review/
    - **有据反驳／建议降级**：对不成立、边际收益极低或属于 `Auxiliary` 非安全边缘项的意见，基于真实源码与目标给出理由，建议降级为非阻断 `P3`；
    - **止损剥离**：若某非必需 `Auxiliary` 文件（如辅助校验脚本）引发的评审返工成本已高于其价值，可直接建议移除或拆出本批次（若经用户确认删除，形成干净剥离 commit 后报复审收口）；
    - **主动暂停请示用户**：当同一非 `P0/P1` 议题连续拉扯 ≥ 2 轮、或 Author 判断继续盲修明显偏离主目标时，**允许不新增冗余 commit、不写 `03/05` 回复单，直接在聊天中暂停并向用户呈报三选一裁决**。
-3. 收到 `NEEDS_USER_DECISION` 时，**禁止自行继续提交修复**，等待用户明确裁决后再按裁决收口、剥离或开新轮次。
+3. 收到 `NEEDS_USER_DECISION` 时，**禁止自行继续提交修复**，等待用户明确三选一裁决后再写入下一奇数回复文件（`03/05/07...`）并在头部声明 `- **`user_decision`**：`option_a` | `option_b` | `option_c``（未记录 `user_decision` 禁止续接；前序结论已为 `PASS` / `PASS_WITH_P2_P3` 后亦禁止在同一批次追加回复）：
+   - **选项 A（`option_a`）**：不新增任何提交，范围沿用原冻结终点 `<prev_head>..<prev_head>`（若存在纯文档尾段则沿用原 `code_head`），记录用户收口裁决与延后项后由 Reviewer 写入下一偶数文件确认 `PASS_WITH_P2_P3`（或 `PASS`）收口；
+   - **选项 B / C（`option_b` / `option_c`）**：须新增聚焦剥离或指定边界修复提交（`<prev_head>..<new_head>` 非空），由 Reviewer 写入下一偶数文件复审。
 4. 收到 `PASS` / `PASS_WITH_P2_P3` 时，确认并记录是否采纳或延后非阻断建议，按 `post_review_action` 停止并等待用户推送与指示。
 
 ### Reviewer（默认 Codex）
@@ -117,7 +119,7 @@ out/codex_review/
 
 ## 辅助脚手架用法（非提权 Python 3）
 
-从仓库根目录运行（本机首选 `out/mcp_bridge/venv/Scripts/python.exe -B -X utf8`，其他同步仓库且无该 venv 的 PC 可改用 `python -B -X utf8`）；脚本全程使用 `--no-optional-locks` 只读查 Git、`O_CREAT | O_EXCL` 独占创建 `01` 并原子更新 `LATEST.md`（不覆盖既有 `01` 原件，拒绝符号链接／NTFS 联接／硬链接及工作区外链接；作者后续写入 `03/05` 回复单时须沿用 [templates.md](references/templates.md) 的冻结范围与 `post_review_action` 头字段，默认将 `code_head` 绑定为 `<new_head_sha>`，如末尾存在纯文档提交则以可选 `- **\`code_head\`**：\`<hex>\`` 显式固定；Reviewer 第 1/2 节须固定范围终点与规范结论，`sync-latest` 与 `check --strict-meta --check-latest` 会按既有原件严格推导并校验证实状态与文件指针）：
+从仓库根目录运行（本机首选 `out/mcp_bridge/venv/Scripts/python.exe -B -X utf8`，其他同步仓库且无该 venv 的 PC 可改用 `python -B -X utf8`）；脚本全程使用 `--no-optional-locks` 只读查 Git、`O_CREAT | O_EXCL` 独占创建 `01` 并原子更新 `LATEST.md`（不覆盖既有 `01` 原件，拒绝符号链接／NTFS 联接／硬链接及工作区外链接；`init`、`check --strict-meta` 与 `sync-latest` 共用 `code_head..doc_head` 纯文档尾段校验，拒绝源码／测试／脚本／配置落入文档尾段；作者后续写入 `03/05` 回复单时须沿用 [templates.md](references/templates.md) 的冻结范围与 `post_review_action` 头字段，回应 `NEEDS_USER_DECISION` 须显式记录 `- **\`user_decision\`**：\`option_a\`|\`option_b\`|\`option_c\``，常规修复默认将 `code_head` 绑定为 `<new_head_sha>`，末尾存在纯文档提交时以 `- **\`code_head\`**：\`<hex>\`` 显式固定；`check --strict-meta --check-latest` 同步核对 `01` 冻结基线与 `LATEST.md` 当前分支／远端／延后提交区间及 Reviewer 第 1/2 节绑定，严格推导并校验真实状态与文件指针）：
 
 ```powershell
 # 1. 查看当前评审指针与 Git 本地待审状态

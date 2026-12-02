@@ -1277,11 +1277,42 @@ class ReviewHelperTests(unittest.TestCase):
         self.assertEqual(rc_esc_chk, 0, out_esc_chk)
         self.assertEqual(json.loads(out_esc_chk)["warning_count"], 0)
 
-        # User authorizes Option B/C -> 07 Author commit -> 08 PASS cleanly closes the chain
+        # Unrecorded response after NEEDS_USER_DECISION must be rejected
         fix3 = make_commit("src/e3.cpp", "// e3\n", "refactor(ui): drop low-ROI helper per user decision")
-        (batch_dir / "07_gemini_response_r3.md").write_text(
+        r7_path = batch_dir / "07_gemini_response_r3.md"
+        r7_path.write_text(
             "# Response r3\n\n"
             f"- **前置基线 → 新增本地提交**：`{fix2[:8]}..{fix3[:8]}`\n"
+            "- **`post_review_action`**：`pause_for_user`\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        rc_norec, out_norec, _ = run_cli(
+            "check", "--batch", batch, "--strict-meta", "--json", "--repo-root", str(self.repo.root)
+        )
+        self.assertEqual(rc_norec, 1)
+        self.assertIn("user_decision", "\n".join(json.loads(out_norec)["errors"]))
+
+        # option_a with new commits must also be rejected
+        r7_path.write_text(
+            "# Response r3\n\n"
+            f"- **前置基线 → 新增本地提交**：`{fix2[:8]}..{fix3[:8]}`\n"
+            "- **`user_decision`**：`option_a`\n"
+            "- **`post_review_action`**：`pause_for_user`\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        rc_opta_bad, out_opta_bad, _ = run_cli(
+            "check", "--batch", batch, "--strict-meta", "--json", "--repo-root", str(self.repo.root)
+        )
+        self.assertEqual(rc_opta_bad, 1)
+        self.assertIn("option_a", "\n".join(json.loads(out_opta_bad)["errors"]))
+
+        # User authorizes Option B -> 07 Author commit with explicit user_decision -> 08 PASS cleanly closes the chain
+        r7_path.write_text(
+            "# Response r3\n\n"
+            f"- **前置基线 → 新增本地提交**：`{fix2[:8]}..{fix3[:8]}`\n"
+            "- **`user_decision`**：`option_b`（用户裁决剥离低收益辅助文件）\n"
             "- **`post_review_action`**：`pause_for_user`\n",
             encoding="utf-8",
             newline="\n",
@@ -1301,6 +1332,347 @@ class ReviewHelperTests(unittest.TestCase):
         )
         self.assertEqual(rc_fchk, 0, out_fchk)
         self.assertEqual(json.loads(out_fchk)["warning_count"], 0)
+
+        # Appending a new author response after closed PASS verdict must fail
+        fix4 = make_commit("src/e4.cpp", "// e4\n", "fix(ui): stray commit")
+        (batch_dir / "09_gemini_response_r4.md").write_text(
+            "# Response r4\n\n"
+            f"- **前置基线 → 新增本地提交**：`{fix3[:8]}..{fix4[:8]}`\n"
+            "- **`post_review_action`**：`pause_for_user`\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        rc_after_pass, out_after_pass, _ = run_cli(
+            "check", "--batch", batch, "--strict-meta", "--json", "--repo-root", str(self.repo.root)
+        )
+        self.assertEqual(rc_after_pass, 1)
+        self.assertIn("closed verdict", "\n".join(json.loads(out_after_pass)["errors"]))
+
+    def test_user_decision_option_a_closes_on_original_sha_and_blocks_spurious_decision(self) -> None:
+        batch = "20261202_option_a_close"
+        rc_init, _, err_init = run_cli(
+            "init",
+            "--batch",
+            batch,
+            "--base",
+            self.repo.deferred_sha,
+            "--head",
+            self.repo.doc_sha,
+            "--code-head",
+            self.repo.code_sha,
+            "--repo-root",
+            str(self.repo.root),
+        )
+        self.assertEqual(rc_init, 0, err_init)
+        batch_dir = self.repo.root / "out" / "codex_review" / batch
+        latest_path = self.repo.root / "out" / "codex_review" / "LATEST.md"
+
+        _write_reviewer_md(
+            batch_dir / "02_codex_review_r1.md",
+            base_sha=self.repo.deferred_sha,
+            code_sha=self.repo.code_sha,
+            doc_sha=self.repo.doc_sha,
+            verdict="NEEDS_USER_DECISION",
+        )
+
+        # Changing code_head during option_a (zero new commits) must fail
+        r3_path = batch_dir / "03_gemini_response_r1.md"
+        r3_path.write_text(
+            "# Response r1\n\n"
+            f"- **前置基线 → 新增本地提交**：`{self.repo.doc_sha[:8]}..{self.repo.doc_sha[:8]}`（无新增提交）\n"
+            "- **`user_decision`**：`option_a`（按现状收口）\n"
+            f"- **`code_head`**：`{self.repo.doc_sha[:8]}`\n"
+            "- **`post_review_action`**：`pause_for_user`\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        rc_bad_code, out_bad_code, _ = run_cli(
+            "check", "--batch", batch, "--strict-meta", "--json", "--repo-root", str(self.repo.root)
+        )
+        self.assertEqual(rc_bad_code, 1)
+        self.assertIn("previous frozen code_head", "\n".join(json.loads(out_bad_code)["errors"]))
+
+        # Valid option_a response on original SHA preserves code_head=code_sha without adding commits
+        r3_path.write_text(
+            "# Response r1\n\n"
+            f"- **前置基线 → 新增本地提交**：`{self.repo.doc_sha[:8]}..{self.repo.doc_sha[:8]}`（无新增提交，按选项 A 收口）\n"
+            "- **`user_decision`**：`option_a`（用户裁决按 PASS_WITH_P2_P3 接受现状收口）\n"
+            "- **`post_review_action`**：`pause_for_user`\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        rc_s1, out_s1, err_s1 = run_cli("sync-latest", "--batch", batch, "--repo-root", str(self.repo.root))
+        self.assertEqual(rc_s1, 0, err_s1)
+        s1_meta = json.loads(out_s1)
+        self.assertEqual(s1_meta["status"], "WAITING_R1_RECHECK")
+        self.assertEqual(s1_meta["code_head"], self.repo.code_sha[:8])
+        self.assertEqual(s1_meta["doc_head"], self.repo.doc_sha[:8])
+        rc_c1, out_c1, _ = run_cli(
+            "check", "--batch", batch, "--check-latest", "--strict-meta", "--json", "--repo-root", str(self.repo.root)
+        )
+        self.assertEqual(rc_c1, 0, out_c1)
+        self.assertEqual(json.loads(out_c1)["warning_count"], 0)
+
+        # Reviewer confirms PASS_WITH_P2_P3 on original frozen range without any new commit
+        _write_reviewer_md(
+            batch_dir / "04_codex_recheck_r1.md",
+            base_sha=self.repo.deferred_sha,
+            code_sha=self.repo.code_sha,
+            doc_sha=self.repo.doc_sha,
+            verdict="PASS_WITH_P2_P3",
+        )
+        rc_s2, out_s2, err_s2 = run_cli("sync-latest", "--batch", batch, "--repo-root", str(self.repo.root))
+        self.assertEqual(rc_s2, 0, err_s2)
+        self.assertEqual(json.loads(out_s2)["status"], "PASS_WITH_P2_P3")
+        self.assertIn("**PASS_WITH_P2_P3**", latest_path.read_text(encoding="utf-8"))
+        rc_c2, out_c2, _ = run_cli(
+            "check", "--batch", batch, "--check-latest", "--strict-meta", "--json", "--repo-root", str(self.repo.root)
+        )
+        self.assertEqual(rc_c2, 0, out_c2)
+        self.assertEqual(json.loads(out_c2)["error_count"], 0)
+
+        # Spurious user_decision after normal CHANGES_REQUESTED must be rejected
+        batch2 = "20261202_spurious_decision"
+        rc_i2, _, err_i2 = run_cli(
+            "init",
+            "--batch",
+            batch2,
+            "--base",
+            self.repo.deferred_sha,
+            "--head",
+            self.repo.doc_sha,
+            "--repo-root",
+            str(self.repo.root),
+        )
+        self.assertEqual(rc_i2, 0, err_i2)
+        b2_dir = self.repo.root / "out" / "codex_review" / batch2
+        _write_reviewer_md(
+            b2_dir / "02_codex_review_r1.md",
+            base_sha=self.repo.deferred_sha,
+            code_sha=self.repo.doc_sha,
+            doc_sha=self.repo.doc_sha,
+            verdict="CHANGES_REQUESTED",
+        )
+        (self.repo.root / "src" / "spurious.cpp").write_text("// s\n", encoding="utf-8", newline="\n")
+        self.repo._git("add", "src/spurious.cpp")
+        self.repo._git("commit", "-m", "fix(ui): normal fix")
+        fix_sp = self.repo._rev_parse("HEAD")
+        (b2_dir / "03_gemini_response_r1.md").write_text(
+            "# Response r1\n\n"
+            f"- **前置基线 → 新增本地提交**：`{self.repo.doc_sha[:8]}..{fix_sp[:8]}`\n"
+            "- **`user_decision`**：`option_c`\n"
+            "- **`post_review_action`**：`pause_for_user`\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        rc_sp, out_sp, _ = run_cli(
+            "check", "--batch", batch2, "--strict-meta", "--json", "--repo-root", str(self.repo.root)
+        )
+        self.assertEqual(rc_sp, 1)
+        self.assertIn("only allowed when responding to NEEDS_USER_DECISION", "\n".join(json.loads(out_sp)["errors"]))
+
+    def test_code_head_doc_only_tail_enforcement_across_init_submission_and_response(self) -> None:
+        # Add a Python script commit on top of doc_sha
+        script_file = self.repo.root / "scripts" / "helper_tool.py"
+        script_file.parent.mkdir(parents=True, exist_ok=True)
+        script_file.write_text("print('ok')\n", encoding="utf-8", newline="\n")
+        self.repo._git("add", "scripts/helper_tool.py")
+        self.repo._git("commit", "-m", "feat(tool): add helper script")
+        py_sha = self.repo._rev_parse("HEAD")
+
+        # 1. init with --code-head before a Python commit must fail
+        rc_bad_init, _, err_bad_init = run_cli(
+            "init",
+            "--batch",
+            "20261202_bad_tail_init",
+            "--base",
+            self.repo.deferred_sha,
+            "--head",
+            py_sha,
+            "--code-head",
+            self.repo.doc_sha,
+            "--repo-root",
+            str(self.repo.root),
+        )
+        self.assertNotEqual(rc_bad_init, 0)
+        self.assertIn("pure documentation changes only", err_bad_init)
+        self.assertIn("scripts/helper_tool.py", err_bad_init)
+
+        # 2. Valid init with code_head=py_sha followed by pure-doc commit (md + readme image) passes
+        manual_img = self.repo.root / "readme" / "manual" / "shot.png"
+        manual_img.parent.mkdir(parents=True, exist_ok=True)
+        manual_img.write_bytes(b"\x89PNG\r\n\x1a\n")
+        (self.repo.root / "docs" / "tool.md").write_text("# Tool Doc\n", encoding="utf-8", newline="\n")
+        self.repo._git("add", "readme/manual/shot.png", "docs/tool.md")
+        self.repo._git("commit", "-m", "docs(tool): document helper script")
+        pure_doc_sha = self.repo._rev_parse("HEAD")
+
+        batch = "20261202_tail_guard"
+        rc_ok_init, _, err_ok_init = run_cli(
+            "init",
+            "--batch",
+            batch,
+            "--base",
+            self.repo.deferred_sha,
+            "--head",
+            pure_doc_sha,
+            "--code-head",
+            py_sha,
+            "--repo-root",
+            str(self.repo.root),
+        )
+        self.assertEqual(rc_ok_init, 0, err_ok_init)
+        batch_dir = self.repo.root / "out" / "codex_review" / batch
+        sub_path = batch_dir / "01_gemini_submission.md"
+        orig_sub = sub_path.read_text(encoding="utf-8")
+
+        # 3. Tampering 01 code_head back to doc_sha (hiding scripts/helper_tool.py in doc tail) must fail
+        sub_path.write_text(
+            orig_sub.replace(f"| `code_head` | `{py_sha[:8]}` |", f"| `code_head` | `{self.repo.doc_sha[:8]}` |"),
+            encoding="utf-8",
+            newline="\n",
+        )
+        rc_tamper_sub, out_tamper_sub, _ = run_cli(
+            "check", "--batch", batch, "--strict-meta", "--json", "--repo-root", str(self.repo.root)
+        )
+        self.assertEqual(rc_tamper_sub, 1)
+        self.assertIn("scripts/helper_tool.py", "\n".join(json.loads(out_tamper_sub)["errors"]))
+        sub_path.write_text(orig_sub, encoding="utf-8", newline="\n")
+
+        # 4. Author 03 response hiding a new Python change inside code_head..doc_head must fail
+        _write_reviewer_md(
+            batch_dir / "02_codex_review_r1.md",
+            base_sha=self.repo.deferred_sha,
+            code_sha=py_sha,
+            doc_sha=pure_doc_sha,
+            verdict="CHANGES_REQUESTED",
+        )
+        script_file.write_text("print('fixed')\n", encoding="utf-8", newline="\n")
+        self.repo._git("add", "scripts/helper_tool.py")
+        self.repo._git("commit", "-m", "fix(tool): fix script")
+        py_fix_sha = self.repo._rev_parse("HEAD")
+
+        (batch_dir / "03_gemini_response_r1.md").write_text(
+            "# Response r1\n\n"
+            f"- **前置基线 → 新增本地提交**：`{pure_doc_sha[:8]}..{py_fix_sha[:8]}`\n"
+            f"- **`code_head`**：`{py_sha[:8]}`\n"
+            "- **`post_review_action`**：`pause_for_user`\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        rc_bad_resp, out_bad_resp, _ = run_cli(
+            "check", "--batch", batch, "--strict-meta", "--json", "--repo-root", str(self.repo.root)
+        )
+        self.assertEqual(rc_bad_resp, 1)
+        self.assertIn("scripts/helper_tool.py", "\n".join(json.loads(out_bad_resp)["errors"]))
+
+    def test_remote_tracking_deferred_commits_and_latest_pointer_baseline_binding(self) -> None:
+        # Create an extra unpushed commit between upstream_sha and base so we can test forging unpushed remote_tracking
+        (self.repo.root / "src" / "mid.cpp").write_text("// mid\n", encoding="utf-8", newline="\n")
+        self.repo._git("add", "src/mid.cpp")
+        self.repo._git("commit", "-m", "feat(ui): mid commit")
+        mid_sha = self.repo._rev_parse("HEAD")
+
+        (self.repo.root / "src" / "target.cpp").write_text("// target\n", encoding="utf-8", newline="\n")
+        self.repo._git("add", "src/target.cpp")
+        self.repo._git("commit", "-m", "feat(ui): target commit")
+        target_sha = self.repo._rev_parse("HEAD")
+
+        batch = "20261202_baseline_bind"
+        rc_init, _, err_init = run_cli(
+            "init",
+            "--batch",
+            batch,
+            "--base",
+            mid_sha,
+            "--head",
+            target_sha,
+            "--repo-root",
+            str(self.repo.root),
+        )
+        self.assertEqual(rc_init, 0, err_init)
+        batch_dir = self.repo.root / "out" / "codex_review" / batch
+        sub_path = batch_dir / "01_gemini_submission.md"
+        latest_path = self.repo.root / "out" / "codex_review" / "LATEST.md"
+        orig_sub = sub_path.read_text(encoding="utf-8")
+        orig_latest = latest_path.read_text(encoding="utf-8")
+
+        # 1. Forging an unpushed commit (deferred_sha > upstream_sha) as remote_tracking must fail
+        forged_rem = orig_sub.replace(
+            f"`origin/feature/test` @ `{self.repo.upstream_sha[:8]}`",
+            f"`origin/feature/test` @ `{self.repo.deferred_sha[:8]}`",
+        )
+        self.assertNotEqual(forged_rem, orig_sub)
+        sub_path.write_text(forged_rem, encoding="utf-8", newline="\n")
+        rc_unpushed_rem, out_unpushed_rem, _ = run_cli(
+            "check", "--batch", batch, "--strict-meta", "--json", "--repo-root", str(self.repo.root)
+        )
+        self.assertEqual(rc_unpushed_rem, 1)
+        self.assertIn("not reachable from current upstream", "\n".join(json.loads(out_unpushed_rem)["errors"]))
+        sub_path.write_text(orig_sub, encoding="utf-8", newline="\n")
+
+        # 2. Contradictory deferred_commits starting with "无" + valid range substring must fail
+        contradict_sub = orig_sub.replace(
+            f"| `deferred_commits` | `{self.repo.upstream_sha[:8]}..{mid_sha[:8]}`",
+            f"| `deferred_commits` | 无（`{self.repo.upstream_sha[:8]}..{mid_sha[:8]}`",
+        )
+        self.assertNotEqual(contradict_sub, orig_sub)
+        sub_path.write_text(contradict_sub, encoding="utf-8", newline="\n")
+        rc_contradict, out_contradict, _ = run_cli(
+            "check", "--batch", batch, "--strict-meta", "--json", "--repo-root", str(self.repo.root)
+        )
+        self.assertEqual(rc_contradict, 1)
+        self.assertIn("must start with fixed deferred range", "\n".join(json.loads(out_contradict)["errors"]))
+
+        # 2b. Deferred commits with wrong start endpoint SHA (initial_sha instead of upstream_sha) must fail
+        bad_def_end = orig_sub.replace(
+            f"| `deferred_commits` | `{self.repo.upstream_sha[:8]}..{mid_sha[:8]}`",
+            f"| `deferred_commits` | `{self.repo.initial_sha[:8]}..{mid_sha[:8]}`",
+        )
+        self.assertNotEqual(bad_def_end, orig_sub)
+        sub_path.write_text(bad_def_end, encoding="utf-8", newline="\n")
+        rc_bad_def, out_bad_def, _ = run_cli(
+            "check", "--batch", batch, "--strict-meta", "--json", "--repo-root", str(self.repo.root)
+        )
+        self.assertEqual(rc_bad_def, 1)
+        self.assertIn("does not match expected", "\n".join(json.loads(out_bad_def)["errors"]))
+        sub_path.write_text(orig_sub, encoding="utf-8", newline="\n")
+
+        # 3. Tampering LATEST.md branch / remote ref / remote SHA / deferred range must fail strict check
+        for bad_latest, expected_frag in (
+            (orig_latest.replace("`feature/test`；远端", "`wrong-branch`；远端"), "does not match"),
+            (orig_latest.replace("`origin/feature/test` @", "`origin/other` @"), "differs from current upstream"),
+            (orig_latest.replace(f"@ `{self.repo.upstream_sha[:8]}`", f"@ `{self.repo.deferred_sha[:8]}`"), "differs from current upstream"),
+            (orig_latest.replace(f"提前提交：`{self.repo.upstream_sha[:8]}..{mid_sha[:8]}`", "提前提交：无（起点即当前基线）"), "must start with fixed deferred range"),
+        ):
+            self.assertNotEqual(bad_latest, orig_latest)
+            latest_path.write_text(bad_latest, encoding="utf-8", newline="\n")
+            rc_lt, out_lt, _ = run_cli(
+                "check", "--batch", batch, "--check-latest", "--strict-meta", "--json", "--repo-root", str(self.repo.root)
+            )
+            self.assertEqual(rc_lt, 1, bad_latest)
+            self.assertIn(expected_frag, "\n".join(json.loads(out_lt)["errors"]))
+        latest_path.write_text(orig_latest, encoding="utf-8", newline="\n")
+
+        # 4. Upstream fast-forward push up to mid_sha (base): 01 stays valid (append-only),
+        #    stale LATEST fails until sync-latest refreshes LATEST to current upstream=mid_sha & no deferred commits.
+        self.repo._git("update-ref", "refs/remotes/origin/feature/test", mid_sha)
+        rc_stale_lt, out_stale_lt, _ = run_cli(
+            "check", "--batch", batch, "--check-latest", "--strict-meta", "--json", "--repo-root", str(self.repo.root)
+        )
+        self.assertEqual(rc_stale_lt, 1)
+        self.assertIn("run sync-latest", "\n".join(json.loads(out_stale_lt)["errors"]))
+
+        rc_sync_ff, _, err_sync_ff = run_cli("sync-latest", "--batch", batch, "--repo-root", str(self.repo.root))
+        self.assertEqual(rc_sync_ff, 0, err_sync_ff)
+        refreshed_latest = latest_path.read_text(encoding="utf-8")
+        self.assertIn(f"`origin/feature/test` @ `{mid_sha[:8]}`", refreshed_latest)
+        self.assertIn("无（起点即当前基线）", refreshed_latest)
+        rc_ff_ok, out_ff_ok, _ = run_cli(
+            "check", "--batch", batch, "--check-latest", "--strict-meta", "--json", "--repo-root", str(self.repo.root)
+        )
+        self.assertEqual(rc_ff_ok, 0, out_ff_ok)
+        self.assertEqual(json.loads(out_ff_ok)["error_count"], 0)
 
     def test_sustained_rework_warning_at_round_five(self) -> None:
         batch = "20261202_rework5"

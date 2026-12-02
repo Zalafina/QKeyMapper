@@ -148,7 +148,8 @@
 
 ## 五、`03_gemini_response_r*.md` 修复回复模板
 
-> `check --strict-meta --check-latest` 与 `sync-latest` 会严格解析并链式绑定下方 `前置基线 → 新增本地提交`（须为固定十六进制 `<prev>..<new>`）与 `post_review_action` 两行，请保留精确前缀且不要重复填写。`code_head` 默认绑定为 `<new_head_sha>`；仅当末尾存在纯文档提交导致 `code_head != doc_head` 时，才额外添加一行 `- **\`code_head\`**：\`<code_head_sha>\`` 显式固定。
+> `check --strict-meta --check-latest` 与 `sync-latest` 会严格解析并链式绑定下方 `前置基线 → 新增本地提交`（须为固定十六进制 `<prev>..<new>`）与 `post_review_action` 两行，请保留精确前缀且不要重复填写。`code_head` 默认绑定为 `<new_head_sha>`；仅当末尾存在纯文档提交（`code_head..doc_head` 不含源码、测试、脚本或配置变更）导致 `code_head != doc_head` 时，才额外添加一行 `- **\`code_head\`**：\`<code_head_sha>\`` 显式固定。
+> 若前序评审结论为 `NEEDS_USER_DECISION`，回复头部**必须**增加一行 `- **\`user_decision\`**：\`option_a\` | \`option_b\` | \`option_c\`` 记录用户裁决（常规 `CHANGES_REQUESTED` 回复严禁填写该字段）：其中 `option_a` 不新增提交，范围固定沿用原冻结终点 `<prev_head>..<prev_head>`（并保持原 `code_head` 不变），供 Reviewer 写入下一偶数文件确认 `PASS_WITH_P2_P3`（或 `PASS`）收口；`option_b`／`option_c` 须包含非空新增提交 `<prev_head>..<new_head>`。
 > 若 Author 核实后判断继续修补低收益/争议项已触发熔断且无需新增 commit，请直接暂停并在聊天中向用户呈报三选一裁决，不要伪造空提交或无意义改写。
 > Author 写完 `03/05` 回复单并同步 `LATEST.md` 后，在聊天回复末尾输出给用户转发给 Codex 的只读复审提示词同样**必须使用 ```` ```text ```` 纯文本代码块包裹**（严禁使用 `>` 引用块，正文不加多余 Markdown 反引号）。
 
@@ -156,7 +157,8 @@
 # Gemini 评审修复与确认回复 r1：`out/codex_review/<YYYYMMDD_tag>`
 
 - **回应对象**：[02_codex_review_r1.md](02_codex_review_r1.md)
-- **前置基线 → 新增本地提交**：`<prev_head_sha>..<new_head_sha>`（仅包含修复本轮发现或剥离低收益辅助文件的聚焦提交，未执行 `git push`）
+- **前置基线 → 新增本地提交**：`<prev_head_sha>..<new_head_sha>`（常规修复与 `option_b`/`option_c` 须非空；仅 `option_a` 无新增提交时沿用 `<prev_head_sha>..<prev_head_sha>`，未执行 `git push`）
+- **`user_decision`**：`<仅回应 NEEDS_USER_DECISION 时必填：option_a / option_b / option_c，常规 CHANGES_REQUESTED 省略本行>`
 - **`post_review_action`**：`<继承原设定>`
 
 ## 1. 逐条核实与处理结果

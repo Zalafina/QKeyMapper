@@ -39,6 +39,28 @@ REMOTE_META_RE = re.compile(r"^`([^`]+)`\s*@\s*`([0-9a-fA-F]{7,40})`$")
 RESP_RANGE_RE = re.compile(r"^- \*\*前置基线 → 新增本地提交\*\*：\s*(.+)$")
 RESP_POST_RE = re.compile(r"^- \*\*`post_review_action`\*\*：\s*(.+)$")
 RESP_CODE_HEAD_RE = re.compile(r"^- \*\*`code_head`\*\*：\s*(.+)$")
+RESP_USER_DECISION_RE = re.compile(r"^- \*\*`user_decision`\*\*：\s*(.+)$")
+USER_DECISIONS = ("option_a", "option_b", "option_c")
+USER_DECISION_VAL_RE = re.compile(r"^`(option_a|option_b|option_c)`(?:\s*(?:$|[（(—\-:：].*))?$")
+LATEST_BRANCH_REMOTE_RE = re.compile(
+    r"^`([^`]+)`；远端\s+(.+?)（未纳入本批的提前提交：(.*)）$"
+)
+NO_DEFERRED_PREFIX_RE = re.compile(r"^无(?:$|[（(\s])")
+DOC_ONLY_ANYWHERE_SUFFIXES = (".md", ".markdown", ".rst")
+DOC_ONLY_ROOT_DIRS = ("docs", "readme", "handoff")
+DOC_ONLY_DIR_ASSET_SUFFIXES = (
+    ".md",
+    ".markdown",
+    ".rst",
+    ".html",
+    ".htm",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".gif",
+    ".svg",
+)
 
 REVIEW_VERDICTS = ("PASS", "PASS_WITH_P2_P3", "CHANGES_REQUESTED", "NEEDS_USER_DECISION")
 REVIEW_VERDICT_LINE_RE = re.compile(
@@ -286,6 +308,85 @@ def touches_handoff_task_files(changed_files: list[str]) -> bool:
         if len(parts) >= 3 and parts[0] == "handoff":
             return True
     return False
+
+
+def is_doc_only_path(rel_path: str) -> bool:
+    """Return True only for pure documentation files allowed in a code_head..doc_head tail."""
+    norm = rel_path.replace("\\", "/").lstrip("./")
+    parts = [p for p in norm.split("/") if p]
+    if not parts:
+        return False
+    suffix = Path(parts[-1]).suffix.lower()
+    if suffix in DOC_ONLY_ANYWHERE_SUFFIXES:
+        return True
+    if parts[0].lower() in DOC_ONLY_ROOT_DIRS and suffix in DOC_ONLY_DIR_ASSET_SUFFIXES:
+        return True
+    return False
+
+
+def check_doc_only_tail(
+    repo_root: Path,
+    code_full: str,
+    code_short: str,
+    doc_full: str,
+    doc_short: str,
+) -> str | None:
+    """Verify code_head..doc_head contains only pure documentation changes."""
+    if code_full == doc_full:
+        return None
+    tail_files = changed_files_in_range(repo_root, code_full, doc_full)
+    non_doc = [p for p in tail_files if not is_doc_only_path(p)]
+    if non_doc:
+        preview = ", ".join(non_doc[:5])
+        extra = f" (+{len(non_doc) - 5} more)" if len(non_doc) > 5 else ""
+        return (
+            f"code_head..doc_head ({code_short}..{doc_short}) must contain pure documentation changes only; "
+            f"found non-doc file(s): {preview}{extra}."
+        )
+    return None
+
+
+def validate_deferred_field(
+    repo_root: Path,
+    raw_val: str,
+    expected_up_full: str | None,
+    expected_up_short: str | None,
+    base_full: str,
+    base_short: str,
+    has_upstream: bool,
+    context: str,
+) -> list[str]:
+    """Deterministically parse and validate a deferred_commits field against Git endpoints."""
+    raw = raw_val.strip()
+    if not has_upstream or expected_up_full is None or expected_up_short is None:
+        if not raw.startswith("无远端跟踪分支") or BACKTICK_RANGE_RE.search(raw):
+            return [
+                f"{context}: repository has no upstream branch; expected '无远端跟踪分支' without commit ranges (got {raw!r})."
+            ]
+        return []
+    if expected_up_full == base_full:
+        if not NO_DEFERRED_PREFIX_RE.match(raw) or BACKTICK_RANGE_RE.search(raw):
+            return [
+                f"{context}: upstream {expected_up_short} equals base {base_short}; "
+                f"expected '无...' without a deferred commit range (got {raw!r})."
+            ]
+        return []
+    range_match = HEX_RANGE_RE.match(raw)
+    if not range_match:
+        return [
+            f"{context}: must start with fixed deferred range `{expected_up_short}..{base_short}` (got {raw!r})."
+        ]
+    try:
+        d_start_full, d_start_short = resolve_commit(repo_root, range_match.group(1))
+        d_end_full, d_end_short = resolve_commit(repo_root, range_match.group(2))
+    except HelperError as exc:
+        return [f"{context}: {exc}"]
+    if d_start_full != expected_up_full or d_end_full != base_full:
+        return [
+            f"{context}: deferred range {d_start_short}..{d_end_short} does not match expected "
+            f"{expected_up_short}..{base_short}."
+        ]
+    return []
 
 
 def read_text_lf_strict(path: Path) -> tuple[str | None, list[str]]:
@@ -780,6 +881,9 @@ def cmd_init(args: argparse.Namespace) -> int:
     code_full, code_short = resolve_commit(repo_root, code_ref)
     if not git_ancestor(repo_root, base_full, code_full) or not git_ancestor(repo_root, code_full, head_full):
         raise HelperError("--code-head must satisfy base <= code_head <= head.")
+    tail_err = check_doc_only_tail(repo_root, code_full, code_short, head_full, doc_short)
+    if tail_err:
+        raise HelperError(tail_err)
 
     up_name, up_short, deferred_note = compute_deferred_note(
         repo_root, base_full, base_short, head_full, doc_short
@@ -1074,6 +1178,10 @@ def check_submission_metadata(
         errs.append(
             f"{submission_path}: commits must satisfy base ({base_short}) <= code_head ({code_short}) <= doc_head ({doc_short})."
         )
+    else:
+        tail_err = check_doc_only_tail(repo_root, code_full, code_short, doc_full, doc_short)
+        if tail_err:
+            errs.append(f"{submission_path}: {tail_err}")
     if not git_ancestor(repo_root, doc_full, cur_head_full):
         errs.append(
             f"{submission_path}: doc_head ({doc_short}) does not belong to current HEAD ({cur_head_short}) history."
@@ -1096,6 +1204,9 @@ def check_submission_metadata(
     deferred_raw = meta["deferred_commits"].strip()
     if up_full:
         up_short = up_full[:8]
+        recorded_full: str | None = None
+        recorded_short: str | None = None
+        recorded_valid = False
         remote_match = REMOTE_META_RE.fullmatch(remote_raw)
         if not remote_match:
             errs.append(
@@ -1109,30 +1220,58 @@ def check_submission_metadata(
                     errs.append(
                         f"{submission_path}: remote_tracking ref '{recorded_ref}' differs from upstream '{up_name}'."
                     )
-                if recorded_full != up_full and not git_ancestor(repo_root, recorded_full, base_full):
+                if not git_ancestor(repo_root, recorded_full, up_full):
                     errs.append(
-                        f"{submission_path}: remote_tracking SHA {recorded_short} is invalid relative to base {base_short}."
+                        f"{submission_path}: remote_tracking SHA {recorded_short} is not reachable from current "
+                        f"upstream {up_name}@{up_short}; unpushed or diverged commits cannot be recorded as remote_tracking."
                     )
+                else:
+                    recorded_valid = True
             except HelperError as exc:
                 errs.append(f"{submission_path}: {exc}")
         if git_ancestor(repo_root, doc_full, up_full):
             errs.append(
                 f"{submission_path}: doc_head ({doc_short}) is already reachable from upstream {up_name}@{up_short}."
             )
-        if not git_ancestor(repo_root, up_full, base_full):
+        upstream_is_base_ancestor = git_ancestor(repo_root, up_full, base_full)
+        if not upstream_is_base_ancestor:
             errs.append(
                 f"{submission_path}: upstream {up_name}@{up_short} is not an ancestor of base ({base_short})."
             )
-        elif up_full != base_full and f"{up_short}..{base_short}" not in deferred_raw:
-            errs.append(
-                f"{submission_path}: deferred_commits must explicitly record `{up_short}..{base_short}` "
-                "when local commits precede base."
+        else:
+            # Submission is append-only: validate frozen deferred range against the submission's
+            # recorded upstream baseline (which may precede current upstream after fast-forward pushes).
+            def_up_full = recorded_full if recorded_valid else up_full
+            def_up_short = recorded_short if recorded_valid else up_short
+            errs.extend(
+                validate_deferred_field(
+                    repo_root,
+                    deferred_raw,
+                    expected_up_full=def_up_full,
+                    expected_up_short=def_up_short,
+                    base_full=base_full,
+                    base_short=base_short,
+                    has_upstream=True,
+                    context=f"{submission_path}: deferred_commits",
+                )
             )
     else:
-        if "无远端跟踪分支" not in remote_raw:
+        if not remote_raw.startswith("无远端跟踪分支") or REMOTE_META_RE.fullmatch(remote_raw):
             errs.append(
                 f"{submission_path}: repository has no upstream branch; remote_tracking must explicitly state 无远端跟踪分支."
             )
+        errs.extend(
+            validate_deferred_field(
+                repo_root,
+                deferred_raw,
+                expected_up_full=None,
+                expected_up_short=None,
+                base_full=base_full,
+                base_short=base_short,
+                has_upstream=False,
+                context=f"{submission_path}: deferred_commits",
+            )
+        )
 
     parsed_info = {
         "title": extract_submission_title(text, submission_path.parent.name),
@@ -1161,12 +1300,20 @@ def check_author_response_file(
     base_full: str,
     base_short: str,
     review_profile: str,
+    prev_reviewer_verdict: str | None = None,
 ) -> tuple[list[str], dict[str, str]]:
-    """Validate 03/05/... author response frozen commit chain, code_head, and post_review_action."""
+    """Validate 03/05/... author response frozen commit chain, user_decision, code_head, and post_review_action."""
     errs: list[str] = []
+    if prev_reviewer_verdict in ("PASS", "PASS_WITH_P2_P3"):
+        errs.append(
+            f"{resp_path}: cannot append author response after closed verdict '{prev_reviewer_verdict}'; open a new batch instead."
+        )
+        return errs, {}
+
     range_vals: list[str] = []
     post_vals: list[str] = []
     code_vals: list[str] = []
+    decision_vals: list[str] = []
     for line in text.splitlines():
         m_range = RESP_RANGE_RE.match(line)
         if m_range:
@@ -1177,6 +1324,9 @@ def check_author_response_file(
         m_code = RESP_CODE_HEAD_RE.match(line)
         if m_code:
             code_vals.append(m_code.group(1).strip())
+        m_dec = RESP_USER_DECISION_RE.match(line)
+        if m_dec:
+            decision_vals.append(m_dec.group(1).strip())
 
     if len(range_vals) != 1:
         errs.append(
@@ -1190,6 +1340,29 @@ def check_author_response_file(
         errs.append(
             f"{resp_path}: expected at most 1 '- **`code_head`**：' header line, found {len(code_vals)}."
         )
+
+    user_decision = ""
+    if prev_reviewer_verdict == "NEEDS_USER_DECISION":
+        if len(decision_vals) != 1:
+            errs.append(
+                f"{resp_path}: response following NEEDS_USER_DECISION must declare exactly 1 "
+                "'- **`user_decision`**：`option_a`/`option_b`/`option_c`' header line, "
+                f"found {len(decision_vals)}."
+            )
+        else:
+            m_dec_val = USER_DECISION_VAL_RE.fullmatch(decision_vals[0])
+            if not m_dec_val:
+                errs.append(
+                    f"{resp_path}: invalid user_decision {decision_vals[0]!r}; "
+                    f"expected leading backticked token in {USER_DECISIONS}."
+                )
+            else:
+                user_decision = m_dec_val.group(1)
+    elif decision_vals:
+        errs.append(
+            f"{resp_path}: '- **`user_decision`**：' header line is only allowed when responding to NEEDS_USER_DECISION."
+        )
+
     if errs:
         return errs, {}
 
@@ -1219,12 +1392,19 @@ def check_author_response_file(
         errs.append(
             f"{resp_path}: response baseline {r_prev_short} must match previous author endpoint {prev_doc_short}."
         )
-    if r_prev_full == r_new_full:
-        errs.append(f"{resp_path}: response range {r_prev_short}..{r_new_short} is empty.")
-    if not git_ancestor(repo_root, r_prev_full, r_new_full):
-        errs.append(
-            f"{resp_path}: previous endpoint {r_prev_short} is not an ancestor of {r_new_short}."
-        )
+    if user_decision == "option_a":
+        if r_new_full != prev_doc_full:
+            errs.append(
+                f"{resp_path}: user_decision=option_a accepts the original frozen range without new commits; "
+                f"expected {prev_doc_short}..{prev_doc_short}, got {r_prev_short}..{r_new_short}."
+            )
+    else:
+        if r_prev_full == r_new_full:
+            errs.append(f"{resp_path}: response range {r_prev_short}..{r_new_short} is empty.")
+        if not git_ancestor(repo_root, r_prev_full, r_new_full):
+            errs.append(
+                f"{resp_path}: previous endpoint {r_prev_short} is not an ancestor of {r_new_short}."
+            )
     if not git_ancestor(repo_root, r_new_full, cur_head_full):
         errs.append(
             f"{resp_path}: endpoint {r_new_short} does not belong to current HEAD ({cur_head_short}) history."
@@ -1241,8 +1421,12 @@ def check_author_response_file(
             f"{resp_path}: review_profile is 'general' but cumulative range {base_short}..{r_new_short} touches handoff/<task>/ files."
         )
 
+    code_bounds_ok = True
     if not code_vals:
-        r_code_full, r_code_short = r_new_full, r_new_short
+        if user_decision == "option_a":
+            r_code_full, r_code_short = prev_code_full, prev_code_short
+        else:
+            r_code_full, r_code_short = r_new_full, r_new_short
     else:
         code_raw = strip_backticks(code_vals[0])
         if not HEX_SHA_RE.fullmatch(code_raw):
@@ -1253,16 +1437,31 @@ def check_author_response_file(
         except HelperError as exc:
             errs.append(f"{resp_path}: {exc}")
             return errs, {}
-        if not git_ancestor(repo_root, base_full, r_code_full) or not git_ancestor(
-            repo_root, r_code_full, r_new_full
-        ):
-            errs.append(
-                f"{resp_path}: code_head ({r_code_short}) must satisfy base ({base_short}) <= code_head <= doc_head ({r_new_short})."
-            )
-        if not git_ancestor(repo_root, prev_code_full, r_code_full):
-            errs.append(
-                f"{resp_path}: code_head ({r_code_short}) regresses before previous frozen code_head ({prev_code_short})."
-            )
+        if user_decision == "option_a":
+            if r_code_full != prev_code_full:
+                errs.append(
+                    f"{resp_path}: user_decision=option_a adds no commits, so code_head ({r_code_short}) "
+                    f"must match previous frozen code_head ({prev_code_short})."
+                )
+                code_bounds_ok = False
+        else:
+            if not git_ancestor(repo_root, base_full, r_code_full) or not git_ancestor(
+                repo_root, r_code_full, r_new_full
+            ):
+                errs.append(
+                    f"{resp_path}: code_head ({r_code_short}) must satisfy base ({base_short}) <= code_head <= doc_head ({r_new_short})."
+                )
+                code_bounds_ok = False
+            if not git_ancestor(repo_root, prev_code_full, r_code_full):
+                errs.append(
+                    f"{resp_path}: code_head ({r_code_short}) regresses before previous frozen code_head ({prev_code_short})."
+                )
+                code_bounds_ok = False
+
+    if code_bounds_ok and git_ancestor(repo_root, r_code_full, r_new_full):
+        tail_err = check_doc_only_tail(repo_root, r_code_full, r_code_short, r_new_full, r_new_short)
+        if tail_err:
+            errs.append(f"{resp_path}: {tail_err}")
 
     return errs, {
         "prev_short": r_prev_short,
@@ -1270,6 +1469,7 @@ def check_author_response_file(
         "doc_short": r_new_short,
         "code_full": r_code_full,
         "code_short": r_code_short,
+        "user_decision": user_decision,
     }
 
 
@@ -1510,13 +1710,15 @@ def evaluate_batch_chain(
     prev_doc_short = sub_info["doc_short"]
     prev_code_full = sub_info["code_full"]
     prev_code_short = sub_info["code_short"]
-    resp_shas: list[tuple[int, str]] = []
+    resp_shas: list[tuple[int, str, str]] = []
 
     for seq in sorted(by_seq):
         path, text = by_seq[seq]
         if seq == 1:
             continue
         if seq % 2 == 1:
+            prev_rev = reviewer_by_seq.get(seq - 1)
+            prev_verdict = prev_rev["verdict"] if prev_rev else None
             r_errs, r_info = check_author_response_file(
                 repo_root,
                 path,
@@ -1529,6 +1731,7 @@ def evaluate_batch_chain(
                 sub_info["base_full"],
                 sub_info["base_short"],
                 sub_info["review_profile"],
+                prev_reviewer_verdict=prev_verdict,
             )
             errs.extend(r_errs)
             if r_info:
@@ -1537,7 +1740,7 @@ def evaluate_batch_chain(
                 prev_code_full = r_info["code_full"]
                 prev_code_short = r_info["code_short"]
                 author_by_seq[seq] = r_info
-                resp_shas.append(((seq - 1) // 2, r_info["doc_short"]))
+                resp_shas.append(((seq - 1) // 2, r_info["doc_short"], r_info.get("user_decision", "")))
         else:
             pair_author = author_by_seq.get(seq - 1)
             if pair_author:
@@ -1576,6 +1779,7 @@ def evaluate_batch_chain(
         "doc_full": author_entry["doc_full"],
         "doc_short": author_entry["doc_short"],
         "has_response": latest_author_seq >= 3,
+        "user_decision": author_entry.get("user_decision", ""),
     }
 
     latest_codex_name: str | None = None
@@ -1631,6 +1835,85 @@ def check_latest_pointer(
         errs.append(
             f"{latest_path}: active batch field must start with `{batch}` (found {active_val!r})."
         )
+
+    branch_remote_val = fields.get("当前分支与远端基线", "")
+    br_match = LATEST_BRANCH_REMOTE_RE.fullmatch(branch_remote_val)
+    if not br_match:
+        errs.append(
+            f"{latest_path}: 当前分支与远端基线 must match canonical format "
+            "`<branch>`；远端 <remote>（未纳入本批的提前提交：<deferred>） "
+            f"(found {branch_remote_val!r})."
+        )
+    else:
+        l_branch, l_remote_raw, l_deferred_raw = (
+            br_match.group(1).strip(),
+            br_match.group(2).strip(),
+            br_match.group(3).strip(),
+        )
+        expected_branch = submission_info.get("branch", "")
+        if expected_branch and l_branch != expected_branch:
+            errs.append(
+                f"{latest_path}: branch '{l_branch}' does not match submission branch '{expected_branch}'."
+            )
+        actual_branch = current_branch(repo_root)
+        if actual_branch != "DETACHED" and l_branch != actual_branch:
+            errs.append(
+                f"{latest_path}: branch '{l_branch}' does not match active branch '{actual_branch}'."
+            )
+
+        up_name, up_full = upstream_info(repo_root)
+        if up_full:
+            up_short = up_full[:8]
+            m_lrem = REMOTE_META_RE.fullmatch(l_remote_raw)
+            if not m_lrem:
+                errs.append(
+                    f"{latest_path}: remote tracking must record `<ref>` @ `<hex>` (found {l_remote_raw!r})."
+                )
+            else:
+                l_ref, l_sha_raw = m_lrem.group(1), m_lrem.group(2)
+                if up_name and l_ref != up_name:
+                    errs.append(
+                        f"{latest_path}: remote ref '{l_ref}' differs from current upstream '{up_name}'."
+                    )
+                try:
+                    l_up_full, l_up_short = resolve_commit(repo_root, l_sha_raw)
+                    if l_up_full != up_full:
+                        errs.append(
+                            f"{latest_path}: remote SHA {l_up_short} differs from current upstream "
+                            f"{up_name}@{up_short}; run sync-latest to refresh LATEST.md."
+                        )
+                except HelperError as exc:
+                    errs.append(f"{latest_path}: {exc}")
+            if git_ancestor(repo_root, up_full, submission_info["base_full"]):
+                errs.extend(
+                    validate_deferred_field(
+                        repo_root,
+                        l_deferred_raw,
+                        expected_up_full=up_full,
+                        expected_up_short=up_short,
+                        base_full=submission_info["base_full"],
+                        base_short=submission_info["base_short"],
+                        has_upstream=True,
+                        context=f"{latest_path}: 当前分支与远端基线 deferred_commits",
+                    )
+                )
+        else:
+            if l_remote_raw != "无远端跟踪分支":
+                errs.append(
+                    f"{latest_path}: repository has no upstream branch; expected '无远端跟踪分支' (found {l_remote_raw!r})."
+                )
+            errs.extend(
+                validate_deferred_field(
+                    repo_root,
+                    l_deferred_raw,
+                    expected_up_full=None,
+                    expected_up_short=None,
+                    base_full=submission_info["base_full"],
+                    base_short=submission_info["base_short"],
+                    has_upstream=False,
+                    context=f"{latest_path}: 当前分支与远端基线 deferred_commits",
+                )
+            )
 
     post_val = strip_backticks(fields.get("终止边界（`post_review_action`）", ""))
     expected_post = submission_info.get("post_review_action", "")
@@ -1721,6 +2004,10 @@ def check_latest_pointer(
         errs.append(
             f"{latest_path}: commits must satisfy base <= code_head <= doc_head."
         )
+    else:
+        tail_err = check_doc_only_tail(repo_root, l_code_full, l_code_short, l_doc_full, l_doc_short)
+        if tail_err:
+            errs.append(f"{latest_path}: {tail_err}")
     if not git_ancestor(repo_root, l_doc_full, cur_head_full):
         errs.append(
             f"{latest_path}: doc_head ({l_doc_short}) does not belong to current HEAD ({cur_head_short})."
@@ -1821,8 +2108,13 @@ def cmd_check(args: argparse.Namespace) -> int:
                 latest_codex_name = chain["latest_codex_name"]
                 expected_status = chain["expected_status"]
                 reviewer_rounds = chain["max_seq"] // 2
+                option_a_closing = (
+                    latest_author_info.get("user_decision") == "option_a"
+                    and chain["max_seq"] % 2 == 1
+                )
                 if (
                     not chain["errors"]
+                    and not option_a_closing
                     and expected_status is not None
                     and expected_status not in ("PASS", "PASS_WITH_P2_P3", "NEEDS_USER_DECISION")
                 ):
@@ -1830,15 +2122,15 @@ def cmd_check(args: argparse.Namespace) -> int:
                         warnings.append(
                             f"{batch_dir}: review has reached {reviewer_rounds} reviewer rounds "
                             f"(>= {REWORK_ESCALATION_ROUND_LIMIT}, status={expected_status}); "
-                            "sustained rework detected—prefer NEEDS_USER_DECISION to escalate a "
-                            "three-way decision to the user."
+                            "sustained rework threshold reached—if Core P0/P1 defects keep recurring, "
+                            "prefer NEEDS_USER_DECISION to escalate a three-way decision to the user."
                         )
                     elif reviewer_rounds >= SOFT_REVIEW_ROUND_BUDGET:
                         warnings.append(
                             f"{batch_dir}: review has reached the soft round budget "
                             f"({reviewer_rounds} reviewer rounds, status={expected_status}); "
-                            "continue only for genuinely newly introduced reproducible Core P0/P1 "
-                            "regressions—otherwise escalate with NEEDS_USER_DECISION."
+                            "continue only for genuinely newly introduced or newly exposed reproducible "
+                            "Core P0/P1 defects—otherwise escalate with NEEDS_USER_DECISION."
                         )
 
         if args.check_latest:
@@ -1947,7 +2239,13 @@ def cmd_sync_latest(args: argparse.Namespace) -> int:
         status_detail = "等待 Codex 第 1 轮只读评审"
     elif (m_wait := WAITING_RECHECK_RE.fullmatch(status_label)) is not None:
         rnd = m_wait.group(1)
-        status_detail = f"r{rnd} 修复已提交（{doc_short}），等待 Codex r{rnd} 复审"
+        latest_dec = latest_author_info.get("user_decision", "")
+        if latest_dec == "option_a":
+            status_detail = f"r{rnd} 用户裁决 option_a（沿用原冻结提交 {doc_short}），等待 Codex r{rnd} 确认收口"
+        elif latest_dec in ("option_b", "option_c"):
+            status_detail = f"r{rnd} 按用户裁决 {latest_dec} 已提交（{doc_short}），等待 Codex r{rnd} 复审"
+        else:
+            status_detail = f"r{rnd} 修复已提交（{doc_short}），等待 Codex r{rnd} 复审"
     elif status_label in ("PASS", "PASS_WITH_P2_P3"):
         status_detail = (
             f"{latest_codex_name} 已确认 {status_label}（{sub_info['base_short']}..{doc_short}），"
@@ -1966,7 +2264,14 @@ def cmd_sync_latest(args: argparse.Namespace) -> int:
         if latest_codex_name
         else f"暂无（待写入 `{batch}/{next_codex_file}`）"
     )
-    range_parts = [f"首送 `{first_sub_short}`"] + [f"r{rnd} 修复 `{sha}`" for rnd, sha in resp_shas]
+    range_parts = [f"首送 `{first_sub_short}`"]
+    for rnd, sha, dec in resp_shas:
+        if dec == "option_a":
+            range_parts.append(f"r{rnd} 裁决 option_a（沿用 `{sha}`）")
+        elif dec in ("option_b", "option_c"):
+            range_parts.append(f"r{rnd} 裁决 {dec} `{sha}`")
+        else:
+            range_parts.append(f"r{rnd} 修复 `{sha}`")
     range_note = " + ".join(range_parts) if resp_shas else ""
 
     review_root = validate_safe_dir_chain(repo_root, ("out", "codex_review"), create_missing=False)
