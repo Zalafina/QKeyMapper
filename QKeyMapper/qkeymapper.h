@@ -2426,6 +2426,10 @@ public:
     SystemFilterKeySettings getSystemFilterKeySettings(void) const;
     bool applySystemFilterKeySettings(const SystemFilterKeySettings &settings, bool markDirty = true);
     void resetSystemFilterKeySettingsToDefaults(void);
+    bool isMultiInputFilterKeysEditable(void) const;
+    bool getMultiInputFilterKeysSetting(void) const;
+    bool applyMultiInputFilterKeysSetting(bool enabled, bool markDirty = true);
+    void resetMultiInputFilterKeysToDefault(void);
 private:
     void refreshAllKeyMappingTabWidget(void);
     QString automationSourceReadBasis(void) const;

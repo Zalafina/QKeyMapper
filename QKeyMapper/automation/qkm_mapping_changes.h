@@ -377,6 +377,7 @@ struct MappingUpdateArguments {
     std::optional<VJoyMouseSettingsUpdate> vJoyMouseSettings;
     std::optional<ForzaSettingsUpdate> forzaSettings;
     std::optional<SystemFilterKeySettingsUpdate> systemFilterKeySettings;
+    std::optional<bool> multiInputFilterKeys;
     std::optional<bool> processIconAsTrayIcon;
     std::optional<QString> showWindowPointKey;
     std::optional<QString> showScreenPointKey;

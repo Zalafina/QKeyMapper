@@ -1127,6 +1127,14 @@ struct SystemFilterKeySettingsUpdate {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+struct MultiInputFilterKeysUpdate {
+    action: String,
+    source_tab_ref: String,
+    multi_input_filter_keys: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct ProcessIconAsTrayIcon {
     action: String,
     source_tab_ref: String,
@@ -2357,6 +2365,11 @@ pub fn parse(tool: &str, arguments: Object) -> Result<Object, InvalidMessage> {
                         let has_any = f.enable_system_filter_key.is_some()
                             || f.disable_click_sound_on_enable.is_some();
                         tab_ref(&v.source_tab_ref) && has_any
+                    });
+                }
+                Some("configuration.set_multi_input_filter_keys") => {
+                    return typed(arguments, |v: &MultiInputFilterKeysUpdate| {
+                        tab_ref(&v.source_tab_ref)
                     });
                 }
                 Some("configuration.set_auto_match_foreground") => {
@@ -4321,6 +4334,32 @@ mod tests {
                 "system_filter_key_settings": bad
             }))
             .is_err());
+        }
+    }
+
+    #[test]
+    fn configuration_multi_input_filter_keys_checks_boolean_and_fields() {
+        let preview =
+            |value: &Value| parse("qkm_preview_changes", value.as_object().unwrap().clone());
+        let tab = format!("{}:source:0", "a".repeat(64));
+        for good in [true, false] {
+            let parsed = preview(&json!({
+                "action": "configuration.set_multi_input_filter_keys",
+                "source_tab_ref": tab,
+                "multi_input_filter_keys": good
+            }))
+            .unwrap();
+            assert_eq!(parsed.get("action").and_then(Value::as_str), Some("configuration.set_multi_input_filter_keys"));
+            assert_eq!(parsed.get("multi_input_filter_keys").and_then(Value::as_bool), Some(good));
+        }
+        for bad in [
+            json!({"action": "configuration.set_multi_input_filter_keys", "source_tab_ref": tab}),
+            json!({"action": "configuration.set_multi_input_filter_keys", "source_tab_ref": tab, "multi_input_filter_keys": 1}),
+            json!({"action": "configuration.set_multi_input_filter_keys", "source_tab_ref": tab, "multi_input_filter_keys": "true"}),
+            json!({"action": "configuration.set_multi_input_filter_keys", "source_tab_ref": tab, "multi_input_filter_keys": null}),
+            json!({"action": "configuration.set_multi_input_filter_keys", "source_tab_ref": tab, "multi_input_filter_keys": true, "extra": false}),
+        ] {
+            assert!(preview(&bad).is_err());
         }
     }
 

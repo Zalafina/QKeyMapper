@@ -687,7 +687,7 @@ PC-W10／a8b8a6fa 的解析及 GUI 链路，当前 WRITE-64 候选不改这些�
 | `U-main/multiInputEnableCheckBox` | QCheckBox；Enable Multi-Device Support | `on_multiInputEnableCheckBox_stateChanged @47283` | 运行约束待核 |
 | `U-main/multiInputDeviceListButton` | QPushButton；DeviceList | `on_multiInputDeviceListButton_clicked @47278` | 运行约束待核 |
 | `U-main/installInterceptionButton` | QPushButton；Install Driver | `on_installInterceptionButton_clicked @47199` | 运行约束待核 |
-| `U-main/filterKeysCheckBox` | QCheckBox；FilterKeys | `on_filterKeysCheckBox_stateChanged @47373` | 运行约束待核 |
+| `U-main/filterKeysCheckBox` | QCheckBox；FilterKeys | `on_filterKeysCheckBox_stateChanged @47373` | `SET-MULTI-INPUT-FILTERKEYS-276 [Gemini]` 已实现共用 `getMultiInputFilterKeysSetting()`/`applyMultiInputFilterKeysSetting()` 与禁用守卫（`editable` 需 `filterKeysCheckBox` 启用，未启用拒 `unsupported_capability`，绝不安装或启停 Interception 驱动），私有 `run1` 与双 Qt INI 读回已选验（真实 Interception 驱动运行与 Codex 复核待办） |
 | `U-main/brakeThresholdDoubleSpinBox` | QDoubleSpinBox | 手动／间接绑定待逐项定位 | `SET-FORZA-274 [Gemini]` 已实现共用 `getForzaSettings()`/`applyForzaSettings()`（`0.00001..1000.0`、最多 5 位小数、默认 `1.0` -> `GripThresholdBrake`），私有 `run1` 与双 Qt INI 读回已选验（Forza 实时 UDP 遥测待验，待 Codex 复核） |
 | `U-main/accelThresholdDoubleSpinBox` | QDoubleSpinBox | 手动／间接绑定待逐项定位 | `SET-FORZA-274 [Gemini]` 已实现共用 `getForzaSettings()`/`applyForzaSettings()`（`0.00001..1000.0`、最多 5 位小数、默认 `7.0` -> `GripThresholdAccel`），私有 `run1` 与双 Qt INI 读回已选验（Forza 实时 UDP 遥测待验，待 Codex 复核） |
 | `U-main/dataPortSpinBox` | QSpinBox | 手动／间接绑定待逐项定位 | `SET-FORZA-274 [Gemini]` 已实现共用 `getForzaSettings()`/`applyForzaSettings()`（`1..65535` 整数、默认 `5300` -> `DataPortNumber`），私有 `run1` 与双 Qt INI 读回已选验（Forza 实时 UDP 遥测待验，待 Codex 复核） |

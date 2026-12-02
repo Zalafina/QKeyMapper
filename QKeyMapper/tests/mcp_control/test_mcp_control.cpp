@@ -1163,9 +1163,9 @@ __declspec(noinline)
 #endif
 static void verifyExtendedMappingChangeCapabilities(const QJsonArray &capabilities)
 {
-    QCOMPARE(capabilities.size(), 166);
+    QCOMPARE(capabilities.size(), 168);
     const auto demoCapabilities = mappingChangeCapabilities(false);
-    QCOMPARE(demoCapabilities.size(), 158);
+    QCOMPARE(demoCapabilities.size(), 160);
     QCOMPARE(capabilities.at(85).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("general.set_sound_effect.preview"));
     QCOMPARE(capabilities.at(86).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("general.set_sound_effect.apply"));
     QCOMPARE(capabilities.at(87).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("general.set_global_switch_timeout.preview"));
@@ -1296,8 +1296,14 @@ static void verifyExtendedMappingChangeCapabilities(const QJsonArray &capabiliti
     QCOMPARE(capabilities.at(158).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_system_filter_key_settings.apply"));
     QCOMPARE(capabilities.at(158).toObject().value(QStringLiteral("required_scopes")).toInt(), int(Read | Configure));
     QVERIFY(!capabilities.at(158).toObject().value(QStringLiteral("read_only")).toBool());
-    QCOMPARE(capabilities.at(163).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_auto_match_foreground.preview"));
-    QCOMPARE(capabilities.at(164).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_auto_match_foreground.apply"));
+    QCOMPARE(capabilities.at(159).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_multi_input_filter_keys.preview"));
+    QCOMPARE(capabilities.at(159).toObject().value(QStringLiteral("required_scopes")).toInt(), int(Read | Configure));
+    QVERIFY(capabilities.at(159).toObject().value(QStringLiteral("read_only")).toBool());
+    QCOMPARE(capabilities.at(160).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_multi_input_filter_keys.apply"));
+    QCOMPARE(capabilities.at(160).toObject().value(QStringLiteral("required_scopes")).toInt(), int(Read | Configure));
+    QVERIFY(!capabilities.at(160).toObject().value(QStringLiteral("read_only")).toBool());
+    QCOMPARE(capabilities.at(165).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_auto_match_foreground.preview"));
+    QCOMPARE(capabilities.at(166).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_auto_match_foreground.apply"));
     for (const char *demoId : {
             "general.set_floating_button_drag_coordinate.apply",
             "configuration.set_floating_button_sync_group_note.apply",
@@ -1310,6 +1316,7 @@ static void verifyExtendedMappingChangeCapabilities(const QJsonArray &capabiliti
             "configuration.set_vjoy_mouse_settings.apply",
             "configuration.set_forza_settings.apply",
             "configuration.set_system_filter_key_settings.apply",
+            "configuration.set_multi_input_filter_keys.apply",
         }) {
         QVERIFY(std::any_of(demoCapabilities.begin(), demoCapabilities.end(), [demoId](const QJsonValue &item) {
             return item.toObject().value(QStringLiteral("id")).toString() == QLatin1String(demoId);
@@ -2592,6 +2599,36 @@ static void verifySystemFilterKeySettingsValidation(const QString &previewMethod
 #ifdef Q_CC_MSVC
 __declspec(noinline)
 #endif
+static void verifyMultiInputFilterKeysValidation(const QString &previewMethod, const QJsonObject &input)
+{
+    const QString tabRef = input.value(QStringLiteral("source_tab_ref")).toString();
+    QVERIFY(previewRequestValid(previewMethod, {
+        {QStringLiteral("action"), QStringLiteral("configuration.set_multi_input_filter_keys")},
+        {QStringLiteral("source_tab_ref"), tabRef},
+        {QStringLiteral("multi_input_filter_keys"), true}}));
+    QVERIFY(previewRequestValid(previewMethod, {
+        {QStringLiteral("action"), QStringLiteral("configuration.set_multi_input_filter_keys")},
+        {QStringLiteral("source_tab_ref"), tabRef},
+        {QStringLiteral("multi_input_filter_keys"), false}}));
+    for (const QJsonValue &badVal : {QJsonValue(1), QJsonValue(QStringLiteral("true")), QJsonValue(QJsonValue::Null), QJsonValue(QJsonObject{})}) {
+        QVERIFY(!previewRequestValid(previewMethod, {
+            {QStringLiteral("action"), QStringLiteral("configuration.set_multi_input_filter_keys")},
+            {QStringLiteral("source_tab_ref"), tabRef},
+            {QStringLiteral("multi_input_filter_keys"), badVal}}));
+    }
+    QVERIFY(!previewRequestValid(previewMethod, {
+        {QStringLiteral("action"), QStringLiteral("configuration.set_multi_input_filter_keys")},
+        {QStringLiteral("source_tab_ref"), tabRef}}));
+    QVERIFY(!previewRequestValid(previewMethod, {
+        {QStringLiteral("action"), QStringLiteral("configuration.set_multi_input_filter_keys")},
+        {QStringLiteral("source_tab_ref"), tabRef},
+        {QStringLiteral("multi_input_filter_keys"), true},
+        {QStringLiteral("extra"), false}}));
+}
+
+#ifdef Q_CC_MSVC
+__declspec(noinline)
+#endif
 static void verifyTabManagementArgumentsValidation(const QString &previewMethod, const QString &revision, const QString &sourceRef)
 {
     QJsonObject changed;
@@ -3464,6 +3501,7 @@ void McpControlTest::mappingChangeArguments()
     verifyVJoyMouseSettingsValidation(previewMethod, input);
     verifyForzaSettingsValidation(previewMethod, input);
     verifySystemFilterKeySettingsValidation(previewMethod, input);
+    verifyMultiInputFilterKeysValidation(previewMethod, input);
     verifyWindowAndTrayArgumentsValidation(previewMethod, input);
     verifyWindowMatchAndStartupValidation(previewMethod, input);
     if (QTest::currentTestFailed()) return;
