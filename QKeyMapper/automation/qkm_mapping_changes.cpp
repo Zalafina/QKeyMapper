@@ -511,6 +511,40 @@ bool parseTabFloatingWindowUpdate(const QJsonObject &arguments, TabFloatingWindo
     return true;
 }
 
+static bool validateInAppImagePathSyntax(const QString &s, const char *&errorOut)
+{
+    const auto fail = [&](const char *message) {
+        errorOut = message;
+        return false;
+    };
+    if (s.isEmpty()) {
+        return true;
+    }
+    if (s.size() > 260
+        || s.contains(QLatin1Char('\0')) || s.contains(QLatin1Char('\r')) || s.contains(QLatin1Char('\n'))
+        || s.contains(QLatin1Char(':'))) {
+        return fail("Image path must be a relative path inside the application directory.");
+    }
+    if (s.startsWith(QLatin1Char('/')) || s.startsWith(QLatin1Char('\\'))) {
+        return fail("Image path must be a relative path without a leading slash.");
+    }
+    QString norm = s;
+    norm.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    const QStringList parts = norm.split(QLatin1Char('/'), Qt::KeepEmptyParts);
+    for (const QString &part : parts) {
+        if (part.isEmpty() || part == QLatin1String(".") || part == QLatin1String("..")) {
+            return fail("Image path must not contain empty or traversal segments.");
+        }
+    }
+    const QString lower = norm.toLower();
+    if (!lower.endsWith(QLatin1String(".ico"))
+        && !lower.endsWith(QLatin1String(".png"))
+        && !lower.endsWith(QLatin1String(".svg"))) {
+        return fail("Image path must end with .ico, .png, or .svg.");
+    }
+    return true;
+}
+
 #ifdef Q_CC_MSVC
 __declspec(noinline)
 #endif
@@ -537,29 +571,8 @@ bool parseTabCustomImageUpdate(const QJsonObject &arguments, TabCustomImageUpdat
         if (!val.isString())
             return fail("custom_image.image_path must be a string.");
         const QString s = val.toString();
-        if (!s.isEmpty()) {
-            if (s.size() > 260
-                || s.contains(QLatin1Char('\0')) || s.contains(QLatin1Char('\r')) || s.contains(QLatin1Char('\n'))
-                || s.contains(QLatin1Char(':'))) {
-                return fail("custom_image.image_path must be a relative path inside the application directory.");
-            }
-            if (s.startsWith(QLatin1Char('/')) || s.startsWith(QLatin1Char('\\'))) {
-                return fail("custom_image.image_path must be a relative path without a leading slash.");
-            }
-            QString norm = s;
-            norm.replace(QLatin1Char('\\'), QLatin1Char('/'));
-            const QStringList parts = norm.split(QLatin1Char('/'), Qt::KeepEmptyParts);
-            for (const QString &part : parts) {
-                if (part.isEmpty() || part == QLatin1String(".") || part == QLatin1String("..")) {
-                    return fail("custom_image.image_path must not contain empty or traversal segments.");
-                }
-            }
-            const QString lower = norm.toLower();
-            if (!lower.endsWith(QLatin1String(".ico"))
-                && !lower.endsWith(QLatin1String(".png"))
-                && !lower.endsWith(QLatin1String(".svg"))) {
-                return fail("custom_image.image_path must end with .ico, .png, or .svg.");
-            }
+        if (!validateInAppImagePathSyntax(s, errorOut)) {
+            return false;
         }
         out.imagePath = s;
     }
@@ -1779,6 +1792,7 @@ static bool parseTabAndSettingsPreviewUpdates(const QJsonValue &action, const QJ
     const bool forzaSettingsPreview = action == QLatin1String("configuration.set_forza_settings");
     const bool systemFilterKeySettingsPreview = action == QLatin1String("configuration.set_system_filter_key_settings");
     const bool multiInputFilterKeysPreview = action == QLatin1String("configuration.set_multi_input_filter_keys");
+    const bool profileCustomIconPreview = action == QLatin1String("configuration.set_custom_icon");
     const bool processIconTrayPreview = action == QLatin1String("configuration.set_process_icon_as_tray_icon");
     const bool pointDisplayKeysPreview = action == QLatin1String("configuration.set_point_display_keys");
     const bool customNotificationPreview = action == QLatin1String("configuration.set_custom_notification");
@@ -1935,6 +1949,17 @@ static bool parseTabAndSettingsPreviewUpdates(const QJsonValue &action, const QJ
                 return failMsg("multi_input_filter_keys must be a boolean.");
             }
             update.multiInputFilterKeys = value.toBool();
+        }
+        if (profileCustomIconPreview) {
+            const auto value = arguments.value(QStringLiteral("custom_icon_path"));
+            if (!value.isString()) {
+                return failMsg("custom_icon_path must be a string.");
+            }
+            const QString s = value.toString();
+            if (!validateInAppImagePathSyntax(s, errorOut)) {
+                return false;
+            }
+            update.profileCustomIconPath = s;
         }
         if (globalSwitchTimeoutPreview) {
             using namespace QKeyMapperConstants;
@@ -2561,6 +2586,7 @@ MappingChangeRequest validateMappingChangeRequest(const QString &method, const Q
     const bool forzaSettingsPreview = preview && action == QLatin1String("configuration.set_forza_settings");
     const bool systemFilterKeySettingsPreview = preview && action == QLatin1String("configuration.set_system_filter_key_settings");
     const bool multiInputFilterKeysPreview = preview && action == QLatin1String("configuration.set_multi_input_filter_keys");
+    const bool profileCustomIconPreview = preview && action == QLatin1String("configuration.set_custom_icon");
     const bool processIconTrayPreview = preview && action == QLatin1String("configuration.set_process_icon_as_tray_icon");
     const bool pointDisplayKeysPreview = preview && action == QLatin1String("configuration.set_point_display_keys");
     const bool customNotificationPreview = preview && action == QLatin1String("configuration.set_custom_notification");
@@ -2586,7 +2612,7 @@ MappingChangeRequest validateMappingChangeRequest(const QString &method, const Q
         || windowDisplayModePreview || saveWindowSizePreview || saveSplitterPositionPreview || playSoundEffectPreview
         || globalSwitchTimeoutPreview || fullscreenGlobalMappingPreview || key2MousePreview || gyro2MouseOptionsPreview || gamepadThresholdsPreview || gamepadTouchpadPreview || acceptVirtualGamepadInputPreview || vbuttonPanelPreview
         || generalNotificationStylePreview || customNotificationStylePreview || trayIconsPreview || tabFloatingWindowPreview || tabCustomImagePreview
-        || floatingButtonDragCoordPreview || floatingButtonSyncGroupNotePreview || floatingButtonSyncGroupMovePreview || generalUiPreferencesPreview || generalBehaviorPreview || mappingHotkeysPreview || profileDescriptionPreview || gyro2MouseParamsPreview || vJoyMouseSettingsPreview || forzaSettingsPreview || systemFilterKeySettingsPreview || multiInputFilterKeysPreview || processIconTrayPreview
+        || floatingButtonDragCoordPreview || floatingButtonSyncGroupNotePreview || floatingButtonSyncGroupMovePreview || generalUiPreferencesPreview || generalBehaviorPreview || mappingHotkeysPreview || profileDescriptionPreview || gyro2MouseParamsPreview || vJoyMouseSettingsPreview || forzaSettingsPreview || systemFilterKeySettingsPreview || multiInputFilterKeysPreview || profileCustomIconPreview || processIconTrayPreview
         || pointDisplayKeysPreview || customNotificationPreview || windowMatchCriteriaPreview || autoMatchForegroundPreview || sendToSameWindowsPreview || restoreProcessPathPreview || displayScalePreview || startupPositionPreview;
     const bool preferencesPreview = preview && action == QJsonValue(QStringLiteral("ibinput.preferences.update"));
     if (preview && !action.isUndefined() && (!action.isString()
@@ -2615,6 +2641,7 @@ MappingChangeRequest validateMappingChangeRequest(const QString &method, const Q
         : forzaSettingsPreview ? "forza_settings"
         : systemFilterKeySettingsPreview ? "system_filter_key_settings"
         : multiInputFilterKeysPreview ? "multi_input_filter_keys"
+        : profileCustomIconPreview ? "custom_icon_path"
         : globalSwitchTimeoutPreview ? "timeout_ms"
         : fullscreenGlobalMappingPreview ? "fullscreen_global_mapping"
         : key2MousePreview ? "key2mouse"
@@ -3838,6 +3865,27 @@ void appendMultiInputFilterKeysCapabilities(QJsonArray &capabilities, const Capa
 #ifdef Q_CC_MSVC
 __declspec(noinline)
 #endif
+void appendProfileCustomIconCapabilities(QJsonArray &capabilities, const CapabilitySchemaContext &ctx)
+{
+    auto previewCap = CapabilitySchemaContext::capability("configuration.set_custom_icon.preview", "qkm_preview_changes", Read | Configure, true,
+        CapabilitySchemaContext::schema({{QStringLiteral("action"), QJsonObject{{QStringLiteral("const"), QStringLiteral("configuration.set_custom_icon")}}},
+            {QStringLiteral("source_tab_ref"), ctx.reference},
+            {QStringLiteral("custom_icon_path"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("maxLength"), 260}}}},
+            {QStringLiteral("action"), QStringLiteral("source_tab_ref"), QStringLiteral("custom_icon_path")}));
+    auto applyCap = CapabilitySchemaContext::capability("configuration.set_custom_icon.apply", "qkm_apply_changes", Read | Configure, false, ctx.settingsApplySchema);
+    for (auto *item : {&previewCap, &applyCap}) {
+        item->insert(QStringLiteral("limitations"), QJsonArray{QStringLiteral("loaded_configuration_profile"),
+            QStringLiteral("disabled_for_global_configuration"),
+            QStringLiteral("in_app_relative_image_path_or_empty"),
+            QStringLiteral("idle_after_completed_cleanup"), QStringLiteral("memory_only_no_save_or_start")});
+        item->insert(QStringLiteral("validation_budget_ms"), MappingChangeBudgetMs);
+        capabilities.append(*item);
+    }
+}
+
+#ifdef Q_CC_MSVC
+__declspec(noinline)
+#endif
 void appendScaleGyroThresholdAndConfigLoadCapabilities(QJsonArray &capabilities, bool standardMode, const CapabilitySchemaContext &ctx)
 {
     auto restoreProcessPathPreviewCap = CapabilitySchemaContext::capability("configuration.restore_process_path.preview", "qkm_preview_changes", Read | Configure, true,
@@ -3983,6 +4031,7 @@ void appendScaleGyroThresholdAndConfigLoadCapabilities(QJsonArray &capabilities,
     appendForzaSettingsCapabilities(capabilities, ctx);
     appendSystemFilterKeySettingsCapabilities(capabilities, ctx);
     appendMultiInputFilterKeysCapabilities(capabilities, ctx);
+    appendProfileCustomIconCapabilities(capabilities, ctx);
     if (standardMode) {
         auto load = CapabilitySchemaContext::capability("configuration.load.preview", "qkm_preview_changes", Read | Configure, true,
             CapabilitySchemaContext::schema({{QStringLiteral("action"), QJsonObject{{QStringLiteral("const"), QStringLiteral("configuration.load")}}},

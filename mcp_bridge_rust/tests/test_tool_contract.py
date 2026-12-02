@@ -774,6 +774,36 @@ async def check_contract(exe):
                 assert not validator.is_valid(request), bad_mifk
                 denied = await client.call_tool("qkm_preview_changes", request)
                 assert denied.is_error is True and denied.structured_content is None
+            icon_req = {"action": "configuration.set_custom_icon", "source_tab_ref": tab}
+            for good_icon in ("", "icons/game.png", "custom_trayicons/a.ico", "sub/logo.svg", "icons\\a.ICO"):
+                request = {**icon_req, "custom_icon_path": good_icon}
+                validator.validate(request)
+                expect_not_connected(await client.call_tool("qkm_preview_changes", request))
+            for bad_icon_schema in (
+                {},
+                {"custom_icon_path": 123},
+                {"custom_icon_path": None},
+                {"custom_icon_path": "a" * 257 + ".png"},
+                {"custom_icon_path": "", "extra": 1},
+            ):
+                request = {**icon_req, **bad_icon_schema}
+                assert not validator.is_valid(request), bad_icon_schema
+                denied = await client.call_tool("qkm_preview_changes", request)
+                assert denied.is_error is True and denied.structured_content is None
+            for bad_icon_syntax in (
+                "../outside.png",
+                "/abs.png",
+                "\\abs.png",
+                "C:/abs.png",
+                "icons//a.png",
+                "icons/./a.png",
+                "icons/a.jpg",
+                "icons/a.png\n",
+            ):
+                request = {**icon_req, "custom_icon_path": bad_icon_syntax}
+                assert validator.is_valid(request), bad_icon_syntax
+                denied = await client.call_tool("qkm_preview_changes", request)
+                assert denied.is_error is True and denied.structured_content is None
             point_keys = {"action": "configuration.set_point_display_keys", "source_tab_ref": tab}
             for fields in ({"window_point_key": "None"}, {"screen_point_key": "F10"},
                            {"window_point_key": "None", "screen_point_key": "F10"},
@@ -963,7 +993,7 @@ async def check_contract(exe):
             legacy_preview_fields = set(previews["properties"]) - {
                 "copy_to", "macro", "ignore_rule", "table_insert_mode", "table_edit_trigger", "window_display_mode", "file_name",
                 "save_window_size", "save_splitter_position", "play_sound_effect", "timeout_ms",
-                "fullscreen_global_mapping", "key2mouse", "gyro2mouse_options", "gamepad_thresholds", "gamepad_touchpad", "accept_virtual_gamepad_input", "vbutton_panel", "notification_style", "tray_icons", "floating_window", "custom_image", "crosshair", "floating_button", "show_drag_coordinate", "sync_group_note", "sync_group_move", "general_ui_preferences", "general_behavior", "mapping_hotkeys", "description", "gyro2mouse_params", "vjoy_mouse_settings", "forza_settings", "system_filter_key_settings", "multi_input_filter_keys", "process_icon_as_tray_icon", "point_display_keys",
+                "fullscreen_global_mapping", "key2mouse", "gyro2mouse_options", "gamepad_thresholds", "gamepad_touchpad", "accept_virtual_gamepad_input", "vbutton_panel", "notification_style", "tray_icons", "floating_window", "custom_image", "crosshair", "floating_button", "show_drag_coordinate", "sync_group_note", "sync_group_move", "general_ui_preferences", "general_behavior", "mapping_hotkeys", "description", "gyro2mouse_params", "vjoy_mouse_settings", "forza_settings", "system_filter_key_settings", "multi_input_filter_keys", "custom_icon_path", "process_icon_as_tray_icon", "point_display_keys",
                 "custom_notification", "window_match_criteria", "auto_match_foreground", "send_to_same_windows", "startup_position",
                 "display_scale", "catalog_revision", "groups", "on_conflict", "import_draft_id", "group", "target_group"}
             move_rule, = (rule for rule in previews["oneOf"]

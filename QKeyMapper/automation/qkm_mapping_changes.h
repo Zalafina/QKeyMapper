@@ -378,6 +378,7 @@ struct MappingUpdateArguments {
     std::optional<ForzaSettingsUpdate> forzaSettings;
     std::optional<SystemFilterKeySettingsUpdate> systemFilterKeySettings;
     std::optional<bool> multiInputFilterKeys;
+    std::optional<QString> profileCustomIconPath;
     std::optional<bool> processIconAsTrayIcon;
     std::optional<QString> showWindowPointKey;
     std::optional<QString> showScreenPointKey;

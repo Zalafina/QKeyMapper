@@ -1135,6 +1135,14 @@ struct MultiInputFilterKeysUpdate {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+struct ProfileCustomIconUpdate {
+    action: String,
+    source_tab_ref: String,
+    custom_icon_path: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct ProcessIconAsTrayIcon {
     action: String,
     source_tab_ref: String,
@@ -2370,6 +2378,34 @@ pub fn parse(tool: &str, arguments: Object) -> Result<Object, InvalidMessage> {
                 Some("configuration.set_multi_input_filter_keys") => {
                     return typed(arguments, |v: &MultiInputFilterKeysUpdate| {
                         tab_ref(&v.source_tab_ref)
+                    });
+                }
+                Some("configuration.set_custom_icon") => {
+                    let valid_image_path = |s: &str| {
+                        if s.is_empty() {
+                            return true;
+                        }
+                        if s.encode_utf16().count() > 260
+                            || s.chars().any(|c| matches!(c, '\0' | '\r' | '\n' | ':'))
+                            || s.starts_with('/')
+                            || s.starts_with('\\')
+                        {
+                            return false;
+                        }
+                        let norm = s.replace('\\', "/");
+                        if norm
+                            .split('/')
+                            .any(|part| part.is_empty() || part == "." || part == "..")
+                        {
+                            return false;
+                        }
+                        let lower = norm.to_ascii_lowercase();
+                        lower.ends_with(".ico")
+                            || lower.ends_with(".png")
+                            || lower.ends_with(".svg")
+                    };
+                    return typed(arguments, |v: &ProfileCustomIconUpdate| {
+                        tab_ref(&v.source_tab_ref) && valid_image_path(&v.custom_icon_path)
                     });
                 }
                 Some("configuration.set_auto_match_foreground") => {
@@ -4360,6 +4396,41 @@ mod tests {
             json!({"action": "configuration.set_multi_input_filter_keys", "source_tab_ref": tab, "multi_input_filter_keys": true, "extra": false}),
         ] {
             assert!(preview(&bad).is_err());
+        }
+    }
+
+    #[test]
+    fn configuration_custom_icon_checks_relative_image_paths() {
+        let preview =
+            |value: &Value| parse("qkm_preview_changes", value.as_object().unwrap().clone());
+        let tab = format!("{}:source:0", "a".repeat(64));
+        for good in ["", "icons/game.png", "custom_trayicons/a.ico", "sub/logo.svg", "icons\\a.ICO"] {
+            let parsed = preview(&json!({
+                "action": "configuration.set_custom_icon",
+                "source_tab_ref": tab,
+                "custom_icon_path": good
+            }))
+            .unwrap();
+            assert_eq!(parsed.get("action").and_then(Value::as_str), Some("configuration.set_custom_icon"));
+            assert_eq!(parsed.get("custom_icon_path").and_then(Value::as_str), Some(good));
+        }
+        let too_long = format!("{}.png", "a".repeat(257));
+        for bad in [
+            json!({"action": "configuration.set_custom_icon", "source_tab_ref": tab}),
+            json!({"action": "configuration.set_custom_icon", "source_tab_ref": tab, "custom_icon_path": 123}),
+            json!({"action": "configuration.set_custom_icon", "source_tab_ref": tab, "custom_icon_path": null}),
+            json!({"action": "configuration.set_custom_icon", "source_tab_ref": tab, "custom_icon_path": "../outside.png"}),
+            json!({"action": "configuration.set_custom_icon", "source_tab_ref": tab, "custom_icon_path": "/abs.png"}),
+            json!({"action": "configuration.set_custom_icon", "source_tab_ref": tab, "custom_icon_path": "\\abs.png"}),
+            json!({"action": "configuration.set_custom_icon", "source_tab_ref": tab, "custom_icon_path": "C:/abs.png"}),
+            json!({"action": "configuration.set_custom_icon", "source_tab_ref": tab, "custom_icon_path": "icons//a.png"}),
+            json!({"action": "configuration.set_custom_icon", "source_tab_ref": tab, "custom_icon_path": "icons/./a.png"}),
+            json!({"action": "configuration.set_custom_icon", "source_tab_ref": tab, "custom_icon_path": "icons/a.jpg"}),
+            json!({"action": "configuration.set_custom_icon", "source_tab_ref": tab, "custom_icon_path": "icons/a.png\n"}),
+            json!({"action": "configuration.set_custom_icon", "source_tab_ref": tab, "custom_icon_path": too_long}),
+            json!({"action": "configuration.set_custom_icon", "source_tab_ref": tab, "custom_icon_path": "", "extra": 1}),
+        ] {
+            assert!(preview(&bad).is_err(), "expected error for {bad}");
         }
     }
 

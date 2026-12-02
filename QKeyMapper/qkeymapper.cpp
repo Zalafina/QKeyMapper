@@ -15446,7 +15446,8 @@ void QKeyMapper::clearTabCustomImage(int tabindex)
 
 QIcon QKeyMapper::loadSettingCustomIcon(QString &iconpath)
 {
-    if (!QFileInfo::exists(iconpath)) {
+    const QString resolvedPath = resolveExistingTabCustomImagePath(iconpath);
+    if (resolvedPath.isEmpty()) {
 #ifdef DEBUG_LOGOUT_ON
         qDebug().nospace() << "[QKeyMapper::loadSettingCustomIcon]" << " QFileInfo::exists(" << iconpath << ") = false";
 #endif
@@ -15457,32 +15458,26 @@ QIcon QKeyMapper::loadSettingCustomIcon(QString &iconpath)
     qDebug() << "[QKeyMapper::loadSettingCustomIcon]" << "Set Custom Icon Path =" << iconpath;
 #endif
 
-    // First, try to load the image using the original path
-    QString appDir = QCoreApplication::applicationDirPath();
-    QFileInfo imgInfo(iconpath);
-    QString imgAbsPath = imgInfo.absoluteFilePath();
+    // Resolve relative paths under applicationDirPath and store relative path when inside appDir
+    const QString appDir = QDir::cleanPath(QCoreApplication::applicationDirPath());
+    const QString appDirPrefix = appDir + QLatin1Char('/');
+    const QString imgAbsPath = QDir::cleanPath(QFileInfo(resolvedPath).absoluteFilePath());
 
-    QString pathToLoad;
-
-    // Check if the image is in the application directory or its subdirectory, and prepare the relative path
-    if (imgAbsPath.startsWith(appDir, Qt::CaseInsensitive)) {
-        QString relPath = QDir(appDir).relativeFilePath(imgAbsPath);
-        pathToLoad = relPath;
-    } else {
-        pathToLoad = imgAbsPath;
+    QString storedPath = imgAbsPath;
+    if (imgAbsPath.startsWith(appDirPrefix, Qt::CaseInsensitive)) {
+        storedPath = QDir(appDir).relativeFilePath(imgAbsPath);
     }
 
-    // Try to load the image using the converted path
-    QIcon icon_loaded(pathToLoad);
+    QIcon icon_loaded(resolvedPath);
     if (!icon_loaded.isNull()) {
-        iconpath = pathToLoad;
+        iconpath = storedPath;
 #ifdef DEBUG_LOGOUT_ON
-        qDebug() << "[QKeyMapper::loadSettingCustomIcon] Store path:" << pathToLoad;
+        qDebug() << "[QKeyMapper::loadSettingCustomIcon] Store path:" << storedPath;
 #endif
     }
     else {
 #ifdef DEBUG_LOGOUT_ON
-        qDebug() << "[QKeyMapper::loadSettingCustomIcon] Failed to load icon from path:" << pathToLoad;
+        qDebug() << "[QKeyMapper::loadSettingCustomIcon] Failed to load icon from path:" << resolvedPath;
 #endif
     }
 
@@ -19898,6 +19893,59 @@ void QKeyMapper::resetMultiInputFilterKeysToDefault(void)
     applyMultiInputFilterKeysSetting(true, false);
 }
 
+bool QKeyMapper::isProfileCustomIconEditable(void) const
+{
+    return ui && ui->selectSettingCustomIconButton && ui->selectSettingCustomIconButton->isEnabled()
+        && ui->settingselectComboBox
+        && GLOBALSETTING_INDEX != ui->settingselectComboBox->currentIndex();
+}
+
+QString QKeyMapper::getProfileCustomIconPath(void) const
+{
+    return m_MapProcessInfo.CustomIconPath;
+}
+
+bool QKeyMapper::applyProfileCustomIconPath(const QString &iconPath, const QIcon *preloadedIcon)
+{
+    const QString previousPath = m_MapProcessInfo.CustomIconPath;
+    if (iconPath.isEmpty()) {
+        if (previousPath.isEmpty()) {
+            return false;
+        }
+        m_MapProcessInfo.CustomIconPath.clear();
+        updateProcessInfoDisplay();
+        markSaveSettingDirty();
+        return true;
+    }
+
+    QString storedPath = iconPath;
+    QIcon loadedIcon;
+    if (preloadedIcon != Q_NULLPTR && !preloadedIcon->isNull()) {
+        loadedIcon = *preloadedIcon;
+    } else {
+        loadedIcon = loadSettingCustomIcon(storedPath);
+    }
+    if (loadedIcon.isNull()) {
+        return false;
+    }
+
+    m_MapProcessInfo.CustomIconPath = storedPath;
+    m_MapProcessInfo.WindowIcon = loadedIcon;
+    if (preloadedIcon != Q_NULLPTR && !preloadedIcon->isNull()) {
+        if (ui && ui->iconLabel) {
+            ui->iconLabel->setPixmap(loadedIcon.pixmap(QSize(DEFAULT_ICON_WIDTH, DEFAULT_ICON_HEIGHT)));
+            ui->iconLabel->setToolTip(storedPath);
+        }
+    } else {
+        updateProcessInfoDisplay();
+    }
+    if (storedPath != previousPath) {
+        markSaveSettingDirty();
+        return true;
+    }
+    return false;
+}
+
 bool QKeyMapper::setMappingTabCommonInheritance(int tabIndex, bool includeCommon)
 {
     if (tabIndex < 0 || tabIndex >= s_KeyMappingTabInfoList.size() || isCommonMappingTabIndex(tabIndex)) return false;
@@ -24125,8 +24173,7 @@ OrderedMap<QString, QVariant> QKeyMapper::collectWindowMatchSaveValues(const QSt
     if (m_MapProcessInfo.CustomIconPath.isEmpty()) {
         values[QString::fromLatin1(PROCESSINFO_CUSTOMICONPATH)] = m_MapProcessInfo.CustomIconPath;
     }
-    else if ((false == m_MapProcessInfo.CustomIconPath.isEmpty())
-        && (true == QFileInfo::exists(m_MapProcessInfo.CustomIconPath))){
+    else if (!resolveExistingTabCustomImagePath(m_MapProcessInfo.CustomIconPath).isEmpty()){
         values[QString::fromLatin1(PROCESSINFO_CUSTOMICONPATH)] = m_MapProcessInfo.CustomIconPath;
     }
 
@@ -29150,8 +29197,7 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
 
         if (true == settingFile.contains(settingSelectStr+PROCESSINFO_CUSTOMICONPATH)){
             QString customiconpath = settingFile.value(settingSelectStr+PROCESSINFO_CUSTOMICONPATH).toString();
-            if ((false == customiconpath.isEmpty())
-                && (true == QFileInfo::exists(customiconpath))){
+            if (!resolveExistingTabCustomImagePath(customiconpath).isEmpty()){
                 m_MapProcessInfo.CustomIconPath = customiconpath;
             }
             else {
@@ -34608,8 +34654,7 @@ void QKeyMapper::updateProcessInfoDisplay()
         ui->processLineEdit->setToolTip(m_MapProcessInfo.FilePath);
     }
 
-    if ((false == m_MapProcessInfo.CustomIconPath.isEmpty())
-        && (true == QFileInfo::exists(m_MapProcessInfo.CustomIconPath))){
+    if (!resolveExistingTabCustomImagePath(m_MapProcessInfo.CustomIconPath).isEmpty()){
         QString customiconpath = m_MapProcessInfo.CustomIconPath;
         QIcon icon_loaded = loadSettingCustomIcon(customiconpath);
         if (!icon_loaded.isNull()) {
@@ -39448,6 +39493,13 @@ static QJsonObject automationMultiInputFilterKeysState(bool filterKeys, bool edi
         {QStringLiteral("multi_input_enabled"), multiInputEnabled}};
 }
 
+static QJsonObject automationProfileCustomIcon(const QString &iconPath, bool editable)
+{
+    return {{QStringLiteral("icon_path"), iconPath},
+        {QStringLiteral("has_custom_icon"), !iconPath.isEmpty()},
+        {QStringLiteral("editable"), editable}};
+}
+
 static QJsonObject automationGeneralUiPreferences(const GeneralUiPreferencesSettings &settings)
 {
     return {{QStringLiteral("language"), settings.language},
@@ -40345,6 +40397,8 @@ QJsonObject QKeyMapper::collectAutomationState(bool includeAssetMetadata) const
     result.insert(QStringLiteral("multi_input_filter_keys"),
         automationMultiInputFilterKeysState(getMultiInputFilterKeysSetting(), isMultiInputFilterKeysEditable(),
             ui && ui->multiInputEnableCheckBox && ui->multiInputEnableCheckBox->isChecked()));
+    result.insert(QStringLiteral("profile_custom_icon"),
+        automationProfileCustomIcon(getProfileCustomIconPath(), isProfileCustomIconEditable()));
     const auto categoryFilter = getCurrentCategoryFilters();
     result.insert(QStringLiteral("category_view"), QJsonObject{
         {QStringLiteral("available"), m_KeyMappingDataTable && m_KeyMappingDataTable->isCategoryColumnVisible()},
@@ -42700,6 +42754,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         const bool changingForzaSettings = updating && update.forzaSettings.has_value();
         const bool changingSystemFilterKeySettings = updating && update.systemFilterKeySettings.has_value();
         const bool changingMultiInputFilterKeys = updating && update.multiInputFilterKeys.has_value();
+        const bool changingProfileCustomIcon = updating && update.profileCustomIconPath.has_value();
         const bool addingBlankTab = updating && update.addBlankTab;
         const bool copyingTab = updating && update.copyTab;
         const bool deletingTab = updating && update.deleteTab;
@@ -42710,7 +42765,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         const bool changingCommon = updating && update.tabIncludeCommon.has_value();
         const bool collapsingCommon = updating && update.tabCommonCollapsed.has_value();
         const bool changingCommonFeature = updating && update.commonFeatureEnabled.has_value();
-        const bool editingTab = renamingTab || changingTabHotkey || changingTabNotification || changingTabNotificationColors || changingTabFloatingWindow || changingTabCustomImage || changingFloatingButtonDragCoord || changingSyncGroupNote || movingFloatingButtonSyncGroup || changingGeneralUiPreferences || changingGeneralBehavior || changingMappingHotkeys || changingProfileDescription || changingGyro2MouseParams || changingVJoyMouseSettings || changingForzaSettings || changingSystemFilterKeySettings || changingMultiInputFilterKeys || addingBlankTab || copyingTab || removingTabData
+        const bool editingTab = renamingTab || changingTabHotkey || changingTabNotification || changingTabNotificationColors || changingTabFloatingWindow || changingTabCustomImage || changingFloatingButtonDragCoord || changingSyncGroupNote || movingFloatingButtonSyncGroup || changingGeneralUiPreferences || changingGeneralBehavior || changingMappingHotkeys || changingProfileDescription || changingGyro2MouseParams || changingVJoyMouseSettings || changingForzaSettings || changingSystemFilterKeySettings || changingMultiInputFilterKeys || changingProfileCustomIcon || addingBlankTab || copyingTab || removingTabData
             || movingTab || changingCommon || collapsingCommon || changingCommonFeature || selectingTab
             || filteringCategories || settingDisabledVisibility || changingMappingDisplay || changingGeneralPreference
             || changingWindowDisplayMode || changingKey2Mouse || changingGyro2MouseOptions || changingGamepadThresholds || changingGamepadTouchpad || changingAcceptVirtualGamepadInput || changingVButtonPanel
@@ -42804,7 +42859,8 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             || vJoyMouseBusy()
             || forzaBusy()
             || systemFilterKeyBusy()
-            || (changingMultiInputFilterKeys && (!ui || !ui->filterKeysCheckBox))) {
+            || (changingMultiInputFilterKeys && (!ui || !ui->filterKeysCheckBox))
+            || (changingProfileCustomIcon && (!ui || !ui->selectSettingCustomIconButton || (m_SelectSettingCustomIconFileDialog && m_SelectSettingCustomIconFileDialog->isVisible())))) {
             reject(QStringLiteral("context_busy"), QStringLiteral("Settings updates require the current idle source and completed cleanup, with no open editor or popup."));
             return;
         }
@@ -42814,7 +42870,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             && !changingGeneralNotificationStyle && !changingCustomNotificationStyle && !changingTrayIcons && !changingProcessIconAsTrayIcon
             && !changingPointDisplayKeys && !changingCustomNotification && !changingWindowMatchCriteria
             && !changingAutoMatchForeground && !changingSendToSameWindows && !restoringProcessPath && !changingDisplayScale && !changingTabCustomImage
-            && !changingFloatingButtonDragCoord && !changingSyncGroupNote && !movingFloatingButtonSyncGroup && !changingGeneralUiPreferences && !changingGeneralBehavior && !changingMappingHotkeys && !changingProfileDescription && !changingGyro2MouseParams && !changingVJoyMouseSettings && !changingForzaSettings && !changingSystemFilterKeySettings && !changingMultiInputFilterKeys
+            && !changingFloatingButtonDragCoord && !changingSyncGroupNote && !movingFloatingButtonSyncGroup && !changingGeneralUiPreferences && !changingGeneralBehavior && !changingMappingHotkeys && !changingProfileDescription && !changingGyro2MouseParams && !changingVJoyMouseSettings && !changingForzaSettings && !changingSystemFilterKeySettings && !changingMultiInputFilterKeys && !changingProfileCustomIcon
             && isCommonMappingTabIndex(tab)) {
             reject(QStringLiteral("unsupported_capability"), QStringLiteral("This Tab action requires the current normal source."));
             return;
@@ -42835,7 +42891,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         }
         if ((changingWindowDisplayMode || changingKey2Mouse || changingGyro2MouseOptions || changingGamepadThresholds || changingGamepadTouchpad || changingAcceptVirtualGamepadInput || changingVButtonPanel || changingCustomNotificationStyle || changingProcessIconAsTrayIcon
                 || changingPointDisplayKeys || changingCustomNotification || changingWindowMatchCriteria
-                || changingAutoMatchForeground || changingSendToSameWindows || restoringProcessPath || changingSyncGroupNote || changingMappingHotkeys || changingProfileDescription || changingGyro2MouseParams || changingVJoyMouseSettings || changingForzaSettings || changingSystemFilterKeySettings || changingMultiInputFilterKeys)
+                || changingAutoMatchForeground || changingSendToSameWindows || restoringProcessPath || changingSyncGroupNote || changingMappingHotkeys || changingProfileDescription || changingGyro2MouseParams || changingVJoyMouseSettings || changingForzaSettings || changingSystemFilterKeySettings || changingMultiInputFilterKeys || changingProfileCustomIcon)
             && currentSettingSelectGroupName() != m_LoadedMappingSettingGroup) {
             reject(QStringLiteral("stale_source"), QStringLiteral("The selected configuration does not match the loaded source."));
             return;
@@ -42846,6 +42902,10 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         }
         if (changingMultiInputFilterKeys && !isMultiInputFilterKeysEditable()) {
             reject(QStringLiteral("unsupported_capability"), QStringLiteral("Multi-Device FilterKeys is disabled until Multi-Device Support is enabled with an available Interception driver."));
+            return;
+        }
+        if (changingProfileCustomIcon && !isProfileCustomIconEditable()) {
+            reject(QStringLiteral("unsupported_capability"), QStringLiteral("Profile custom icon is disabled for the loaded configuration."));
             return;
         }
         if (changingProfileDescription && !isProfileDescriptionEditable()) {
@@ -43001,13 +43061,37 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 return;
             }
         }
+        struct PreparedProfileCustomIconChange {
+            bool active = false;
+            QString expectedBefore;
+            QString afterPath;
+            QIcon afterIcon;
+        } preparedProfileIcon;
+        if (changingProfileCustomIcon) {
+            preparedProfileIcon.active = true;
+            preparedProfileIcon.expectedBefore = getProfileCustomIconPath();
+            if (update.profileCustomIconPath->isEmpty()) {
+                preparedProfileIcon.afterPath.clear();
+                preparedProfileIcon.afterIcon = QIcon();
+            } else {
+                const QkmAutomation::SafeImageAssetResult afterAsset =
+                    QkmAutomation::loadSafeInAppImageAsset(*update.profileCustomIconPath);
+                if (!afterAsset.ok) {
+                    reject(QStringLiteral("invalid_arguments"), afterAsset.errorMessage);
+                    return;
+                }
+                preparedProfileIcon.afterPath = afterAsset.relativePath;
+                preparedProfileIcon.afterIcon = afterAsset.icon;
+            }
+        }
         QMutexLocker access(&QKeyMapper_Worker::s_SourceReadAccess.mutex());
         const auto contextValid = [&] {
             return !automationSourceReadBasis().isEmpty()
                 && QKeyMapper_Worker::s_SourceReadAccess.runtimeRevision() == runtimeRevision
                 && automationIbInputPreferencesRevision() == preferencesRevision
                 && (!preparedTray.active || trayIconSelectionsEqual(m_TrayIconSelectDialog->getTrayIconSelections(), preparedTray.expectedBefore))
-                && (!preparedTabImage.active || tabCustomImageSettingsEqual(getMappingTabCustomImageSettings(tab), preparedTabImage.expectedBefore));
+                && (!preparedTabImage.active || tabCustomImageSettingsEqual(getMappingTabCustomImageSettings(tab), preparedTabImage.expectedBefore))
+                && (!preparedProfileIcon.active || getProfileCustomIconPath() == preparedProfileIcon.expectedBefore);
         };
         if (!contextValid()) { reject(QStringLiteral("context_busy"), QStringLiteral("The settings context changed during validation.")); return; }
         auto &client = QkmIbInputClient::instance();
@@ -43994,6 +44078,20 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                     {QStringLiteral("before"), QJsonObject{{QStringLiteral("filter_keys"), before}}},
                     {QStringLiteral("after"), QJsonObject{{QStringLiteral("filter_keys"), after}}},
                     {QStringLiteral("persisted"), false}};
+            } else if (changingProfileCustomIcon) {
+                const QString &before = preparedProfileIcon.expectedBefore;
+                const QString &after = preparedProfileIcon.afterPath;
+                modified = (before != after);
+                target.insert(QStringLiteral("scope"), QStringLiteral("loaded_configuration"));
+                target.insert(QStringLiteral("group"), m_LoadedMappingSettingGroup);
+                change = {{QStringLiteral("kind"), QStringLiteral("set_custom_icon")},
+                    {QStringLiteral("before"), QJsonObject{
+                        {QStringLiteral("icon_path"), before},
+                        {QStringLiteral("has_custom_icon"), !before.isEmpty()}}},
+                    {QStringLiteral("after"), QJsonObject{
+                        {QStringLiteral("icon_path"), after},
+                        {QStringLiteral("has_custom_icon"), !after.isEmpty()}}},
+                    {QStringLiteral("persisted"), false}};
             } else if (changingTabCustomImage) {
                 const auto &before = preparedTabImage.expectedBefore;
                 const auto &after = preparedTabImage.after;
@@ -44436,6 +44534,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             : changingForzaSettings ? QStringLiteral("configuration.set_forza_settings")
             : changingSystemFilterKeySettings ? QStringLiteral("configuration.set_system_filter_key_settings")
             : changingMultiInputFilterKeys ? QStringLiteral("configuration.set_multi_input_filter_keys")
+            : changingProfileCustomIcon ? QStringLiteral("configuration.set_custom_icon")
             : changingProcessIconAsTrayIcon ? QStringLiteral("configuration.set_process_icon_as_tray_icon")
             : changingPointDisplayKeys ? QStringLiteral("configuration.set_point_display_keys")
             : changingCustomNotification ? QStringLiteral("configuration.set_custom_notification")
@@ -44752,6 +44851,11 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 const bool after = *update.multiInputFilterKeys;
                 if (before != after) {
                     applyMultiInputFilterKeysSetting(after, true);
+                }
+            } else if (changingProfileCustomIcon) {
+                if (getProfileCustomIconPath() != preparedProfileIcon.afterPath) {
+                    applyProfileCustomIconPath(preparedProfileIcon.afterPath,
+                        preparedProfileIcon.afterPath.isEmpty() ? Q_NULLPTR : &preparedProfileIcon.afterIcon);
                 }
             } else if (changingProcessIconAsTrayIcon) {
                 m_MappingAdvancedDialog->setProcessIconAsTrayIcon(*update.processIconAsTrayIcon);
@@ -58762,13 +58866,7 @@ void QKeyMapper::on_ignoreRulesListButton_clicked()
 
 void QKeyMapper::restoreDefaultSettingCustomIcon()
 {
-    if (m_MapProcessInfo.CustomIconPath.isEmpty()) {
-        return;
-    }
-
-    m_MapProcessInfo.CustomIconPath.clear();
-    updateProcessInfoDisplay();
-    markSaveSettingDirty();
+    applyProfileCustomIconPath(QString());
 }
 
 void QKeyMapper::showSelectSettingCustomIconButtonContextMenu(const QPoint &pos)
@@ -58824,12 +58922,7 @@ void QKeyMapper::on_selectSettingCustomIconButton_clicked()
     QIcon icon_loaded = loadSettingCustomIcon(customiconpath);
 
     if (!icon_loaded.isNull()) {
-        m_MapProcessInfo.CustomIconPath = customiconpath;
-        m_MapProcessInfo.WindowIcon = icon_loaded;
-        updateProcessInfoDisplay();
-        if (customiconpath != currentCustomIconPath) {
-            markSaveSettingDirty();
-        }
+        applyProfileCustomIconPath(customiconpath, &icon_loaded);
     }
     else {
         QString message = tr("Unable to load the image!");

@@ -2430,6 +2430,9 @@ public:
     bool getMultiInputFilterKeysSetting(void) const;
     bool applyMultiInputFilterKeysSetting(bool enabled, bool markDirty = true);
     void resetMultiInputFilterKeysToDefault(void);
+    bool isProfileCustomIconEditable(void) const;
+    QString getProfileCustomIconPath(void) const;
+    bool applyProfileCustomIconPath(const QString &iconPath, const QIcon *preloadedIcon = Q_NULLPTR);
 private:
     void refreshAllKeyMappingTabWidget(void);
     QString automationSourceReadBasis(void) const;
