@@ -1288,6 +1288,36 @@ def check_submission_metadata(
     return errs, parsed_info
 
 
+def extract_markdown_header_lines(text: str) -> list[str]:
+    """Return top-level header lines before the first '## ' section or '---', skipping fenced blocks."""
+    header_lines: list[str] = []
+    fence_char: str | None = None
+    fence_len = 0
+
+    for line in text.splitlines():
+        fence_match = FENCE_RE.match(line)
+        if fence_match:
+            marker = fence_match.group(1)
+            if fence_char is None:
+                fence_char = marker[0]
+                fence_len = len(marker)
+            elif (
+                marker[0] == fence_char
+                and len(marker) >= fence_len
+                and not line[fence_match.end() :].strip()
+            ):
+                fence_char = None
+                fence_len = 0
+            continue
+        if fence_char is not None:
+            continue
+        if re.match(r"^##\s+(.+?)\s*$", line) or re.match(r"^\s*---\s*$", line):
+            break
+        header_lines.append(line)
+
+    return header_lines
+
+
 def check_author_response_file(
     repo_root: Path,
     resp_path: Path,
@@ -1314,7 +1344,7 @@ def check_author_response_file(
     post_vals: list[str] = []
     code_vals: list[str] = []
     decision_vals: list[str] = []
-    for line in text.splitlines():
+    for line in extract_markdown_header_lines(text):
         m_range = RESP_RANGE_RE.match(line)
         if m_range:
             range_vals.append(m_range.group(1).strip())
@@ -1521,6 +1551,7 @@ def check_reviewer_file(
     expected_doc_short: str,
     expected_post_action: str,
     expected_profile: str,
+    pair_author_decision: str = "",
 ) -> tuple[list[str], dict[str, str]]:
     """Validate 02/04/06/... Reviewer Section 1 frozen endpoints and Section 2 canonical verdict."""
     errs: list[str] = []
@@ -1671,6 +1702,12 @@ def check_reviewer_file(
         )
         return errs, {}
 
+    if pair_author_decision == "option_a" and verdicts[0] == "CHANGES_REQUESTED":
+        errs.append(
+            f"{review_path}: cannot return CHANGES_REQUESTED after user_decision=option_a; "
+            "close with PASS_WITH_P2_P3/PASS on the original frozen range or stay paused with NEEDS_USER_DECISION."
+        )
+
     if errs:
         return errs, {}
 
@@ -1756,6 +1793,7 @@ def evaluate_batch_chain(
                     expected_doc_short=pair_author["doc_short"],
                     expected_post_action=sub_info["post_review_action"],
                     expected_profile=sub_info["review_profile"],
+                    pair_author_decision=pair_author.get("user_decision", ""),
                 )
                 errs.extend(rev_errs)
                 if rev_info:

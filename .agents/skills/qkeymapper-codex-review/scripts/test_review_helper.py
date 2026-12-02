@@ -1413,9 +1413,24 @@ class ReviewHelperTests(unittest.TestCase):
         self.assertEqual(rc_c1, 0, out_c1)
         self.assertEqual(json.loads(out_c1)["warning_count"], 0)
 
+        # 04=CHANGES_REQUESTED after 03=option_a must be rejected (cannot silently return to normal fix chain)
+        r4_path = batch_dir / "04_codex_recheck_r1.md"
+        _write_reviewer_md(
+            r4_path,
+            base_sha=self.repo.deferred_sha,
+            code_sha=self.repo.code_sha,
+            doc_sha=self.repo.doc_sha,
+            verdict="CHANGES_REQUESTED",
+        )
+        rc_opta_cr, out_opta_cr, _ = run_cli(
+            "check", "--batch", batch, "--strict-meta", "--json", "--repo-root", str(self.repo.root)
+        )
+        self.assertEqual(rc_opta_cr, 1)
+        self.assertIn("cannot return CHANGES_REQUESTED after user_decision=option_a", "\n".join(json.loads(out_opta_cr)["errors"]))
+
         # Reviewer confirms PASS_WITH_P2_P3 on original frozen range without any new commit
         _write_reviewer_md(
-            batch_dir / "04_codex_recheck_r1.md",
+            r4_path,
             base_sha=self.repo.deferred_sha,
             code_sha=self.repo.code_sha,
             doc_sha=self.repo.doc_sha,
@@ -1431,7 +1446,104 @@ class ReviewHelperTests(unittest.TestCase):
         self.assertEqual(rc_c2, 0, out_c2)
         self.assertEqual(json.loads(out_c2)["error_count"], 0)
 
-        # Spurious user_decision after normal CHANGES_REQUESTED must be rejected
+        # If Reviewer rejects option_a closure with NEEDS_USER_DECISION, batch stays paused until a fresh user_decision
+        batch_pause = "20261202_option_a_repause"
+        rc_ip, _, err_ip = run_cli(
+            "init",
+            "--batch",
+            batch_pause,
+            "--base",
+            self.repo.deferred_sha,
+            "--head",
+            self.repo.doc_sha,
+            "--repo-root",
+            str(self.repo.root),
+        )
+        self.assertEqual(rc_ip, 0, err_ip)
+        bp_dir = self.repo.root / "out" / "codex_review" / batch_pause
+        _write_reviewer_md(
+            bp_dir / "02_codex_review_r1.md",
+            base_sha=self.repo.deferred_sha,
+            code_sha=self.repo.doc_sha,
+            doc_sha=self.repo.doc_sha,
+            verdict="NEEDS_USER_DECISION",
+        )
+        # 03 with user_decision ONLY inside a fenced text example (missing from header) must FAIL
+        (self.repo.root / "src" / "repause_fix.cpp").write_text("// rp\n", encoding="utf-8", newline="\n")
+        self.repo._git("add", "src/repause_fix.cpp")
+        self.repo._git("commit", "-m", "fix(ui): repause fix")
+        repause_fix = self.repo._rev_parse("HEAD")
+        (bp_dir / "03_gemini_response_r1.md").write_text(
+            "# Response r1\n\n"
+            f"- **前置基线 → 新增本地提交**：`{self.repo.doc_sha[:8]}..{repause_fix[:8]}`\n"
+            "- **`post_review_action`**：`pause_for_user`\n\n"
+            "## 1. 示例说明\n\n"
+            "```text\n"
+            "- **`user_decision`**：`option_b`（正文示例，不应生效）\n"
+            "```\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        rc_body_spoof, out_body_spoof, _ = run_cli(
+            "check", "--batch", batch_pause, "--strict-meta", "--json", "--repo-root", str(self.repo.root)
+        )
+        self.assertEqual(rc_body_spoof, 1)
+        self.assertIn("user_decision", "\n".join(json.loads(out_body_spoof)["errors"]))
+
+        # Valid 03=option_a -> 04=NEEDS_USER_DECISION -> 05 without decision fails -> 05=option_c succeeds
+        (bp_dir / "03_gemini_response_r1.md").write_text(
+            "# Response r1\n\n"
+            f"- **前置基线 → 新增本地提交**：`{self.repo.doc_sha[:8]}..{self.repo.doc_sha[:8]}`\n"
+            "- **`user_decision`**：`option_a`\n"
+            "- **`post_review_action`**：`pause_for_user`\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        _write_reviewer_md(
+            bp_dir / "04_codex_recheck_r1.md",
+            base_sha=self.repo.deferred_sha,
+            code_sha=self.repo.doc_sha,
+            doc_sha=self.repo.doc_sha,
+            verdict="NEEDS_USER_DECISION",
+        )
+        (bp_dir / "05_gemini_response_r2.md").write_text(
+            "# Response r2\n\n"
+            f"- **前置基线 → 新增本地提交**：`{self.repo.doc_sha[:8]}..{repause_fix[:8]}`\n"
+            "- **`post_review_action`**：`pause_for_user`\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        rc_p5_bad, out_p5_bad, _ = run_cli(
+            "check", "--batch", batch_pause, "--strict-meta", "--json", "--repo-root", str(self.repo.root)
+        )
+        self.assertEqual(rc_p5_bad, 1)
+        self.assertIn("user_decision", "\n".join(json.loads(out_p5_bad)["errors"]))
+
+        (bp_dir / "05_gemini_response_r2.md").write_text(
+            "# Response r2\n\n"
+            f"- **前置基线 → 新增本地提交**：`{self.repo.doc_sha[:8]}..{repause_fix[:8]}`\n"
+            "- **`user_decision`**：`option_c`（用户指定新边界修复）\n"
+            "- **`post_review_action`**：`pause_for_user`\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        _write_reviewer_md(
+            bp_dir / "06_codex_recheck_r2.md",
+            base_sha=self.repo.deferred_sha,
+            code_sha=repause_fix,
+            doc_sha=repause_fix,
+            verdict="PASS",
+        )
+        rc_p_ok, out_p_ok, err_p_ok = run_cli("sync-latest", "--batch", batch_pause, "--repo-root", str(self.repo.root))
+        self.assertEqual(rc_p_ok, 0, err_p_ok)
+        self.assertEqual(json.loads(out_p_ok)["status"], "PASS")
+        rc_p_chk, out_p_chk, _ = run_cli(
+            "check", "--batch", batch_pause, "--check-latest", "--strict-meta", "--json", "--repo-root", str(self.repo.root)
+        )
+        self.assertEqual(rc_p_chk, 0, out_p_chk)
+
+        # Spurious user_decision in header after normal CHANGES_REQUESTED must fail,
+        # while quoting user_decision inside a fenced body example must NOT falsely fail
         batch2 = "20261202_spurious_decision"
         rc_i2, _, err_i2 = run_cli(
             "init",
@@ -1457,7 +1569,8 @@ class ReviewHelperTests(unittest.TestCase):
         self.repo._git("add", "src/spurious.cpp")
         self.repo._git("commit", "-m", "fix(ui): normal fix")
         fix_sp = self.repo._rev_parse("HEAD")
-        (b2_dir / "03_gemini_response_r1.md").write_text(
+        b2_r3 = b2_dir / "03_gemini_response_r1.md"
+        b2_r3.write_text(
             "# Response r1\n\n"
             f"- **前置基线 → 新增本地提交**：`{self.repo.doc_sha[:8]}..{fix_sp[:8]}`\n"
             "- **`user_decision`**：`option_c`\n"
@@ -1470,6 +1583,23 @@ class ReviewHelperTests(unittest.TestCase):
         )
         self.assertEqual(rc_sp, 1)
         self.assertIn("only allowed when responding to NEEDS_USER_DECISION", "\n".join(json.loads(out_sp)["errors"]))
+
+        # Quoting user_decision inside body/fenced text block of a normal CHANGES_REQUESTED response must PASS
+        b2_r3.write_text(
+            "# Response r1\n\n"
+            f"- **前置基线 → 新增本地提交**：`{self.repo.doc_sha[:8]}..{fix_sp[:8]}`\n"
+            "- **`post_review_action`**：`pause_for_user`\n\n"
+            "## 1. 逐条核实与处理结果\n\n"
+            "```text\n"
+            "- **`user_decision`**：`option_b`\n"
+            "```\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        rc_sp_ok, out_sp_ok, _ = run_cli(
+            "check", "--batch", batch2, "--strict-meta", "--json", "--repo-root", str(self.repo.root)
+        )
+        self.assertEqual(rc_sp_ok, 0, out_sp_ok)
 
     def test_code_head_doc_only_tail_enforcement_across_init_submission_and_response(self) -> None:
         # Add a Python script commit on top of doc_sha
