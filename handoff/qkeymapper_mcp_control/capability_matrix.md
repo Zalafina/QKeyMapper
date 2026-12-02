@@ -449,7 +449,7 @@ PC-W10／a8b8a6fa 的解析及 GUI 链路，当前 WRITE-64 候选不改这些�
 | ACT-FLOAT-FLAGS | 穿透／置顶／提示开关、全局拖动坐标开关 | 同上；M2-B；`UI-FLOAT-267`＋`UI-FLOAT-SYNC-268 [Gemini]` 已覆盖单行属性与全局拖动坐标开关（`general.set_floating_button_drag_coordinate`）；运行时右键菜单与瞬时窗口属性联动待验 |
 | ACT-FLOAT-VISIBILITY | 隐藏单个／全部、显示全部浮动按钮 | 同上；M2-B；手工隐藏标记与自动开始／停止显示规则 |
 | ACT-PANEL | VButton 面板设定／保存／移动 | `QVButtonPanel::showPanelContextMenu`；M2-B；运行面板状态与保存分离 |
-| ACT-MACRO | 普通／通用宏编辑、载入、序列编辑；排序／复制／四种插入／删除；宏表导入导出及分类筛选 | `MacroListDataTableWidget::contextMenuEvent`、`QMacroListDialog`；M2-A；同名覆盖、范围、引用及递归风险，每项还须拆出正式命令 |
+| ACT-MACRO | 普通／通用宏编辑、载入、序列编辑；排序／复制／四种插入／删除；宏表导入导出及分类筛选 | `MacroListDataTableWidget::contextMenuEvent`、`QMacroListDialog`；M2-A；`202～212` 已接 `macro.upsert`/`delete`/`export`/`import`，`MACRO-OPS-279 [Gemini]` 已接 `macro.move`（连续段上/下/置顶/置底）、`macro.duplicate`（同/跨作用域四位点复制与三语唯一副本名）及 `macro.rename`（原地改名保留引用）；分类筛选 UI、拖拽与扩展宏语法（含 `Run(...)` 显式门禁）仍待 |
 | ACT-SEQUENCE | 序列编辑／载入／排序／复制／替换／四种插入／四种空白插入／删除／撤销重做／确认取消 | `MappingSequenceEditTableWidget::contextMenuEvent`、`QMappingSequenceEdit`；M2-A；`MAP-COMMENTS-278 [Gemini]` 已接入单行按下/抬起分段备注 `mapping.set_key_comments`（`QMappingSequenceEdit::normalizedSegmentComment()` 规范化与 `SendTiming` 守卫，补齐 `collectMappingTableSaveValues` `97/97`）；序列弹窗交互草稿与撤销/重做及复杂序列结构编辑仍待 |
 | ACT-PROCESS-COPY | 进程列表信息复制和选中目标载入窗口条件 | `ProcessInfoTableWidget::contextMenuEvent` 及主窗点击事件；M2-B；快照与窗口销毁竞态 |
 | ACT-COLOR-RESTORE | 颜色选择器右键恢复默认 | `ColorPickerWidget`；M2-B；预览／提交／取消和消费者联动 |

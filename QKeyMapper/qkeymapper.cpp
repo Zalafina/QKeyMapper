@@ -42166,13 +42166,18 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         return;
     }
     if ((!applying && (validation.action == MappingChangeAction::UpsertMacro || validation.action == MappingChangeAction::DeleteMacro
-                       || validation.action == MappingChangeAction::ImportMacro))
+                       || validation.action == MappingChangeAction::ImportMacro || validation.action == MappingChangeAction::MoveMacro
+                       || validation.action == MappingChangeAction::DuplicateMacro || validation.action == MappingChangeAction::RenameMacro))
         || (applyingPreview && applyingPreview->macro.has_value())) {
         const auto &macro = applying ? *applyingPreview->macro : validation.macro;
         const bool deleting = !macro.namesToDelete.isEmpty();
         const bool importing = !macro.importDocument.isEmpty();
+        const bool moving = !macro.movePosition.isEmpty();
+        const bool duplicating = !macro.duplicatePosition.isEmpty();
+        const bool renaming = !macro.oldName.isEmpty();
         if (validation.confirmConflicts || validation.confirmScope
-            || (deleting ? validation.confirmOverwrite : validation.confirmDelete)) {
+            || ((moving || duplicating || renaming) ? (validation.confirmOverwrite || validation.confirmDelete)
+                : (deleting ? validation.confirmOverwrite : validation.confirmDelete))) {
             reject(QStringLiteral("invalid_arguments"), QStringLiteral("The confirmation flags must match the macro change."));
             return;
         }
@@ -42209,7 +42214,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             return;
         }
         qsizetype macroCatalogBytes = 0;
-        if (!addAutomationMacroCatalog(catalog, importing ? &macroCatalogBytes : nullptr)) {
+        if (!addAutomationMacroCatalog(catalog, (importing || duplicating || renaming) ? &macroCatalogBytes : nullptr)) {
             reject(QStringLiteral("result_too_large"), QStringLiteral("Macro catalog exceeds its bounded size."));
             return;
         }
@@ -42224,13 +42229,168 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             {QStringLiteral("scope"), macro.scope}};
         QJsonArray changes;
         OrderedMap<QString, MappingMacroData> importDraft;
+        OrderedMap<QString, MappingMacroData> moveDraft;
+        OrderedMap<QString, MappingMacroData> duplicatedEntries;
+        QString effectiveTargetScope = macro.scope;
+        int duplicateInsertRow = -1;
+        QString renameTargetName;
         QStringList keptNames;
         QString name;
         MappingMacroData after;
         int insertionIndex = -1;
         bool replacing = false;
         bool modified = true;
-        if (deleting) {
+        if (moving) {
+            const QList<QString> keys = list.keys();
+            QList<int> indices;
+            indices.reserve(macro.namesToMove.size());
+            for (const QString &reqName : std::as_const(macro.namesToMove)) {
+                const int idx = int(keys.indexOf(reqName));
+                if (idx < 0) {
+                    reject(QStringLiteral("invalid_target"), QStringLiteral("All requested names must exist in this macro scope."));
+                    return;
+                }
+                indices.append(idx);
+            }
+            std::sort(indices.begin(), indices.end());
+            const int topRow = indices.first();
+            const int bottomRow = indices.last();
+            if (bottomRow - topRow + 1 != indices.size()) {
+                reject(QStringLiteral("invalid_arguments"), QStringLiteral("Macros to move must form a single contiguous range in the current macro order."));
+                return;
+            }
+            QStringList orderedNames;
+            orderedNames.reserve(indices.size());
+            for (int row = topRow; row <= bottomRow; ++row) {
+                orderedNames.append(keys.at(row));
+            }
+            target.insert(QStringLiteral("names"), QJsonArray::fromStringList(orderedNames));
+            target.insert(QStringLiteral("position"), macro.movePosition);
+            const auto dir = macro.movePosition == QLatin1String("up") ? QMacroListDialog::MacroMoveDirection::Up
+                : macro.movePosition == QLatin1String("down") ? QMacroListDialog::MacroMoveDirection::Down
+                : macro.movePosition == QLatin1String("top") ? QMacroListDialog::MacroMoveDirection::Top
+                : QMacroListDialog::MacroMoveDirection::Bottom;
+            moveDraft = list;
+            int newTopRow = topRow;
+            modified = QMacroListDialog::moveContiguousMacroRange(moveDraft, topRow, bottomRow, dir, &newTopRow);
+            if (modified) {
+                changes.append(QJsonObject{
+                    {QStringLiteral("kind"), QStringLiteral("move_macros")},
+                    {QStringLiteral("position"), macro.movePosition},
+                    {QStringLiteral("names"), QJsonArray::fromStringList(orderedNames)},
+                    {QStringLiteral("from_top_index"), topRow},
+                    {QStringLiteral("from_bottom_index"), bottomRow},
+                    {QStringLiteral("to_top_index"), newTopRow},
+                    {QStringLiteral("to_bottom_index"), newTopRow + (bottomRow - topRow)},
+                });
+            }
+        } else if (duplicating) {
+            effectiveTargetScope = macro.targetScope.isEmpty() ? macro.scope : macro.targetScope;
+            const auto &targetListConst = effectiveTargetScope == QLatin1String("universal")
+                ? std::as_const(s_UniversalMappingMacroList) : std::as_const(s_MappingMacroList);
+            const QSet<QString> selected(macro.namesToDuplicate.cbegin(), macro.namesToDuplicate.cend());
+            OrderedMap<QString, MappingMacroData> sourceEntries;
+            const auto &sourceConst = std::as_const(list);
+            for (auto it = sourceConst.begin(); it != sourceConst.end(); ++it) {
+                if (selected.contains(it.key())) {
+                    sourceEntries[it.key()] = it.value();
+                }
+            }
+            if (sourceEntries.size() != macro.namesToDuplicate.size()) {
+                reject(QStringLiteral("invalid_target"), QStringLiteral("All requested names must exist in the source macro scope."));
+                return;
+            }
+            for (auto it = sourceEntries.begin(); it != sourceEntries.end(); ++it) {
+                const QString checkedContent = QMacroListDialog::normalizedMacroText(it.value().MappingMacro);
+                const auto steps = checkedContent.split(QString::fromUtf8(SEPARATOR_NEXTARROW));
+                if (checkedContent.isEmpty() || !std::all_of(steps.cbegin(), steps.cend(), [](const QString &step) {
+                    return isBasicMappingKey(step.trimmed());
+                })) {
+                    reject(QStringLiteral("unsupported_capability"), QStringLiteral("Macro duplication supports sequences of ordinary letter or digit keys."));
+                    return;
+                }
+            }
+            if (macro.duplicatePosition == QLatin1String("top")) {
+                duplicateInsertRow = 0;
+            } else if (macro.duplicatePosition == QLatin1String("bottom")) {
+                duplicateInsertRow = targetListConst.size();
+            } else {
+                const int anchor = int(targetListConst.keys().indexOf(macro.anchorName));
+                if (anchor < 0) {
+                    reject(QStringLiteral("invalid_target"), QStringLiteral("The anchor_name must exist in the target macro scope."));
+                    return;
+                }
+                duplicateInsertRow = anchor + (macro.duplicatePosition == QLatin1String("below") ? 1 : 0);
+            }
+            duplicatedEntries = QMacroListDialog::buildDuplicatedMacros(
+                targetListConst, sourceEntries, QMacroListDialog::tr("_copy"));
+            if (duplicatedEntries.size() != sourceEntries.size()) {
+                reject(QStringLiteral("result_too_large"), QStringLiteral("Unable to generate unique copy names for all requested macros."));
+                return;
+            }
+            const QList<QString> sourceOrderNames = sourceEntries.keys();
+            QJsonObject copyToObj{{QStringLiteral("position"), macro.duplicatePosition}};
+            if (!macro.anchorName.isEmpty()) copyToObj.insert(QStringLiteral("anchor_name"), macro.anchorName);
+            target.insert(QStringLiteral("target_scope"), effectiveTargetScope);
+            target.insert(QStringLiteral("names"), QJsonArray::fromStringList(sourceOrderNames));
+            target.insert(QStringLiteral("copy_to"), copyToObj);
+            int idx = duplicateInsertRow;
+            int srcIdx = 0;
+            for (auto it = duplicatedEntries.begin(); it != duplicatedEntries.end(); ++it, ++idx, ++srcIdx) {
+                const auto row = automationMacroRow(effectiveTargetScope, it.key(), it.value());
+                macroCatalogBytes += QJsonDocument(row).toJson(QJsonDocument::Compact).size() + 1;
+                changes.append(QJsonObject{
+                    {QStringLiteral("kind"), QStringLiteral("duplicate_macro")},
+                    {QStringLiteral("source_name"), sourceOrderNames.at(srcIdx)},
+                    {QStringLiteral("index"), idx},
+                    {QStringLiteral("before"), QJsonValue(QJsonValue::Null)},
+                    {QStringLiteral("after"), row},
+                });
+            }
+            if (macroCatalogBytes > MaxSourceSnapshotBytes) {
+                reject(QStringLiteral("result_too_large"), QStringLiteral("The resulting macro catalog exceeds its bounded size."));
+                return;
+            }
+            modified = !duplicatedEntries.isEmpty();
+        } else if (renaming) {
+            if (!list.contains(macro.oldName)) {
+                reject(QStringLiteral("invalid_target"), QStringLiteral("The requested macro does not exist in this macro scope."));
+                return;
+            }
+            const auto beforeData = list.value(macro.oldName);
+            const QString checkedContent = QMacroListDialog::normalizedMacroText(beforeData.MappingMacro);
+            const auto steps = checkedContent.split(QString::fromUtf8(SEPARATOR_NEXTARROW));
+            if (checkedContent.isEmpty() || !std::all_of(steps.cbegin(), steps.cend(), [](const QString &step) {
+                return isBasicMappingKey(step.trimmed());
+            })) {
+                reject(QStringLiteral("unsupported_capability"), QStringLiteral("Macro rename supports sequences of ordinary letter or digit keys."));
+                return;
+            }
+            renameTargetName = macro.newName;
+            const auto checked = QMacroListDialog::validateMacroRename(list, macro.oldName, renameTargetName);
+            if (!checked.isValid) {
+                reject(QStringLiteral("invalid_mapping"), checked.errorMessage);
+                return;
+            }
+            const int idx = int(list.keys().indexOf(macro.oldName));
+            const auto beforeRow = automationMacroRow(macro.scope, macro.oldName, beforeData);
+            const auto afterRow = automationMacroRow(macro.scope, renameTargetName, beforeData);
+            macroCatalogBytes -= QJsonDocument(beforeRow).toJson(QJsonDocument::Compact).size() + 1;
+            macroCatalogBytes += QJsonDocument(afterRow).toJson(QJsonDocument::Compact).size() + 1;
+            if (macroCatalogBytes > MaxSourceSnapshotBytes) {
+                reject(QStringLiteral("result_too_large"), QStringLiteral("The resulting macro catalog exceeds its bounded size."));
+                return;
+            }
+            modified = (renameTargetName != macro.oldName);
+            target.insert(QStringLiteral("old_name"), macro.oldName);
+            target.insert(QStringLiteral("new_name"), renameTargetName);
+            changes.append(QJsonObject{
+                {QStringLiteral("kind"), QStringLiteral("rename_macro")},
+                {QStringLiteral("index"), idx},
+                {QStringLiteral("before"), beforeRow},
+                {QStringLiteral("after"), afterRow},
+            });
+        } else if (deleting) {
             const QSet<QString> selected(macro.namesToDelete.cbegin(), macro.namesToDelete.cend());
             QJsonArray names;
             int index = 0;
@@ -42355,13 +42515,16 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             target.insert(QStringLiteral("name"), name);
             modified = beforeRow != QJsonValue(afterRow);
         }
-        const auto action = deleting ? QStringLiteral("macro.delete")
+        const auto action = moving ? QStringLiteral("macro.move")
+            : duplicating ? QStringLiteral("macro.duplicate")
+            : renaming ? QStringLiteral("macro.rename")
+            : deleting ? QStringLiteral("macro.delete")
             : importing ? QStringLiteral("macro.import") : QStringLiteral("macro.upsert");
         QJsonObject description{{QStringLiteral("action"), action},
             {QStringLiteral("target"), target}, {QStringLiteral("changes"), changes},
             {QStringLiteral("confirmation_required"), deleting || replacing}, {QStringLiteral("modified"), false},
             {QStringLiteral("saved"), false}, {QStringLiteral("started_by_operation"), false}};
-        if (deleting) description.insert(QStringLiteral("reference_policy"), QStringLiteral("existing_references_preserved"));
+        if (deleting || renaming) description.insert(QStringLiteral("reference_policy"), QStringLiteral("existing_references_preserved"));
         if (importing) {
             description.insert(QStringLiteral("kept_names"), QJsonArray::fromStringList(keptNames));
             description.insert(QStringLiteral("ignored_entries"), ignoredEntries);
@@ -42403,7 +42566,19 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             return;
         }
         if (modified) {
-            if (deleting) QMacroListDialog::removeMacros(list, macro.namesToDelete);
+            if (moving) list = std::move(moveDraft);
+            else if (duplicating) {
+                auto &targetList = effectiveTargetScope == QLatin1String("universal")
+                    ? s_UniversalMappingMacroList : s_MappingMacroList;
+                QMacroListDialog::insertMacrosAtRow(targetList, duplicatedEntries, duplicateInsertRow);
+            }
+            else if (renaming) {
+                if (!list.replaceKey(macro.oldName, renameTargetName)) {
+                    reject(QStringLiteral("stale_preview"), QStringLiteral("The macro rename could not be applied to the current macro list."));
+                    return;
+                }
+            }
+            else if (deleting) QMacroListDialog::removeMacros(list, macro.namesToDelete);
             else if (importing) list = std::move(importDraft);
             else if (insertionIndex >= 0) list.insertAt(insertionIndex, name, after);
             else list[name] = after;
@@ -42415,6 +42590,13 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         if (deleting) {
             result.insert(QStringLiteral("deleted_count"), int(changes.size()));
             result.insert(QStringLiteral("reference_policy"), description.value(QStringLiteral("reference_policy")));
+        }
+        if (renaming) {
+            result.insert(QStringLiteral("reference_policy"), description.value(QStringLiteral("reference_policy")));
+        }
+        if (duplicating) {
+            result.insert(QStringLiteral("duplicated_count"), duplicatedEntries.size());
+            result.insert(QStringLiteral("duplicated_names"), QJsonArray::fromStringList(duplicatedEntries.keys()));
         }
         if (importing) {
             result.insert(QStringLiteral("imported_count"), int(changes.size()));

@@ -97,10 +97,29 @@ public:
     QPushButton* getMapListSelectFunctionButton(void) const;
 
 public:
+    enum class MacroMoveDirection {
+        Up,
+        Down,
+        Top,
+        Bottom
+    };
+
     static QString normalizedMacroText(QString text);
     static ValidationResult validateMacroInput(const QString &name, QString &content);
+    static ValidationResult validateMacroRename(const OrderedMap<QString, MappingMacroData> &list,
+                                                const QString &oldName, QString &normalizedNewName);
     static QStringList reconcileMacroComments(const MappingMacroData &previous, const QString &content);
     static void removeMacros(OrderedMap<QString, MappingMacroData> &list, const QStringList &names);
+    static bool moveContiguousMacroRange(OrderedMap<QString, MappingMacroData> &list,
+                                         int topRow, int bottomRow, MacroMoveDirection direction,
+                                         int *newTopRowOut = nullptr);
+    static OrderedMap<QString, MappingMacroData> buildDuplicatedMacros(
+        const OrderedMap<QString, MappingMacroData> &targetList,
+        const OrderedMap<QString, MappingMacroData> &sourceEntries,
+        const QString &copySuffix);
+    static int insertMacrosAtRow(OrderedMap<QString, MappingMacroData> &targetList,
+                                 const OrderedMap<QString, MappingMacroData> &entries,
+                                 int insertRow);
     static QStringList macroImportConflicts(const OrderedMap<QString, MappingMacroData> &list,
                                             const OrderedMap<QString, MappingMacroData> &incoming);
     static QStringList appendImportedMacros(OrderedMap<QString, MappingMacroData> &list,

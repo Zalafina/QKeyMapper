@@ -338,6 +338,61 @@ struct MacroImport {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum MacroMovePosition {
+    Up,
+    Down,
+    Top,
+    Bottom,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct MacroMove {
+    catalog_revision: String,
+    scope: MacroScope,
+    names: Vec<String>,
+    position: MacroMovePosition,
+}
+
+#[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum MacroCopyPosition {
+    Top,
+    Bottom,
+    Above,
+    Below,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct MacroDuplicateCopyTo {
+    position: MacroCopyPosition,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    anchor_name: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct MacroDuplicate {
+    catalog_revision: String,
+    scope: MacroScope,
+    names: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_scope: Option<MacroScope>,
+    copy_to: MacroDuplicateCopyTo,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct MacroRename {
+    catalog_revision: String,
+    scope: MacroScope,
+    old_name: String,
+    new_name: String,
+}
+
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct MacroPreview<T> {
     action: String,
@@ -2631,6 +2686,46 @@ pub fn parse(tool: &str, arguments: Object) -> Result<Object, InvalidMessage> {
                             && valid_macro_backup_name(&v.data.file_name)
                     });
                 }
+                Some("macro.move") => {
+                    return typed(arguments, |v: &MacroPreview<MacroMove>| {
+                        let mut seen = std::collections::HashSet::new();
+                        revision(&v.data.catalog_revision)
+                            && (1..=100).contains(&v.data.names.len())
+                            && v.data.names.iter().all(|name| {
+                                !name.is_empty() && macro_text(name, 32767) && seen.insert(name)
+                            })
+                    });
+                }
+                Some("macro.duplicate") => {
+                    return typed(arguments, |v: &MacroPreview<MacroDuplicate>| {
+                        let mut seen = std::collections::HashSet::new();
+                        let relative = matches!(
+                            v.data.copy_to.position,
+                            MacroCopyPosition::Above | MacroCopyPosition::Below
+                        );
+                        let copy_to_ok = match &v.data.copy_to.anchor_name {
+                            Some(anchor) => {
+                                relative && !anchor.is_empty() && macro_text(anchor, 32767)
+                            }
+                            None => !relative,
+                        };
+                        revision(&v.data.catalog_revision)
+                            && (1..=100).contains(&v.data.names.len())
+                            && v.data.names.iter().all(|name| {
+                                !name.is_empty() && macro_text(name, 32767) && seen.insert(name)
+                            })
+                            && copy_to_ok
+                    });
+                }
+                Some("macro.rename") => {
+                    return typed(arguments, |v: &MacroPreview<MacroRename>| {
+                        revision(&v.data.catalog_revision)
+                            && !v.data.old_name.is_empty()
+                            && macro_text(&v.data.old_name, 32767)
+                            && !v.data.new_name.is_empty()
+                            && macro_text(&v.data.new_name, 32767)
+                    });
+                }
                 Some("ignore_rules.upsert") => {
                     if arguments
                         .get("ignore_rule")
@@ -4570,6 +4665,34 @@ mod tests {
                 "custom_image": bad
             }))
             .is_err());
+        }
+    }
+
+    #[test]
+    fn macro_ops_checks_move_duplicate_and_rename() {
+        let preview = |v: &Value| parse("qkm_preview_changes", v.as_object().unwrap().clone());
+        let rev = "a".repeat(64);
+        for good in [
+            json!({"action":"macro.move","macro":{"catalog_revision":rev,"scope":"configuration","names":["M1"],"position":"up"}}),
+            json!({"action":"macro.move","macro":{"catalog_revision":rev,"scope":"universal","names":["M1","M2"],"position":"bottom"}}),
+            json!({"action":"macro.duplicate","macro":{"catalog_revision":rev,"scope":"configuration","names":["M1"],"copy_to":{"position":"top"}}}),
+            json!({"action":"macro.duplicate","macro":{"catalog_revision":rev,"scope":"configuration","target_scope":"universal","names":["M1","M2"],"copy_to":{"position":"below","anchor_name":"U1"}}}),
+            json!({"action":"macro.rename","macro":{"catalog_revision":rev,"scope":"configuration","old_name":"M1","new_name":"M1_new"}}),
+        ] {
+            assert!(preview(&good).is_ok(), "{good}");
+        }
+        for bad in [
+            json!({"action":"macro.move","macro":{"catalog_revision":rev,"scope":"configuration","names":[],"position":"up"}}),
+            json!({"action":"macro.move","macro":{"catalog_revision":rev,"scope":"configuration","names":["M1","M1"],"position":"up"}}),
+            json!({"action":"macro.move","macro":{"catalog_revision":rev,"scope":"configuration","names":["M1"],"position":"left"}}),
+            json!({"action":"macro.duplicate","macro":{"catalog_revision":rev,"scope":"configuration","names":["M1"],"copy_to":{"position":"top","anchor_name":"M1"}}}),
+            json!({"action":"macro.duplicate","macro":{"catalog_revision":rev,"scope":"configuration","names":["M1"],"copy_to":{"position":"above"}}}),
+            json!({"action":"macro.duplicate","macro":{"catalog_revision":rev,"scope":"configuration","target_scope":"bad","names":["M1"],"copy_to":{"position":"bottom"}}}),
+            json!({"action":"macro.rename","macro":{"catalog_revision":rev,"scope":"configuration","old_name":"","new_name":"M2"}}),
+            json!({"action":"macro.rename","macro":{"catalog_revision":rev,"scope":"configuration","old_name":"M1","new_name":"bad\u{0000}"}}),
+            json!({"action":"macro.rename","macro":{"catalog_revision":rev,"scope":"configuration","old_name":"M1","new_name":"M2","extra":1}}),
+        ] {
+            assert!(preview(&bad).is_err(), "{bad}");
         }
     }
 

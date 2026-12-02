@@ -832,6 +832,30 @@ async def check_contract(exe):
             assert not validator.is_valid(nul_kc)
             denied_nul = await client.call_tool("qkm_preview_changes", nul_kc)
             assert denied_nul.is_error is True and denied_nul.structured_content is None
+            macro_rev = "a" * 64
+            for good_macro in (
+                {"action": "macro.move", "macro": {"catalog_revision": macro_rev, "scope": "configuration", "names": ["M1"], "position": "up"}},
+                {"action": "macro.move", "macro": {"catalog_revision": macro_rev, "scope": "universal", "names": ["M1", "M2"], "position": "bottom"}},
+                {"action": "macro.duplicate", "macro": {"catalog_revision": macro_rev, "scope": "configuration", "names": ["M1"], "copy_to": {"position": "top"}}},
+                {"action": "macro.duplicate", "macro": {"catalog_revision": macro_rev, "scope": "configuration", "target_scope": "universal", "names": ["M1", "M2"], "copy_to": {"position": "below", "anchor_name": "U1"}}},
+                {"action": "macro.rename", "macro": {"catalog_revision": macro_rev, "scope": "configuration", "old_name": "M1", "new_name": "M1_new"}},
+            ):
+                validator.validate(good_macro)
+                expect_not_connected(await client.call_tool("qkm_preview_changes", good_macro))
+            for bad_macro in (
+                {"action": "macro.move", "macro": {"catalog_revision": macro_rev, "scope": "configuration", "names": [], "position": "up"}},
+                {"action": "macro.move", "macro": {"catalog_revision": macro_rev, "scope": "configuration", "names": ["M1", "M1"], "position": "up"}},
+                {"action": "macro.move", "macro": {"catalog_revision": macro_rev, "scope": "configuration", "names": ["M1"], "position": "middle"}},
+                {"action": "macro.duplicate", "macro": {"catalog_revision": macro_rev, "scope": "configuration", "names": ["M1"], "copy_to": {"position": "top", "anchor_name": "M1"}}},
+                {"action": "macro.duplicate", "macro": {"catalog_revision": macro_rev, "scope": "configuration", "names": ["M1"], "copy_to": {"position": "above"}}},
+                {"action": "macro.duplicate", "macro": {"catalog_revision": macro_rev, "scope": "configuration", "target_scope": "other", "names": ["M1"], "copy_to": {"position": "bottom"}}},
+                {"action": "macro.rename", "macro": {"catalog_revision": macro_rev, "scope": "configuration", "old_name": "", "new_name": "M2"}},
+                {"action": "macro.rename", "macro": {"catalog_revision": macro_rev, "scope": "configuration", "old_name": "M1", "new_name": ""}},
+                {"action": "macro.rename", "macro": {"catalog_revision": macro_rev, "scope": "configuration", "old_name": "M1", "new_name": "M2", "extra": 1}},
+            ):
+                assert not validator.is_valid(bad_macro), bad_macro
+                denied = await client.call_tool("qkm_preview_changes", bad_macro)
+                assert denied.is_error is True and denied.structured_content is None
             point_keys = {"action": "configuration.set_point_display_keys", "source_tab_ref": tab}
             for fields in ({"window_point_key": "None"}, {"screen_point_key": "F10"},
                            {"window_point_key": "None", "screen_point_key": "F10"},

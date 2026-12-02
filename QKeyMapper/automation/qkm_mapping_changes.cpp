@@ -953,6 +953,133 @@ bool validateRowAppearancePreview(RowDirectPreviewKind kind, const QJsonObject &
     }
     return true;
 }
+
+#ifdef Q_CC_MSVC
+__declspec(noinline)
+#endif
+bool parseMacroOpsArguments(const QString &action, const QJsonObject &arguments,
+    MappingChangeRequest &result, const char *&errorOut)
+{
+    const auto fail = [&](const char *msg) {
+        errorOut = msg;
+        return false;
+    };
+    const auto value = arguments.value(QStringLiteral("macro"));
+    if (arguments.size() != 2 || !value.isObject()) {
+        return fail("Macro changes require only action and macro.");
+    }
+    const auto fields = value.toObject();
+    auto &macro = result.macro;
+    macro.catalogRevision = fields.value(QStringLiteral("catalog_revision")).toString();
+    macro.scope = fields.value(QStringLiteral("scope")).toString();
+    if (!isLowerHex(macro.catalogRevision, 64)
+        || (macro.scope != QLatin1String("configuration") && macro.scope != QLatin1String("universal"))) {
+        return fail("Provide the current macro catalog revision and an explicit scope.");
+    }
+    const auto parseDistinctNames = [&](const QJsonValue &rawNames, QStringList &outNames, const char *countMsg) {
+        if (!rawNames.isArray()) return fail(countMsg);
+        const auto names = rawNames.toArray();
+        if (names.isEmpty() || names.size() > 100) return fail(countMsg);
+        QSet<QString> distinct;
+        for (const auto &entry : names) {
+            if (!entry.isString()) return fail("Macro names must be distinct, non-empty strings.");
+            const auto name = entry.toString();
+            if (name.isEmpty() || name.size() > 32767 || name.contains(QChar::Null) || distinct.contains(name)) {
+                return fail("Macro names must be distinct, non-empty strings.");
+            }
+            distinct.insert(name);
+            outNames.append(name);
+        }
+        return true;
+    };
+    if (action == QLatin1String("macro.move")) {
+        const QSet<QString> allowed{QStringLiteral("catalog_revision"), QStringLiteral("scope"),
+            QStringLiteral("names"), QStringLiteral("position")};
+        for (auto it = fields.constBegin(); it != fields.constEnd(); ++it) {
+            if (!allowed.contains(it.key())) return fail("Unknown macro argument.");
+        }
+        if (!parseDistinctNames(fields.value(QStringLiteral("names")), macro.namesToMove,
+                "Provide one to 100 macro names to move.")) {
+            return false;
+        }
+        const auto pos = fields.value(QStringLiteral("position"));
+        const QString posStr = pos.toString();
+        if (!pos.isString() || (posStr != QLatin1String("up") && posStr != QLatin1String("down")
+            && posStr != QLatin1String("top") && posStr != QLatin1String("bottom"))) {
+            return fail("Macro move position must be up, down, top, or bottom.");
+        }
+        macro.movePosition = posStr;
+        result.action = MappingChangeAction::MoveMacro;
+        return true;
+    }
+    if (action == QLatin1String("macro.duplicate")) {
+        const QSet<QString> allowed{QStringLiteral("catalog_revision"), QStringLiteral("scope"),
+            QStringLiteral("names"), QStringLiteral("target_scope"), QStringLiteral("copy_to")};
+        for (auto it = fields.constBegin(); it != fields.constEnd(); ++it) {
+            if (!allowed.contains(it.key())) return fail("Unknown macro argument.");
+        }
+        if (!parseDistinctNames(fields.value(QStringLiteral("names")), macro.namesToDuplicate,
+                "Provide one to 100 macro names to duplicate.")) {
+            return false;
+        }
+        const auto targetScopeVal = fields.value(QStringLiteral("target_scope"));
+        if (!targetScopeVal.isUndefined()) {
+            const QString ts = targetScopeVal.toString();
+            if (!targetScopeVal.isString() || (ts != QLatin1String("configuration") && ts != QLatin1String("universal"))) {
+                return fail("Macro target_scope must be configuration or universal.");
+            }
+            macro.targetScope = ts;
+        } else {
+            macro.targetScope = macro.scope;
+        }
+        const auto copyToVal = fields.value(QStringLiteral("copy_to"));
+        if (!copyToVal.isObject()) {
+            return fail("Macro duplicate requires copy_to with position.");
+        }
+        const auto copyTo = copyToVal.toObject();
+        const auto posVal = copyTo.value(QStringLiteral("position"));
+        const QString posStr = posVal.toString();
+        const bool relative = (posStr == QLatin1String("above") || posStr == QLatin1String("below"));
+        const bool absolute = (posStr == QLatin1String("top") || posStr == QLatin1String("bottom"));
+        if (!posVal.isString() || (!relative && !absolute)) {
+            return fail("Macro copy_to position must be top, bottom, above, or below.");
+        }
+        if (relative) {
+            const auto anchorVal = copyTo.value(QStringLiteral("anchor_name"));
+            const QString anchor = anchorVal.toString();
+            if (copyTo.size() != 2 || !anchorVal.isString() || anchor.isEmpty()
+                || anchor.size() > 32767 || anchor.contains(QChar::Null)) {
+                return fail("Relative macro duplication needs above or below and an exact anchor_name.");
+            }
+            macro.anchorName = anchor;
+        } else if (copyTo.size() != 1) {
+            return fail("Top or bottom macro duplication does not accept anchor_name or unknown fields.");
+        }
+        macro.duplicatePosition = posStr;
+        result.action = MappingChangeAction::DuplicateMacro;
+        return true;
+    }
+    if (action == QLatin1String("macro.rename")) {
+        const QSet<QString> allowed{QStringLiteral("catalog_revision"), QStringLiteral("scope"),
+            QStringLiteral("old_name"), QStringLiteral("new_name")};
+        for (auto it = fields.constBegin(); it != fields.constEnd(); ++it) {
+            if (!allowed.contains(it.key())) return fail("Unknown macro argument.");
+        }
+        const auto oldVal = fields.value(QStringLiteral("old_name"));
+        const auto newVal = fields.value(QStringLiteral("new_name"));
+        const QString oldStr = oldVal.toString();
+        const QString newStr = newVal.toString();
+        if (!oldVal.isString() || oldStr.isEmpty() || oldStr.size() > 32767 || oldStr.contains(QChar::Null)
+            || !newVal.isString() || newStr.isEmpty() || newStr.size() > 32767 || newStr.contains(QChar::Null)) {
+            return fail("Macro rename requires non-empty old_name and new_name strings.");
+        }
+        macro.oldName = oldStr;
+        macro.newName = newStr;
+        result.action = MappingChangeAction::RenameMacro;
+        return true;
+    }
+    return fail("Unknown macro action.");
+}
 }
 
 const char *mappingRowMoveAction(MappingRowMove move)
@@ -1062,6 +1189,15 @@ static bool validateConfigMacroAndIgnorePreview(const QJsonValue &action, const 
         table.tableImportDocument = decodeBackupDocument(arguments.value(QStringLiteral("document_base64")), MaxTableBackupBytes);
         if (table.tableImportDocument.isEmpty()) return failMsg("Provide a valid bounded base64 document.");
         result.action = MappingChangeAction::UpdateMapping;
+        return true;
+    }
+    if (action == QLatin1String("macro.move")
+        || action == QLatin1String("macro.duplicate")
+        || action == QLatin1String("macro.rename")) {
+        const char *errorMsg = nullptr;
+        if (!parseMacroOpsArguments(action.toString(), arguments, result, errorMsg)) {
+            return failMsg(errorMsg ? errorMsg : "Invalid macro arguments.");
+        }
         return true;
     }
     const bool macroDelete = action == QLatin1String("macro.delete");
@@ -3993,6 +4129,90 @@ void appendMappingKeyCommentsCapabilities(QJsonArray &capabilities, const Capabi
 #ifdef Q_CC_MSVC
 __declspec(noinline)
 #endif
+void appendMacroOpsCapabilities(QJsonArray &capabilities, const CapabilitySchemaContext &ctx)
+{
+    const QJsonObject scopeSchema{{QStringLiteral("type"), QStringLiteral("string")},
+        {QStringLiteral("enum"), QJsonArray{QStringLiteral("configuration"), QStringLiteral("universal")}}};
+    const QJsonObject nameSchema{{QStringLiteral("type"), QStringLiteral("string")},
+        {QStringLiteral("minLength"), 1}, {QStringLiteral("maxLength"), 32767}};
+    const QJsonObject namesSchema{{QStringLiteral("type"), QStringLiteral("array")},
+        {QStringLiteral("minItems"), 1}, {QStringLiteral("maxItems"), 100},
+        {QStringLiteral("uniqueItems"), true}, {QStringLiteral("items"), nameSchema}};
+    const QJsonObject moveFields = CapabilitySchemaContext::schema({
+        {QStringLiteral("catalog_revision"), ctx.revision},
+        {QStringLiteral("scope"), scopeSchema},
+        {QStringLiteral("names"), namesSchema},
+        {QStringLiteral("position"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+            {QStringLiteral("enum"), QJsonArray{QStringLiteral("up"), QStringLiteral("down"),
+                QStringLiteral("top"), QStringLiteral("bottom")}}}},
+    }, {QStringLiteral("catalog_revision"), QStringLiteral("scope"), QStringLiteral("names"), QStringLiteral("position")});
+    auto movePreview = CapabilitySchemaContext::capability("macro.move.preview", "qkm_preview_changes", Read | Configure, true,
+        CapabilitySchemaContext::schema({{QStringLiteral("action"), QJsonObject{{QStringLiteral("const"), QStringLiteral("macro.move")}}},
+            {QStringLiteral("macro"), moveFields}}, {QStringLiteral("action"), QStringLiteral("macro")}));
+    auto moveApply = CapabilitySchemaContext::capability("macro.move.apply", "qkm_apply_changes", Read | Configure, false, ctx.settingsApplySchema);
+    for (auto *item : {&movePreview, &moveApply}) {
+        item->insert(QStringLiteral("limitations"), QJsonArray{QStringLiteral("current_loaded_macro_catalog"),
+            QStringLiteral("one_contiguous_range_within_scope"), QStringLiteral("idle_after_completed_cleanup"),
+            QStringLiteral("memory_only_no_save_or_start")});
+        item->insert(QStringLiteral("validation_budget_ms"), MappingChangeBudgetMs);
+        capabilities.append(*item);
+    }
+
+    const QJsonObject copyPosEnum{{QStringLiteral("type"), QStringLiteral("string")},
+        {QStringLiteral("enum"), QJsonArray{QStringLiteral("top"), QStringLiteral("bottom"),
+            QStringLiteral("above"), QStringLiteral("below")}}};
+    QJsonObject copyToSchema = CapabilitySchemaContext::schema({
+        {QStringLiteral("position"), copyPosEnum},
+        {QStringLiteral("anchor_name"), nameSchema},
+    }, {QStringLiteral("position")});
+    copyToSchema.insert(QStringLiteral("if"), QJsonObject{{QStringLiteral("properties"),
+        QJsonObject{{QStringLiteral("position"), QJsonObject{{QStringLiteral("enum"),
+            QJsonArray{QStringLiteral("above"), QStringLiteral("below")}}}}}}});
+    copyToSchema.insert(QStringLiteral("then"), QJsonObject{{QStringLiteral("required"),
+        QJsonArray{QStringLiteral("anchor_name")}}});
+    copyToSchema.insert(QStringLiteral("else"), QJsonObject{{QStringLiteral("not"),
+        QJsonObject{{QStringLiteral("required"), QJsonArray{QStringLiteral("anchor_name")}}}}});
+    const QJsonObject duplicateFields = CapabilitySchemaContext::schema({
+        {QStringLiteral("catalog_revision"), ctx.revision},
+        {QStringLiteral("scope"), scopeSchema},
+        {QStringLiteral("target_scope"), scopeSchema},
+        {QStringLiteral("names"), namesSchema},
+        {QStringLiteral("copy_to"), copyToSchema},
+    }, {QStringLiteral("catalog_revision"), QStringLiteral("scope"), QStringLiteral("names"), QStringLiteral("copy_to")});
+    auto dupPreview = CapabilitySchemaContext::capability("macro.duplicate.preview", "qkm_preview_changes", Read | Configure, true,
+        CapabilitySchemaContext::schema({{QStringLiteral("action"), QJsonObject{{QStringLiteral("const"), QStringLiteral("macro.duplicate")}}},
+            {QStringLiteral("macro"), duplicateFields}}, {QStringLiteral("action"), QStringLiteral("macro")}));
+    auto dupApply = CapabilitySchemaContext::capability("macro.duplicate.apply", "qkm_apply_changes", Read | Configure, false, ctx.settingsApplySchema);
+    for (auto *item : {&dupPreview, &dupApply}) {
+        item->insert(QStringLiteral("limitations"), QJsonArray{QStringLiteral("current_loaded_macro_catalog"),
+            QStringLiteral("basic_letter_or_digit_sequence_only"), QStringLiteral("auto_unique_copy_suffix_on_collision"),
+            QStringLiteral("idle_after_completed_cleanup"), QStringLiteral("memory_only_no_save_or_start")});
+        item->insert(QStringLiteral("validation_budget_ms"), MappingChangeBudgetMs);
+        capabilities.append(*item);
+    }
+
+    const QJsonObject renameFields = CapabilitySchemaContext::schema({
+        {QStringLiteral("catalog_revision"), ctx.revision},
+        {QStringLiteral("scope"), scopeSchema},
+        {QStringLiteral("old_name"), nameSchema},
+        {QStringLiteral("new_name"), nameSchema},
+    }, {QStringLiteral("catalog_revision"), QStringLiteral("scope"), QStringLiteral("old_name"), QStringLiteral("new_name")});
+    auto renamePreview = CapabilitySchemaContext::capability("macro.rename.preview", "qkm_preview_changes", Read | Configure, true,
+        CapabilitySchemaContext::schema({{QStringLiteral("action"), QJsonObject{{QStringLiteral("const"), QStringLiteral("macro.rename")}}},
+            {QStringLiteral("macro"), renameFields}}, {QStringLiteral("action"), QStringLiteral("macro")}));
+    auto renameApply = CapabilitySchemaContext::capability("macro.rename.apply", "qkm_apply_changes", Read | Configure, false, ctx.settingsApplySchema);
+    for (auto *item : {&renamePreview, &renameApply}) {
+        item->insert(QStringLiteral("limitations"), QJsonArray{QStringLiteral("current_loaded_macro_catalog"),
+            QStringLiteral("basic_letter_or_digit_sequence_only"), QStringLiteral("existing_references_preserved"),
+            QStringLiteral("idle_after_completed_cleanup"), QStringLiteral("memory_only_no_save_or_start")});
+        item->insert(QStringLiteral("validation_budget_ms"), MappingChangeBudgetMs);
+        capabilities.append(*item);
+    }
+}
+
+#ifdef Q_CC_MSVC
+__declspec(noinline)
+#endif
 void appendScaleGyroThresholdAndConfigLoadCapabilities(QJsonArray &capabilities, bool standardMode, const CapabilitySchemaContext &ctx)
 {
     auto restoreProcessPathPreviewCap = CapabilitySchemaContext::capability("configuration.restore_process_path.preview", "qkm_preview_changes", Read | Configure, true,
@@ -4140,6 +4360,7 @@ void appendScaleGyroThresholdAndConfigLoadCapabilities(QJsonArray &capabilities,
     appendMultiInputFilterKeysCapabilities(capabilities, ctx);
     appendProfileCustomIconCapabilities(capabilities, ctx);
     appendMappingKeyCommentsCapabilities(capabilities, ctx);
+    appendMacroOpsCapabilities(capabilities, ctx);
     if (standardMode) {
         auto load = CapabilitySchemaContext::capability("configuration.load.preview", "qkm_preview_changes", Read | Configure, true,
             CapabilitySchemaContext::schema({{QStringLiteral("action"), QJsonObject{{QStringLiteral("const"), QStringLiteral("configuration.load")}}},

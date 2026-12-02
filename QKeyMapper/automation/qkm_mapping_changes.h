@@ -441,6 +441,13 @@ struct MacroChangeArguments {
     std::optional<QStringList> segmentComments;
     QByteArray importDocument;
     bool overwriteImportDuplicates = false;
+    QStringList namesToMove;
+    QString movePosition;
+    QStringList namesToDuplicate;
+    QString targetScope;
+    QString duplicatePosition;
+    QString oldName;
+    QString newName;
 };
 
 struct IgnoreRuleChangeArguments {
@@ -482,7 +489,8 @@ struct ConfigurationListBinding {
 
 enum class MappingChangeMethod { Preview, Apply, Cancel, Operation, Stop, Start };
 enum class MappingChangeAction { AddMapping, SaveConfiguration, DeleteMapping, UpdateMapping, UpdateIbInputPreferences,
-    UpsertMacro, DeleteMacro, ImportMacro, UpsertIgnoreRule, DeleteIgnoreRule, RestoreDefaultIgnoreRules, ImportConfiguration, SaveConfigurationImport, ChangeConfigurationList };
+    UpsertMacro, DeleteMacro, ImportMacro, MoveMacro, DuplicateMacro, RenameMacro,
+    UpsertIgnoreRule, DeleteIgnoreRule, RestoreDefaultIgnoreRules, ImportConfiguration, SaveConfigurationImport, ChangeConfigurationList };
 struct MappingChangeRequest {
     MappingChangeMethod method = MappingChangeMethod::Preview;
     MappingChangeAction action = MappingChangeAction::AddMapping;

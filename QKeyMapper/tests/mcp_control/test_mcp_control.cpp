@@ -1163,9 +1163,9 @@ __declspec(noinline)
 #endif
 static void verifyExtendedMappingChangeCapabilities(const QJsonArray &capabilities)
 {
-    QCOMPARE(capabilities.size(), 172);
+    QCOMPARE(capabilities.size(), 178);
     const auto demoCapabilities = mappingChangeCapabilities(false);
-    QCOMPARE(demoCapabilities.size(), 164);
+    QCOMPARE(demoCapabilities.size(), 170);
     QCOMPARE(capabilities.at(85).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("general.set_sound_effect.preview"));
     QCOMPARE(capabilities.at(86).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("general.set_sound_effect.apply"));
     QCOMPARE(capabilities.at(87).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("general.set_global_switch_timeout.preview"));
@@ -1314,8 +1314,14 @@ static void verifyExtendedMappingChangeCapabilities(const QJsonArray &capabiliti
     QCOMPARE(capabilities.at(164).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("mapping.set_key_comments.apply"));
     QCOMPARE(capabilities.at(164).toObject().value(QStringLiteral("required_scopes")).toInt(), int(Read | Configure));
     QVERIFY(!capabilities.at(164).toObject().value(QStringLiteral("read_only")).toBool());
-    QCOMPARE(capabilities.at(169).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_auto_match_foreground.preview"));
-    QCOMPARE(capabilities.at(170).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_auto_match_foreground.apply"));
+    QCOMPARE(capabilities.at(165).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("macro.move.preview"));
+    QCOMPARE(capabilities.at(166).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("macro.move.apply"));
+    QCOMPARE(capabilities.at(167).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("macro.duplicate.preview"));
+    QCOMPARE(capabilities.at(168).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("macro.duplicate.apply"));
+    QCOMPARE(capabilities.at(169).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("macro.rename.preview"));
+    QCOMPARE(capabilities.at(170).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("macro.rename.apply"));
+    QCOMPARE(capabilities.at(175).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_auto_match_foreground.preview"));
+    QCOMPARE(capabilities.at(176).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_auto_match_foreground.apply"));
     for (const char *demoId : {
             "general.set_floating_button_drag_coordinate.apply",
             "configuration.set_floating_button_sync_group_note.apply",
@@ -1331,6 +1337,9 @@ static void verifyExtendedMappingChangeCapabilities(const QJsonArray &capabiliti
             "configuration.set_multi_input_filter_keys.apply",
             "configuration.set_custom_icon.apply",
             "mapping.set_key_comments.apply",
+            "macro.move.apply",
+            "macro.duplicate.apply",
+            "macro.rename.apply",
         }) {
         QVERIFY(std::any_of(demoCapabilities.begin(), demoCapabilities.end(), [demoId](const QJsonValue &item) {
             return item.toObject().value(QStringLiteral("id")).toString() == QLatin1String(demoId);
@@ -2726,6 +2735,81 @@ static void verifyMappingKeyCommentsValidation(const QString &previewMethod, con
 #ifdef Q_CC_MSVC
 __declspec(noinline)
 #endif
+static void verifyMacroOpsValidation(const QString &previewMethod, const QString &revision)
+{
+    QVERIFY(previewRequestValid(previewMethod, {
+        {QStringLiteral("action"), QStringLiteral("macro.move")},
+        {QStringLiteral("macro"), QJsonObject{
+            {QStringLiteral("catalog_revision"), revision},
+            {QStringLiteral("scope"), QStringLiteral("configuration")},
+            {QStringLiteral("names"), QJsonArray{QStringLiteral("M1"), QStringLiteral("M2")}},
+            {QStringLiteral("position"), QStringLiteral("up")},
+        }}}));
+    QVERIFY(previewRequestValid(previewMethod, {
+        {QStringLiteral("action"), QStringLiteral("macro.duplicate")},
+        {QStringLiteral("macro"), QJsonObject{
+            {QStringLiteral("catalog_revision"), revision},
+            {QStringLiteral("scope"), QStringLiteral("configuration")},
+            {QStringLiteral("target_scope"), QStringLiteral("universal")},
+            {QStringLiteral("names"), QJsonArray{QStringLiteral("M1")}},
+            {QStringLiteral("copy_to"), QJsonObject{
+                {QStringLiteral("position"), QStringLiteral("below")},
+                {QStringLiteral("anchor_name"), QStringLiteral("U1")},
+            }},
+        }}}));
+    QVERIFY(previewRequestValid(previewMethod, {
+        {QStringLiteral("action"), QStringLiteral("macro.duplicate")},
+        {QStringLiteral("macro"), QJsonObject{
+            {QStringLiteral("catalog_revision"), revision},
+            {QStringLiteral("scope"), QStringLiteral("universal")},
+            {QStringLiteral("names"), QJsonArray{QStringLiteral("U1")}},
+            {QStringLiteral("copy_to"), QJsonObject{{QStringLiteral("position"), QStringLiteral("top")}}},
+        }}}));
+    QVERIFY(previewRequestValid(previewMethod, {
+        {QStringLiteral("action"), QStringLiteral("macro.rename")},
+        {QStringLiteral("macro"), QJsonObject{
+            {QStringLiteral("catalog_revision"), revision},
+            {QStringLiteral("scope"), QStringLiteral("configuration")},
+            {QStringLiteral("old_name"), QStringLiteral("M1")},
+            {QStringLiteral("new_name"), QStringLiteral("M1_renamed")},
+        }}}));
+    for (const QJsonObject &badReq : {
+        QJsonObject{{QStringLiteral("action"), QStringLiteral("macro.move")},
+            {QStringLiteral("macro"), QJsonObject{{QStringLiteral("catalog_revision"), revision},
+                {QStringLiteral("scope"), QStringLiteral("configuration")}, {QStringLiteral("names"), QJsonArray{}},
+                {QStringLiteral("position"), QStringLiteral("up")}}}},
+        QJsonObject{{QStringLiteral("action"), QStringLiteral("macro.move")},
+            {QStringLiteral("macro"), QJsonObject{{QStringLiteral("catalog_revision"), revision},
+                {QStringLiteral("scope"), QStringLiteral("configuration")}, {QStringLiteral("names"), QJsonArray{QStringLiteral("M1"), QStringLiteral("M1")}},
+                {QStringLiteral("position"), QStringLiteral("up")}}}},
+        QJsonObject{{QStringLiteral("action"), QStringLiteral("macro.move")},
+            {QStringLiteral("macro"), QJsonObject{{QStringLiteral("catalog_revision"), revision},
+                {QStringLiteral("scope"), QStringLiteral("configuration")}, {QStringLiteral("names"), QJsonArray{QStringLiteral("M1")}},
+                {QStringLiteral("position"), QStringLiteral("left")}}}},
+        QJsonObject{{QStringLiteral("action"), QStringLiteral("macro.duplicate")},
+            {QStringLiteral("macro"), QJsonObject{{QStringLiteral("catalog_revision"), revision},
+                {QStringLiteral("scope"), QStringLiteral("configuration")}, {QStringLiteral("names"), QJsonArray{QStringLiteral("M1")}},
+                {QStringLiteral("copy_to"), QJsonObject{{QStringLiteral("position"), QStringLiteral("top")}, {QStringLiteral("anchor_name"), QStringLiteral("M1")}}}}}},
+        QJsonObject{{QStringLiteral("action"), QStringLiteral("macro.duplicate")},
+            {QStringLiteral("macro"), QJsonObject{{QStringLiteral("catalog_revision"), revision},
+                {QStringLiteral("scope"), QStringLiteral("configuration")}, {QStringLiteral("names"), QJsonArray{QStringLiteral("M1")}},
+                {QStringLiteral("copy_to"), QJsonObject{{QStringLiteral("position"), QStringLiteral("above")}}}}}},
+        QJsonObject{{QStringLiteral("action"), QStringLiteral("macro.rename")},
+            {QStringLiteral("macro"), QJsonObject{{QStringLiteral("catalog_revision"), revision},
+                {QStringLiteral("scope"), QStringLiteral("configuration")}, {QStringLiteral("old_name"), QString()},
+                {QStringLiteral("new_name"), QStringLiteral("M2")}}}},
+        QJsonObject{{QStringLiteral("action"), QStringLiteral("macro.rename")},
+            {QStringLiteral("macro"), QJsonObject{{QStringLiteral("catalog_revision"), revision},
+                {QStringLiteral("scope"), QStringLiteral("configuration")}, {QStringLiteral("old_name"), QStringLiteral("M1")},
+                {QStringLiteral("new_name"), QStringLiteral("M2")}, {QStringLiteral("extra"), 1}}}},
+    }) {
+        QVERIFY(!previewRequestValid(previewMethod, badReq));
+    }
+}
+
+#ifdef Q_CC_MSVC
+__declspec(noinline)
+#endif
 static void verifyTabManagementArgumentsValidation(const QString &previewMethod, const QString &revision, const QString &sourceRef)
 {
     QJsonObject changed;
@@ -3601,6 +3685,7 @@ void McpControlTest::mappingChangeArguments()
     verifyMultiInputFilterKeysValidation(previewMethod, input);
     verifyProfileCustomIconValidation(previewMethod, input);
     verifyMappingKeyCommentsValidation(previewMethod, revision);
+    verifyMacroOpsValidation(previewMethod, revision);
     verifyWindowAndTrayArgumentsValidation(previewMethod, input);
     verifyWindowMatchAndStartupValidation(previewMethod, input);
     if (QTest::currentTestFailed()) return;
