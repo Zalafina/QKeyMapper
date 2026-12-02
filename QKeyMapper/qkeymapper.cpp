@@ -21386,6 +21386,40 @@ QKeyMapper::OriginalKeyConflictAnalysis QKeyMapper::analyzeOriginalKeyConflict(i
     return analysis;
 }
 
+QKeyMapper::OriginalKeyConflictAnalysis QKeyMapper::analyzeExclusiveEnableConflict(int tabindex, int row) const
+{
+    OriginalKeyConflictAnalysis analysis;
+    if (tabindex < 0 || tabindex >= s_KeyMappingTabInfoList.size()) return analysis;
+    const auto *rows = s_KeyMappingTabInfoList.at(tabindex).KeyMappingData;
+    if (!rows || row < 0 || row >= rows->size()) return analysis;
+    analysis.sourceAvailable = true;
+    const QString &originalKey = rows->at(row).Original_Key;
+    const QString group = normalizeOriginalKeyForExclusiveGroup(originalKey);
+    if (group.isEmpty()) return analysis;
+
+    if (isCommonMappingTabIndex(tabindex)) {
+        const auto conflicts = collectEnabledNormalTabExclusiveGroupConflicts(group);
+        for (const auto &conflict : conflicts) {
+            for (int conflictRow : conflict.Rows) {
+                analysis.disableOtherRows.append(qMakePair(conflict.TabIndex, conflictRow));
+            }
+        }
+        if (!conflicts.isEmpty()) {
+            analysis.confirmationMessage = commonConflictConfirmationMessage(originalKey, conflicts);
+        }
+    } else if (hasCommonExclusiveGroupPresenceForTab(tabindex, group)) {
+        analysis.disableCurrentRow = true;
+        return analysis;
+    }
+
+    for (int i = 0; i < rows->size(); ++i) {
+        if (i == row || rows->at(i).Disabled) continue;
+        if (normalizeOriginalKeyForExclusiveGroup(rows->at(i).Original_Key) != group) continue;
+        analysis.disableOtherRows.append(qMakePair(tabindex, i));
+    }
+    return analysis;
+}
+
 QKeyMapper::ExclusiveGroupConflictResolutionResult QKeyMapper::autoDisableRowIfExclusiveGroupConflict(int tabindex, int row, bool showPopup, bool updateTableWidget)
 {
     if (tabindex < 0 || tabindex >= s_KeyMappingTabInfoList.size()) {
@@ -42982,7 +43016,8 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         const bool triggerUpdate = updating && !trigger.isEmpty();
         const bool batchTrigger = triggerUpdate && !update.batchRows.isEmpty();
         const bool duplicatingRow = updating && !update.copyPosition.isEmpty();
-        if ((validation.confirmConflicts && !update.originalKey.has_value() && !changingCommonFeature && !duplicatingRow)
+        if ((validation.confirmConflicts && !update.originalKey.has_value() && !changingCommonFeature && !duplicatingRow
+                && !(update.disabled.has_value() && !*update.disabled))
             || (validation.confirmScope && !batchTrigger && !restoringProcessPath) || validation.confirmOverwrite || (validation.confirmDelete && !removingTabData)) {
             reject(QStringLiteral("invalid_arguments"), QStringLiteral("Other operation confirmations cannot authorize a settings update."));
             return;
@@ -43317,6 +43352,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         QList<MAP_KEYDATA> duplicateRows;
         int duplicateAnchorDisplay = -1;
         QList<QPair<int, int>> conflictRows;
+        bool blockedByCommonPriority = false;
         QJsonArray changes;
         int displayRow = -1;
         QList<int> categoryDisplayRows;
@@ -44644,14 +44680,16 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             if (update.disabled.has_value()) {
                 after.Disabled = *update.disabled;
                 if (before.Disabled && !after.Disabled) {
-                    const auto analysis = analyzeOriginalKeyConflict(tab, update.sourceRow, after.Original_Key, after.Disabled);
+                    const auto analysis = analyzeExclusiveEnableConflict(tab, update.sourceRow);
                     if (!analysis.sourceAvailable) {
                         reject(QStringLiteral("context_busy"), QStringLiteral("The source row is no longer available."));
                         return;
                     }
-                    if (analysis.disableCurrentRow || !analysis.disableOtherRows.isEmpty()) {
-                        reject(QStringLiteral("unsupported_capability"), QStringLiteral("Enabling this row would change other rows or invoke Common priority; resolve this change in the GUI."));
-                        return;
+                    if (analysis.disableCurrentRow) {
+                        after.Disabled = true;
+                        blockedByCommonPriority = true;
+                    } else {
+                        conflictRows = analysis.disableOtherRows;
                     }
                 }
             }
@@ -44721,6 +44759,9 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                     : rowModeUpdate ? QStringLiteral("update_row_modes")
                     : keyUpdate ? QStringLiteral("update_row_keys") : QStringLiteral("update_send_method")},
                 {QStringLiteral("before"), automationSourceRow(before)}, {QStringLiteral("after"), automationSourceRow(after)}};
+            if (blockedByCommonPriority) {
+                change.insert(QStringLiteral("blocked_by_common_priority"), true);
+            }
         } else {
             if (preferenceArguments.revision != preferencesRevision) {
                 reject(QStringLiteral("stale_preview"), QStringLiteral("The preferences revision belongs to an older context; query state again."));
@@ -44852,7 +44893,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             return;
         }
         if (confirmationRequired && !validation.confirmConflicts) {
-            reject(QStringLiteral("confirmation_required"), QStringLiteral("Review every listed row before confirming the Common conflict changes in a fresh preview."));
+            reject(QStringLiteral("confirmation_required"), QStringLiteral("Review every listed row before confirming the conflict changes in a fresh preview."));
             return;
         }
         if (validation.confirmConflicts && !confirmationRequired) {
@@ -45403,6 +45444,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             result.insert(QStringLiteral("category_filter"), automationCategoryFilterValue(getCurrentCategoryFilters()));
         }
         if (confirmationRequired) result.insert(QStringLiteral("disabled_other_rows"), int(conflictRows.size()));
+        if (blockedByCommonPriority) result.insert(QStringLiteral("blocked_by_common_priority"), true);
         if (updating) {
             QString bindingError;
             const auto after = collectAutomationSourceSnapshotWithAccess(bindingError);

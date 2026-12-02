@@ -2958,6 +2958,7 @@ private:
     };
     OriginalKeyConflictAnalysis analyzeOriginalKeyConflict(int tabindex, int row, const QString &originalKey, bool disabled,
                                                           const QList<MAP_KEYDATA> *candidateRows = nullptr) const;
+    OriginalKeyConflictAnalysis analyzeExclusiveEnableConflict(int tabindex, int row) const;
 
     int insertPreparedKeyMappingDataAtTargetRow(int targetTabIndex, int insertRow, QList<MAP_KEYDATA> &targetRows,
                                                 const QList<MAP_KEYDATA> &rowsToInsert);

@@ -4606,7 +4606,7 @@ QJsonArray mappingChangeCapabilities(bool standardMode)
         limits.append(QStringLiteral("common_update_requires_confirmation_to_disable_normal_rows"));
         limits.append(QStringLiteral("key_up_edit_requires_send_timing_2_3_4"));
         limits.append(QStringLiteral("disabled_updates_are_separate_from_key_and_method_updates"));
-        limits.append(QStringLiteral("disabled_updates_require_no_exclusive_side_effects"));
+        limits.append(QStringLiteral("disabled_enable_conflicts_require_confirmation_common_priority_preserved"));
         limits.append(QStringLiteral("hidden_rows_require_explicit_gui_reveal"));
         item->insert(QStringLiteral("limitations"), limits);
     }

@@ -611,7 +611,7 @@ PC-W10／a8b8a6fa 的解析及 GUI 链路，当前 WRITE-64 候选不改这些�
 | `U-item/repeatByKeyCheckBox` | QCheckBox；RepeatByKey | `on_repeatByKeyCheckBox_stateChanged @3990` | 运行约束待核 |
 | `U-item/repeatByTimesCheckBox` | QCheckBox；RepeatTimes | `on_repeatByTimesCheckBox_stateChanged @4019` | 运行约束待核 |
 | `U-item/repeatTimesSpinBox` | QSpinBox | `on_repeatTimesSpinBox_valueChanged @4047` | 运行约束待核 |
-| `U-item/disabledCheckBox` | QCheckBox；Disabled | `on_disabledCheckBox_stateChanged @3768` | 运行约束待核 |
+| `U-item/disabledCheckBox` | QCheckBox；Disabled | `on_disabledCheckBox_stateChanged @3768` | `MAP-ENABLE-CONFLICT-280 [Gemini]` 已补齐 `mapping.update(disabled=false)` 同表与 Common 跨表互斥冲突级联确认（`confirm_conflicts=true`）及 Common 优先级阻塞（`blocked_by_common_priority=true`）等价性 |
 | `U-item/mappingCodeLineEdit` | QLineEdit | 手动／间接绑定待逐项定位 | readOnly=true |
 | `U-item/copyMappingCodeButton` | QPushButton；Copy KMC | 手动／间接绑定待逐项定位 | 运行约束待核 |
 | `U-item/applyClipboardMappingCodeButton` | QPushButton；Apply KMC | 手动／间接绑定待逐项定位 | 运行约束待核 |
