@@ -852,7 +852,63 @@ bool parseMappingFloatingButtonUpdate(const QJsonValue &rawValue, MappingFloatin
 #ifdef Q_CC_MSVC
 __declspec(noinline)
 #endif
-bool validateRowAppearancePreview(bool isCrosshair, const QJsonObject &arguments,
+static bool parseMappingKeyCommentsUpdate(const QJsonValue &raw, MappingKeyCommentsUpdate &out, const char *&errorOut)
+{
+    const auto fail = [&](const char *msg) {
+        errorOut = msg;
+        return false;
+    };
+    if (!raw.isObject()) {
+        return fail("key_comments must be an object.");
+    }
+    const QJsonObject fields = raw.toObject();
+    if (fields.isEmpty()) {
+        return fail("Provide at least one key_comments field.");
+    }
+    const auto parseList = [&](const QJsonValue &val, std::optional<QStringList> &target) -> bool {
+        if (!val.isArray()) {
+            return fail("Comment list must be an array of strings.");
+        }
+        const QJsonArray arr = val.toArray();
+        if (arr.size() > 512) {
+            return fail("Comment list must contain at most 512 entries.");
+        }
+        QStringList parsed;
+        parsed.reserve(arr.size());
+        for (const QJsonValue &item : arr) {
+            if (!item.isString()) {
+                return fail("Each segment comment must be a string.");
+            }
+            const QString s = item.toString();
+            if (s.size() > 1024 || s.contains(QLatin1Char('\0'))) {
+                return fail("Each segment comment must be at most 1024 UTF-16 code units without NUL.");
+            }
+            parsed.append(s);
+        }
+        target = std::move(parsed);
+        return true;
+    };
+    for (auto it = fields.constBegin(); it != fields.constEnd(); ++it) {
+        if (it.key() == QLatin1String("mapping_key_comments")) {
+            if (!parseList(it.value(), out.mappingKeyComments)) return false;
+        } else if (it.key() == QLatin1String("key_up_mapping_key_comments")) {
+            if (!parseList(it.value(), out.keyUpMappingKeyComments)) return false;
+        } else {
+            return fail("Unknown key_comments field.");
+        }
+    }
+    if (!out.hasAny()) {
+        return fail("Provide at least one key_comments field.");
+    }
+    return true;
+}
+
+enum class RowDirectPreviewKind { Crosshair, FloatingButton, KeyComments };
+
+#ifdef Q_CC_MSVC
+__declspec(noinline)
+#endif
+bool validateRowAppearancePreview(RowDirectPreviewKind kind, const QJsonObject &arguments,
     MappingChangeRequest &result, const char *&errorOut)
 {
     const auto fail = [&](const char *msg) {
@@ -876,18 +932,24 @@ bool validateRowAppearancePreview(bool isCrosshair, const QJsonObject &arguments
     result.update.sourceTabRef = parts.at(0) + QStringLiteral(":source:") + parts.at(2);
     result.update.sourceRow = row;
     result.update.sendMethod = -1;
-    if (isCrosshair) {
+    if (kind == RowDirectPreviewKind::Crosshair) {
         MappingCrosshairUpdate parsedCrosshair;
         if (!parseMappingCrosshairUpdate(arguments.value(QStringLiteral("crosshair")), parsedCrosshair, errorOut)) {
             return false;
         }
         result.update.crosshair = parsedCrosshair;
-    } else {
+    } else if (kind == RowDirectPreviewKind::FloatingButton) {
         MappingFloatingButtonUpdate parsedFloatingButton;
         if (!parseMappingFloatingButtonUpdate(arguments.value(QStringLiteral("floating_button")), parsedFloatingButton, errorOut)) {
             return false;
         }
         result.update.floatingButton = parsedFloatingButton;
+    } else {
+        MappingKeyCommentsUpdate parsedComments;
+        if (!parseMappingKeyCommentsUpdate(arguments.value(QStringLiteral("key_comments")), parsedComments, errorOut)) {
+            return false;
+        }
+        result.update.keyComments = std::move(parsedComments);
     }
     return true;
 }
@@ -2537,6 +2599,7 @@ MappingChangeRequest validateMappingChangeRequest(const QString &method, const Q
     const bool updatePreview = preview && action == QJsonValue(QStringLiteral("mapping.update"));
     const bool crosshairPreview = preview && action == QLatin1String("mapping.set_crosshair");
     const bool floatingButtonPreview = preview && action == QLatin1String("mapping.set_floating_button");
+    const bool keyCommentsPreview = preview && action == QLatin1String("mapping.set_key_comments");
     const bool duplicatePreview = preview && action == QLatin1String("mapping.duplicate");
     MappingRowMove rowMove = MappingRowMove::None;
     if (preview) {
@@ -2616,7 +2679,7 @@ MappingChangeRequest validateMappingChangeRequest(const QString &method, const Q
         || pointDisplayKeysPreview || customNotificationPreview || windowMatchCriteriaPreview || autoMatchForegroundPreview || sendToSameWindowsPreview || restoreProcessPathPreview || displayScalePreview || startupPositionPreview;
     const bool preferencesPreview = preview && action == QJsonValue(QStringLiteral("ibinput.preferences.update"));
     if (preview && !action.isUndefined() && (!action.isString()
-        || (action.toString() != QStringLiteral("mapping.add") && !savePreview && !deletePreview && !updatePreview && !crosshairPreview && !floatingButtonPreview && !movePreview && !duplicatePreview && !renamePreview && !tabActionPreview && !preferencesPreview))) return fail("Unsupported preview action.");
+        || (action.toString() != QStringLiteral("mapping.add") && !savePreview && !deletePreview && !updatePreview && !crosshairPreview && !floatingButtonPreview && !keyCommentsPreview && !movePreview && !duplicatePreview && !renamePreview && !tabActionPreview && !preferencesPreview))) return fail("Unsupported preview action.");
     const QString idField = query ? QStringLiteral("operation_id") : QStringLiteral("preview_id");
     const char *singleTabField = renamePreview ? "tab_name"
         : tabHotkeyPreview ? "tab_hotkey"
@@ -2686,6 +2749,8 @@ MappingChangeRequest validateMappingChangeRequest(const QString &method, const Q
         allowed = {QStringLiteral("action"), QStringLiteral("source_ref"), QStringLiteral("crosshair")};
     } else if (floatingButtonPreview) {
         allowed = {QStringLiteral("action"), QStringLiteral("source_ref"), QStringLiteral("floating_button")};
+    } else if (keyCommentsPreview) {
+        allowed = {QStringLiteral("action"), QStringLiteral("source_ref"), QStringLiteral("key_comments")};
     } else if (movePreview) {
         allowed = {QStringLiteral("action"), QStringLiteral("source_ref"), QStringLiteral("source_refs")};
     } else if (duplicatePreview) {
@@ -2753,9 +2818,12 @@ MappingChangeRequest validateMappingChangeRequest(const QString &method, const Q
         }
         return result;
     }
-    if (crosshairPreview || floatingButtonPreview) {
+    if (crosshairPreview || floatingButtonPreview || keyCommentsPreview) {
         const char *parseError = nullptr;
-        if (!validateRowAppearancePreview(crosshairPreview, arguments, result, parseError)) {
+        const RowDirectPreviewKind kind = crosshairPreview ? RowDirectPreviewKind::Crosshair
+            : floatingButtonPreview ? RowDirectPreviewKind::FloatingButton
+            : RowDirectPreviewKind::KeyComments;
+        if (!validateRowAppearancePreview(kind, arguments, result, parseError)) {
             return fail(parseError);
         }
         return result;
@@ -3886,6 +3954,45 @@ void appendProfileCustomIconCapabilities(QJsonArray &capabilities, const Capabil
 #ifdef Q_CC_MSVC
 __declspec(noinline)
 #endif
+void appendMappingKeyCommentsCapabilities(QJsonArray &capabilities, const CapabilitySchemaContext &ctx)
+{
+    const QJsonObject commentListSchema{
+        {QStringLiteral("type"), QStringLiteral("array")},
+        {QStringLiteral("maxItems"), 512},
+        {QStringLiteral("items"), QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("string")},
+            {QStringLiteral("maxLength"), 1024},
+            {QStringLiteral("pattern"), QStringLiteral("^[^\\u0000]*$")},
+        }},
+    };
+    const QJsonObject keyCommentsSchema{
+        {QStringLiteral("type"), QStringLiteral("object")},
+        {QStringLiteral("additionalProperties"), false},
+        {QStringLiteral("minProperties"), 1},
+        {QStringLiteral("properties"), QJsonObject{
+            {QStringLiteral("mapping_key_comments"), commentListSchema},
+            {QStringLiteral("key_up_mapping_key_comments"), commentListSchema},
+        }},
+    };
+    auto previewCap = CapabilitySchemaContext::capability("mapping.set_key_comments.preview", "qkm_preview_changes", Read | Configure, true,
+        CapabilitySchemaContext::schema({{QStringLiteral("action"), QJsonObject{{QStringLiteral("const"), QStringLiteral("mapping.set_key_comments")}}},
+            {QStringLiteral("source_ref"), ctx.reference},
+            {QStringLiteral("key_comments"), keyCommentsSchema}},
+            {QStringLiteral("action"), QStringLiteral("source_ref"), QStringLiteral("key_comments")}));
+    auto applyCap = CapabilitySchemaContext::capability("mapping.set_key_comments.apply", "qkm_apply_changes", Read | Configure, false, ctx.settingsApplySchema);
+    for (auto *item : {&previewCap, &applyCap}) {
+        item->insert(QStringLiteral("limitations"), QJsonArray{QStringLiteral("current_visible_attached_row"),
+            QStringLiteral("empty_to_clear_or_match_segment_count"),
+            QStringLiteral("key_up_comments_require_send_timing_2_3_or_4"),
+            QStringLiteral("idle_after_completed_cleanup"), QStringLiteral("memory_only_no_save_or_start")});
+        item->insert(QStringLiteral("validation_budget_ms"), MappingChangeBudgetMs);
+        capabilities.append(*item);
+    }
+}
+
+#ifdef Q_CC_MSVC
+__declspec(noinline)
+#endif
 void appendScaleGyroThresholdAndConfigLoadCapabilities(QJsonArray &capabilities, bool standardMode, const CapabilitySchemaContext &ctx)
 {
     auto restoreProcessPathPreviewCap = CapabilitySchemaContext::capability("configuration.restore_process_path.preview", "qkm_preview_changes", Read | Configure, true,
@@ -4032,6 +4139,7 @@ void appendScaleGyroThresholdAndConfigLoadCapabilities(QJsonArray &capabilities,
     appendSystemFilterKeySettingsCapabilities(capabilities, ctx);
     appendMultiInputFilterKeysCapabilities(capabilities, ctx);
     appendProfileCustomIconCapabilities(capabilities, ctx);
+    appendMappingKeyCommentsCapabilities(capabilities, ctx);
     if (standardMode) {
         auto load = CapabilitySchemaContext::capability("configuration.load.preview", "qkm_preview_changes", Read | Configure, true,
             CapabilitySchemaContext::schema({{QStringLiteral("action"), QJsonObject{{QStringLiteral("const"), QStringLiteral("configuration.load")}}},

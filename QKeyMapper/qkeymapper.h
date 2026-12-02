@@ -2379,6 +2379,7 @@ public:
         bool deferTabDisplayRefresh = false);
     MappingCrosshairSettings getMappingSourceRowCrosshairSettings(int tabIndex, int row) const;
     bool setMappingSourceRowCrosshairSettings(int tabIndex, int row, const MappingCrosshairSettings &settings);
+    bool setMappingSourceRowKeyComments(int tabIndex, int row, const std::optional<QStringList> &mappingComments, const std::optional<QStringList> &keyUpComments);
     static MappingFloatingButtonSettings floatingButtonSettingsFromRow(const MAP_KEYDATA &row);
     static void writeFloatingButtonSettingsToRow(MAP_KEYDATA &row, const MappingFloatingButtonSettings &settings);
     static bool isValidFloatingButtonSettings(const MappingFloatingButtonSettings &settings);

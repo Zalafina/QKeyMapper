@@ -450,7 +450,7 @@ PC-W10／a8b8a6fa 的解析及 GUI 链路，当前 WRITE-64 候选不改这些�
 | ACT-FLOAT-VISIBILITY | 隐藏单个／全部、显示全部浮动按钮 | 同上；M2-B；手工隐藏标记与自动开始／停止显示规则 |
 | ACT-PANEL | VButton 面板设定／保存／移动 | `QVButtonPanel::showPanelContextMenu`；M2-B；运行面板状态与保存分离 |
 | ACT-MACRO | 普通／通用宏编辑、载入、序列编辑；排序／复制／四种插入／删除；宏表导入导出及分类筛选 | `MacroListDataTableWidget::contextMenuEvent`、`QMacroListDialog`；M2-A；同名覆盖、范围、引用及递归风险，每项还须拆出正式命令 |
-| ACT-SEQUENCE | 序列编辑／载入／排序／复制／替换／四种插入／四种空白插入／删除／撤销重做／确认取消 | `MappingSequenceEditTableWidget::contextMenuEvent`、`QMappingSequenceEdit`；M2-A；编辑草稿与最终提交、分段备注 |
+| ACT-SEQUENCE | 序列编辑／载入／排序／复制／替换／四种插入／四种空白插入／删除／撤销重做／确认取消 | `MappingSequenceEditTableWidget::contextMenuEvent`、`QMappingSequenceEdit`；M2-A；`MAP-COMMENTS-278 [Gemini]` 已接入单行按下/抬起分段备注 `mapping.set_key_comments`（`QMappingSequenceEdit::normalizedSegmentComment()` 规范化与 `SendTiming` 守卫，补齐 `collectMappingTableSaveValues` `97/97`）；序列弹窗交互草稿与撤销/重做及复杂序列结构编辑仍待 |
 | ACT-PROCESS-COPY | 进程列表信息复制和选中目标载入窗口条件 | `ProcessInfoTableWidget::contextMenuEvent` 及主窗点击事件；M2-B；快照与窗口销毁竞态 |
 | ACT-COLOR-RESTORE | 颜色选择器右键恢复默认 | `ColorPickerWidget`；M2-B；预览／提交／取消和消费者联动 |
 | ACT-CONFIG-TRANSFER | 配置导入／导出文件选择、配置组多选及确认／取消 | `SettingTransferDialog`／`GroupSelectionWidget`；M2-A；222／223 验真实 GUI 及正式普通组导出。224 真 GUI 验普通组失败保护。226／228～230 验有界解码、同名合并、独立草稿、固定 INI 保存、写失败草稿保留和正式 Rust 冷读。231 验无输入监视、停止清理和旧草稿失效。现限未加载普通组，路径、自动匹配和系统筛选键受限；General、全局及排序续接 |
@@ -569,12 +569,12 @@ PC-W10／a8b8a6fa 的解析及 GUI 链路，当前 WRITE-64 候选不改这些�
 
 | 稳定定位 ID | 控件类型／原始文案 | 绑定线索（该 cpp 的基线行号） | UI 声明线索 |
 |---|---|---|---|
-| `U-item/mappingKey_KeyUpSequenceEditButton` | QPushButton；SeqEdit | `on_mappingKey_KeyUpSequenceEditButton_clicked @4407` | 运行约束待核 |
+| `U-item/mappingKey_KeyUpSequenceEditButton` | QPushButton；SeqEdit | `on_mappingKey_KeyUpSequenceEditButton_clicked @4407` | `MAP-COMMENTS-278 [Gemini]` 已接入单行抬起分段备注 `mapping.set_key_comments`（`key_up_mapping_key_comments`，仅 `SendTiming` `2/3/4` 允许）；序列弹窗交互草稿待核 |
 | `U-item/originalKeyLineEdit` | QLineEdit | `connect returnPressed @179` | 运行约束待核 |
 | `U-item/indexValueLineEdit` | QLineEdit | 手动／间接绑定待逐项定位 | readOnly=true |
 | `U-item/updateMappingInfoButton` | QPushButton；Mapping Update | `on_updateMappingInfoButton_clicked @4465` | 运行约束待核 |
 | `U-item/SetupDialog_MappingKey_KeyUpLineEdit` | KeyStringLineEdit | `connect returnPressed @181` | 运行约束待核 |
-| `U-item/mappingKey_SequenceEditButton` | QPushButton；SeqEdit | `on_mappingKey_SequenceEditButton_clicked @4361` | 运行约束待核 |
+| `U-item/mappingKey_SequenceEditButton` | QPushButton；SeqEdit | `on_mappingKey_SequenceEditButton_clicked @4361` | `MAP-COMMENTS-278 [Gemini]` 已接入单行按下分段备注 `mapping.set_key_comments`（`mapping_key_comments`）；序列弹窗交互草稿待核 |
 | `U-item/SetupDialog_MappingKeyLineEdit` | KeyStringLineEdit | `connect returnPressed @180` | 运行约束待核 |
 | `U-item/oriList_SelectKeyboardButton` | QPushButton | `connect toggled @518` | checkable=true |
 | `U-item/oriList_SelectMouseButton` | QPushButton | `connect toggled @520` | checkable=true |

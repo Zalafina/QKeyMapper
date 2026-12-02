@@ -1143,6 +1143,23 @@ struct ProfileCustomIconUpdate {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+struct MappingKeyCommentsFields {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mapping_key_comments: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key_up_mapping_key_comments: Option<Vec<String>>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct MappingKeyCommentsUpdate {
+    action: String,
+    source_ref: String,
+    key_comments: MappingKeyCommentsFields,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct ProcessIconAsTrayIcon {
     action: String,
     source_tab_ref: String,
@@ -2406,6 +2423,32 @@ pub fn parse(tool: &str, arguments: Object) -> Result<Object, InvalidMessage> {
                     };
                     return typed(arguments, |v: &ProfileCustomIconUpdate| {
                         tab_ref(&v.source_tab_ref) && valid_image_path(&v.custom_icon_path)
+                    });
+                }
+                Some("mapping.set_key_comments") => {
+                    if arguments
+                        .get("key_comments")
+                        .and_then(Value::as_object)
+                        .is_some_and(|fields| fields.values().any(Value::is_null))
+                    {
+                        return Err(InvalidMessage);
+                    }
+                    let valid_list = |list: &Vec<String>| {
+                        list.len() <= 512
+                            && list
+                                .iter()
+                                .all(|s| s.encode_utf16().count() <= 1024 && !s.contains('\0'))
+                    };
+                    return typed(arguments, |v: &MappingKeyCommentsUpdate| {
+                        let f = &v.key_comments;
+                        let has_any = f.mapping_key_comments.is_some()
+                            || f.key_up_mapping_key_comments.is_some();
+                        row_ref(&v.source_ref)
+                            && has_any
+                            && f.mapping_key_comments.as_ref().is_none_or(valid_list)
+                            && f.key_up_mapping_key_comments
+                                .as_ref()
+                                .is_none_or(valid_list)
                     });
                 }
                 Some("configuration.set_auto_match_foreground") => {
@@ -4431,6 +4474,49 @@ mod tests {
             json!({"action": "configuration.set_custom_icon", "source_tab_ref": tab, "custom_icon_path": "", "extra": 1}),
         ] {
             assert!(preview(&bad).is_err(), "expected error for {bad}");
+        }
+    }
+
+    #[test]
+    fn mapping_key_comments_checks_lists_and_bounds() {
+        let preview =
+            |value: &Value| parse("qkm_preview_changes", value.as_object().unwrap().clone());
+        let row = format!("{}:row:0:0", "a".repeat(64));
+        for good in [
+            json!({"mapping_key_comments": []}),
+            json!({"mapping_key_comments": ["step 1", ""]}),
+            json!({"key_up_mapping_key_comments": ["up 1"]}),
+            json!({"mapping_key_comments": ["a"], "key_up_mapping_key_comments": ["b"]}),
+        ] {
+            let parsed = preview(&json!({
+                "action": "mapping.set_key_comments",
+                "source_ref": row,
+                "key_comments": good
+            }))
+            .unwrap();
+            assert_eq!(parsed.get("action").and_then(Value::as_str), Some("mapping.set_key_comments"));
+        }
+        let too_long = "a".repeat(1025);
+        let too_many: Vec<&str> = vec!["x"; 513];
+        for bad in [
+            json!({}),
+            json!({"mapping_key_comments": "str"}),
+            json!({"mapping_key_comments": [123]}),
+            json!({"mapping_key_comments": null}),
+            json!({"mapping_key_comments": [too_long]}),
+            json!({"mapping_key_comments": too_many}),
+            json!({"mapping_key_comments": ["bad\0nul"]}),
+            json!({"mapping_key_comments": ["a"], "extra": []}),
+        ] {
+            assert!(
+                preview(&json!({
+                    "action": "mapping.set_key_comments",
+                    "source_ref": row,
+                    "key_comments": bad
+                }))
+                .is_err(),
+                "expected error for {bad}"
+            );
         }
     }
 

@@ -298,6 +298,17 @@ struct SystemFilterKeySettingsUpdate {
     }
 };
 
+struct MappingKeyCommentsUpdate {
+    std::optional<QStringList> mappingKeyComments;
+    std::optional<QStringList> keyUpMappingKeyComments;
+
+    bool hasAny() const
+    {
+        return mappingKeyComments.has_value()
+            || keyUpMappingKeyComments.has_value();
+    }
+};
+
 struct MappingUpdateArguments {
     QString sourceReference;
     QString sourceRevision;
@@ -366,6 +377,7 @@ struct MappingUpdateArguments {
     std::optional<TabCustomImageUpdate> tabCustomImage;
     std::optional<MappingCrosshairUpdate> crosshair;
     std::optional<MappingFloatingButtonUpdate> floatingButton;
+    std::optional<MappingKeyCommentsUpdate> keyComments;
     std::optional<bool> floatingButtonShowDragCoordinate;
     std::optional<FloatingButtonSyncGroupNoteUpdate> floatingButtonSyncGroupNote;
     std::optional<FloatingButtonSyncGroupMoveUpdate> floatingButtonSyncGroupMove;

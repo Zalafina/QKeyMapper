@@ -18906,6 +18906,31 @@ bool QKeyMapper::setMappingSourceRowCrosshairSettings(int tabIndex, int row, con
     return true;
 }
 
+bool QKeyMapper::setMappingSourceRowKeyComments(
+    int tabIndex, int row,
+    const std::optional<QStringList> &mappingComments,
+    const std::optional<QStringList> &keyUpComments)
+{
+    if (tabIndex < 0 || tabIndex >= s_KeyMappingTabInfoList.size()) {
+        return false;
+    }
+    KeyMappingTab_Info &tab = s_KeyMappingTabInfoList[tabIndex];
+    if (!tab.KeyMappingData || row < 0 || row >= tab.KeyMappingData->size()) {
+        return false;
+    }
+    MAP_KEYDATA &d = (*tab.KeyMappingData)[row];
+    const QStringList afterMapping = mappingComments ? *mappingComments : d.MappingKeys_Comments;
+    const QStringList afterKeyUp = keyUpComments ? *keyUpComments : d.MappingKeys_KeyUp_Comments;
+    if (afterMapping == d.MappingKeys_Comments && afterKeyUp == d.MappingKeys_KeyUp_Comments) {
+        return false;
+    }
+    d.MappingKeys_Comments = afterMapping;
+    d.MappingKeys_KeyUp_Comments = afterKeyUp;
+    ++m_AutomationSourceEpoch;
+    requestSaveSettingDirty();
+    return true;
+}
+
 MappingFloatingButtonSettings QKeyMapper::floatingButtonSettingsFromRow(const MAP_KEYDATA &d)
 {
     using namespace QKeyMapperConstants;
@@ -43133,6 +43158,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         const bool noteUpdate = updating && update.note.has_value();
         const bool crosshairUpdate = updating && update.crosshair.has_value();
         const bool floatingButtonUpdate = updating && update.floatingButton.has_value();
+        const bool keyCommentsUpdate = updating && update.keyComments.has_value();
         const bool categoryUpdate = updating && update.category.has_value();
         const bool rowModeUpdate = updating && !update.rowModes.isEmpty() && !triggerUpdate;
         const bool sendTimingUpdate = updating && update.sendTiming.has_value();
@@ -44249,6 +44275,53 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             if (merged.styleCodeApplied) {
                 change.insert(QStringLiteral("style_code_applied"), merged.styleCodeMetadata);
             }
+        } else if (keyCommentsUpdate) {
+            const MAP_KEYDATA &rowData = KeyMappingDataList->at(update.sourceRow);
+            const auto &kc = *update.keyComments;
+            if (kc.keyUpMappingKeyComments
+                && rowData.SendTiming != SENDTIMING_KEYUP
+                && rowData.SendTiming != SENDTIMING_KEYDOWN_AND_KEYUP
+                && rowData.SendTiming != SENDTIMING_NORMAL_AND_KEYUP) {
+                reject(QStringLiteral("invalid_mapping"), QStringLiteral("The current send timing does not allow editing key-up mapping key comments."));
+                return;
+            }
+            const auto normalizeList = [](const QStringList &raw, int segCount, QStringList &out) -> bool {
+                if (raw.isEmpty()) {
+                    out.clear();
+                    return true;
+                }
+                if (raw.size() != segCount) {
+                    return false;
+                }
+                out.clear();
+                out.reserve(raw.size());
+                for (const QString &item : raw) {
+                    out.append(QMappingSequenceEdit::normalizedSegmentComment(item));
+                }
+                return true;
+            };
+            QStringList afterMapping = rowData.MappingKeys_Comments;
+            QStringList afterKeyUp = rowData.MappingKeys_KeyUp_Comments;
+            if (kc.mappingKeyComments
+                && !normalizeList(*kc.mappingKeyComments, rowData.Mapping_Keys.size(), afterMapping)) {
+                reject(QStringLiteral("invalid_arguments"), QStringLiteral("Provide either an empty array to clear or one comment per mapping key segment."));
+                return;
+            }
+            if (kc.keyUpMappingKeyComments
+                && !normalizeList(*kc.keyUpMappingKeyComments, rowData.MappingKeys_KeyUp.size(), afterKeyUp)) {
+                reject(QStringLiteral("invalid_arguments"), QStringLiteral("Provide either an empty array to clear or one comment per key-up mapping key segment."));
+                return;
+            }
+            modified = (afterMapping != rowData.MappingKeys_Comments)
+                || (afterKeyUp != rowData.MappingKeys_KeyUp_Comments);
+            change = {{QStringLiteral("kind"), QStringLiteral("set_key_comments")},
+                {QStringLiteral("before"), QJsonObject{
+                    {QStringLiteral("mapping_key_comments"), QJsonArray::fromStringList(rowData.MappingKeys_Comments)},
+                    {QStringLiteral("key_up_mapping_key_comments"), QJsonArray::fromStringList(rowData.MappingKeys_KeyUp_Comments)}}},
+                {QStringLiteral("after"), QJsonObject{
+                    {QStringLiteral("mapping_key_comments"), QJsonArray::fromStringList(afterMapping)},
+                    {QStringLiteral("key_up_mapping_key_comments"), QJsonArray::fromStringList(afterKeyUp)}}},
+                {QStringLiteral("persisted"), false}};
         } else if (categoryUpdate) {
             const QString after = update.category->trimmed();
             const auto rows = update.batchRows.isEmpty() ? QList<int>{update.sourceRow} : update.batchRows;
@@ -44555,6 +44628,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             : duplicatingRow ? QStringLiteral("mapping.duplicate")
             : crosshairUpdate ? QStringLiteral("mapping.set_crosshair")
             : floatingButtonUpdate ? QStringLiteral("mapping.set_floating_button")
+            : keyCommentsUpdate ? QStringLiteral("mapping.set_key_comments")
             : movingRow ? QString::fromLatin1(mappingRowMoveAction(update.move))
             : updating ? QStringLiteral("mapping.update") : QStringLiteral("ibinput.preferences.update");
         if (!change.isEmpty()) changes.prepend(change);
@@ -45031,6 +45105,53 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 }
                 if (!setMappingSourceRowFloatingButtonSettings(tab, update.sourceRow, merged.after)) {
                     reject(QStringLiteral("context_busy"), QStringLiteral("The current row no longer accepts floating button changes."));
+                    return;
+                }
+            } else if (keyCommentsUpdate) {
+                const MAP_KEYDATA &rowData = KeyMappingDataList->at(update.sourceRow);
+                const auto &kc = *update.keyComments;
+                if (kc.keyUpMappingKeyComments
+                    && rowData.SendTiming != SENDTIMING_KEYUP
+                    && rowData.SendTiming != SENDTIMING_KEYDOWN_AND_KEYUP
+                    && rowData.SendTiming != SENDTIMING_NORMAL_AND_KEYUP) {
+                    reject(QStringLiteral("invalid_mapping"), QStringLiteral("The current send timing does not allow editing key-up mapping key comments."));
+                    return;
+                }
+                const auto normalizeApply = [](const QStringList &raw, int segCount, QStringList &out) -> bool {
+                    if (raw.isEmpty()) {
+                        out.clear();
+                        return true;
+                    }
+                    if (raw.size() != segCount) {
+                        return false;
+                    }
+                    out.clear();
+                    out.reserve(raw.size());
+                    for (const QString &item : raw) {
+                        out.append(QMappingSequenceEdit::normalizedSegmentComment(item));
+                    }
+                    return true;
+                };
+                std::optional<QStringList> normMapping;
+                std::optional<QStringList> normKeyUp;
+                if (kc.mappingKeyComments) {
+                    QStringList tmp;
+                    if (!normalizeApply(*kc.mappingKeyComments, rowData.Mapping_Keys.size(), tmp)) {
+                        reject(QStringLiteral("invalid_arguments"), QStringLiteral("Provide either an empty array to clear or one comment per mapping key segment."));
+                        return;
+                    }
+                    normMapping = std::move(tmp);
+                }
+                if (kc.keyUpMappingKeyComments) {
+                    QStringList tmp;
+                    if (!normalizeApply(*kc.keyUpMappingKeyComments, rowData.MappingKeys_KeyUp.size(), tmp)) {
+                        reject(QStringLiteral("invalid_arguments"), QStringLiteral("Provide either an empty array to clear or one comment per key-up mapping key segment."));
+                        return;
+                    }
+                    normKeyUp = std::move(tmp);
+                }
+                if (!setMappingSourceRowKeyComments(tab, update.sourceRow, normMapping, normKeyUp)) {
+                    reject(QStringLiteral("context_busy"), QStringLiteral("The current row no longer accepts key comment changes."));
                     return;
                 }
             } else if (categoryUpdate) {

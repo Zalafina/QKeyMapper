@@ -1163,9 +1163,9 @@ __declspec(noinline)
 #endif
 static void verifyExtendedMappingChangeCapabilities(const QJsonArray &capabilities)
 {
-    QCOMPARE(capabilities.size(), 170);
+    QCOMPARE(capabilities.size(), 172);
     const auto demoCapabilities = mappingChangeCapabilities(false);
-    QCOMPARE(demoCapabilities.size(), 162);
+    QCOMPARE(demoCapabilities.size(), 164);
     QCOMPARE(capabilities.at(85).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("general.set_sound_effect.preview"));
     QCOMPARE(capabilities.at(86).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("general.set_sound_effect.apply"));
     QCOMPARE(capabilities.at(87).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("general.set_global_switch_timeout.preview"));
@@ -1308,8 +1308,14 @@ static void verifyExtendedMappingChangeCapabilities(const QJsonArray &capabiliti
     QCOMPARE(capabilities.at(162).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_custom_icon.apply"));
     QCOMPARE(capabilities.at(162).toObject().value(QStringLiteral("required_scopes")).toInt(), int(Read | Configure));
     QVERIFY(!capabilities.at(162).toObject().value(QStringLiteral("read_only")).toBool());
-    QCOMPARE(capabilities.at(167).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_auto_match_foreground.preview"));
-    QCOMPARE(capabilities.at(168).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_auto_match_foreground.apply"));
+    QCOMPARE(capabilities.at(163).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("mapping.set_key_comments.preview"));
+    QCOMPARE(capabilities.at(163).toObject().value(QStringLiteral("required_scopes")).toInt(), int(Read | Configure));
+    QVERIFY(capabilities.at(163).toObject().value(QStringLiteral("read_only")).toBool());
+    QCOMPARE(capabilities.at(164).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("mapping.set_key_comments.apply"));
+    QCOMPARE(capabilities.at(164).toObject().value(QStringLiteral("required_scopes")).toInt(), int(Read | Configure));
+    QVERIFY(!capabilities.at(164).toObject().value(QStringLiteral("read_only")).toBool());
+    QCOMPARE(capabilities.at(169).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_auto_match_foreground.preview"));
+    QCOMPARE(capabilities.at(170).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_auto_match_foreground.apply"));
     for (const char *demoId : {
             "general.set_floating_button_drag_coordinate.apply",
             "configuration.set_floating_button_sync_group_note.apply",
@@ -1324,6 +1330,7 @@ static void verifyExtendedMappingChangeCapabilities(const QJsonArray &capabiliti
             "configuration.set_system_filter_key_settings.apply",
             "configuration.set_multi_input_filter_keys.apply",
             "configuration.set_custom_icon.apply",
+            "mapping.set_key_comments.apply",
         }) {
         QVERIFY(std::any_of(demoCapabilities.begin(), demoCapabilities.end(), [demoId](const QJsonValue &item) {
             return item.toObject().value(QStringLiteral("id")).toString() == QLatin1String(demoId);
@@ -2682,6 +2689,43 @@ static void verifyProfileCustomIconValidation(const QString &previewMethod, cons
 #ifdef Q_CC_MSVC
 __declspec(noinline)
 #endif
+static void verifyMappingKeyCommentsValidation(const QString &previewMethod, const QString &revision)
+{
+    const QString rowRef = revision + QStringLiteral(":row:0:0");
+    const QString tabRef = revision + QStringLiteral(":source:0");
+    QVERIFY(previewRequestValid(previewMethod, {
+        {QStringLiteral("action"), QStringLiteral("mapping.set_key_comments")},
+        {QStringLiteral("source_ref"), rowRef},
+        {QStringLiteral("key_comments"), QJsonObject{{QStringLiteral("mapping_key_comments"), QJsonArray{}}}}}));
+    QVERIFY(previewRequestValid(previewMethod, {
+        {QStringLiteral("action"), QStringLiteral("mapping.set_key_comments")},
+        {QStringLiteral("source_ref"), rowRef},
+        {QStringLiteral("key_comments"), QJsonObject{
+            {QStringLiteral("mapping_key_comments"), QJsonArray{QStringLiteral("down 1"), QString()}},
+            {QStringLiteral("key_up_mapping_key_comments"), QJsonArray{QStringLiteral("up 1")}},
+        }}}));
+    QVERIFY(!previewRequestValid(previewMethod, {
+        {QStringLiteral("action"), QStringLiteral("mapping.set_key_comments")},
+        {QStringLiteral("source_tab_ref"), tabRef},
+        {QStringLiteral("key_comments"), QJsonObject{{QStringLiteral("mapping_key_comments"), QJsonArray{}}}}}));
+    for (const QJsonObject &bad : {
+        QJsonObject{},
+        QJsonObject{{QStringLiteral("mapping_key_comments"), QStringLiteral("str")}},
+        QJsonObject{{QStringLiteral("mapping_key_comments"), QJsonArray{123}}},
+        QJsonObject{{QStringLiteral("mapping_key_comments"), QJsonValue::Null}},
+        QJsonObject{{QStringLiteral("mapping_key_comments"), QJsonArray{QString(1025, QLatin1Char('a'))}}},
+        QJsonObject{{QStringLiteral("mapping_key_comments"), QJsonArray{QStringLiteral("a")}}, {QStringLiteral("extra"), QJsonArray{}}},
+    }) {
+        QVERIFY(!previewRequestValid(previewMethod, {
+            {QStringLiteral("action"), QStringLiteral("mapping.set_key_comments")},
+            {QStringLiteral("source_ref"), rowRef},
+            {QStringLiteral("key_comments"), bad}}));
+    }
+}
+
+#ifdef Q_CC_MSVC
+__declspec(noinline)
+#endif
 static void verifyTabManagementArgumentsValidation(const QString &previewMethod, const QString &revision, const QString &sourceRef)
 {
     QJsonObject changed;
@@ -3556,6 +3600,7 @@ void McpControlTest::mappingChangeArguments()
     verifySystemFilterKeySettingsValidation(previewMethod, input);
     verifyMultiInputFilterKeysValidation(previewMethod, input);
     verifyProfileCustomIconValidation(previewMethod, input);
+    verifyMappingKeyCommentsValidation(previewMethod, revision);
     verifyWindowAndTrayArgumentsValidation(previewMethod, input);
     verifyWindowMatchAndStartupValidation(previewMethod, input);
     if (QTest::currentTestFailed()) return;
