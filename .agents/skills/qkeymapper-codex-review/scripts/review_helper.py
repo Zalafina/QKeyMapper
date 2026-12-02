@@ -1288,30 +1288,39 @@ def check_submission_metadata(
     return errs, parsed_info
 
 
+CM_OPEN_FENCE_RE = re.compile(r"^( {0,3})(`{3,}|~{3,})(.*)$")
+CM_CLOSE_FENCE_RE = re.compile(r"^( {0,3})(`{3,}|~{3,})[ \t]*$")
+CM_H2_RE = re.compile(r"^ {0,3}##(?:[ \t]|$)")
+CM_HR_RE = re.compile(r"^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$")
+
+
 def extract_markdown_header_lines(text: str) -> list[str]:
-    """Return top-level header lines before the first '## ' section or '---', skipping fenced blocks."""
+    """Return top-level header lines before the first H2/thematic break, per CommonMark fences."""
     header_lines: list[str] = []
     fence_char: str | None = None
     fence_len = 0
 
     for line in text.splitlines():
-        fence_match = FENCE_RE.match(line)
-        if fence_match:
-            marker = fence_match.group(1)
-            if fence_char is None:
+        if fence_char is not None:
+            close_match = CM_CLOSE_FENCE_RE.match(line)
+            if close_match:
+                marker = close_match.group(2)
+                if marker[0] == fence_char and len(marker) >= fence_len:
+                    fence_char = None
+                    fence_len = 0
+            continue
+
+        open_match = CM_OPEN_FENCE_RE.match(line)
+        if open_match:
+            marker = open_match.group(2)
+            info = open_match.group(3)
+            # CommonMark §4.5: backtick info strings cannot contain backticks (so ```inline``` is a paragraph).
+            if not (marker[0] == "`" and "`" in info):
                 fence_char = marker[0]
                 fence_len = len(marker)
-            elif (
-                marker[0] == fence_char
-                and len(marker) >= fence_len
-                and not line[fence_match.end() :].strip()
-            ):
-                fence_char = None
-                fence_len = 0
-            continue
-        if fence_char is not None:
-            continue
-        if re.match(r"^##\s+(.+?)\s*$", line) or re.match(r"^\s*---\s*$", line):
+                continue
+
+        if CM_H2_RE.match(line) or CM_HR_RE.match(line):
             break
         header_lines.append(line)
 

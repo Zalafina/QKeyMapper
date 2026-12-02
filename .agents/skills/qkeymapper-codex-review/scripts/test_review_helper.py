@@ -1601,6 +1601,102 @@ class ReviewHelperTests(unittest.TestCase):
         )
         self.assertEqual(rc_sp_ok, 0, out_sp_ok)
 
+        # CommonMark header boundary regressions:
+        # (a) Pre-H2 triple-backtick inline code paragraph before real header fields must NOT swallow user_decision.
+        # (b) Pre-H2 fenced block containing a 4-space-indented ``` line stays open so inner user_decision is ignored.
+        # (c) Indented (2-space) H2 heading stops header scanning so post-heading body examples cannot spoof user_decision.
+        batch_cm = "20261202_header_commonmark"
+        rc_icm, _, err_icm = run_cli(
+            "init",
+            "--batch",
+            batch_cm,
+            "--base",
+            self.repo.deferred_sha,
+            "--head",
+            self.repo.doc_sha,
+            "--repo-root",
+            str(self.repo.root),
+        )
+        self.assertEqual(rc_icm, 0, err_icm)
+        cm_dir = self.repo.root / "out" / "codex_review" / batch_cm
+        _write_reviewer_md(
+            cm_dir / "02_codex_review_r1.md",
+            base_sha=self.repo.deferred_sha,
+            code_sha=self.repo.doc_sha,
+            doc_sha=self.repo.doc_sha,
+            verdict="NEEDS_USER_DECISION",
+        )
+        cm_r3 = cm_dir / "03_gemini_response_r1.md"
+
+        # (a) Triple-backtick inline code paragraph before valid header fields -> MUST PASS
+        cm_r3.write_text(
+            "# Response r1\n\n"
+            "```inline``` 说明文本（非多行代码围栏）\n\n"
+            f"- **前置基线 → 新增本地提交**：`{self.repo.doc_sha[:8]}..{fix_sp[:8]}`\n"
+            "- **`user_decision`**：`option_b`（真实头部裁决）\n"
+            "- **`post_review_action`**：`pause_for_user`\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        rc_cm_inline, out_cm_inline, _ = run_cli(
+            "check", "--batch", batch_cm, "--strict-meta", "--json", "--repo-root", str(self.repo.root)
+        )
+        self.assertEqual(rc_cm_inline, 0, out_cm_inline)
+
+        # (b) Pre-H2 fenced block with 4-space-indented ``` line stays inside fence -> inner user_decision MUST FAIL
+        cm_r3.write_text(
+            "# Response r1\n\n"
+            f"- **前置基线 → 新增本地提交**：`{self.repo.doc_sha[:8]}..{fix_sp[:8]}`\n"
+            "- **`post_review_action`**：`pause_for_user`\n\n"
+            "```text\n"
+            "    ```\n"
+            "- **`user_decision`**：`option_b`\n"
+            "```\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        rc_cm_indent_fence, out_cm_indent_fence, _ = run_cli(
+            "check", "--batch", batch_cm, "--strict-meta", "--json", "--repo-root", str(self.repo.root)
+        )
+        self.assertEqual(rc_cm_indent_fence, 1, out_cm_indent_fence)
+        self.assertIn("user_decision", "\n".join(json.loads(out_cm_indent_fence)["errors"]))
+
+        # (c) 2-space indented H2 heading ends header -> post-H2 user_decision example MUST FAIL
+        cm_r3.write_text(
+            "# Response r1\n\n"
+            f"- **前置基线 → 新增本地提交**：`{self.repo.doc_sha[:8]}..{fix_sp[:8]}`\n"
+            "- **`post_review_action`**：`pause_for_user`\n\n"
+            "  ## 1. 正文说明\n\n"
+            "- **`user_decision`**：`option_b`\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        rc_cm_indent_h2, out_cm_indent_h2, _ = run_cli(
+            "check", "--batch", batch_cm, "--strict-meta", "--json", "--repo-root", str(self.repo.root)
+        )
+        self.assertEqual(rc_cm_indent_h2, 1, out_cm_indent_h2)
+        self.assertIn("user_decision", "\n".join(json.loads(out_cm_indent_h2)["errors"]))
+
+        # (d) Same pre-H2 fenced block & 2-space indented H2 example in a normal CHANGES_REQUESTED response MUST PASS
+        b2_r3.write_text(
+            "# Response r1\n\n"
+            "```inline``` 说明文本\n\n"
+            f"- **前置基线 → 新增本地提交**：`{self.repo.doc_sha[:8]}..{fix_sp[:8]}`\n"
+            "- **`post_review_action`**：`pause_for_user`\n\n"
+            "```text\n"
+            "    ```\n"
+            "- **`user_decision`**：`option_b`\n"
+            "```\n\n"
+            "  ## 1. 正文说明\n\n"
+            "- **`user_decision`**：`option_c`\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        rc_cm_norm_ok, out_cm_norm_ok, _ = run_cli(
+            "check", "--batch", batch2, "--strict-meta", "--json", "--repo-root", str(self.repo.root)
+        )
+        self.assertEqual(rc_cm_norm_ok, 0, out_cm_norm_ok)
+
     def test_code_head_doc_only_tail_enforcement_across_init_submission_and_response(self) -> None:
         # Add a Python script commit on top of doc_sha
         script_file = self.repo.root / "scripts" / "helper_tool.py"
