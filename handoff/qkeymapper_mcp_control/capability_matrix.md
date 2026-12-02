@@ -434,7 +434,7 @@ PC-W10／a8b8a6fa 的解析及 GUI 链路，当前 WRITE-64 候选不改这些�
 | ACT-MAP-TRIGGER | 普通／长按／双击及时间的单项／批量更改 | 195～196 真菜单与正式 Rust 单行／批量选验时长、整批冲突拒绝、明确确认、保存和冷读；运行触发另验 |
 | ACT-MAP-ORDER | 上移、下移、置顶、置底及拖拽 | `selectedItemsMove*`／`keyMappingTableDragDropMove`；M2-A；单行和连续行的相邻／两端移动共用 GUI；排除筛选、跨表和共通，拖拽待验 |
 | ACT-MAP-COPYPASTE | 复制／向顶部、尾部、上方、下方插入 | 197～201 普通／共通源及当前目标复制选验。共通目标预览连带禁用并独立确认，普通目标沿现有继承规则，保存及冷读通过 |
-| ACT-MAP-CODE | 复制映射码／应用剪贴板映射码 | 表格／映射项窗口；M2-A；字符串解析与业务提交不能混同 |
+| ACT-MAP-CODE | 复制映射码／应用剪贴板映射码 | 表格／映射项窗口；M2-A；`MAP-CODE-281 [Gemini]` 已接入严格类型化 `mapping.apply_mapping_code`（拒绝未知字段、非空非法颜色、超界数值与跨字段非法组合；键变更限单基础键盘键行并自动重对齐备注；保留 `Disabled` 或执行同表/Common 冲突级联确认；顺修 `MAPPINGCODE_COLOR_FIELDS` 准星默认色 `*_DEFAULT_QCOLOR` 缺陷）；非单键扩展语法改键与剪贴板交互仍待 |
 | ACT-MAP-EDIT | 双击／右键编辑、打开单项／表格／浮动按钮设定 | 表格 `contextMenuEvent` 和事件处理；M1／M2；焦点、未提交编辑与明确源目标 |
 | ACT-COMMON-JUMP | 从显示的共通映射跳转其真实源表 | 表格 `jumpToCommonAction`；M2-A；不把显示位置作为来源身份 |
 | ACT-KEYLIST-COLLECTION | 键名复制／追加、收藏添加删除、收藏管理／清空、最近项目清空／搜索／返回 | `KeyListComboBoxPopup::show*Menu` 及构造；M2-B；作用范围、立即持久化与隐私 |

@@ -1163,9 +1163,9 @@ __declspec(noinline)
 #endif
 static void verifyExtendedMappingChangeCapabilities(const QJsonArray &capabilities)
 {
-    QCOMPARE(capabilities.size(), 178);
+    QCOMPARE(capabilities.size(), 180);
     const auto demoCapabilities = mappingChangeCapabilities(false);
-    QCOMPARE(demoCapabilities.size(), 170);
+    QCOMPARE(demoCapabilities.size(), 172);
     QCOMPARE(capabilities.at(85).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("general.set_sound_effect.preview"));
     QCOMPARE(capabilities.at(86).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("general.set_sound_effect.apply"));
     QCOMPARE(capabilities.at(87).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("general.set_global_switch_timeout.preview"));
@@ -1320,8 +1320,14 @@ static void verifyExtendedMappingChangeCapabilities(const QJsonArray &capabiliti
     QCOMPARE(capabilities.at(168).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("macro.duplicate.apply"));
     QCOMPARE(capabilities.at(169).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("macro.rename.preview"));
     QCOMPARE(capabilities.at(170).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("macro.rename.apply"));
-    QCOMPARE(capabilities.at(175).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_auto_match_foreground.preview"));
-    QCOMPARE(capabilities.at(176).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_auto_match_foreground.apply"));
+    QCOMPARE(capabilities.at(171).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("mapping.apply_mapping_code.preview"));
+    QCOMPARE(capabilities.at(171).toObject().value(QStringLiteral("required_scopes")).toInt(), int(Read | Configure));
+    QVERIFY(capabilities.at(171).toObject().value(QStringLiteral("read_only")).toBool());
+    QCOMPARE(capabilities.at(172).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("mapping.apply_mapping_code.apply"));
+    QCOMPARE(capabilities.at(172).toObject().value(QStringLiteral("required_scopes")).toInt(), int(Read | Configure));
+    QVERIFY(!capabilities.at(172).toObject().value(QStringLiteral("read_only")).toBool());
+    QCOMPARE(capabilities.at(177).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_auto_match_foreground.preview"));
+    QCOMPARE(capabilities.at(178).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_auto_match_foreground.apply"));
     for (const char *demoId : {
             "general.set_floating_button_drag_coordinate.apply",
             "configuration.set_floating_button_sync_group_note.apply",
@@ -1340,6 +1346,7 @@ static void verifyExtendedMappingChangeCapabilities(const QJsonArray &capabiliti
             "macro.move.apply",
             "macro.duplicate.apply",
             "macro.rename.apply",
+            "mapping.apply_mapping_code.apply",
         }) {
         QVERIFY(std::any_of(demoCapabilities.begin(), demoCapabilities.end(), [demoId](const QJsonValue &item) {
             return item.toObject().value(QStringLiteral("id")).toString() == QLatin1String(demoId);
@@ -2810,6 +2817,50 @@ static void verifyMacroOpsValidation(const QString &previewMethod, const QString
 #ifdef Q_CC_MSVC
 __declspec(noinline)
 #endif
+static void verifyMappingCodeValidation(const QString &previewMethod, const QString &sourceRef)
+{
+    const auto validReq = validateMappingChangeRequest(previewMethod, {
+        {QStringLiteral("action"), QStringLiteral("mapping.apply_mapping_code")},
+        {QStringLiteral("source_ref"), sourceRef},
+        {QStringLiteral("mapping_code"), QStringLiteral("KMC1;KeyMapData_Note=hello")}});
+    QVERIFY(validReq.ok());
+    QVERIFY(validReq.update.mappingCode.has_value());
+    QCOMPARE(*validReq.update.mappingCode, QStringLiteral("KMC1;KeyMapData_Note=hello"));
+    QCOMPARE(validReq.update.sourceReference, sourceRef);
+    const QString tabRef = sourceRef.section(QLatin1Char(':'), 0, 0) + QStringLiteral(":source:0");
+    for (const QJsonObject &badReq : {
+        QJsonObject{{QStringLiteral("action"), QStringLiteral("mapping.apply_mapping_code")},
+            {QStringLiteral("source_ref"), sourceRef}},
+        QJsonObject{{QStringLiteral("action"), QStringLiteral("mapping.apply_mapping_code")},
+            {QStringLiteral("source_ref"), tabRef},
+            {QStringLiteral("mapping_code"), QStringLiteral("KMC1;KeyMapData_Note=a")}},
+        QJsonObject{{QStringLiteral("action"), QStringLiteral("mapping.apply_mapping_code")},
+            {QStringLiteral("source_ref"), sourceRef},
+            {QStringLiteral("mapping_code"), QString()}},
+        QJsonObject{{QStringLiteral("action"), QStringLiteral("mapping.apply_mapping_code")},
+            {QStringLiteral("source_ref"), sourceRef},
+            {QStringLiteral("mapping_code"), QStringLiteral("   \t  ")}},
+        QJsonObject{{QStringLiteral("action"), QStringLiteral("mapping.apply_mapping_code")},
+            {QStringLiteral("source_ref"), sourceRef},
+            {QStringLiteral("mapping_code"), QString(65537, QLatin1Char('A'))}},
+        QJsonObject{{QStringLiteral("action"), QStringLiteral("mapping.apply_mapping_code")},
+            {QStringLiteral("source_ref"), sourceRef},
+            {QStringLiteral("mapping_code"), QStringLiteral("KMC1;KeyMapData_Note=") + QChar(0)}},
+        QJsonObject{{QStringLiteral("action"), QStringLiteral("mapping.apply_mapping_code")},
+            {QStringLiteral("source_ref"), sourceRef},
+            {QStringLiteral("mapping_code"), 123}},
+        QJsonObject{{QStringLiteral("action"), QStringLiteral("mapping.apply_mapping_code")},
+            {QStringLiteral("source_ref"), sourceRef},
+            {QStringLiteral("mapping_code"), QStringLiteral("KMC1;KeyMapData_Note=a")},
+            {QStringLiteral("extra"), true}},
+    }) {
+        QVERIFY(!previewRequestValid(previewMethod, badReq));
+    }
+}
+
+#ifdef Q_CC_MSVC
+__declspec(noinline)
+#endif
 static void verifyTabManagementArgumentsValidation(const QString &previewMethod, const QString &revision, const QString &sourceRef)
 {
     QJsonObject changed;
@@ -3686,6 +3737,7 @@ void McpControlTest::mappingChangeArguments()
     verifyProfileCustomIconValidation(previewMethod, input);
     verifyMappingKeyCommentsValidation(previewMethod, revision);
     verifyMacroOpsValidation(previewMethod, revision);
+    verifyMappingCodeValidation(previewMethod, sourceRef);
     verifyWindowAndTrayArgumentsValidation(previewMethod, input);
     verifyWindowMatchAndStartupValidation(previewMethod, input);
     if (QTest::currentTestFailed()) return;

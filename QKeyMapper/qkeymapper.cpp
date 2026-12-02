@@ -9652,8 +9652,8 @@ constexpr char FLOATINGBUTTON_STYLE_KEY_LOCKED_OPACITY[] = "lo";
     X(KEYMAPDATA_FLOATINGBUTTON_LOCKEDOPACITY, FloatingButton_LockedOpacity)
 
 #define MAPPINGCODE_COLOR_FIELDS(X) \
-    X(KEYMAPDATA_CROSSHAIR_CENTERCOLOR, Crosshair_CenterColor, CROSSHAIR_CENTERCOLOR_DEFAULT) \
-    X(KEYMAPDATA_CROSSHAIR_CROSSHAIRCOLOR, Crosshair_CrosshairColor, CROSSHAIR_CROSSHAIRCOLOR_DEFAULT) \
+    X(KEYMAPDATA_CROSSHAIR_CENTERCOLOR, Crosshair_CenterColor, CROSSHAIR_CENTERCOLOR_DEFAULT_QCOLOR) \
+    X(KEYMAPDATA_CROSSHAIR_CROSSHAIRCOLOR, Crosshair_CrosshairColor, CROSSHAIR_CROSSHAIRCOLOR_DEFAULT_QCOLOR) \
     X(KEYMAPDATA_FLOATINGBUTTON_BUTTONCOLOR, FloatingButton_ButtonColor, FLOATINGBUTTON_BUTTON_COLOR_DEFAULT_QCOLOR) \
     X(KEYMAPDATA_FLOATINGBUTTON_PRESSEDCOLOR, FloatingButton_PressedColor, FLOATINGBUTTON_PRESSED_COLOR_DEFAULT_QCOLOR) \
     X(KEYMAPDATA_FLOATINGBUTTON_LOCKEDCOLOR, FloatingButton_LockedColor, FLOATINGBUTTON_LOCKED_COLOR_DEFAULT_QCOLOR) \
@@ -43016,8 +43016,9 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         const bool triggerUpdate = updating && !trigger.isEmpty();
         const bool batchTrigger = triggerUpdate && !update.batchRows.isEmpty();
         const bool duplicatingRow = updating && !update.copyPosition.isEmpty();
+        const bool mappingCodeUpdate = updating && update.mappingCode.has_value();
         if ((validation.confirmConflicts && !update.originalKey.has_value() && !changingCommonFeature && !duplicatingRow
-                && !(update.disabled.has_value() && !*update.disabled))
+                && !(update.disabled.has_value() && !*update.disabled) && !mappingCodeUpdate)
             || (validation.confirmScope && !batchTrigger && !restoringProcessPath) || validation.confirmOverwrite || (validation.confirmDelete && !removingTabData)) {
             reject(QStringLiteral("invalid_arguments"), QStringLiteral("Other operation confirmations cannot authorize a settings update."));
             return;
@@ -43353,6 +43354,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         int duplicateAnchorDisplay = -1;
         QList<QPair<int, int>> conflictRows;
         bool blockedByCommonPriority = false;
+        QJsonObject mappingCodeAppliedMeta;
         QJsonArray changes;
         int displayRow = -1;
         QList<int> categoryDisplayRows;
@@ -44540,6 +44542,267 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                     {QStringLiteral("mapping_key_comments"), QJsonArray::fromStringList(afterMapping)},
                     {QStringLiteral("key_up_mapping_key_comments"), QJsonArray::fromStringList(afterKeyUp)}}},
                 {QStringLiteral("persisted"), false}};
+        } else if (mappingCodeUpdate) {
+            const MAP_KEYDATA &before = KeyMappingDataList->at(update.sourceRow);
+            MAP_KEYDATA after = before;
+            const MappingCodeApplyResult applyResult = QKeyMapper::applyMappingCode(*update.mappingCode, before, after);
+            if (!applyResult.success) {
+                reject(QStringLiteral("invalid_arguments"),
+                    applyResult.errorMessage.isEmpty() ? QStringLiteral("Invalid mapping code.") : applyResult.errorMessage);
+                return;
+            }
+            if (!applyResult.ignoredKeys.isEmpty()) {
+                reject(QStringLiteral("invalid_arguments"),
+                    QStringLiteral("Unknown mapping code fields are not allowed: ") + applyResult.ignoredKeys.join(QStringLiteral(", ")));
+                return;
+            }
+            {
+                static const QSet<QString> colorKeys{
+                    QString::fromLatin1(KEYMAPDATA_CROSSHAIR_CENTERCOLOR),
+                    QString::fromLatin1(KEYMAPDATA_CROSSHAIR_CROSSHAIRCOLOR),
+                    QString::fromLatin1(KEYMAPDATA_FLOATINGBUTTON_BUTTONCOLOR),
+                    QString::fromLatin1(KEYMAPDATA_FLOATINGBUTTON_PRESSEDCOLOR),
+                    QString::fromLatin1(KEYMAPDATA_FLOATINGBUTTON_LOCKEDCOLOR),
+                    QString::fromLatin1(KEYMAPDATA_FLOATINGBUTTON_TEXTCOLOR),
+                    QString::fromLatin1(KEYMAPDATA_FLOATINGBUTTON_BORDERCOLOR),
+                    QString::fromLatin1(KEYMAPDATA_FLOATINGBUTTON_HOVERCUSTOMCOLOR),
+                };
+                const QStringList rawTokens = update.mappingCode->trimmed().split(QLatin1Char(';'), QKeyMapperQtCompat::KeepEmptyParts);
+                for (int i = 1; i < rawTokens.size(); ++i) {
+                    const QString token = rawTokens.at(i).trimmed();
+                    if (token.isEmpty()) continue;
+                    const int eq = token.indexOf(QLatin1Char('='));
+                    if (eq <= 0) continue;
+                    const QString k = token.left(eq).trimmed();
+                    const QString v = token.mid(eq + 1).trimmed();
+                    if (colorKeys.contains(k) && !v.isEmpty() && !QKeyMapper::decodeKeyMapDataColorToken(v, QColor()).isValid()) {
+                        reject(QStringLiteral("invalid_arguments"),
+                            QStringLiteral("Invalid color value for mapping code field ") + k + QStringLiteral("."));
+                        return;
+                    }
+                }
+            }
+            const bool origChanged = (after.Original_Key != before.Original_Key);
+            const bool mapChanged = (after.Mapping_Keys != before.Mapping_Keys);
+            const bool keyUpChanged = (after.MappingKeys_KeyUp != before.MappingKeys_KeyUp);
+            if (origChanged || mapChanged || keyUpChanged) {
+                static const QRegularExpression simpleKeyboardKey(QStringLiteral("\\A(?:[A-Z0-9]|F(?:[1-9]|1[0-9]|2[0-4]))\\z"));
+                if (!simpleKeyboardKey.match(before.Original_Key).hasMatch() || before.Mapping_Keys.size() != 1
+                    || !simpleKeyboardKey.match(before.Mapping_Keys.first()).hasMatch() || before.MappingKeys_KeyUp.size() != 1
+                    || !simpleKeyboardKey.match(before.MappingKeys_KeyUp.first()).hasMatch()) {
+                    reject(QStringLiteral("unsupported_capability"),
+                        QStringLiteral("Changing keys via mapping_code requires an existing single keyboard-key row; use the GUI for other mapping syntax."));
+                    return;
+                }
+            }
+            if (origChanged && !QkmAutomation::isBasicMappingKey(after.Original_Key)) {
+                reject(QStringLiteral("unsupported_capability"),
+                    QStringLiteral("Changing Original_Key via mapping_code currently requires a single uppercase letter or digit."));
+                return;
+            }
+            if (mapChanged && (after.Mapping_Keys.size() != 1 || !QkmAutomation::isBasicMappingKey(after.Mapping_Keys.first()))) {
+                reject(QStringLiteral("unsupported_capability"),
+                    QStringLiteral("Changing Mapping_Keys via mapping_code currently requires a single uppercase letter or digit."));
+                return;
+            }
+            if (keyUpChanged && (after.MappingKeys_KeyUp.size() != 1 || !QkmAutomation::isBasicMappingKey(after.MappingKeys_KeyUp.first()))) {
+                reject(QStringLiteral("unsupported_capability"),
+                    QStringLiteral("Changing MappingKeys_KeyUp via mapping_code currently requires a single uppercase letter or digit."));
+                return;
+            }
+            if (origChanged || mapChanged || keyUpChanged) {
+                const auto originalValidation = validateOriginalKeyString(after.Original_Key, update.sourceRow,
+                    after.Mapping_Keys.join(SEPARATOR_NEXTARROW));
+                const auto mappingValidation = validateMappingKeyString(after.Mapping_Keys.join(SEPARATOR_NEXTARROW),
+                    after.Mapping_Keys, update.sourceRow, after.Original_Key);
+                const auto upValidation = validateMappingKeyString(after.MappingKeys_KeyUp.join(SEPARATOR_NEXTARROW),
+                    after.MappingKeys_KeyUp, update.sourceRow, after.Original_Key);
+                if (!originalValidation.isValid || !mappingValidation.isValid || !upValidation.isValid) {
+                    reject(QStringLiteral("invalid_mapping"), !originalValidation.isValid ? originalValidation.errorMessage
+                        : !mappingValidation.isValid ? mappingValidation.errorMessage : upValidation.errorMessage);
+                    return;
+                }
+            }
+            if (after.Note != before.Note
+                && (after.Note.size() > 32767 || after.Note.contains(QChar::Null)
+                    || after.Note.contains(QLatin1Char('\r')) || after.Note.contains(QLatin1Char('\n')))) {
+                reject(QStringLiteral("invalid_arguments"), QStringLiteral("Mapping code Note must be a single-line string up to 32767 UTF-16 code units without NUL."));
+                return;
+            }
+            if (after.Category != before.Category) {
+                if (after.Category.size() > 32767 || after.Category.contains(QChar::Null)
+                    || after.Category.contains(QLatin1Char('\r')) || after.Category.contains(QLatin1Char('\n'))) {
+                    reject(QStringLiteral("invalid_arguments"), QStringLiteral("Mapping code Category must be a single-line string up to 32767 UTF-16 code units."));
+                    return;
+                }
+                after.Category = after.Category.trimmed();
+            }
+            if (after.FloatingButton_Label != before.FloatingButton_Label
+                && (after.FloatingButton_Label.size() > 255 || after.FloatingButton_Label.contains(QChar::Null)
+                    || after.FloatingButton_Label.contains(QLatin1Char('\r')) || after.FloatingButton_Label.contains(QLatin1Char('\n'))
+                    || after.FloatingButton_Label.contains(QLatin1Char('#')) || after.FloatingButton_Label.contains(QLatin1Char('|')))) {
+                reject(QStringLiteral("invalid_arguments"), QStringLiteral("Mapping code FloatingButton_Label must be a single-line string without '#', '|', or NUL (max 255 UTF-16)."));
+                return;
+            }
+            if (after.FloatingButton_FontFamily != before.FloatingButton_FontFamily) {
+                if (after.FloatingButton_FontFamily.size() > 255 || after.FloatingButton_FontFamily.contains(QChar::Null)
+                    || after.FloatingButton_FontFamily.contains(QLatin1Char('\r')) || after.FloatingButton_FontFamily.contains(QLatin1Char('\n'))) {
+                    reject(QStringLiteral("invalid_arguments"), QStringLiteral("Mapping code FloatingButton_FontFamily must be a single-line string up to 255 UTF-16."));
+                    return;
+                }
+                after.FloatingButton_FontFamily = after.FloatingButton_FontFamily.trimmed();
+            }
+            if (mapChanged && applyResult.missingKeys.contains(QString::fromLatin1(KEYMAPDATA_MAPPINGKEYS_COMMENTS))) {
+                after.MappingKeys_Comments = reconcileMappingKeyComments(before.Mapping_Keys, before.MappingKeys_Comments, after.Mapping_Keys);
+            }
+            if (keyUpChanged && applyResult.missingKeys.contains(QString::fromLatin1(KEYMAPDATA_MAPPINGKEYS_KEYUP_COMMENTS))) {
+                after.MappingKeys_KeyUp_Comments = reconcileMappingKeyComments(before.MappingKeys_KeyUp, before.MappingKeys_KeyUp_Comments, after.MappingKeys_KeyUp);
+            }
+            const auto validateMappingCodeComments = [](QStringList &comments, const QStringList &prevComments, bool keysChanged, int segCount) -> bool {
+                if (comments == prevComments && !keysChanged) {
+                    return true;
+                }
+                if (comments.isEmpty()) {
+                    return true;
+                }
+                if (comments.size() != segCount) {
+                    return false;
+                }
+                for (QString &item : comments) {
+                    if (item.size() > 1024 || item.contains(QChar::Null)) {
+                        return false;
+                    }
+                    item = QMappingSequenceEdit::normalizedSegmentComment(item);
+                }
+                return true;
+            };
+            if (!validateMappingCodeComments(after.MappingKeys_Comments, before.MappingKeys_Comments, mapChanged, after.Mapping_Keys.size())
+                || !validateMappingCodeComments(after.MappingKeys_KeyUp_Comments, before.MappingKeys_KeyUp_Comments, keyUpChanged, after.MappingKeys_KeyUp.size())) {
+                reject(QStringLiteral("invalid_arguments"),
+                    QStringLiteral("Mapping code key comments must be empty or match the corresponding key segment count (max 1024 UTF-16 per comment, no NUL)."));
+                return;
+            }
+            const auto intInRange = [](int val, int prev, int minVal, int maxVal) -> bool {
+                return val == prev || (val >= minVal && val <= maxVal);
+            };
+            const auto opacityInRange = [](double val, double prev) -> bool {
+                return qIsFinite(val)
+                    && (val == prev || (FLOATINGBUTTON_OPACITY_MIN <= val && val <= FLOATINGBUTTON_OPACITY_MAX));
+            };
+            if (!intInRange(after.BurstPressTime, before.BurstPressTime, BURST_TIME_MIN, BURST_TIME_MAX)
+                || !intInRange(after.BurstReleaseTime, before.BurstReleaseTime, BURST_TIME_MIN, BURST_TIME_MAX)
+                || !intInRange(after.SendMappingKeyMethod, before.SendMappingKeyMethod, SENDMAPPINGKEY_METHOD_SENDINPUT, SENDMAPPINGKEY_METHOD_IBINPUT)
+                || !intInRange(after.FixedVKeyCode, before.FixedVKeyCode, FIXED_VIRTUAL_KEY_CODE_MIN, FIXED_VIRTUAL_KEY_CODE_MAX)
+                || !intInRange(after.SendTiming, before.SendTiming, SENDTIMING_NORMAL, SENDTIMING_NORMAL_AND_KEYUP)
+                || !intInRange(after.PasteTextMode, before.PasteTextMode, PASTETEXT_MODE_SHIFTINSERT, PASTETEXT_MODE_CTRLV)
+                || !intInRange(after.RepeatMode, before.RepeatMode, REPEAT_MODE_NONE, REPEAT_MODE_BYTIMES)
+                || !intInRange(after.RepeatTimes, before.RepeatTimes, REPEAT_TIMES_MIN, REPEAT_TIMES_MAX)
+                || !intInRange(after.Crosshair_CenterSize, before.Crosshair_CenterSize, CROSSHAIR_CENTERSIZE_MIN, CROSSHAIR_CENTERSIZE_MAX)
+                || !intInRange(after.Crosshair_CenterOpacity, before.Crosshair_CenterOpacity, CROSSHAIR_OPACITY_MIN, CROSSHAIR_OPACITY_MAX)
+                || !intInRange(after.Crosshair_CrosshairWidth, before.Crosshair_CrosshairWidth, CROSSHAIR_CROSSHAIRWIDTH_MIN, CROSSHAIR_CROSSHAIRWIDTH_MAX)
+                || !intInRange(after.Crosshair_CrosshairLength, before.Crosshair_CrosshairLength, CROSSHAIR_CROSSHAIRLENGTH_MIN, CROSSHAIR_CROSSHAIRLENGTH_MAX)
+                || !intInRange(after.Crosshair_CrosshairOpacity, before.Crosshair_CrosshairOpacity, CROSSHAIR_OPACITY_MIN, CROSSHAIR_OPACITY_MAX)
+                || !intInRange(after.Crosshair_X_Offset, before.Crosshair_X_Offset, CROSSHAIR_X_OFFSET_MIN, CROSSHAIR_X_OFFSET_MAX)
+                || !intInRange(after.Crosshair_Y_Offset, before.Crosshair_Y_Offset, CROSSHAIR_Y_OFFSET_MIN, CROSSHAIR_Y_OFFSET_MAX)
+                || !intInRange(after.FloatingButton_BorderWidth, before.FloatingButton_BorderWidth, FLOATINGBUTTON_BORDER_WIDTH_MIN, FLOATINGBUTTON_BORDER_WIDTH_MAX)
+                || !intInRange(after.FloatingButton_HoverEffectStrength, before.FloatingButton_HoverEffectStrength, FLOATINGBUTTON_HOVER_EFFECT_STRENGTH_MIN, FLOATINGBUTTON_HOVER_EFFECT_STRENGTH_MAX)
+                || !intInRange(after.FloatingButton_HoverGlowStrength, before.FloatingButton_HoverGlowStrength, FLOATINGBUTTON_HOVER_GLOW_STRENGTH_MIN, FLOATINGBUTTON_HOVER_GLOW_STRENGTH_MAX)
+                || !intInRange(after.FloatingButton_HoverContrastMode, before.FloatingButton_HoverContrastMode, FLOATINGBUTTON_HOVER_CONTRASTMODE_MIN, FLOATINGBUTTON_HOVER_CONTRASTMODE_MAX)
+                || !intInRange(after.FloatingButton_HoverAnimationDuration, before.FloatingButton_HoverAnimationDuration, FLOATINGBUTTON_HOVER_ANIMATION_DURATION_MIN, FLOATINGBUTTON_HOVER_ANIMATION_DURATION_MAX)
+                || !intInRange(after.FloatingButton_Width, before.FloatingButton_Width, FLOATINGBUTTON_WIDTH_MIN, FLOATINGBUTTON_WIDTH_MAX)
+                || !intInRange(after.FloatingButton_Height, before.FloatingButton_Height, FLOATINGBUTTON_HEIGHT_MIN, FLOATINGBUTTON_HEIGHT_MAX)
+                || !intInRange(after.FloatingButton_FontSize, before.FloatingButton_FontSize, FLOATINGBUTTON_FONT_SIZE_MIN, FLOATINGBUTTON_FONT_SIZE_MAX)
+                || !intInRange(after.FloatingButton_FontWeight, before.FloatingButton_FontWeight, FLOATINGBUTTON_FONT_WEIGHT_MIN, FLOATINGBUTTON_FONT_WEIGHT_MAX)
+                || !intInRange(after.FloatingButton_Radius, before.FloatingButton_Radius, FLOATINGBUTTON_RADIUS_MIN, FLOATINGBUTTON_RADIUS_MAX)
+                || !intInRange(after.FloatingButton_ReferencePoint, before.FloatingButton_ReferencePoint, FLOATINGWINDOW_REFERENCEPOINT_MIN, FLOATINGWINDOW_REFERENCEPOINT_MAX)
+                || !intInRange(after.FloatingButton_X_Offset, before.FloatingButton_X_Offset, FLOATINGBUTTON_OFFSET_MIN, FLOATINGBUTTON_OFFSET_MAX)
+                || !intInRange(after.FloatingButton_Y_Offset, before.FloatingButton_Y_Offset, FLOATINGBUTTON_OFFSET_MIN, FLOATINGBUTTON_OFFSET_MAX)
+                || !intInRange(after.FloatingButton_SyncGroupId, before.FloatingButton_SyncGroupId, FLOATINGBUTTON_SYNCGROUPID_MIN, FLOATINGBUTTON_SYNCGROUPID_MAX)
+                || !opacityInRange(after.FloatingButton_Opacity, before.FloatingButton_Opacity)
+                || !opacityInRange(after.FloatingButton_NormalOpacity, before.FloatingButton_NormalOpacity)
+                || !opacityInRange(after.FloatingButton_PressedOpacity, before.FloatingButton_PressedOpacity)
+                || !opacityInRange(after.FloatingButton_LockedOpacity, before.FloatingButton_LockedOpacity)) {
+                reject(QStringLiteral("invalid_arguments"), QStringLiteral("One or more numeric fields in mapping_code are out of allowed bounds."));
+                return;
+            }
+            if (after.SendTiming != before.SendTiming) {
+                if (after.Mapping_Keys.isEmpty() || after.MappingKeys_KeyUp.isEmpty() || !validateSendTimingByKeyMapData(after)) {
+                    reject(QStringLiteral("invalid_mapping"), QStringLiteral("The row does not support changing SendTiming."));
+                    return;
+                }
+                if (after.SendTiming != SENDTIMING_NORMAL && after.KeySeqHoldDown) {
+                    if (after.KeySeqHoldDown != before.KeySeqHoldDown) {
+                        reject(QStringLiteral("invalid_mapping"), QStringLiteral("KeySeqHoldDown requires normal SendTiming."));
+                        return;
+                    }
+                    after.KeySeqHoldDown = false;
+                }
+            }
+            if (after.KeySeqHoldDown && after.RepeatMode != REPEAT_MODE_NONE) {
+                reject(QStringLiteral("invalid_mapping"), QStringLiteral("KeySeqHoldDown and RepeatMode cannot both be enabled."));
+                return;
+            }
+            if (after.KeySeqHoldDown && (after.KeySeqHoldDown != before.KeySeqHoldDown || mapChanged || after.SendTiming != before.SendTiming)
+                && (!isKeySequence(after.Mapping_Keys) || after.SendTiming != SENDTIMING_NORMAL)) {
+                reject(QStringLiteral("invalid_mapping"), QStringLiteral("KeySeqHoldDown requires an eligible key sequence with normal SendTiming."));
+                return;
+            }
+            if (after.RepeatMode != REPEAT_MODE_NONE && (after.RepeatMode != before.RepeatMode || mapChanged)
+                && !isKeySequence(after.Mapping_Keys)) {
+                reject(QStringLiteral("invalid_mapping"), QStringLiteral("RepeatMode requires an eligible key sequence."));
+                return;
+            }
+            if (after.Burst && !before.Burst && !getKeyMappingDataTableItemBurstStatus(displayRow)) {
+                reject(QStringLiteral("invalid_mapping"), QStringLiteral("The current row does not support Burst mode."));
+                return;
+            }
+            if (after.Lock && !before.Lock && !getKeyMappingDataTableItemLockStatus(displayRow)) {
+                reject(QStringLiteral("invalid_mapping"), QStringLiteral("The current row does not support Lock mode."));
+                return;
+            }
+            if ((after.MappingKeyUnlock != before.MappingKeyUnlock || after.DisableOriginalKeyUnlock != before.DisableOriginalKeyUnlock)
+                && !after.Lock) {
+                reject(QStringLiteral("invalid_mapping"), QStringLiteral("Unlock options require Lock to be enabled."));
+                return;
+            }
+            if (after.CheckCombKeyOrder && !before.CheckCombKeyOrder && !after.Original_Key.contains(SEPARATOR_PLUS)) {
+                reject(QStringLiteral("invalid_mapping"), QStringLiteral("CheckCombKeyOrder requires an original key combination."));
+                return;
+            }
+            if (!before.Disabled && origChanged) {
+                const auto analysis = analyzeOriginalKeyConflict(tab, update.sourceRow, after.Original_Key, after.Disabled);
+                if (!analysis.sourceAvailable) {
+                    reject(QStringLiteral("context_busy"), QStringLiteral("The source row is no longer available."));
+                    return;
+                }
+                after.Disabled = after.Disabled || analysis.disableCurrentRow;
+                conflictRows = analysis.disableOtherRows;
+            }
+            QHash<int, QList<MAP_KEYDATA>> overrides{{tab, *KeyMappingDataList}};
+            overrides[tab][update.sourceRow] = after;
+            for (const auto &row : std::as_const(conflictRows)) {
+                const auto &affectedTab = s_KeyMappingTabInfoList.at(row.first);
+                if (!overrides.contains(row.first)) overrides.insert(row.first, *affectedTab.KeyMappingData);
+                overrides[row.first][row.second].Disabled = true;
+            }
+            const auto conflict = ibInputSaveConflict(overrides);
+            if (!conflict.isEmpty()) {
+                reject(QStringLiteral("invalid_mapping"), conflict);
+                return;
+            }
+            modified = !(before == after);
+            updatedRow = after;
+            mappingCodeAppliedMeta = QJsonObject{
+                {QStringLiteral("applied_field_count"), applyResult.appliedFieldCount},
+                {QStringLiteral("missing_keys"), QJsonArray::fromStringList(applyResult.missingKeys)},
+                {QStringLiteral("partial"), applyResult.partial},
+                {QStringLiteral("disabled_state_preserved"), after.Disabled == before.Disabled},
+            };
+            change = {{QStringLiteral("kind"), QStringLiteral("apply_mapping_code")},
+                {QStringLiteral("before"), automationSourceRow(before)},
+                {QStringLiteral("after"), automationSourceRow(after)},
+                {QStringLiteral("mapping_code_applied"), mappingCodeAppliedMeta},
+                {QStringLiteral("persisted"), false}};
         } else if (categoryUpdate) {
             const QString after = update.category->trimmed();
             const auto rows = update.batchRows.isEmpty() ? QList<int>{update.sourceRow} : update.batchRows;
@@ -44852,6 +45115,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             : crosshairUpdate ? QStringLiteral("mapping.set_crosshair")
             : floatingButtonUpdate ? QStringLiteral("mapping.set_floating_button")
             : keyCommentsUpdate ? QStringLiteral("mapping.set_key_comments")
+            : mappingCodeUpdate ? QStringLiteral("mapping.apply_mapping_code")
             : movingRow ? QString::fromLatin1(mappingRowMoveAction(update.move))
             : updating ? QStringLiteral("mapping.update") : QStringLiteral("ibinput.preferences.update");
         if (!change.isEmpty()) changes.prepend(change);
@@ -45377,6 +45641,16 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                     reject(QStringLiteral("context_busy"), QStringLiteral("The current row no longer accepts key comment changes."));
                     return;
                 }
+            } else if (mappingCodeUpdate) {
+                const QString beforeCategory = KeyMappingDataList->at(update.sourceRow).Category;
+                (*KeyMappingDataList)[update.sourceRow] = *updatedRow;
+                for (const auto &row : std::as_const(conflictRows)) {
+                    (*s_KeyMappingTabInfoList.at(row.first).KeyMappingData)[row.second].Disabled = true;
+                }
+                refreshTabsForSourceTabChange(tab);
+                if (beforeCategory != updatedRow->Category) {
+                    updateCategoryFilterComboBox();
+                }
             } else if (categoryUpdate) {
                 if (!applyBatchCategoryChange(m_KeyMappingDataTable, categoryDisplayRows, *update.category)) {
                     reject(QStringLiteral("context_busy"), QStringLiteral("The current row no longer accepts category changes."));
@@ -45445,6 +45719,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         }
         if (confirmationRequired) result.insert(QStringLiteral("disabled_other_rows"), int(conflictRows.size()));
         if (blockedByCommonPriority) result.insert(QStringLiteral("blocked_by_common_priority"), true);
+        if (mappingCodeUpdate) result.insert(QStringLiteral("mapping_code_applied"), mappingCodeAppliedMeta);
         if (updating) {
             QString bindingError;
             const auto after = collectAutomationSourceSnapshotWithAccess(bindingError);

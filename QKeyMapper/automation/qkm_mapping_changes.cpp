@@ -903,7 +903,7 @@ static bool parseMappingKeyCommentsUpdate(const QJsonValue &raw, MappingKeyComme
     return true;
 }
 
-enum class RowDirectPreviewKind { Crosshair, FloatingButton, KeyComments };
+enum class RowDirectPreviewKind { Crosshair, FloatingButton, KeyComments, MappingCode };
 
 #ifdef Q_CC_MSVC
 __declspec(noinline)
@@ -944,12 +944,22 @@ bool validateRowAppearancePreview(RowDirectPreviewKind kind, const QJsonObject &
             return false;
         }
         result.update.floatingButton = parsedFloatingButton;
-    } else {
+    } else if (kind == RowDirectPreviewKind::KeyComments) {
         MappingKeyCommentsUpdate parsedComments;
         if (!parseMappingKeyCommentsUpdate(arguments.value(QStringLiteral("key_comments")), parsedComments, errorOut)) {
             return false;
         }
         result.update.keyComments = std::move(parsedComments);
+    } else {
+        const auto rawCode = arguments.value(QStringLiteral("mapping_code"));
+        if (!rawCode.isString()) {
+            return fail("mapping_code must be a string.");
+        }
+        const QString code = rawCode.toString();
+        if (code.trimmed().isEmpty() || code.size() > 65536 || code.contains(QChar::Null)) {
+            return fail("mapping_code must be a non-empty string up to 65536 UTF-16 code units without NUL.");
+        }
+        result.update.mappingCode = code;
     }
     return true;
 }
@@ -2736,6 +2746,7 @@ MappingChangeRequest validateMappingChangeRequest(const QString &method, const Q
     const bool crosshairPreview = preview && action == QLatin1String("mapping.set_crosshair");
     const bool floatingButtonPreview = preview && action == QLatin1String("mapping.set_floating_button");
     const bool keyCommentsPreview = preview && action == QLatin1String("mapping.set_key_comments");
+    const bool mappingCodePreview = preview && action == QLatin1String("mapping.apply_mapping_code");
     const bool duplicatePreview = preview && action == QLatin1String("mapping.duplicate");
     MappingRowMove rowMove = MappingRowMove::None;
     if (preview) {
@@ -2815,7 +2826,7 @@ MappingChangeRequest validateMappingChangeRequest(const QString &method, const Q
         || pointDisplayKeysPreview || customNotificationPreview || windowMatchCriteriaPreview || autoMatchForegroundPreview || sendToSameWindowsPreview || restoreProcessPathPreview || displayScalePreview || startupPositionPreview;
     const bool preferencesPreview = preview && action == QJsonValue(QStringLiteral("ibinput.preferences.update"));
     if (preview && !action.isUndefined() && (!action.isString()
-        || (action.toString() != QStringLiteral("mapping.add") && !savePreview && !deletePreview && !updatePreview && !crosshairPreview && !floatingButtonPreview && !keyCommentsPreview && !movePreview && !duplicatePreview && !renamePreview && !tabActionPreview && !preferencesPreview))) return fail("Unsupported preview action.");
+        || (action.toString() != QStringLiteral("mapping.add") && !savePreview && !deletePreview && !updatePreview && !crosshairPreview && !floatingButtonPreview && !keyCommentsPreview && !mappingCodePreview && !movePreview && !duplicatePreview && !renamePreview && !tabActionPreview && !preferencesPreview))) return fail("Unsupported preview action.");
     const QString idField = query ? QStringLiteral("operation_id") : QStringLiteral("preview_id");
     const char *singleTabField = renamePreview ? "tab_name"
         : tabHotkeyPreview ? "tab_hotkey"
@@ -2887,6 +2898,8 @@ MappingChangeRequest validateMappingChangeRequest(const QString &method, const Q
         allowed = {QStringLiteral("action"), QStringLiteral("source_ref"), QStringLiteral("floating_button")};
     } else if (keyCommentsPreview) {
         allowed = {QStringLiteral("action"), QStringLiteral("source_ref"), QStringLiteral("key_comments")};
+    } else if (mappingCodePreview) {
+        allowed = {QStringLiteral("action"), QStringLiteral("source_ref"), QStringLiteral("mapping_code")};
     } else if (movePreview) {
         allowed = {QStringLiteral("action"), QStringLiteral("source_ref"), QStringLiteral("source_refs")};
     } else if (duplicatePreview) {
@@ -2954,11 +2967,12 @@ MappingChangeRequest validateMappingChangeRequest(const QString &method, const Q
         }
         return result;
     }
-    if (crosshairPreview || floatingButtonPreview || keyCommentsPreview) {
+    if (crosshairPreview || floatingButtonPreview || keyCommentsPreview || mappingCodePreview) {
         const char *parseError = nullptr;
         const RowDirectPreviewKind kind = crosshairPreview ? RowDirectPreviewKind::Crosshair
             : floatingButtonPreview ? RowDirectPreviewKind::FloatingButton
-            : RowDirectPreviewKind::KeyComments;
+            : keyCommentsPreview ? RowDirectPreviewKind::KeyComments
+            : RowDirectPreviewKind::MappingCode;
         if (!validateRowAppearancePreview(kind, arguments, result, parseError)) {
             return fail(parseError);
         }
@@ -4213,6 +4227,41 @@ void appendMacroOpsCapabilities(QJsonArray &capabilities, const CapabilitySchema
 #ifdef Q_CC_MSVC
 __declspec(noinline)
 #endif
+void appendMappingCodeCapabilities(QJsonArray &capabilities, const CapabilitySchemaContext &ctx)
+{
+    const QJsonObject mappingCodeSchema{
+        {QStringLiteral("type"), QStringLiteral("string")},
+        {QStringLiteral("minLength"), 1},
+        {QStringLiteral("maxLength"), 65536},
+        {QStringLiteral("pattern"), QStringLiteral("^[^\\u0000]*[^\\u0000\\s][^\\u0000]*$")},
+    };
+    const QJsonObject rowRefSchema = CapabilitySchemaContext::string(
+        QStringLiteral("^[0-9a-f]{64}:row:(0|[1-9][0-9]{0,9}):(0|[1-9][0-9]{0,9})$"), 128);
+    auto previewCap = CapabilitySchemaContext::capability("mapping.apply_mapping_code.preview", "qkm_preview_changes", Read | Configure, true,
+        CapabilitySchemaContext::schema({{QStringLiteral("action"), QJsonObject{{QStringLiteral("const"), QStringLiteral("mapping.apply_mapping_code")}}},
+            {QStringLiteral("source_ref"), rowRefSchema},
+            {QStringLiteral("mapping_code"), mappingCodeSchema}},
+            {QStringLiteral("action"), QStringLiteral("source_ref"), QStringLiteral("mapping_code")}));
+    auto applySchema = ctx.settingsApplySchema;
+    auto applyProperties = applySchema.value(QStringLiteral("properties")).toObject();
+    applyProperties.insert(QStringLiteral("confirm_conflicts"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}});
+    applySchema.insert(QStringLiteral("properties"), applyProperties);
+    auto applyCap = CapabilitySchemaContext::capability("mapping.apply_mapping_code.apply", "qkm_apply_changes", Read | Configure, false, applySchema);
+    for (auto *item : {&previewCap, &applyCap}) {
+        item->insert(QStringLiteral("limitations"), QJsonArray{QStringLiteral("current_visible_attached_row"),
+            QStringLiteral("strict_known_fields_only"),
+            QStringLiteral("key_changes_require_single_uppercase_letter_or_digit"),
+            QStringLiteral("preserves_disabled_state_unless_conflict_auto_disables"),
+            QStringLiteral("common_conflict_requires_confirm_conflicts"),
+            QStringLiteral("idle_after_completed_cleanup"), QStringLiteral("memory_only_no_save_or_start")});
+        item->insert(QStringLiteral("validation_budget_ms"), MappingChangeBudgetMs);
+        capabilities.append(*item);
+    }
+}
+
+#ifdef Q_CC_MSVC
+__declspec(noinline)
+#endif
 void appendScaleGyroThresholdAndConfigLoadCapabilities(QJsonArray &capabilities, bool standardMode, const CapabilitySchemaContext &ctx)
 {
     auto restoreProcessPathPreviewCap = CapabilitySchemaContext::capability("configuration.restore_process_path.preview", "qkm_preview_changes", Read | Configure, true,
@@ -4361,6 +4410,7 @@ void appendScaleGyroThresholdAndConfigLoadCapabilities(QJsonArray &capabilities,
     appendProfileCustomIconCapabilities(capabilities, ctx);
     appendMappingKeyCommentsCapabilities(capabilities, ctx);
     appendMacroOpsCapabilities(capabilities, ctx);
+    appendMappingCodeCapabilities(capabilities, ctx);
     if (standardMode) {
         auto load = CapabilitySchemaContext::capability("configuration.load.preview", "qkm_preview_changes", Read | Configure, true,
             CapabilitySchemaContext::schema({{QStringLiteral("action"), QJsonObject{{QStringLiteral("const"), QStringLiteral("configuration.load")}}},

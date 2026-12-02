@@ -1215,6 +1215,14 @@ struct MappingKeyCommentsUpdate {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+struct MappingApplyMappingCode {
+    action: String,
+    source_ref: String,
+    mapping_code: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct ProcessIconAsTrayIcon {
     action: String,
     source_tab_ref: String,
@@ -2504,6 +2512,14 @@ pub fn parse(tool: &str, arguments: Object) -> Result<Object, InvalidMessage> {
                             && f.key_up_mapping_key_comments
                                 .as_ref()
                                 .is_none_or(valid_list)
+                    });
+                }
+                Some("mapping.apply_mapping_code") => {
+                    return typed(arguments, |v: &MappingApplyMappingCode| {
+                        row_ref(&v.source_ref)
+                            && !v.mapping_code.trim().is_empty()
+                            && v.mapping_code.encode_utf16().count() <= 65536
+                            && !v.mapping_code.contains('\0')
                     });
                 }
                 Some("configuration.set_auto_match_foreground") => {
@@ -4691,6 +4707,30 @@ mod tests {
             json!({"action":"macro.rename","macro":{"catalog_revision":rev,"scope":"configuration","old_name":"","new_name":"M2"}}),
             json!({"action":"macro.rename","macro":{"catalog_revision":rev,"scope":"configuration","old_name":"M1","new_name":"bad\u{0000}"}}),
             json!({"action":"macro.rename","macro":{"catalog_revision":rev,"scope":"configuration","old_name":"M1","new_name":"M2","extra":1}}),
+        ] {
+            assert!(preview(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn mapping_apply_mapping_code_validation() {
+        let preview = |v: &Value| parse("qkm_preview_changes", v.as_object().unwrap().clone());
+        let row = format!("{}:row:0:0", "a".repeat(64));
+        let tab = format!("{}:source:0", "a".repeat(64));
+        let good = json!({
+            "action": "mapping.apply_mapping_code",
+            "source_ref": row,
+            "mapping_code": "KMC1;KeyMapData_Note=hello"
+        });
+        assert_eq!(preview(&good).unwrap(), *good.as_object().unwrap());
+        for bad in [
+            json!({"action": "mapping.apply_mapping_code", "source_ref": row}),
+            json!({"action": "mapping.apply_mapping_code", "source_ref": tab, "mapping_code": "KMC1;KeyMapData_Note=a"}),
+            json!({"action": "mapping.apply_mapping_code", "source_ref": row, "mapping_code": ""}),
+            json!({"action": "mapping.apply_mapping_code", "source_ref": row, "mapping_code": "   "}),
+            json!({"action": "mapping.apply_mapping_code", "source_ref": row, "mapping_code": "A".repeat(65537)}),
+            json!({"action": "mapping.apply_mapping_code", "source_ref": row, "mapping_code": "KMC1;KeyMapData_Note=a\u{0000}"}),
+            json!({"action": "mapping.apply_mapping_code", "source_ref": row, "mapping_code": "KMC1;KeyMapData_Note=a", "extra": 1}),
         ] {
             assert!(preview(&bad).is_err(), "{bad}");
         }

@@ -378,6 +378,7 @@ struct MappingUpdateArguments {
     std::optional<MappingCrosshairUpdate> crosshair;
     std::optional<MappingFloatingButtonUpdate> floatingButton;
     std::optional<MappingKeyCommentsUpdate> keyComments;
+    std::optional<QString> mappingCode;
     std::optional<bool> floatingButtonShowDragCoordinate;
     std::optional<FloatingButtonSyncGroupNoteUpdate> floatingButtonSyncGroupNote;
     std::optional<FloatingButtonSyncGroupMoveUpdate> floatingButtonSyncGroupMove;

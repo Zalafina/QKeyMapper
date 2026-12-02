@@ -856,6 +856,34 @@ async def check_contract(exe):
                 assert not validator.is_valid(bad_macro), bad_macro
                 denied = await client.call_tool("qkm_preview_changes", bad_macro)
                 assert denied.is_error is True and denied.structured_content is None
+            mc_req = {"action": "mapping.apply_mapping_code", "source_ref": row}
+            for good_mc in (
+                "KMC1;KeyMapData_Note=hello",
+                "KMC1;KeyMapData_OriginalKeys=A;KeyMapData_MappingKeys=%5B%22B%22%5D",
+                "  KMC1;KeyMapData_BurstPressTime=50  ",
+            ):
+                req = {**mc_req, "mapping_code": good_mc}
+                validator.validate(req)
+                expect_not_connected(await client.call_tool("qkm_preview_changes", req))
+            for bad_mc in (
+                {},
+                {"mapping_code": ""},
+                {"mapping_code": "   \t  "},
+                {"mapping_code": "A" * 65537},
+                {"mapping_code": 123},
+                {"mapping_code": None},
+                {"mapping_code": "KMC1;KeyMapData_Note=a", "extra": 1},
+            ):
+                req = {**mc_req, **bad_mc}
+                assert not validator.is_valid(req), req
+                denied = await client.call_tool("qkm_preview_changes", req)
+                assert denied.is_error is True and denied.structured_content is None
+            nul_mc = {**mc_req, "mapping_code": "KMC1;KeyMapData_Note=a\x00b"}
+            assert not validator.is_valid(nul_mc)
+            denied = await client.call_tool("qkm_preview_changes", nul_mc)
+            assert denied.is_error is True and denied.structured_content is None
+            denied = await client.call_tool("qkm_preview_changes", {"action": "mapping.apply_mapping_code", "source_ref": tab, "mapping_code": "KMC1;KeyMapData_Note=a"})
+            assert denied.is_error is True and denied.structured_content is None
             point_keys = {"action": "configuration.set_point_display_keys", "source_tab_ref": tab}
             for fields in ({"window_point_key": "None"}, {"screen_point_key": "F10"},
                            {"window_point_key": "None", "screen_point_key": "F10"},
@@ -1045,7 +1073,7 @@ async def check_contract(exe):
             legacy_preview_fields = set(previews["properties"]) - {
                 "copy_to", "macro", "ignore_rule", "table_insert_mode", "table_edit_trigger", "window_display_mode", "file_name",
                 "save_window_size", "save_splitter_position", "play_sound_effect", "timeout_ms",
-                "fullscreen_global_mapping", "key2mouse", "gyro2mouse_options", "gamepad_thresholds", "gamepad_touchpad", "accept_virtual_gamepad_input", "vbutton_panel", "notification_style", "tray_icons", "floating_window", "custom_image", "crosshair", "floating_button", "show_drag_coordinate", "sync_group_note", "sync_group_move", "general_ui_preferences", "general_behavior", "mapping_hotkeys", "description", "gyro2mouse_params", "vjoy_mouse_settings", "forza_settings", "system_filter_key_settings", "multi_input_filter_keys", "custom_icon_path", "key_comments", "process_icon_as_tray_icon", "point_display_keys",
+                "fullscreen_global_mapping", "key2mouse", "gyro2mouse_options", "gamepad_thresholds", "gamepad_touchpad", "accept_virtual_gamepad_input", "vbutton_panel", "notification_style", "tray_icons", "floating_window", "custom_image", "crosshair", "floating_button", "show_drag_coordinate", "sync_group_note", "sync_group_move", "general_ui_preferences", "general_behavior", "mapping_hotkeys", "description", "gyro2mouse_params", "vjoy_mouse_settings", "forza_settings", "system_filter_key_settings", "multi_input_filter_keys", "custom_icon_path", "key_comments", "mapping_code", "process_icon_as_tray_icon", "point_display_keys",
                 "custom_notification", "window_match_criteria", "auto_match_foreground", "send_to_same_windows", "startup_position",
                 "display_scale", "catalog_revision", "groups", "on_conflict", "import_draft_id", "group", "target_group"}
             move_rule, = (rule for rule in previews["oneOf"]
