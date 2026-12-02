@@ -1110,6 +1110,21 @@ bool isBasicMappingKey(const QString &text)
         || (text.at(0) >= QLatin1Char('0') && text.at(0) <= QLatin1Char('9')));
 }
 
+bool isValidOriginalKeyInput(const QString &text)
+{
+    return !text.isEmpty() && text.size() <= 1024
+        && !text.contains(QChar::Null)
+        && !text.contains(QLatin1Char('\r')) && !text.contains(QLatin1Char('\n'))
+        && text == text.trimmed();
+}
+
+bool isValidMappingKeyInput(const QString &text)
+{
+    return !text.isEmpty() && text.size() <= 32767
+        && !text.contains(QChar::Null)
+        && !text.trimmed().isEmpty();
+}
+
 bool isMappingChangeMethod(const QString &method)
 {
     return method == QStringLiteral("qkm_preview_changes") || method == QStringLiteral("qkm_apply_changes")
@@ -2521,7 +2536,8 @@ static bool validateRowUpdateMoveOrDuplicate(const QJsonObject &arguments, Mappi
             || value.toDouble() != value.toInt(-1)) return -1;
         return value.toInt();
     };
-    const auto basicKey = [](const QJsonValue &value) { return isBasicMappingKey(value.toString()); };
+    const auto validOrigKey = [](const QJsonValue &value) { return value.isString() && isValidOriginalKeyInput(value.toString()); };
+    const auto validMapKey = [](const QJsonValue &value) { return value.isString() && isValidMappingKeyInput(value.toString()); };
         const auto singleReference = arguments.value(QStringLiteral("source_ref"));
         const auto batch = arguments.value(QStringLiteral("source_refs"));
         const auto references = batch.toArray();
@@ -2606,10 +2622,10 @@ static bool validateRowUpdateMoveOrDuplicate(const QJsonObject &arguments, Mappi
         if (!disabled.isUndefined() && (!disabled.isBool() || !original.isUndefined() || !mapping.isUndefined()
             || !keyUp.isUndefined() || arguments.contains(QStringLiteral("send_method"))))
             return failMsg("Disabled must be a boolean updated separately from key and send method fields.");
-        if ((!original.isUndefined() && !basicKey(original)) || (!mapping.isUndefined() && !basicKey(mapping))
-            || (!keyUp.isUndefined() && !(keyUp.isString() && keyUp.toString().isEmpty()) && !basicKey(keyUp))
+        if ((!original.isUndefined() && !validOrigKey(original)) || (!mapping.isUndefined() && !validMapKey(mapping))
+            || (!keyUp.isUndefined() && !(keyUp.isString() && keyUp.toString().isEmpty()) && !validMapKey(keyUp))
             || (arguments.contains(QStringLiteral("send_method")) && sendMethod() < 0))
-            return failMsg("Updates accept uppercase single keys, an optional empty key-up key, and send method 0 to 3.");
+            return failMsg("Updates accept valid non-empty key strings, an optional empty key-up key, and send method 0 to 3.");
         if (updatePreview && original.isUndefined() && mapping.isUndefined() && keyUp.isUndefined() && sendMethod() < 0
             && disabled.isUndefined() && note.isUndefined() && category.isUndefined() && rowModes.isUndefined() && timing.isUndefined())
             return failMsg("At least one mapping field must be specified.");
@@ -2929,7 +2945,8 @@ MappingChangeRequest validateMappingChangeRequest(const QString &method, const Q
             || value.toDouble() != value.toInt(-1)) return -1;
         return value.toInt();
     };
-    const auto basicKey = [](const QJsonValue &value) { return isBasicMappingKey(value.toString()); };
+    const auto validOrigKey = [](const QJsonValue &value) { return value.isString() && isValidOriginalKeyInput(value.toString()); };
+    const auto validMapKey = [](const QJsonValue &value) { return value.isString() && isValidMappingKeyInput(value.toString()); };
     if (preferencesPreview) {
         const auto revision = arguments.value(QStringLiteral("preferences_revision"));
         const auto backend = arguments.value(QStringLiteral("preferred_backend"));
@@ -3040,8 +3057,8 @@ MappingChangeRequest validateMappingChangeRequest(const QString &method, const Q
     }
     if (sendMethod() < 0) return fail("Send method must be an integer from 0 to 3.");
     result.addition.sendMethod = sendMethod();
-    if (!basicKey(arguments.value(QStringLiteral("original_key"))) || !basicKey(arguments.value(QStringLiteral("mapping_key")))) {
-        return fail("This capability accepts one uppercase letter or digit for each key; full mapping syntax is not connected yet.");
+    if (!validOrigKey(arguments.value(QStringLiteral("original_key"))) || !validMapKey(arguments.value(QStringLiteral("mapping_key")))) {
+        return fail("Provide valid non-empty original_key and mapping_key strings.");
     }
     const auto row = arguments.value(QStringLiteral("insert_row"));
     if (!row.isUndefined() && !row.isNull()) {
@@ -3092,7 +3109,7 @@ struct CapabilitySchemaContext
     {
         QJsonArray limits{QStringLiteral("memory_only_no_save_or_start"), QStringLiteral("bounded_volatile_results")};
         if (QLatin1String(method) == QStringLiteral("qkm_preview_changes") || QLatin1String(method) == QStringLiteral("qkm_apply_changes")) {
-            for (const char *limit : {"current_attached_source_only", "single_uppercase_letter_or_digit", "idle_after_cleanup",
+            for (const char *limit : {"current_attached_source_only", "extended_key_syntax_run_and_sendon_blocked", "idle_after_cleanup",
                 "no_open_mapping_editor_session", "preview_is_not_write_permission"}) { limits.append(QString::fromLatin1(limit)); }
         }
         return QJsonObject{{QStringLiteral("id"), QString::fromLatin1(id)}, {QStringLiteral("method"), QString::fromLatin1(method)},
@@ -4199,7 +4216,7 @@ void appendMacroOpsCapabilities(QJsonArray &capabilities, const CapabilitySchema
     auto dupApply = CapabilitySchemaContext::capability("macro.duplicate.apply", "qkm_apply_changes", Read | Configure, false, ctx.settingsApplySchema);
     for (auto *item : {&dupPreview, &dupApply}) {
         item->insert(QStringLiteral("limitations"), QJsonArray{QStringLiteral("current_loaded_macro_catalog"),
-            QStringLiteral("basic_letter_or_digit_sequence_only"), QStringLiteral("auto_unique_copy_suffix_on_collision"),
+            QStringLiteral("extended_key_syntax_run_blocked"), QStringLiteral("auto_unique_copy_suffix_on_collision"),
             QStringLiteral("idle_after_completed_cleanup"), QStringLiteral("memory_only_no_save_or_start")});
         item->insert(QStringLiteral("validation_budget_ms"), MappingChangeBudgetMs);
         capabilities.append(*item);
@@ -4217,7 +4234,7 @@ void appendMacroOpsCapabilities(QJsonArray &capabilities, const CapabilitySchema
     auto renameApply = CapabilitySchemaContext::capability("macro.rename.apply", "qkm_apply_changes", Read | Configure, false, ctx.settingsApplySchema);
     for (auto *item : {&renamePreview, &renameApply}) {
         item->insert(QStringLiteral("limitations"), QJsonArray{QStringLiteral("current_loaded_macro_catalog"),
-            QStringLiteral("basic_letter_or_digit_sequence_only"), QStringLiteral("existing_references_preserved"),
+            QStringLiteral("extended_key_syntax_run_blocked"), QStringLiteral("existing_references_preserved"),
             QStringLiteral("idle_after_completed_cleanup"), QStringLiteral("memory_only_no_save_or_start")});
         item->insert(QStringLiteral("validation_budget_ms"), MappingChangeBudgetMs);
         capabilities.append(*item);
@@ -4250,7 +4267,7 @@ void appendMappingCodeCapabilities(QJsonArray &capabilities, const CapabilitySch
     for (auto *item : {&previewCap, &applyCap}) {
         item->insert(QStringLiteral("limitations"), QJsonArray{QStringLiteral("current_visible_attached_row"),
             QStringLiteral("strict_known_fields_only"),
-            QStringLiteral("key_changes_require_single_uppercase_letter_or_digit"),
+            QStringLiteral("extended_key_syntax_run_and_sendon_blocked"),
             QStringLiteral("preserves_disabled_state_unless_conflict_auto_disables"),
             QStringLiteral("common_conflict_requires_confirm_conflicts"),
             QStringLiteral("idle_after_completed_cleanup"), QStringLiteral("memory_only_no_save_or_start")});
@@ -4461,13 +4478,24 @@ QJsonArray mappingChangeCapabilities(bool standardMode)
     const auto &string = CapabilitySchemaContext::string;
     const QJsonObject revision = string(QStringLiteral("^[0-9a-f]{64}$"), 64);
     const QJsonObject reference = string(QStringLiteral("^[0-9a-f]{64}:source:(0|[1-9][0-9]{0,9})$"), 128);
-    const QJsonObject key = string(QStringLiteral("^[A-Z0-9]$"), 1);
+    const QJsonObject originalKeySchema{
+        {QStringLiteral("type"), QStringLiteral("string")},
+        {QStringLiteral("minLength"), 1},
+        {QStringLiteral("maxLength"), 1024},
+        {QStringLiteral("pattern"), QStringLiteral("^[^\\u0000\\r\\n\\s](?:[^\\u0000\\r\\n]*[^\\u0000\\r\\n\\s])?$")},
+    };
+    const QJsonObject mappingKeySchema{
+        {QStringLiteral("type"), QStringLiteral("string")},
+        {QStringLiteral("minLength"), 1},
+        {QStringLiteral("maxLength"), 32767},
+        {QStringLiteral("pattern"), QStringLiteral("^[^\\u0000]*[^\\u0000\\s][^\\u0000]*$")},
+    };
     const QJsonObject rowReference = string(QStringLiteral("^[0-9a-f]{64}:row:(0|[1-9][0-9]{0,9}):(0|[1-9][0-9]{0,9})$"), 128);
     const QJsonObject identifierSchema = string(QStringLiteral("^[0-9a-f]{32}$"), 32);
     const auto &schema = CapabilitySchemaContext::schema;
     auto preview = schema({{QStringLiteral("action"), QJsonObject{{QStringLiteral("const"), QStringLiteral("mapping.add")}}},
         {QStringLiteral("source_revision"), revision}, {QStringLiteral("source_tab_ref"), reference},
-        {QStringLiteral("original_key"), key}, {QStringLiteral("mapping_key"), key},
+        {QStringLiteral("original_key"), originalKeySchema}, {QStringLiteral("mapping_key"), mappingKeySchema},
         {QStringLiteral("insert_row"), QJsonObject{{QStringLiteral("type"), QJsonArray{QStringLiteral("integer"), QStringLiteral("null")}},
             {QStringLiteral("minimum"), 0}, {QStringLiteral("maximum"), 2147483647}}}},
         {QStringLiteral("source_revision"), QStringLiteral("source_tab_ref"), QStringLiteral("original_key"), QStringLiteral("mapping_key")});
@@ -4574,8 +4602,8 @@ QJsonArray mappingChangeCapabilities(bool standardMode)
         {QStringLiteral("disabled"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}}},
         {QStringLiteral("note"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("maxLength"), 32767}}},
         {QStringLiteral("category"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("maxLength"), 32767}}},
-        {QStringLiteral("original_key"), key}, {QStringLiteral("mapping_key"), key},
-        {QStringLiteral("key_up_mapping_key"), QJsonObject{{QStringLiteral("anyOf"), QJsonArray{key,
+        {QStringLiteral("original_key"), originalKeySchema}, {QStringLiteral("mapping_key"), mappingKeySchema},
+        {QStringLiteral("key_up_mapping_key"), QJsonObject{{QStringLiteral("anyOf"), QJsonArray{mappingKeySchema,
             QJsonObject{{QStringLiteral("const"), QString()}}}}}}}, {QStringLiteral("action")});
     updateSchema.insert(QStringLiteral("oneOf"), QJsonArray{
         QJsonObject{{QStringLiteral("required"), QJsonArray{QStringLiteral("source_ref")}}},
@@ -4652,7 +4680,7 @@ QJsonArray mappingChangeCapabilities(bool standardMode)
     for (auto *item : {&updatePreview, &updateApply}) {
         item->insert(QStringLiteral("original_key_conflict_policy"), QStringLiteral("disable_current_row_or_confirm_common_changes"));
         auto limits = item->value(QStringLiteral("limitations")).toArray();
-        limits.append(QStringLiteral("key_updates_single_keyboard_row_only"));
+        limits.append(QStringLiteral("extended_key_syntax_run_and_sendon_blocked"));
         limits.append(QStringLiteral("common_update_requires_confirmation_to_disable_normal_rows"));
         limits.append(QStringLiteral("key_up_edit_requires_send_timing_2_3_4"));
         limits.append(QStringLiteral("disabled_updates_are_separate_from_key_and_method_updates"));
@@ -4687,6 +4715,7 @@ QJsonArray mappingChangeCapabilities(bool standardMode)
     auto duplicateApply = capability("mapping.duplicate.apply", "qkm_apply_changes", Read | Configure, false, duplicateApplySchema);
     for (auto *item : {&duplicatePreview, &duplicateApply}) {
         item->insert(QStringLiteral("limitations"), QJsonArray{QStringLiteral("current_attached_target_tab"),
+            QStringLiteral("run_and_sendon_rows_blocked"),
             QStringLiteral("common_target_requires_confirmation_to_disable_normal_rows"),
             QStringLiteral("one_visible_row_or_one_contiguous_visible_selection_and_same_revision_anchor"), QStringLiteral("idle_after_completed_cleanup"),
             QStringLiteral("memory_only_no_save_or_start")});
@@ -4898,7 +4927,7 @@ QJsonArray mappingChangeCapabilities(bool standardMode)
     for (auto *item : {&macroPreview, &macroApply}) {
         item->insert(QStringLiteral("limitations"), QJsonArray{QStringLiteral("current_loaded_macro_catalog"),
             QStringLiteral("insert_at_named_anchor_or_append_replace_in_place"), QStringLiteral("confirm_overwrite_for_existing_name"),
-            QStringLiteral("basic_letter_or_digit_sequence_only"), QStringLiteral("one_explicit_comment_per_key_step"),
+            QStringLiteral("extended_key_syntax_run_blocked"), QStringLiteral("one_explicit_comment_per_key_step"),
             QStringLiteral("idle_after_completed_cleanup"), QStringLiteral("memory_only_no_save_or_start")});
         item->insert(QStringLiteral("validation_budget_ms"), MappingChangeBudgetMs);
     }
@@ -4938,7 +4967,7 @@ QJsonArray mappingChangeCapabilities(bool standardMode)
         item->insert(QStringLiteral("max_document_bytes"), MaxMacroBackupBytes);
         item->insert(QStringLiteral("limitations"), QJsonArray{QStringLiteral("sidecar_local_backup_directory"),
             QStringLiteral("current_loaded_macro_catalog"), QStringLiteral("one_scope_per_import"),
-            QStringLiteral("basic_letter_or_digit_sequence_only"), QStringLiteral("confirm_overwrite_for_existing_name"),
+            QStringLiteral("extended_key_syntax_run_blocked"), QStringLiteral("confirm_overwrite_for_existing_name"),
             QStringLiteral("idle_after_completed_cleanup"), QStringLiteral("memory_only_no_save_or_start")});
         item->insert(QStringLiteral("validation_budget_ms"), MappingChangeBudgetMs);
     }

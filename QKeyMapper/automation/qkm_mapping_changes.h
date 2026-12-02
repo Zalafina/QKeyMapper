@@ -518,6 +518,8 @@ struct MappingChangeRequest {
 };
 
 bool isBasicMappingKey(const QString &key);
+bool isValidOriginalKeyInput(const QString &key);
+bool isValidMappingKeyInput(const QString &key);
 bool isMappingChangeMethod(const QString &method);
 MappingChangeRequest validateMappingChangeRequest(const QString &method, const QJsonObject &arguments);
 QJsonArray mappingChangeCapabilities(bool standardMode = true);

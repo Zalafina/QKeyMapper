@@ -1426,8 +1426,8 @@ impl Preview {
         self.source_revision.as_deref().is_none_or(revision)
             && self.source_tab_ref.as_deref().is_none_or(tab_ref)
             && self.target_tab_ref.as_deref().is_none_or(tab_ref)
-            && self.original_key.as_deref().is_none_or(basic_key)
-            && self.mapping_key.as_deref().is_none_or(basic_key)
+            && self.original_key.as_deref().is_none_or(valid_original_key)
+            && self.mapping_key.as_deref().is_none_or(valid_mapping_key)
             && self.insert_row.is_none_or(|row| row <= i32::MAX as u32)
             && self
                 .setting_name
@@ -1442,7 +1442,7 @@ impl Preview {
             && self
                 .key_up_mapping_key
                 .as_deref()
-                .is_none_or(|key| key.chars().count() <= 1)
+                .is_none_or(|key| key.is_empty() || valid_mapping_key(key))
             && self.tab_name.as_deref().is_none_or(single_line)
             && self.tab_hotkey.as_deref().is_none_or(single_line)
             && self.note.as_deref().is_none_or(single_line)
@@ -1607,6 +1607,19 @@ fn row_ref(text: &str) -> bool {
 
 fn basic_key(s: &str) -> bool {
     matches!(s.as_bytes(), [b'A'..=b'Z' | b'0'..=b'9'])
+}
+
+fn valid_original_key(s: &str) -> bool {
+    !s.is_empty()
+        && s.encode_utf16().count() <= 1024
+        && !s.contains('\0')
+        && !s.contains('\r')
+        && !s.contains('\n')
+        && s == s.trim()
+}
+
+fn valid_mapping_key(s: &str) -> bool {
+    !s.is_empty() && s.encode_utf16().count() <= 32767 && !s.contains('\0') && !s.trim().is_empty()
 }
 
 fn typed<T: DeserializeOwned + Serialize>(
@@ -4731,6 +4744,34 @@ mod tests {
             json!({"action": "mapping.apply_mapping_code", "source_ref": row, "mapping_code": "A".repeat(65537)}),
             json!({"action": "mapping.apply_mapping_code", "source_ref": row, "mapping_code": "KMC1;KeyMapData_Note=a\u{0000}"}),
             json!({"action": "mapping.apply_mapping_code", "source_ref": row, "mapping_code": "KMC1;KeyMapData_Note=a", "extra": 1}),
+        ] {
+            assert!(preview(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn extended_key_syntax_validation() {
+        let preview = |v: &Value| parse("qkm_preview_changes", v.as_object().unwrap().clone());
+        let rev = "a".repeat(64);
+        let tab = format!("{rev}:source:0");
+        let row = format!("{rev}:row:0:0");
+        for good in [
+            json!({"source_revision": rev, "source_tab_ref": tab, "original_key": "L-Ctrl+A⏲500", "mapping_key": "↓L-Shift»A⏱(30~60)»↑L-Shift"}),
+            json!({"action": "mapping.update", "source_ref": row, "original_key": "VButton{My Button}", "mapping_key": "SendText(hello\nworld)", "key_up_mapping_key": ""}),
+            json!({"action": "mapping.update", "source_ref": row, "key_up_mapping_key": "Repeat{A»B}x2"}),
+        ] {
+            assert!(preview(&good).is_ok(), "{good}");
+        }
+        for bad in [
+            json!({"source_revision": rev, "source_tab_ref": tab, "original_key": "", "mapping_key": "A"}),
+            json!({"source_revision": rev, "source_tab_ref": tab, "original_key": " A", "mapping_key": "A"}),
+            json!({"source_revision": rev, "source_tab_ref": tab, "original_key": "A\nB", "mapping_key": "A"}),
+            json!({"source_revision": rev, "source_tab_ref": tab, "original_key": "A\u{0000}B", "mapping_key": "A"}),
+            json!({"source_revision": rev, "source_tab_ref": tab, "original_key": "A".repeat(1025), "mapping_key": "A"}),
+            json!({"source_revision": rev, "source_tab_ref": tab, "original_key": "A", "mapping_key": "   "}),
+            json!({"source_revision": rev, "source_tab_ref": tab, "original_key": "A", "mapping_key": "A\u{0000}B"}),
+            json!({"action": "mapping.update", "source_ref": row, "key_up_mapping_key": "   "}),
+            json!({"action": "mapping.update", "source_ref": row, "key_up_mapping_key": "A\u{0000}B"}),
         ] {
             assert!(preview(&bad).is_err(), "{bad}");
         }

@@ -7719,7 +7719,8 @@ ValidationResult QKeyMapper::validateOriginalKeyString(const QString &originalke
     else {
         const QString orikey = orikeylist.constFirst();
 
-        if (0 <= update_rowindex && update_rowindex < QKeyMapper::KeyMappingDataList->size()) {
+        if (!mappingkeystr_matched.isEmpty()
+            || (0 <= update_rowindex && update_rowindex < QKeyMapper::KeyMappingDataList->size())) {
             QString orikey_noindex = orikey;
             QStringList mappingkeys;
             if (!mappingkeystr_matched.isEmpty()) {
@@ -7779,7 +7780,8 @@ ValidationResult QKeyMapper::validateOriginalKeyString(const QString &originalke
     // NOTE: Duplicate OriginalKey is allowed in edit mode.
     // Mutual exclusion is enforced when enabling items, and active list building does runtime dedupe.
 
-    if (0 <= update_rowindex && update_rowindex < QKeyMapper::KeyMappingDataList->size()) {
+    if (!mappingkeystr_matched.isEmpty()
+        || (0 <= update_rowindex && update_rowindex < QKeyMapper::KeyMappingDataList->size())) {
         QStringList mappingkeys;
         if (!mappingkeystr_matched.isEmpty()) {
             mappingkeys = splitMappingKeyString(mappingkeystr_matched, SPLIT_WITH_NEXT);
@@ -7907,6 +7909,11 @@ ValidationResult QKeyMapper::validateSingleOriginalKeyWithoutTimeSuffix(const QS
     // VButton{...} keys are always structurally valid if they match the VButton pattern
     static QRegularExpression vbutton_singlekey_regex(QKeyMapperConstants::VBUTTON_REGEX_PATTERN);
     if (!validKey && vbutton_singlekey_regex.match(original_key).hasMatch()) {
+        if (!indexString.isEmpty()) {
+            result.isValid = false;
+            result.errorMessage = tr("VButton original key does not support device index suffix \"@\"");
+            return result;
+        }
         validKey = true;
     }
 
@@ -8096,7 +8103,8 @@ ValidationResult QKeyMapper::validateMappingKeyString(const QString &mappingkeys
         else {
             const QString mapkey = Mapping_Keys.constFirst();
 
-            if (0 <= update_rowindex && update_rowindex < QKeyMapper::KeyMappingDataList->size()) {
+            if (!originalkeystr_matched.isEmpty()
+                || (0 <= update_rowindex && update_rowindex < QKeyMapper::KeyMappingDataList->size())) {
                 QString orikey_noindex;
                 if (!originalkeystr_matched.isEmpty()) {
                     orikey_noindex = originalkeystr_matched;
@@ -8126,8 +8134,9 @@ ValidationResult QKeyMapper::validateMappingKeyString(const QString &mappingkeys
         }
     }
 
-    if (0 <= update_rowindex && update_rowindex < QKeyMapper::KeyMappingDataList->size()) {
-        QString originalkeystr = QKeyMapper::KeyMappingDataList->at(update_rowindex).Original_Key;
+    if (!originalkeystr_matched.isEmpty()
+        || (0 <= update_rowindex && update_rowindex < QKeyMapper::KeyMappingDataList->size())) {
+        QString originalkeystr;
         if (!originalkeystr_matched.isEmpty()) {
             originalkeystr = originalkeystr_matched;
         }
@@ -8949,6 +8958,205 @@ ValidationResult QKeyMapper::validateMappingKeyString(QString &mappingkeystr)
     QStringList mappingKeySeqList = splitMappingKeyString(mappingkeystr, SPLIT_WITH_NEXT);
     ValidationResult result = QKeyMapper::validateMappingKeyString(mappingkeystr, mappingKeySeqList, INITIAL_ROW_INDEX);
     return result;
+}
+
+bool QKeyMapper::isAutomationSendOnOriginalKey(const QString &originalKey)
+{
+    static const QRegularExpression fullKeyRegex(QStringLiteral(R"(^(.+?)(?:⏲(\d+)|✖(\d+))?$)"));
+    static const QRegularExpression removeIndexRegex(QStringLiteral("@\\d$"));
+    QString keyWithoutSuffix = originalKey.trimmed();
+    const auto match = fullKeyRegex.match(keyWithoutSuffix);
+    if (match.hasMatch()) {
+        keyWithoutSuffix = match.captured(1);
+    }
+    const QStringList parts = keyWithoutSuffix.split(SEPARATOR_PLUS);
+    for (QString part : parts) {
+        part.remove(removeIndexRegex);
+        if (QKeyMapper_Worker::SendOnOriginalKeysList.contains(part)
+            || part == QLatin1String(SENDON_MAPPINGSTART_STR)
+            || part == QLatin1String(SENDON_MAPPINGSTOP_STR)
+            || part == QLatin1String(SENDON_SWITCHTAB_STR)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+QKeyMapper::AutomationKeySyntaxAnalysis QKeyMapper::analyzeAutomationMappingSequence(
+    const QStringList &segments,
+    const OrderedMap<QString, MappingMacroData> &configMacros,
+    const OrderedMap<QString, MappingMacroData> &universalMacros)
+{
+    AutomationKeySyntaxAnalysis analysis;
+    static const QRegularExpression repeatRegex(QString::fromUtf8(REGEX_PATTERN_REPEAT));
+    static const QRegularExpression onlyOnceRegex(QString::fromUtf8(REGEX_PATTERN_ONLYONCE));
+    static const QRegularExpression mapKeyRegex(QString::fromUtf8(QKeyMapperConstants::REGEX_PATTERN_MAPKEY));
+    static const QRegularExpression runCmdRegex(QString::fromUtf8(REGEX_PATTERN_RUN));
+    static const QRegularExpression macroRegex(QString::fromUtf8(REGEX_PATTERN_MACRO));
+
+    constexpr int kMaxVisits = 4096;
+    int visits = 0;
+
+    auto inspect = [&](auto &self, const QStringList &segs, int depth, QSet<QString> &activeMacros, const QStringList &chain) -> void {
+        if (depth > QKeyMapperConstants::WRAPPER_NESTING_LEVEL_MAX || analysis.unclassifiable) {
+            analysis.unclassifiable = true;
+            return;
+        }
+        for (const QString &seg : segs) {
+            if (++visits > kMaxVisits) {
+                analysis.unclassifiable = true;
+                return;
+            }
+            if (seg.isEmpty()) {
+                continue;
+            }
+            const auto repeatMatch = repeatRegex.match(seg);
+            if (repeatMatch.hasMatch()) {
+                const QStringList inner = splitMappingKeyString(repeatMatch.captured(1), SPLIT_WITH_NEXT);
+                self(self, inner, depth + 1, activeMacros, chain);
+                if (analysis.unclassifiable) return;
+                continue;
+            }
+            const auto onlyOnceMatch = onlyOnceRegex.match(seg);
+            if (onlyOnceMatch.hasMatch()) {
+                const QStringList inner = splitMappingKeyString(onlyOnceMatch.captured(1), SPLIT_WITH_NEXT);
+                self(self, inner, depth + 1, activeMacros, chain);
+                if (analysis.unclassifiable) return;
+                continue;
+            }
+            const QStringList keys = splitMappingKeyString(seg, SPLIT_WITH_PLUS);
+            for (const QString &mapKey : keys) {
+                if (++visits > kMaxVisits) {
+                    analysis.unclassifiable = true;
+                    return;
+                }
+                const auto mapKeyMatch = mapKeyRegex.match(mapKey);
+                if (!mapKeyMatch.hasMatch()) {
+                    analysis.unclassifiable = true;
+                    continue;
+                }
+                const QString body = mapKeyMatch.captured(2);
+                if (runCmdRegex.match(body).hasMatch() || body.startsWith(QStringLiteral("Run("))) {
+                    if (chain.isEmpty()) {
+                        analysis.containsDirectRun = true;
+                    } else {
+                        analysis.containsTransitiveRun = true;
+                    }
+                    if (analysis.runReferenceChain.isEmpty()) {
+                        QStringList fullChain = chain;
+                        fullChain.append(QStringLiteral("Run(...)"));
+                        analysis.runReferenceChain = fullChain.join(QStringLiteral(" -> "));
+                    }
+                    continue;
+                }
+                const auto macroMatch = macroRegex.match(body);
+                if (macroMatch.hasMatch()) {
+                    const QString macroType = macroMatch.captured(1);
+                    const QString macroName = macroMatch.captured(2);
+                    const QString macroId = macroType + QStringLiteral("Macro(") + macroName + QLatin1Char(')');
+                    if (!analysis.referencedMacros.contains(macroId)) {
+                        analysis.referencedMacros.append(macroId);
+                    }
+                    const auto &macroTable = macroType.isEmpty() ? configMacros : universalMacros;
+                    if (!macroTable.contains(macroName)) {
+                        if (!analysis.unresolvedMacros.contains(macroId)) {
+                            analysis.unresolvedMacros.append(macroId);
+                        }
+                        continue;
+                    }
+                    if (activeMacros.contains(macroId)) {
+                        continue;
+                    }
+                    const QString trimmedContent = QKeyMapper::getTrimmedMappingKeyString(
+                        QMacroListDialog::normalizedMacroText(macroTable.value(macroName).MappingMacro));
+                    if (trimmedContent.isEmpty()) {
+                        continue;
+                    }
+                    activeMacros.insert(macroId);
+                    QStringList nextChain = chain;
+                    nextChain.append(macroId);
+                    const QStringList macroSegs = splitMappingKeyString(trimmedContent, SPLIT_WITH_NEXT);
+                    self(self, macroSegs, depth + 1, activeMacros, nextChain);
+                    activeMacros.remove(macroId);
+                }
+            }
+        }
+    };
+
+    QSet<QString> activeMacros;
+    inspect(inspect, segments, 0, activeMacros, QStringList());
+    return analysis;
+}
+
+void QKeyMapper::computeBurstAndLockEligibility(const MAP_KEYDATA &keymapdata, bool &burstEnabled, bool &lockEnabled)
+{
+    bool disable_burst = false;
+    bool disable_lock = false;
+    const QString normalizedOriginalKey = removeOriginalKeyDeviceIndex(keymapdata.Original_Key);
+
+#ifdef VIGEM_CLIENT_SUPPORT
+    if (keymapdata.Original_Key == VJOY_MOUSE2LS_STR || keymapdata.Original_Key == VJOY_MOUSE2RS_STR) {
+        disable_burst = true;
+        disable_lock = true;
+    }
+
+    if (keymapdata.Original_Key == JOY_LS2VJOYLS_STR
+        || keymapdata.Original_Key == JOY_RS2VJOYRS_STR
+        || keymapdata.Original_Key == JOY_LS2VJOYRS_STR
+        || keymapdata.Original_Key == JOY_RS2VJOYLS_STR
+        || keymapdata.Original_Key == JOY_LT2VJOYLT_STR
+        || keymapdata.Original_Key == JOY_RT2VJOYRT_STR) {
+        disable_burst = true;
+        disable_lock = true;
+    }
+#endif
+    if (normalizedOriginalKey == JOY_LS2MOUSE_STR
+        || normalizedOriginalKey == JOY_RS2MOUSE_STR
+        || normalizedOriginalKey == JOY_GYRO2MOUSE_STR
+        || normalizedOriginalKey == JOY_TOUCHPAD2MOUSE_STR
+        || normalizedOriginalKey == SENDON_MAPPINGSTART_STR
+        || normalizedOriginalKey == SENDON_MAPPINGSTOP_STR
+        || normalizedOriginalKey == SENDON_SWITCHTAB_STR) {
+        disable_burst = true;
+        disable_lock = true;
+    }
+
+    if (keymapdata.Original_Key.contains(MOUSE_WHEEL_STR)) {
+        disable_burst = true;
+        disable_lock = true;
+    }
+
+    if (keymapdata.Mapping_Keys.size() > 1) {
+        disable_burst = true;
+        disable_lock = true;
+    }
+    else if (!keymapdata.Mapping_Keys.isEmpty()) {
+        const QString &firstMappingKey = keymapdata.Mapping_Keys.constFirst();
+        if (firstMappingKey.contains(SEPARATOR_WAITTIME)
+            || firstMappingKey.contains(KEY_BLOCKED_STR)
+            || firstMappingKey.contains(REPEAT_STR)
+            || firstMappingKey.contains(MACRO_STR)
+            || firstMappingKey.contains(ONLYONCE_STR)
+            || firstMappingKey.startsWith(GAMEPAD_TOUCHPAD_PREFIX)
+            || firstMappingKey.contains(VJOY_LT_BRAKE_STR)
+            || firstMappingKey.contains(VJOY_RT_BRAKE_STR)
+            || firstMappingKey.contains(VJOY_LT_ACCEL_STR)
+            || firstMappingKey.contains(VJOY_RT_ACCEL_STR)) {
+            disable_burst = true;
+            disable_lock = true;
+        }
+        else if (firstMappingKey.contains(MOUSE2VJOY_HOLD_KEY_STR)
+            || firstMappingKey.startsWith(GYRO2MOUSE_PREFIX)
+            || firstMappingKey.startsWith(VJOY_LS_RADIUS_STR)
+            || firstMappingKey.startsWith(VJOY_RS_RADIUS_STR)
+            || firstMappingKey.startsWith(VJOY_LT_MAX_STR)
+            || firstMappingKey.startsWith(VJOY_RT_MAX_STR)) {
+            disable_burst = true;
+        }
+    }
+
+    burstEnabled = !disable_burst;
+    lockEnabled = !disable_lock;
 }
 
 bool QKeyMapper::checkOriginalkeyStr(const QString &originalkeystr)
@@ -37449,92 +37657,11 @@ void QKeyMapper::refreshKeyMappingDataTable(KeyMappingDataTableWidget *mappingDa
             }
 
             const MAP_KEYDATA &keymapdata = mappingDataList->at(dataIndex);
-            bool disable_burst = false;
-            bool disable_lock = false;
-            const QString normalizedOriginalKey = removeOriginalKeyDeviceIndex(keymapdata.Original_Key);
-
-#ifdef VIGEM_CLIENT_SUPPORT
-            if (keymapdata.Original_Key == VJOY_MOUSE2LS_STR || keymapdata.Original_Key == VJOY_MOUSE2RS_STR) {
-                disable_burst = true;
-                disable_lock = true;
-            }
-
-            if (keymapdata.Original_Key == JOY_LS2VJOYLS_STR
-                || keymapdata.Original_Key == JOY_RS2VJOYRS_STR
-                || keymapdata.Original_Key == JOY_LS2VJOYRS_STR
-                || keymapdata.Original_Key == JOY_RS2VJOYLS_STR
-                || keymapdata.Original_Key == JOY_LT2VJOYLT_STR
-                || keymapdata.Original_Key == JOY_RT2VJOYRT_STR) {
-                disable_burst = true;
-                disable_lock = true;
-            }
-#endif
-            if (normalizedOriginalKey == JOY_LS2MOUSE_STR
-                || normalizedOriginalKey == JOY_RS2MOUSE_STR
-                || normalizedOriginalKey == JOY_GYRO2MOUSE_STR
-                || normalizedOriginalKey == JOY_TOUCHPAD2MOUSE_STR
-                || normalizedOriginalKey == SENDON_MAPPINGSTART_STR
-                || normalizedOriginalKey == SENDON_MAPPINGSTOP_STR
-                || normalizedOriginalKey == SENDON_SWITCHTAB_STR) {
-                disable_burst = true;
-                disable_lock = true;
-            }
-
-            if (keymapdata.Original_Key.contains(MOUSE_WHEEL_STR)) {
-                disable_burst = true;
-                disable_lock = true;
-            }
-
-            if (keymapdata.Mapping_Keys.size() > 1) {
-                disable_burst = true;
-                disable_lock = true;
-            }
-            else if (keymapdata.Mapping_Keys.constFirst().contains(SEPARATOR_WAITTIME)) {
-                disable_burst = true;
-                disable_lock = true;
-            }
-            else if (keymapdata.Mapping_Keys.constFirst().contains(KEY_BLOCKED_STR)) {
-                disable_burst = true;
-                disable_lock = true;
-            }
-            else if (keymapdata.Mapping_Keys.constFirst().contains(REPEAT_STR)) {
-                disable_burst = true;
-                disable_lock = true;
-            }
-            else if (keymapdata.Mapping_Keys.constFirst().contains(MACRO_STR)) {
-                disable_burst = true;
-                disable_lock = true;
-            }
-            else if (keymapdata.Mapping_Keys.constFirst().contains(ONLYONCE_STR)) {
-                disable_burst = true;
-                disable_lock = true;
-            }
-            else if (keymapdata.Mapping_Keys.constFirst().contains(MOUSE2VJOY_HOLD_KEY_STR)) {
-                disable_burst = true;
-                // disable_lock = true;
-            }
-            else if (keymapdata.Mapping_Keys.constFirst().startsWith(GYRO2MOUSE_PREFIX)) {
-                disable_burst = true;
-                // disable_lock = true;
-            }
-            else if (keymapdata.Mapping_Keys.constFirst().startsWith(GAMEPAD_TOUCHPAD_PREFIX)) {
-                disable_burst = true;
-                disable_lock = true;
-            }
-            else if (keymapdata.Mapping_Keys.constFirst().startsWith(VJOY_LS_RADIUS_STR)
-                || keymapdata.Mapping_Keys.constFirst().startsWith(VJOY_RS_RADIUS_STR)
-                || keymapdata.Mapping_Keys.constFirst().startsWith(VJOY_LT_MAX_STR)
-                || keymapdata.Mapping_Keys.constFirst().startsWith(VJOY_RT_MAX_STR)) {
-                disable_burst = true;
-                // disable_lock = true;
-            }
-            else if (keymapdata.Mapping_Keys.constFirst().contains(VJOY_LT_BRAKE_STR)
-                || keymapdata.Mapping_Keys.constFirst().contains(VJOY_RT_BRAKE_STR)
-                || keymapdata.Mapping_Keys.constFirst().contains(VJOY_LT_ACCEL_STR)
-                || keymapdata.Mapping_Keys.constFirst().contains(VJOY_RT_ACCEL_STR)) {
-                disable_burst = true;
-                disable_lock = true;
-            }
+            bool burstEnabled = true;
+            bool lockEnabled = true;
+            computeBurstAndLockEligibility(keymapdata, burstEnabled, lockEnabled);
+            const bool disable_burst = !burstEnabled;
+            const bool disable_lock = !lockEnabled;
 #if 0
             else if (keymapdata.Mapping_Keys.constFirst().startsWith(BLOCK_INPUT_PREFIX)) {
                 disable_burst = true;
@@ -42073,6 +42200,15 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             reject(QStringLiteral("no_valid_mapping_rows"), QStringLiteral("None of the backup rows has a valid original and mapping key."));
             return;
         }
+        for (const auto &row : decoded.rows) {
+            const auto mapAnalysis = analyzeAutomationMappingSequence(row.Mapping_Keys, s_MappingMacroList, s_UniversalMappingMacroList);
+            const auto upAnalysis = analyzeAutomationMappingSequence(row.MappingKeys_KeyUp, s_MappingMacroList, s_UniversalMappingMacroList);
+            if (isAutomationSendOnOriginalKey(row.Original_Key) || mapAnalysis.blocked() || upAnalysis.blocked()) {
+                reject(QStringLiteral("unsupported_capability"),
+                    QStringLiteral("Table backups containing SendOnMapping* or Run(...) actions (direct or transitive) cannot be imported via MCP; use the GUI."));
+                return;
+            }
+        }
 
         QMutexLocker access(&QKeyMapper_Worker::s_SourceReadAccess.mutex());
         const auto contextValid = [&] {
@@ -42335,12 +42471,21 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 return;
             }
             for (auto it = sourceEntries.begin(); it != sourceEntries.end(); ++it) {
-                const QString checkedContent = QMacroListDialog::normalizedMacroText(it.value().MappingMacro);
-                const auto steps = checkedContent.split(QString::fromUtf8(SEPARATOR_NEXTARROW));
-                if (checkedContent.isEmpty() || !std::all_of(steps.cbegin(), steps.cend(), [](const QString &step) {
-                    return isBasicMappingKey(step.trimmed());
-                })) {
-                    reject(QStringLiteral("unsupported_capability"), QStringLiteral("Macro duplication supports sequences of ordinary letter or digit keys."));
+                QString checkedContent = QMacroListDialog::normalizedMacroText(it.value().MappingMacro);
+                if (checkedContent.isEmpty()) {
+                    reject(QStringLiteral("invalid_mapping"), QStringLiteral("Macro content must not be empty."));
+                    return;
+                }
+                const auto validated = QKeyMapper::validateMappingKeyString(checkedContent);
+                if (!validated.isValid) {
+                    reject(QStringLiteral("invalid_mapping"), validated.errorMessage);
+                    return;
+                }
+                const auto steps = splitMappingKeyString(checkedContent, SPLIT_WITH_NEXT);
+                const auto analysis = analyzeAutomationMappingSequence(steps, s_MappingMacroList, s_UniversalMappingMacroList);
+                if (analysis.blocked()) {
+                    reject(QStringLiteral("unsupported_capability"),
+                        QStringLiteral("Macros containing Run(...) actions (direct or transitive) or unclassifiable nested sequences cannot be duplicated via MCP; use the GUI."));
                     return;
                 }
             }
@@ -42399,12 +42544,21 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 return;
             }
             const auto beforeData = list.value(macro.oldName);
-            const QString checkedContent = QMacroListDialog::normalizedMacroText(beforeData.MappingMacro);
-            const auto steps = checkedContent.split(QString::fromUtf8(SEPARATOR_NEXTARROW));
-            if (checkedContent.isEmpty() || !std::all_of(steps.cbegin(), steps.cend(), [](const QString &step) {
-                return isBasicMappingKey(step.trimmed());
-            })) {
-                reject(QStringLiteral("unsupported_capability"), QStringLiteral("Macro rename supports sequences of ordinary letter or digit keys."));
+            QString checkedContent = QMacroListDialog::normalizedMacroText(beforeData.MappingMacro);
+            if (checkedContent.isEmpty()) {
+                reject(QStringLiteral("invalid_mapping"), QStringLiteral("Macro content must not be empty."));
+                return;
+            }
+            const auto validatedContent = QKeyMapper::validateMappingKeyString(checkedContent);
+            if (!validatedContent.isValid) {
+                reject(QStringLiteral("invalid_mapping"), validatedContent.errorMessage);
+                return;
+            }
+            const auto steps = splitMappingKeyString(checkedContent, SPLIT_WITH_NEXT);
+            const auto analysis = analyzeAutomationMappingSequence(steps, s_MappingMacroList, s_UniversalMappingMacroList);
+            if (analysis.blocked()) {
+                reject(QStringLiteral("unsupported_capability"),
+                    QStringLiteral("Macros containing Run(...) actions (direct or transitive) or unclassifiable nested sequences cannot be renamed via MCP; use the GUI."));
                 return;
             }
             renameTargetName = macro.newName;
@@ -42459,25 +42613,32 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             const auto oldNames = list.keys();
             importDraft = list;
             const auto importedNames = QMacroListDialog::appendImportedMacros(importDraft, incoming, macro.overwriteImportDuplicates);
-            int index = importDraft.size() - int(importedNames.size());
             for (const auto &importedName : importedNames) {
-                const auto imported = incoming.value(importedName);
+                auto imported = importDraft.value(importedName);
                 QString checkedContent = QMacroListDialog::normalizedMacroText(imported.MappingMacro);
                 if (importedName.trimmed().isEmpty() || importedName.contains(QChar::Null)
                     || checkedContent.isEmpty() || checkedContent.contains(QChar::Null)) {
                     reject(QStringLiteral("invalid_mapping"), QStringLiteral("Imported macros need a valid name and non-empty content."));
                     return;
                 }
-                const auto steps = checkedContent.split(QString::fromUtf8(SEPARATOR_NEXTARROW));
-                if (!std::all_of(steps.cbegin(), steps.cend(), [](const QString &step) {
-                    return isBasicMappingKey(step.trimmed());
-                })) {
-                    reject(QStringLiteral("unsupported_capability"), QStringLiteral("Macro imports support sequences of ordinary letter or digit keys."));
-                    return;
-                }
                 const auto checked = QMacroListDialog::validateMacroInput(importedName, checkedContent);
                 if (!checked.isValid) {
                     reject(QStringLiteral("invalid_mapping"), checked.errorMessage);
+                    return;
+                }
+                imported.MappingMacro = checkedContent;
+                importDraft[importedName] = imported;
+            }
+            const auto &effConfigMacros = (macro.scope == QLatin1String("universal")) ? std::as_const(s_MappingMacroList) : std::as_const(importDraft);
+            const auto &effUniversalMacros = (macro.scope == QLatin1String("universal")) ? std::as_const(importDraft) : std::as_const(s_UniversalMappingMacroList);
+            int index = importDraft.size() - int(importedNames.size());
+            for (const auto &importedName : importedNames) {
+                const auto imported = importDraft.value(importedName);
+                const auto steps = splitMappingKeyString(imported.MappingMacro, SPLIT_WITH_NEXT);
+                const auto analysis = analyzeAutomationMappingSequence(steps, effConfigMacros, effUniversalMacros);
+                if (analysis.blocked()) {
+                    reject(QStringLiteral("unsupported_capability"),
+                        QStringLiteral("Imported macros containing Run(...) actions (direct or transitive) or unclassifiable nested sequences are blocked via MCP; use the GUI."));
                     return;
                 }
                 const int oldIndex = int(oldNames.indexOf(importedName));
@@ -42491,9 +42652,16 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 }
                 const auto row = automationMacroRow(macro.scope, importedName, imported);
                 macroCatalogBytes += QJsonDocument(row).toJson(QJsonDocument::Compact).size() + 1;
-                changes.append(QJsonObject{{QStringLiteral("kind"), exists ? QStringLiteral("replace_macro") : QStringLiteral("add_macro")},
+                QJsonObject entry{{QStringLiteral("kind"), exists ? QStringLiteral("replace_macro") : QStringLiteral("add_macro")},
                     {QStringLiteral("old_index"), exists ? QJsonValue(oldIndex) : QJsonValue(QJsonValue::Null)},
-                    {QStringLiteral("index"), index++}, {QStringLiteral("before"), before}, {QStringLiteral("after"), row}});
+                    {QStringLiteral("index"), index++}, {QStringLiteral("before"), before}, {QStringLiteral("after"), row}};
+                if (!analysis.referencedMacros.isEmpty()) {
+                    entry.insert(QStringLiteral("macro_dependencies"), QJsonArray::fromStringList(analysis.referencedMacros));
+                }
+                if (!analysis.unresolvedMacros.isEmpty()) {
+                    entry.insert(QStringLiteral("unresolved_macros"), QJsonArray::fromStringList(analysis.unresolvedMacros));
+                }
+                changes.append(entry);
             }
             if (macroCatalogBytes > MaxSourceSnapshotBytes) {
                 reject(QStringLiteral("result_too_large"), QStringLiteral("The resulting macro catalog exceeds its bounded size."));
@@ -42512,10 +42680,18 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 reject(QStringLiteral("invalid_mapping"), checked.errorMessage);
                 return;
             }
-            // Nested macro references can resolve to existing Run actions.
-            const auto steps = content.split(QString::fromUtf8(SEPARATOR_NEXTARROW));
-            if (!std::all_of(steps.cbegin(), steps.cend(), isBasicMappingKey)) {
-                reject(QStringLiteral("unsupported_capability"), QStringLiteral("Macro edits support sequences of ordinary letter or digit keys."));
+            const auto steps = splitMappingKeyString(content, SPLIT_WITH_NEXT);
+            OrderedMap<QString, MappingMacroData> candidateConfigMacros = s_MappingMacroList;
+            OrderedMap<QString, MappingMacroData> candidateUniversalMacros = s_UniversalMappingMacroList;
+            if (macro.scope == QLatin1String("universal")) {
+                candidateUniversalMacros[name].MappingMacro = content;
+            } else {
+                candidateConfigMacros[name].MappingMacro = content;
+            }
+            const auto analysis = analyzeAutomationMappingSequence(steps, candidateConfigMacros, candidateUniversalMacros);
+            if (analysis.blocked()) {
+                reject(QStringLiteral("unsupported_capability"),
+                    QStringLiteral("Macros containing Run(...) actions (direct or transitive) or unclassifiable nested sequences are blocked via MCP; use the GUI."));
                 return;
             }
             replacing = list.contains(name);
@@ -42550,9 +42726,16 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             const auto afterRow = automationMacroRow(macro.scope, name, after);
             int index = insertionIndex >= 0 ? insertionIndex : list.size();
             if (replacing) index = int(list.keys().indexOf(name));
-            changes.append(QJsonObject{{QStringLiteral("kind"), replacing ? QStringLiteral("replace_macro") : QStringLiteral("add_macro")},
+            QJsonObject entry{{QStringLiteral("kind"), replacing ? QStringLiteral("replace_macro") : QStringLiteral("add_macro")},
                 {QStringLiteral("index"), index},
-                {QStringLiteral("before"), beforeRow}, {QStringLiteral("after"), afterRow}});
+                {QStringLiteral("before"), beforeRow}, {QStringLiteral("after"), afterRow}};
+            if (!analysis.referencedMacros.isEmpty()) {
+                entry.insert(QStringLiteral("macro_dependencies"), QJsonArray::fromStringList(analysis.referencedMacros));
+            }
+            if (!analysis.unresolvedMacros.isEmpty()) {
+                entry.insert(QStringLiteral("unresolved_macros"), QJsonArray::fromStringList(analysis.unresolvedMacros));
+            }
+            changes.append(entry);
             target.insert(QStringLiteral("name"), name);
             modified = beforeRow != QJsonValue(afterRow);
         }
@@ -43608,6 +43791,17 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                     {QStringLiteral("selected_tab_after"), QJsonObject{{QStringLiteral("name"), nextTab.TabName},
                         {QStringLiteral("index"), tabAfter}, {QStringLiteral("is_common"), isCommonMappingTab(nextTab)}}}};
             } else if (copyingTab) {
+                if (tabInfo.KeyMappingData) {
+                    for (const auto &srcRow : std::as_const(*tabInfo.KeyMappingData)) {
+                        const auto mapAnalysis = analyzeAutomationMappingSequence(srcRow.Mapping_Keys, s_MappingMacroList, s_UniversalMappingMacroList);
+                        const auto upAnalysis = analyzeAutomationMappingSequence(srcRow.MappingKeys_KeyUp, s_MappingMacroList, s_UniversalMappingMacroList);
+                        if (isAutomationSendOnOriginalKey(srcRow.Original_Key) || mapAnalysis.blocked() || upAnalysis.blocked()) {
+                            reject(QStringLiteral("unsupported_capability"),
+                                QStringLiteral("Tabs containing SendOnMapping* or Run(...) actions (direct or transitive) cannot be copied via MCP; use the GUI."));
+                            return;
+                        }
+                    }
+                }
                 const QString name = availableMappingTabCopyName(tabInfo.TabName);
                 if (name.isEmpty()) {
                     reject(QStringLiteral("tab_name_limit"), QStringLiteral("All names for a copy of this Tab are already in use."));
@@ -44404,7 +44598,17 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             const auto &originalRows = *s_KeyMappingTabInfoList.at(sourceTab).KeyMappingData;
             QList<MAP_KEYDATA> copiedRows;
             copiedRows.reserve(selectedRows.size());
-            for (int row : selectedRows) copiedRows.append(originalRows.at(row));
+            for (int row : selectedRows) {
+                const auto &srcRow = originalRows.at(row);
+                const auto mapAnalysis = analyzeAutomationMappingSequence(srcRow.Mapping_Keys, s_MappingMacroList, s_UniversalMappingMacroList);
+                const auto upAnalysis = analyzeAutomationMappingSequence(srcRow.MappingKeys_KeyUp, s_MappingMacroList, s_UniversalMappingMacroList);
+                if (isAutomationSendOnOriginalKey(srcRow.Original_Key) || mapAnalysis.blocked() || upAnalysis.blocked()) {
+                    reject(QStringLiteral("unsupported_capability"),
+                        QStringLiteral("Rows using SendOnMapping* or Run(...) actions (direct or transitive) cannot be duplicated via MCP; use the GUI."));
+                    return;
+                }
+                copiedRows.append(srcRow);
+            }
             const auto summary = prepareMappingDataForInsertion(tab, copiedRows, &duplicateRows, &conflictRows);
             if (summary.Cancelled || duplicateRows.size() != copiedRows.size()) {
                 reject(QStringLiteral("invalid_mapping"), QStringLiteral("The selected rows could not be prepared for insertion."));
@@ -44598,32 +44802,39 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             const bool origChanged = (after.Original_Key != before.Original_Key);
             const bool mapChanged = (after.Mapping_Keys != before.Mapping_Keys);
             const bool keyUpChanged = (after.MappingKeys_KeyUp != before.MappingKeys_KeyUp);
-            if (origChanged || mapChanged || keyUpChanged) {
-                static const QRegularExpression simpleKeyboardKey(QStringLiteral("\\A(?:[A-Z0-9]|F(?:[1-9]|1[0-9]|2[0-4]))\\z"));
-                if (!simpleKeyboardKey.match(before.Original_Key).hasMatch() || before.Mapping_Keys.size() != 1
-                    || !simpleKeyboardKey.match(before.Mapping_Keys.first()).hasMatch() || before.MappingKeys_KeyUp.size() != 1
-                    || !simpleKeyboardKey.match(before.MappingKeys_KeyUp.first()).hasMatch()) {
+            {
+                const auto beforeMapAnalysis = analyzeAutomationMappingSequence(before.Mapping_Keys, s_MappingMacroList, s_UniversalMappingMacroList);
+                const auto beforeUpAnalysis = analyzeAutomationMappingSequence(before.MappingKeys_KeyUp, s_MappingMacroList, s_UniversalMappingMacroList);
+                if (isAutomationSendOnOriginalKey(before.Original_Key) || beforeMapAnalysis.blocked() || beforeUpAnalysis.blocked()) {
                     reject(QStringLiteral("unsupported_capability"),
-                        QStringLiteral("Changing keys via mapping_code requires an existing single keyboard-key row; use the GUI for other mapping syntax."));
+                        QStringLiteral("Existing Run(...) or SendOnMapping* rows cannot be modified via mapping_code; use the GUI."));
                     return;
                 }
             }
-            if (origChanged && !QkmAutomation::isBasicMappingKey(after.Original_Key)) {
-                reject(QStringLiteral("unsupported_capability"),
-                    QStringLiteral("Changing Original_Key via mapping_code currently requires a single uppercase letter or digit."));
-                return;
-            }
-            if (mapChanged && (after.Mapping_Keys.size() != 1 || !QkmAutomation::isBasicMappingKey(after.Mapping_Keys.first()))) {
-                reject(QStringLiteral("unsupported_capability"),
-                    QStringLiteral("Changing Mapping_Keys via mapping_code currently requires a single uppercase letter or digit."));
-                return;
-            }
-            if (keyUpChanged && (after.MappingKeys_KeyUp.size() != 1 || !QkmAutomation::isBasicMappingKey(after.MappingKeys_KeyUp.first()))) {
-                reject(QStringLiteral("unsupported_capability"),
-                    QStringLiteral("Changing MappingKeys_KeyUp via mapping_code currently requires a single uppercase letter or digit."));
-                return;
-            }
+            AutomationKeySyntaxAnalysis afterMapAnalysis;
+            AutomationKeySyntaxAnalysis afterUpAnalysis;
             if (origChanged || mapChanged || keyUpChanged) {
+                if (isAutomationSendOnOriginalKey(after.Original_Key)) {
+                    reject(QStringLiteral("unsupported_capability"),
+                        QStringLiteral("SendOnMappingStart, SendOnMappingStop, and SendOnSwitchTab rows cannot be configured via MCP; use the GUI."));
+                    return;
+                }
+                if (mapChanged) {
+                    const QString normalizedMap = getTrimmedMappingKeyString(after.Mapping_Keys.join(SEPARATOR_NEXTARROW));
+                    if (normalizedMap.isEmpty()) {
+                        reject(QStringLiteral("invalid_mapping"), QStringLiteral("Mapping_Keys cannot be empty."));
+                        return;
+                    }
+                    updateMappingKeyValues(after, normalizedMap, false);
+                }
+                if (keyUpChanged) {
+                    const QString normalizedUp = getTrimmedMappingKeyString(after.MappingKeys_KeyUp.join(SEPARATOR_NEXTARROW));
+                    if (normalizedUp.isEmpty()) {
+                        reject(QStringLiteral("invalid_mapping"), QStringLiteral("MappingKeys_KeyUp cannot be empty."));
+                        return;
+                    }
+                    updateMappingKeyValues(after, normalizedUp, true);
+                }
                 const auto originalValidation = validateOriginalKeyString(after.Original_Key, update.sourceRow,
                     after.Mapping_Keys.join(SEPARATOR_NEXTARROW));
                 const auto mappingValidation = validateMappingKeyString(after.Mapping_Keys.join(SEPARATOR_NEXTARROW),
@@ -44633,6 +44844,13 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 if (!originalValidation.isValid || !mappingValidation.isValid || !upValidation.isValid) {
                     reject(QStringLiteral("invalid_mapping"), !originalValidation.isValid ? originalValidation.errorMessage
                         : !mappingValidation.isValid ? mappingValidation.errorMessage : upValidation.errorMessage);
+                    return;
+                }
+                afterMapAnalysis = analyzeAutomationMappingSequence(after.Mapping_Keys, s_MappingMacroList, s_UniversalMappingMacroList);
+                afterUpAnalysis = analyzeAutomationMappingSequence(after.MappingKeys_KeyUp, s_MappingMacroList, s_UniversalMappingMacroList);
+                if (afterMapAnalysis.blocked() || afterUpAnalysis.blocked()) {
+                    reject(QStringLiteral("unsupported_capability"),
+                        QStringLiteral("Run(...) actions (direct or via macros) and unclassifiable nested sequences are blocked via MCP; use the GUI."));
                     return;
                 }
             }
@@ -44767,9 +44985,10 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             } else if (hasNormalOpacity) {
                 after.FloatingButton_Opacity = after.FloatingButton_NormalOpacity;
             }
-            if (after.SendTiming != before.SendTiming) {
+            if (after.SendTiming != before.SendTiming
+                || (after.SendTiming != SENDTIMING_NORMAL && (origChanged || mapChanged || keyUpChanged))) {
                 if (after.Mapping_Keys.isEmpty() || after.MappingKeys_KeyUp.isEmpty() || !validateSendTimingByKeyMapData(after)) {
-                    reject(QStringLiteral("invalid_mapping"), QStringLiteral("The row does not support changing SendTiming."));
+                    reject(QStringLiteral("invalid_mapping"), QStringLiteral("The row does not support this SendTiming with the target keys."));
                     return;
                 }
                 if (after.SendTiming != SENDTIMING_NORMAL && after.KeySeqHoldDown) {
@@ -44794,12 +45013,15 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 reject(QStringLiteral("invalid_mapping"), QStringLiteral("RepeatMode requires an eligible key sequence."));
                 return;
             }
-            if (after.Burst && !before.Burst && !getKeyMappingDataTableItemBurstStatus(displayRow)) {
-                reject(QStringLiteral("invalid_mapping"), QStringLiteral("The current row does not support Burst mode."));
+            bool afterBurstEligible = true;
+            bool afterLockEligible = true;
+            computeBurstAndLockEligibility(after, afterBurstEligible, afterLockEligible);
+            if (after.Burst && (!before.Burst || origChanged || mapChanged) && !afterBurstEligible) {
+                reject(QStringLiteral("invalid_mapping"), QStringLiteral("The target row does not support Burst mode."));
                 return;
             }
-            if (after.Lock && !before.Lock && !getKeyMappingDataTableItemLockStatus(displayRow)) {
-                reject(QStringLiteral("invalid_mapping"), QStringLiteral("The current row does not support Lock mode."));
+            if (after.Lock && (!before.Lock || origChanged || mapChanged) && !afterLockEligible) {
+                reject(QStringLiteral("invalid_mapping"), QStringLiteral("The target row does not support Lock mode."));
                 return;
             }
             if ((after.MappingKeyUnlock != before.MappingKeyUnlock || after.DisableOriginalKeyUnlock != before.DisableOriginalKeyUnlock)
@@ -44845,6 +45067,18 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 {QStringLiteral("after"), automationSourceRow(after)},
                 {QStringLiteral("mapping_code_applied"), mappingCodeAppliedMeta},
                 {QStringLiteral("persisted"), false}};
+            {
+                QStringList macroDeps = afterMapAnalysis.referencedMacros;
+                for (const auto &m : std::as_const(afterUpAnalysis.referencedMacros)) {
+                    if (!macroDeps.contains(m)) macroDeps.append(m);
+                }
+                QStringList unresolved = afterMapAnalysis.unresolvedMacros;
+                for (const auto &m : std::as_const(afterUpAnalysis.unresolvedMacros)) {
+                    if (!unresolved.contains(m)) unresolved.append(m);
+                }
+                if (!macroDeps.isEmpty()) change.insert(QStringLiteral("macro_dependencies"), QJsonArray::fromStringList(macroDeps));
+                if (!unresolved.isEmpty()) change.insert(QStringLiteral("unresolved_macros"), QJsonArray::fromStringList(unresolved));
+            }
         } else if (categoryUpdate) {
             const QString after = update.category->trimmed();
             const auto rows = update.batchRows.isEmpty() ? QList<int>{update.sourceRow} : update.batchRows;
@@ -44872,6 +45106,13 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             triggerTime = batchTrigger ? PRESSTIME_DEFAULT : trigger.value(QStringLiteral("duration_ms")).toInt(firstTrigger.pressTime);
             for (int row : selectedRows) {
                 const auto &before = currentRows.at(row);
+                const auto beforeMapAnalysis = analyzeAutomationMappingSequence(before.Mapping_Keys, s_MappingMacroList, s_UniversalMappingMacroList);
+                const auto beforeUpAnalysis = analyzeAutomationMappingSequence(before.MappingKeys_KeyUp, s_MappingMacroList, s_UniversalMappingMacroList);
+                if (isAutomationSendOnOriginalKey(before.Original_Key) || beforeMapAnalysis.blocked() || beforeUpAnalysis.blocked()) {
+                    reject(QStringLiteral("unsupported_capability"),
+                        QStringLiteral("Existing Run(...) or SendOnMapping* rows cannot have their trigger modified via MCP; use the GUI."));
+                    return;
+                }
                 QString supportError;
                 if (!batchTrigger && !originalKeySupportsTimedTrigger(before, row, &supportError)) {
                     reject(QStringLiteral("unsupported_capability"), supportError);
@@ -44915,6 +45156,16 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             }
         } else if (updating) {
             const auto &before = KeyMappingDataList->at(update.sourceRow);
+            const bool enablingDisabledRow = update.disabled.has_value() && !*update.disabled;
+            if (sendTimingUpdate || rowModeUpdate || enablingDisabledRow || keyUpdate) {
+                const auto beforeMapAnalysis = analyzeAutomationMappingSequence(before.Mapping_Keys, s_MappingMacroList, s_UniversalMappingMacroList);
+                const auto beforeUpAnalysis = analyzeAutomationMappingSequence(before.MappingKeys_KeyUp, s_MappingMacroList, s_UniversalMappingMacroList);
+                if (isAutomationSendOnOriginalKey(before.Original_Key) || beforeMapAnalysis.blocked() || beforeUpAnalysis.blocked()) {
+                    reject(QStringLiteral("unsupported_capability"),
+                        QStringLiteral("Existing Run(...) or SendOnMapping* rows cannot be enabled or modified via MCP; use the GUI."));
+                    return;
+                }
+            }
             auto after = before;
             if (update.sendMethod >= 0) after.SendMappingKeyMethod = update.sendMethod;
             if (sendTimingUpdate) {
@@ -44998,12 +45249,14 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                     }
                 }
             }
+            AutomationKeySyntaxAnalysis afterMapAnalysis;
+            AutomationKeySyntaxAnalysis afterUpAnalysis;
             if (keyUpdate) {
-                static const QRegularExpression simpleKeyboardKey(QStringLiteral("\\A(?:[A-Z0-9]|F(?:[1-9]|1[0-9]|2[0-4]))\\z"));
-                if (!simpleKeyboardKey.match(before.Original_Key).hasMatch() || before.Mapping_Keys.size() != 1
-                    || !simpleKeyboardKey.match(before.Mapping_Keys.first()).hasMatch() || before.MappingKeys_KeyUp.size() != 1
-                    || !simpleKeyboardKey.match(before.MappingKeys_KeyUp.first()).hasMatch()) {
-                    reject(QStringLiteral("unsupported_capability"), QStringLiteral("Key updates currently require an existing single keyboard-key row; use the GUI for other mapping syntax."));
+                const auto beforeMapAnalysis = analyzeAutomationMappingSequence(before.Mapping_Keys, s_MappingMacroList, s_UniversalMappingMacroList);
+                const auto beforeUpAnalysis = analyzeAutomationMappingSequence(before.MappingKeys_KeyUp, s_MappingMacroList, s_UniversalMappingMacroList);
+                if (isAutomationSendOnOriginalKey(before.Original_Key) || beforeMapAnalysis.blocked() || beforeUpAnalysis.blocked()) {
+                    reject(QStringLiteral("unsupported_capability"),
+                        QStringLiteral("Existing Run(...) or SendOnMapping* rows cannot have their keys modified via MCP; use the GUI."));
                     return;
                 }
                 if (update.keyUpMappingKey && before.SendTiming != SENDTIMING_KEYUP
@@ -45011,20 +45264,41 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                     reject(QStringLiteral("invalid_mapping"), QStringLiteral("The current send timing does not allow editing key-up mapping keys."));
                     return;
                 }
-                if (update.originalKey) after.Original_Key = *update.originalKey;
-                if (update.mappingKey && *update.mappingKey != before.Mapping_Keys.join(SEPARATOR_NEXTARROW)) {
-                    updateMappingKeyValues(after, *update.mappingKey, false);
-                    after.MappingKeys_Comments = reconcileMappingKeyComments(before.Mapping_Keys, before.MappingKeys_Comments, after.Mapping_Keys);
+                if (update.originalKey) {
+                    if (isAutomationSendOnOriginalKey(*update.originalKey)) {
+                        reject(QStringLiteral("unsupported_capability"),
+                            QStringLiteral("SendOnMappingStart, SendOnMappingStop, and SendOnSwitchTab rows cannot be configured via MCP; use the GUI."));
+                        return;
+                    }
+                    after.Original_Key = *update.originalKey;
+                }
+                if (update.mappingKey) {
+                    const QString normalizedMap = getTrimmedMappingKeyString(*update.mappingKey);
+                    if (normalizedMap.isEmpty()) {
+                        reject(QStringLiteral("invalid_mapping"), QStringLiteral("MappingKeys cannot be empty."));
+                        return;
+                    }
+                    if (normalizedMap != before.Mapping_Keys.join(SEPARATOR_NEXTARROW)) {
+                        updateMappingKeyValues(after, normalizedMap, false);
+                        after.MappingKeys_Comments = reconcileMappingKeyComments(before.Mapping_Keys, before.MappingKeys_Comments, after.Mapping_Keys);
+                    }
                 }
                 if (update.keyUpMappingKey) {
                     if (update.keyUpMappingKey->isEmpty()) {
                         after.MappingKeys_KeyUp = after.Mapping_Keys;
                         after.Pure_MappingKeys_KeyUp = after.Pure_MappingKeys;
                         after.MappingKeys_KeyUp_Comments.clear();
-                    } else if (*update.keyUpMappingKey != before.MappingKeys_KeyUp.join(SEPARATOR_NEXTARROW)) {
-                        updateMappingKeyValues(after, *update.keyUpMappingKey, true);
-                        after.MappingKeys_KeyUp_Comments = reconcileMappingKeyComments(before.MappingKeys_KeyUp,
-                            before.MappingKeys_KeyUp_Comments, after.MappingKeys_KeyUp);
+                    } else {
+                        const QString normalizedUp = getTrimmedMappingKeyString(*update.keyUpMappingKey);
+                        if (normalizedUp.isEmpty()) {
+                            reject(QStringLiteral("invalid_mapping"), QStringLiteral("MappingKeys_KeyUp cannot be empty."));
+                            return;
+                        }
+                        if (normalizedUp != before.MappingKeys_KeyUp.join(SEPARATOR_NEXTARROW)) {
+                            updateMappingKeyValues(after, normalizedUp, true);
+                            after.MappingKeys_KeyUp_Comments = reconcileMappingKeyComments(before.MappingKeys_KeyUp,
+                                before.MappingKeys_KeyUp_Comments, after.MappingKeys_KeyUp);
+                        }
                     }
                 }
                 const auto originalValidation = validateOriginalKeyString(after.Original_Key, update.sourceRow,
@@ -45036,6 +45310,37 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 if (!originalValidation.isValid || !mappingValidation.isValid || !upValidation.isValid) {
                     reject(QStringLiteral("invalid_mapping"), !originalValidation.isValid ? originalValidation.errorMessage
                         : !mappingValidation.isValid ? mappingValidation.errorMessage : upValidation.errorMessage);
+                    return;
+                }
+                afterMapAnalysis = analyzeAutomationMappingSequence(after.Mapping_Keys, s_MappingMacroList, s_UniversalMappingMacroList);
+                afterUpAnalysis = analyzeAutomationMappingSequence(after.MappingKeys_KeyUp, s_MappingMacroList, s_UniversalMappingMacroList);
+                if (afterMapAnalysis.blocked() || afterUpAnalysis.blocked()) {
+                    reject(QStringLiteral("unsupported_capability"),
+                        QStringLiteral("Run(...) actions (direct or via macros) and unclassifiable nested sequences are blocked via MCP; use the GUI."));
+                    return;
+                }
+                if (after.SendTiming != SENDTIMING_NORMAL
+                    && (after.Mapping_Keys.isEmpty() || after.MappingKeys_KeyUp.isEmpty() || !validateSendTimingByKeyMapData(after))) {
+                    reject(QStringLiteral("invalid_mapping"), QStringLiteral("The updated keys do not support the row's current SendTiming."));
+                    return;
+                }
+                if (after.KeySeqHoldDown && (!isKeySequence(after.Mapping_Keys) || after.SendTiming != SENDTIMING_NORMAL)) {
+                    reject(QStringLiteral("invalid_mapping"), QStringLiteral("The updated mapping keys do not support KeySeqHoldDown."));
+                    return;
+                }
+                if (after.RepeatMode != REPEAT_MODE_NONE && !isKeySequence(after.Mapping_Keys)) {
+                    reject(QStringLiteral("invalid_mapping"), QStringLiteral("The updated mapping keys do not support RepeatMode."));
+                    return;
+                }
+                bool afterBurstEligible = true;
+                bool afterLockEligible = true;
+                computeBurstAndLockEligibility(after, afterBurstEligible, afterLockEligible);
+                if (after.Burst && !afterBurstEligible) {
+                    reject(QStringLiteral("invalid_mapping"), QStringLiteral("The updated keys do not support Burst mode; disable Burst first."));
+                    return;
+                }
+                if (after.Lock && !afterLockEligible) {
+                    reject(QStringLiteral("invalid_mapping"), QStringLiteral("The updated keys do not support Lock mode; disable Lock first."));
                     return;
                 }
                 if (after.Original_Key != before.Original_Key) {
@@ -45064,6 +45369,18 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                     : rowModeUpdate ? QStringLiteral("update_row_modes")
                     : keyUpdate ? QStringLiteral("update_row_keys") : QStringLiteral("update_send_method")},
                 {QStringLiteral("before"), automationSourceRow(before)}, {QStringLiteral("after"), automationSourceRow(after)}};
+            if (keyUpdate) {
+                QStringList macroDeps = afterMapAnalysis.referencedMacros;
+                for (const auto &m : std::as_const(afterUpAnalysis.referencedMacros)) {
+                    if (!macroDeps.contains(m)) macroDeps.append(m);
+                }
+                QStringList unresolved = afterMapAnalysis.unresolvedMacros;
+                for (const auto &m : std::as_const(afterUpAnalysis.unresolvedMacros)) {
+                    if (!unresolved.contains(m)) unresolved.append(m);
+                }
+                if (!macroDeps.isEmpty()) change.insert(QStringLiteral("macro_dependencies"), QJsonArray::fromStringList(macroDeps));
+                if (!unresolved.isEmpty()) change.insert(QStringLiteral("unresolved_macros"), QJsonArray::fromStringList(unresolved));
+            }
             if (blockedByCommonPriority) {
                 change.insert(QStringLiteral("blocked_by_common_priority"), true);
             }
@@ -46032,9 +46349,26 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         reject(QStringLiteral("stale_source"), QStringLiteral("The selected source is no longer the current attached editing target."));
         return;
     }
+    if (isAutomationSendOnOriginalKey(arguments.originalKey)) {
+        reject(QStringLiteral("unsupported_capability"),
+            QStringLiteral("SendOnMappingStart, SendOnMappingStop, and SendOnSwitchTab rows cannot be created via MCP; use the GUI."));
+        return;
+    }
+    const QString normalizedMappingKey = getTrimmedMappingKeyString(arguments.mappingKey);
+    if (normalizedMappingKey.isEmpty()) {
+        reject(QStringLiteral("invalid_mapping"), QStringLiteral("MappingKeys cannot be empty."));
+        return;
+    }
     const auto plan = prepareMappingAddition(targetIndex, arguments.insertRow < 0 ? KeyMappingDataList->size() : arguments.insertRow,
-        arguments.originalKey, arguments.mappingKey, arguments.sendMethod);
+        arguments.originalKey, normalizedMappingKey, arguments.sendMethod);
     if (!plan.ok()) { reject(plan.errorCode, plan.errorMessage); return; }
+    const auto syntaxAnalysis = analyzeAutomationMappingSequence(
+        splitMappingKeyString(normalizedMappingKey, SPLIT_WITH_NEXT), s_MappingMacroList, s_UniversalMappingMacroList);
+    if (syntaxAnalysis.blocked()) {
+        reject(QStringLiteral("unsupported_capability"),
+            QStringLiteral("Run(...) actions (direct or via macros) and unclassifiable nested sequences are blocked via MCP; use the GUI."));
+        return;
+    }
     auto added = createDefaultKeyMappingData(plan.originalKey, plan.mappingKey, plan.disabled);
     added.SendMappingKeyMethod = plan.sendMethod;
     const auto row = automationSourceRow(added);
@@ -46044,27 +46378,33 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         reject(QStringLiteral("result_too_large"), QStringLiteral("Adding the row would exceed the complete source snapshot limit."));
         return;
     }
+    QJsonArray changes{QJsonObject{{QStringLiteral("kind"), QStringLiteral("insert_mapping")},
+        {QStringLiteral("source_tab_ref"), arguments.sourceTabRef}, {QStringLiteral("source_row"), plan.insertRow},
+        {QStringLiteral("mapping"), row}}};
+    for (const auto &conflict : plan.disableRows) {
+        const auto &data = s_KeyMappingTabInfoList.at(conflict.first).KeyMappingData->at(conflict.second);
+        changes.append(QJsonObject{{QStringLiteral("kind"), QStringLiteral("disable_mapping")},
+            {QStringLiteral("source_tab_ref"), arguments.sourceRevision + QStringLiteral(":source:") + QString::number(conflict.first)},
+            {QStringLiteral("source_row"), conflict.second}, {QStringLiteral("original_key"), data.Original_Key},
+            {QStringLiteral("mapping_keys"), QJsonArray::fromStringList(data.Mapping_Keys)},
+            {QStringLiteral("disabled_before"), false}, {QStringLiteral("disabled_after"), true}});
+    }
+    QJsonObject description{{QStringLiteral("action"), QStringLiteral("mapping.add")},
+        {QStringLiteral("target"), metadata}, {QStringLiteral("changes"), changes},
+        {QStringLiteral("confirmation_required"), !plan.disableRows.isEmpty()},
+        {QStringLiteral("warning"), plan.warningMessage}, {QStringLiteral("modified"), false},
+        {QStringLiteral("saved"), false}, {QStringLiteral("started_by_operation"), false}};
+    if (!syntaxAnalysis.referencedMacros.isEmpty()) {
+        description.insert(QStringLiteral("macro_dependencies"), QJsonArray::fromStringList(syntaxAnalysis.referencedMacros));
+    }
+    if (!syntaxAnalysis.unresolvedMacros.isEmpty()) {
+        description.insert(QStringLiteral("unresolved_macros"), QJsonArray::fromStringList(syntaxAnalysis.unresolvedMacros));
+    }
+    if (QJsonDocument(description).toJson(QJsonDocument::Compact).size() > MaxFramePayload - 2048) {
+        reject(QStringLiteral("result_too_large"), QStringLiteral("The complete change description exceeds the response limit."));
+        return;
+    }
     if (!applying) {
-        QJsonArray changes{QJsonObject{{QStringLiteral("kind"), QStringLiteral("insert_mapping")},
-            {QStringLiteral("source_tab_ref"), arguments.sourceTabRef}, {QStringLiteral("source_row"), plan.insertRow},
-            {QStringLiteral("mapping"), row}}};
-        for (const auto &conflict : plan.disableRows) {
-            const auto &data = s_KeyMappingTabInfoList.at(conflict.first).KeyMappingData->at(conflict.second);
-            changes.append(QJsonObject{{QStringLiteral("kind"), QStringLiteral("disable_mapping")},
-                {QStringLiteral("source_tab_ref"), arguments.sourceRevision + QStringLiteral(":source:") + QString::number(conflict.first)},
-                {QStringLiteral("source_row"), conflict.second}, {QStringLiteral("original_key"), data.Original_Key},
-                {QStringLiteral("mapping_keys"), QJsonArray::fromStringList(data.Mapping_Keys)},
-                {QStringLiteral("disabled_before"), false}, {QStringLiteral("disabled_after"), true}});
-        }
-        const QJsonObject description{{QStringLiteral("action"), QStringLiteral("mapping.add")},
-            {QStringLiteral("target"), metadata}, {QStringLiteral("changes"), changes},
-            {QStringLiteral("confirmation_required"), !plan.disableRows.isEmpty()},
-            {QStringLiteral("warning"), plan.warningMessage}, {QStringLiteral("modified"), false},
-            {QStringLiteral("saved"), false}, {QStringLiteral("started_by_operation"), false}};
-        if (QJsonDocument(description).toJson(QJsonDocument::Compact).size() > MaxFramePayload - 2048) {
-            reject(QStringLiteral("result_too_large"), QStringLiteral("The complete change description exceeds the response limit."));
-            return;
-        }
         if (!server.isRequestCurrent(request) || validationBudget.hasExpired(MappingChangeBudgetMs)) {
             reject(QStringLiteral("context_busy"), QStringLiteral("The request is no longer authorized or exceeded its validation budget; obtain a fresh preview."));
             return;
@@ -46078,6 +46418,10 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             {{QStringLiteral("preview_id"), preview->id}, {QStringLiteral("operation_id"), preview->id},
                 {QStringLiteral("expires_in_ms"), double(MappingChangeStore::PreviewTtlMs)},
                 {QStringLiteral("description"), description}});
+        return;
+    }
+    if (applyingPreview->description != description) {
+        reject(QStringLiteral("stale_preview"), QStringLiteral("The mapping addition no longer matches the preview; obtain a fresh preview."));
         return;
     }
     if (!plan.disableRows.isEmpty() && !validation.confirmConflicts) {
@@ -49165,10 +49509,10 @@ QKeyMapper::MappingAdditionPlan QKeyMapper::prepareMappingAddition(int tabIndex,
         plan.errorMessage = mappingAdditionContextError(true);
         return plan;
     }
-    const auto originalValidation = validateOriginalKeyString(originalKey, INITIAL_ROW_INDEX);
+    const auto originalValidation = validateOriginalKeyString(originalKey, INITIAL_ROW_INDEX, mappingKey);
     if (!originalValidation.isValid) { plan.errorMessage = originalValidation.errorMessage; return plan; }
     const auto mappingValidation = validateMappingKeyString(mappingKey,
-        splitMappingKeyString(mappingKey, SPLIT_WITH_NEXT), INITIAL_ROW_INDEX);
+        splitMappingKeyString(mappingKey, SPLIT_WITH_NEXT), INITIAL_ROW_INDEX, originalKey);
     if (!mappingValidation.isValid) { plan.errorMessage = mappingValidation.errorMessage; return plan; }
     plan.tabIndex = tabIndex;
     plan.tabInternalName = s_KeyMappingTabInfoList.at(tabIndex).TabInternalName;

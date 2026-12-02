@@ -4,7 +4,7 @@
 
 ## 当前状态与填写规则
 
-> **最新基线（`003186d0`，`2026-12-02`）**：当前源码已实现 **`25` 个 Rust MCP 工具、`180` 项标准 / `172` 项演示业务能力**（含 `162～281` 与 `REVIEW-FIX-274-281-R1` 且均已获 Codex 复审 `PASS` 并推远端）。下方早期 `2026-10` 段落保留为历史演进记录；当前已交付能力与验收状态以[唯一主计划顶部卡片](qkeymapper_mcp_automation_plan_codex.md)及下表逐项标注为准。
+> **最新基线（`KEY-SYNTAX-282 [Gemini]`，基于 `003186d0` / `70d17a74`，`2026-12-02`）**：当前源码已实现 **`25` 个 Rust MCP 工具、`180` 项标准 / `172` 项演示映射变更能力（`qkm_get_capabilities` 总 `business_capabilities` `186`/`178`）**；`162～281` 与 `REVIEW-FIX-274-281-R1` 已获 Codex 复审 `PASS` 并推远端，`KEY-SYNTAX-282 [Gemini]`（扩展键语法与 `Run(...)`/`SendOnMapping*` 显式安全门禁）已完成本机选验并待 Codex 复核。下方早期 `2026-10` 段落保留为历史演进记录；当前已交付能力与验收状态以[唯一主计划顶部卡片](qkeymapper_mcp_automation_plan_codex.md)及下表逐项标注为准。
 
 EDIT-COMMON-155 补充 Common 同表原键冲突：现有启用冲突行保持，当前行禁用或保持禁用，预览只列本行且没有连带确认。需要禁用其他表仍走 154 确认；独立 disabled 开关保持原守卫。[选定验收](mapping_edit_validation.md#edit-common-155common-同表原键冲突)。
 
@@ -403,14 +403,14 @@ PC-W10／a8b8a6fa 的解析及 GUI 链路，当前 WRITE-64 候选不改这些�
 
 | 参数／入口 | 当前源码约束及实际处理 | MCP 接入及待验要求 |
 |---|---|---|
-| 键名与组合；主窗口录入／映射项更新 | validateOriginalKeyString／validateMappingKeyString 共用 QItemSetupDialog 的有效键名集合；集合来自真实主窗口列表，映射集合另移除仅可作语法的分隔符／前缀／函数占位项。原始组合以 + 拆分并拒绝重复；特殊原始键、SendOn 及 VButton 不可直接加入组合 | 按当前构建的有效集合发现键名，结构化语法另说明，不把下拉框占位词当可直接发送的键。不另写 MCP 解析器；校验须接受明确源上下文，不能临时切 Tab 或替换全局表。EQ-KEY-NAMES／EQ-KEY-SYNTAX 待验 |
-| 原始键设备／按压后缀；键盘／鼠标选择、按压类型与 pressTimeSpinBox | 单键解析接受一位 @0～@9；设备语法不证明驱动或设备可用。⏲N／✖N 为 1～9999 ms、默认按压框 500 ms，拒绝前导 0。VButton 的组合／按压有专用拒绝；设备后缀存在下述待复现差异，不能仅按注释宣称已拒绝。部分触摸板原始键另有限制 | 单位明确为 ms，能力发现区分语法与实际设备依赖；先做普通 A→B，相关设备／特殊键按阶段接入。EQ-KEY-TRIGGER／DEVICE 待验 |
-| 映射等待；waitTimeSpinBox → 添加槽／键串解析 | GUI 范围 0～999999 ms；0 表示不追加等待后缀，字面 B⏱0 及前导 0 被拒绝。实际后缀 B⏱N 或 B⏱(min~max) 两端为 1～999999 ms、min≤max；部分功能键不追加该后缀 | 帮助与正规化保留“无后缀”和非法 ⏱0 的区别，不把控件下限直接当 DSL 下限。EQ-KEY-WAIT 的 0／1／最大值／越界／随机反向待验 |
-| 序列／宏；映射键列表、validateSingleMappingKey 及展开 | 空段、重复组合（含去修饰后重复）拒绝；当前完整序列校验要求段数严格小于 KEY_SEQUENCE_MAX=1000000。宏语法通过不检查其存在，存在性在运行展开处理；包装嵌套另按原上限处理 | 预览报告语法、依赖解析与可执行性各自结果，不能以语法成功保证运行效果；引用、展开预算和嵌套沿既有实现核实。EQ-KEY-SEQUENCE／MACRO 待验 |
-| 连发／重复；映射项窗口的 SpinBox／更新入口 | 连发按住／间隔各 1～99999 ms，默认 40／20；重复模式 0 无／1 按键／2 次数，次数 0～99999999、默认 1，次数模式 0 为无限。Macro(name)xN 的语法重复与本字段不同 | 字段类型、单位、模式依赖、无限含义与默认值随首个相应能力输出；不将不同重复机制混为同一上限。EQ-MAP-TIMING／REPEAT 待验 |
+| 键名与组合；主窗口录入／映射项更新 | validateOriginalKeyString／validateMappingKeyString 共用 QItemSetupDialog 的有效键名集合；集合来自真实主窗口列表，映射集合另移除仅可作语法的分隔符／前缀／函数占位项。原始组合以 + 拆分并拒绝重复；特殊原始键、SendOn 及 VButton 不可直接加入组合。`KEY-SYNTAX-282 [Gemini]` 补齐 `update_rowindex == -1` 新增路径的显式成对校验参数 | **`KEY-SYNTAX-282 [Gemini]` 已接入并选验（PC-W11，待 Codex 复核）**：`mapping.add`/`update`/`apply_mapping_code` 与 `macro.upsert`/`import`/`duplicate`/`rename` 开放扩展键语法（组合键、长按／双击、`VButton{...}`、多段序列、`Repeat{...}`、`OnlyOnce{...}`、`SendText(...)`、`Macro(...)`/`UniversalMacro(...)` 等），并显式拦截 `Run(...)`（含传递宏链与 `kMaxVisits=4096` fail-closed）及 `SendOnMapping*`（含非键升级、`mapping.duplicate`、`tab.copy`、`table.import`）。扩展行实际启停延至 `START-STOP-EXT-286` |
+| 原始键设备／按压后缀；键盘／鼠标选择、按压类型与 pressTimeSpinBox | 单键解析接受一位 @0～@9；设备语法不证明驱动或设备可用。⏲N／✖N 为 1～9999 ms、默认按压框 500 ms，拒绝前导 0。VButton 的组合／按压有专用拒绝；`KEY-SYNTAX-282 [Gemini]` 已在 `validateSingleOriginalKeyWithoutTimeSuffix` 显式拒绝 `VButton{...}@0..@9` 设备后缀。部分触摸板原始键另有限制 | 单位明确为 ms，语法校验已接入 `KEY-SYNTAX-282 [Gemini]`；真实设备／驱动可用性与运行态触发另验 |
+| 映射等待；waitTimeSpinBox → 添加槽／键串解析 | GUI 范围 0～999999 ms；0 表示不追加等待后缀，字面 B⏱0 及前导 0 被拒绝。实际后缀 B⏱N 或 B⏱(min~max) 两端为 1～999999 ms、min≤max；部分功能键不追加该后缀 | 扩展序列与随机等待 `A⏱(20~40)` 语法校验与空白规范化已接入 `KEY-SYNTAX-282 [Gemini]`；真实运行时序待验 |
+| 序列／宏；映射键列表、validateSingleMappingKey 及展开 | 空段、重复组合（含去修饰后重复）拒绝；当前完整序列校验要求段数严格小于 KEY_SEQUENCE_MAX=1000000。宏语法通过不检查其存在，存在性在运行展开处理；`KEY-SYNTAX-282 [Gemini]` 通过 `analyzeAutomationMappingSequence`（带环路检测与 `kMaxVisits=4096` 上限）及 `macro.import` 两遍扫描检查依赖与 `Run(...)` 阻断 | 预览输出 `macro_dependencies` 与 `unresolved_macros`，明确不以语法成功保证运行效果；扩展宏实际执行延至 `START-STOP-EXT-286` 及后续运行态验证 |
+| 连发／重复；映射项窗口的 SpinBox／更新入口 | 连发按住／间隔各 1～99999 ms，默认 40／20；重复模式 0 无／1 按键／2 次数，次数 0～99999999、默认 1，次数模式 0 为无限。Macro(name)xN 的语法重复与本字段不同；`KEY-SYNTAX-282 [Gemini]` 提取共用 `computeBurstAndLockEligibility` 统一校验 | 跨字段 `SendTiming`/`KeySeqHoldDown`/`RepeatMode`/`Burst`/`Lock` 资格校验已覆盖 `mapping.update` 与 `mapping.apply_mapping_code`；真实连发／重复输出待验 |
 | 添加位置与副作用；on_addmapdataButton_clicked → insertNewMappingData | 添加槽包含键名生成、等待／触发后缀和互斥选择；insertNewMappingData 读取物理 Shift／当前选区决定插入位置，刷新、重选及可能打开编辑窗。两者不能作为纯预览 | 共用提交接收明确目标和位置，GUI 仅采集手势；预览不调用插入或冲突修复函数。比较数据／Pure／dirty／通知及磁盘，继续 EQ-MAP-ADD／EQ-INSERT-PREVIEW |
 
-待复现的局部差异：VBUTTON_REGEX_PATTERN 为带首尾锚点的 ^VButton\{(.+)\}$；VButton{Button1}@0 不能进入外层的设备后缀拒绝分支，而单键辅助校验先拆 @0 后又以 VButton 结构接受，静态路径可能放行与注释意图不符的格式。未运行验证、未修改解析器，相关 VButton 接入前在共用校验中复现并处理，不据此改变首个普通键闭环的范围或宣称产品崩溃。
+局部差异收口说明（`KEY-SYNTAX-282 [Gemini]`）：原静态差异 `VButton{Button1}@0` 绕过外层设备后缀拒绝分支的问题已在 `validateSingleOriginalKeyWithoutTimeSuffix` 显式修复，并经 `gui_baseline` 与 `security_block`（`VButton{Bad}@0` 返回 `invalid_arguments`）实测通过。
 
 ### 动态菜单与事件入口补充
 
@@ -436,7 +436,7 @@ PC-W10／a8b8a6fa 的解析及 GUI 链路，当前 WRITE-64 候选不改这些�
 | ACT-MAP-TRIGGER | 普通／长按／双击及时间的单项／批量更改 | 195～196 真菜单与正式 Rust 单行／批量选验时长、整批冲突拒绝、明确确认、保存和冷读；运行触发另验 |
 | ACT-MAP-ORDER | 上移、下移、置顶、置底及拖拽 | `selectedItemsMove*`／`keyMappingTableDragDropMove`；M2-A；单行和连续行的相邻／两端移动共用 GUI；排除筛选、跨表和共通，拖拽待验 |
 | ACT-MAP-COPYPASTE | 复制／向顶部、尾部、上方、下方插入 | 197～201 普通／共通源及当前目标复制选验。共通目标预览连带禁用并独立确认，普通目标沿现有继承规则，保存及冷读通过 |
-| ACT-MAP-CODE | 复制映射码／应用剪贴板映射码 | 表格／映射项窗口；M2-A；`MAP-CODE-281 [Gemini]` 已接入严格类型化 `mapping.apply_mapping_code`（拒绝未知字段、非空非法颜色、超界数值与跨字段非法组合；键变更限单基础键盘键行并自动重对齐备注；保留 `Disabled` 或执行同表/Common 冲突级联确认；顺修 `MAPPINGCODE_COLOR_FIELDS` 准星默认色 `*_DEFAULT_QCOLOR` 缺陷）；非单键扩展语法改键与剪贴板交互仍待 |
+| ACT-MAP-CODE | 复制映射码／应用剪贴板映射码 | 表格／映射项窗口；M2-A；`MAP-CODE-281 [Gemini]` 已接入严格类型化 `mapping.apply_mapping_code`（拒绝未知字段、非空非法颜色、超界数值与跨字段非法组合；顺修 `MAPPINGCODE_COLOR_FIELDS` 准星默认色 `*_DEFAULT_QCOLOR` 缺陷），`KEY-SYNTAX-282 [Gemini]` 已扩展支持扩展键改键并阻断修改或写入含 `Run(...)`/`SendOnMapping*` 行；剪贴板快捷键交互仍待 |
 | ACT-MAP-EDIT | 双击／右键编辑、打开单项／表格／浮动按钮设定 | 表格 `contextMenuEvent` 和事件处理；M1／M2；焦点、未提交编辑与明确源目标 |
 | ACT-COMMON-JUMP | 从显示的共通映射跳转其真实源表 | 表格 `jumpToCommonAction`；M2-A；不把显示位置作为来源身份 |
 | ACT-KEYLIST-COLLECTION | 键名复制／追加、收藏添加删除、收藏管理／清空、最近项目清空／搜索／返回 | `KeyListComboBoxPopup::show*Menu` 及构造；M2-B；作用范围、立即持久化与隐私 |

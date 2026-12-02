@@ -1250,8 +1250,11 @@ async def check_contract(exe):
                 ("qkm_preview_changes", {"action": "configuration.save", "setting_name": "\u8bbe" * 32767}, (
                     {"action": "unknown"}, {"action": None}, {"send_method": True}, {"send_method": 4},
                     {"source_ref": "a" * 64 + ":row:0:01"}, {"source_refs": []},
-                    {"setting_name": ""}, {"setting_name": "A" * 32768}, {"key_up_mapping_key": "AB"},
-                    {"insert_row": 2147483648}, {"original_key": "a"}, {"disabled": 1},
+                    {"setting_name": ""}, {"setting_name": "A" * 32768}, {"key_up_mapping_key": "   "},
+                    {"key_up_mapping_key": "A\x00B"}, {"mapping_key": ""}, {"mapping_key": "   "},
+                    {"mapping_key": "A\x00B"}, {"insert_row": 2147483648}, {"original_key": ""},
+                    {"original_key": " A"}, {"original_key": "A\nB"}, {"original_key": "A\x00B"},
+                    {"original_key": "A" * 1025}, {"disabled": 1},
                     {"unavailable_policy": "fallback"}, {"tab_name": "Tab"})),
                 ("qkm_preview_changes", move, (
                     {"action": "mapping.move_up"}, {**move, "source_ref": None},

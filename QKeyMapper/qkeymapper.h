@@ -1570,6 +1570,21 @@ public:
     static ValidationResult validateSingleMappingKey(const QString &mapkey, int nesting_level = 0);
     static ValidationResult validateUnlockOriginalKeyString(const QString &originalkeystr);
     static ValidationResult validateMappingKeyString(QString &mappingkeystr);
+    struct AutomationKeySyntaxAnalysis {
+        bool containsDirectRun = false;
+        bool containsTransitiveRun = false;
+        bool unclassifiable = false;
+        QString runReferenceChain;
+        QStringList referencedMacros;
+        QStringList unresolvedMacros;
+        bool blocked() const { return containsDirectRun || containsTransitiveRun || unclassifiable; }
+    };
+    static bool isAutomationSendOnOriginalKey(const QString &originalKey);
+    static AutomationKeySyntaxAnalysis analyzeAutomationMappingSequence(
+        const QStringList &segments,
+        const OrderedMap<QString, MappingMacroData> &configMacros,
+        const OrderedMap<QString, MappingMacroData> &universalMacros);
+    static void computeBurstAndLockEligibility(const MAP_KEYDATA &keymapdata, bool &burstEnabled, bool &lockEnabled);
     static bool checkOriginalkeyStr(const QString &originalkeystr);
     static bool checkMappingkeyStr(QString &mappingkeystr);
     static void collectMappingTableTabHotkeys(void);

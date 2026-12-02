@@ -287,11 +287,22 @@ void McpControlTest::ibInputChangeArguments()
     QVERIFY(validate(keyUp).ok());
     QVERIFY(validate(keyUp).update.keyUpMappingKey->isEmpty());
     for (const auto *name : {"original_key", "mapping_key", "key_up_mapping_key"}) {
-        for (const auto &bad : QJsonArray{true, 1, QStringLiteral("AB"), QStringLiteral("a"), QStringLiteral("\n"),
+        for (const auto &bad : QJsonArray{true, 1, QStringLiteral("   "), QStringLiteral("A") + QChar::Null + QStringLiteral("B"),
                                         QJsonValue(QJsonValue::Null)}) {
             auto invalidKey = keys; invalidKey.insert(QString::fromLatin1(name), bad);
             QVERIFY(!validate(invalidKey).ok());
         }
+    }
+    for (const auto &badOrig : QJsonArray{QString(), QStringLiteral(" A"), QStringLiteral("A "), QStringLiteral("A\nB"), QString(1025, QLatin1Char('A'))}) {
+        auto invalidKey = keys; invalidKey.insert(QStringLiteral("original_key"), badOrig);
+        QVERIFY(!validate(invalidKey).ok());
+    }
+    {
+        auto extended = keys;
+        extended.insert(QStringLiteral("original_key"), QStringLiteral("L-Ctrl+A⏲500"));
+        extended.insert(QStringLiteral("mapping_key"), QStringLiteral("↓L-Shift»A⏱50»↑L-Shift"));
+        extended.insert(QStringLiteral("key_up_mapping_key"), QStringLiteral("SendText(hello\nworld)"));
+        QVERIFY(validate(extended).ok());
     }
     auto noFields = keys; noFields.remove(QStringLiteral("mapping_key"));
     QVERIFY(!validate(noFields).ok());
@@ -3636,11 +3647,24 @@ void McpControlTest::mappingChangeArguments()
         QVERIFY(!validateMappingChangeRequest(QStringLiteral("qkm_preview_changes"), changed).ok());
     }
     for (const QString &field : {QStringLiteral("original_key"), QStringLiteral("mapping_key")}) {
-        for (const QJsonValue &key : {QJsonValue(QString()), QJsonValue(QStringLiteral("a")), QJsonValue(QStringLiteral("A+B")),
-            QJsonValue(QStringLiteral("Func-Test")), QJsonValue(QStringLiteral("Ａ")), QJsonValue(1), QJsonValue(false)}) {
+        for (const QJsonValue &key : {QJsonValue(QString()), QJsonValue(QStringLiteral("   ")),
+            QJsonValue(QStringLiteral("A") + QChar::Null + QStringLiteral("B")), QJsonValue(1), QJsonValue(false)}) {
             auto changed = input; changed.insert(field, key);
             QVERIFY(!validateMappingChangeRequest(QStringLiteral("qkm_preview_changes"), changed).ok());
         }
+    }
+    for (const QJsonValue &badOrig : {QJsonValue(QStringLiteral(" A")), QJsonValue(QStringLiteral("A\nB")), QJsonValue(QString(1025, QLatin1Char('A')))}) {
+        auto changed = input; changed.insert(QStringLiteral("original_key"), badOrig);
+        QVERIFY(!validateMappingChangeRequest(QStringLiteral("qkm_preview_changes"), changed).ok());
+    }
+    {
+        auto extended = input;
+        extended.insert(QStringLiteral("original_key"), QStringLiteral("L-Ctrl+F1⏲500"));
+        extended.insert(QStringLiteral("mapping_key"), QStringLiteral("Repeat{A⏱(30~60)»B}x2»SendText(hi\nthere)"));
+        const auto extReq = validateMappingChangeRequest(QStringLiteral("qkm_preview_changes"), extended);
+        QVERIFY(extReq.ok());
+        QCOMPARE(extReq.addition.originalKey, QStringLiteral("L-Ctrl+F1⏲500"));
+        QCOMPARE(extReq.addition.mappingKey, QStringLiteral("Repeat{A⏱(30~60)»B}x2»SendText(hi\nthere)"));
     }
     auto changed = input; changed.insert(QStringLiteral("unknown"), true);
     QVERIFY(!validateMappingChangeRequest(QStringLiteral("qkm_preview_changes"), changed).ok());
