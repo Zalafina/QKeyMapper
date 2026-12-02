@@ -1259,7 +1259,7 @@ OrderedMap<QString, MappingMacroData> QMacroListDialog::buildDuplicatedMacros(
         if (insertMacroDataList.contains(macroName)) {
             const QString baseName = macroName + copySuffix;
             QString newName = baseName;
-            if (insertMacroDataList.contains(newName)) {
+            if (targetList.contains(newName) || insertMacroDataList.contains(newName)) {
                 bool uniqueNameFound = false;
                 for (int i = 1; i <= 999; ++i) {
                     const QString tempName = QString("%1(%2)").arg(baseName).arg(i, 3, 10, QChar('0'));
@@ -1274,6 +1274,10 @@ OrderedMap<QString, MappingMacroData> QMacroListDialog::buildDuplicatedMacros(
                 }
             }
             macroName = newName;
+        }
+
+        if (targetList.contains(macroName) || insertMacroDataList.contains(macroName)) {
+            continue;
         }
 
         insertMacroDataList[macroName] = macroData;

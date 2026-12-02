@@ -503,7 +503,7 @@ SettingSelectDisplayData buildSettingSelectDisplayData(QSettings &settingFile, c
     bool useCustomIcon = false;
     if (settingFile.contains(tempSettingSelectStr + PROCESSINFO_CUSTOMICONPATH)) {
         customiconpath = settingFile.value(tempSettingSelectStr + PROCESSINFO_CUSTOMICONPATH).toString();
-        if (!customiconpath.isEmpty() && QFileInfo::exists(customiconpath)) {
+        if (!customiconpath.isEmpty()) {
             QIcon iconLoaded = QKeyMapper::loadSettingCustomIcon(customiconpath);
             if (!iconLoaded.isNull()) {
                 displayData.icon = iconLoaded;
@@ -15446,38 +15446,37 @@ void QKeyMapper::clearTabCustomImage(int tabindex)
 
 QIcon QKeyMapper::loadSettingCustomIcon(QString &iconpath)
 {
-    const QString resolvedPath = resolveExistingTabCustomImagePath(iconpath);
-    if (resolvedPath.isEmpty()) {
-#ifdef DEBUG_LOGOUT_ON
-        qDebug().nospace() << "[QKeyMapper::loadSettingCustomIcon]" << " QFileInfo::exists(" << iconpath << ") = false";
-#endif
+    if (iconpath.isEmpty()) {
         return QIcon();
+    }
+
+    QString pathToLoad = iconpath;
+    if (!iconpath.startsWith(QLatin1String(":/")) && QDir::isAbsolutePath(iconpath)) {
+        if (!QFileInfo::exists(iconpath)) {
+#ifdef DEBUG_LOGOUT_ON
+            qDebug().nospace() << "[QKeyMapper::loadSettingCustomIcon]" << " QFileInfo::exists(" << iconpath << ") = false";
+#endif
+            return QIcon();
+        }
+        pathToLoad = QkmAutomation::classifyTabCustomImagePathForGui(iconpath);
     }
 
 #ifdef DEBUG_LOGOUT_ON
     qDebug() << "[QKeyMapper::loadSettingCustomIcon]" << "Set Custom Icon Path =" << iconpath;
 #endif
 
-    // Resolve relative paths under applicationDirPath and store relative path when inside appDir
-    const QString appDir = QDir::cleanPath(QCoreApplication::applicationDirPath());
-    const QString appDirPrefix = appDir + QLatin1Char('/');
-    const QString imgAbsPath = QDir::cleanPath(QFileInfo(resolvedPath).absoluteFilePath());
-
-    QString storedPath = imgAbsPath;
-    if (imgAbsPath.startsWith(appDirPrefix, Qt::CaseInsensitive)) {
-        storedPath = QDir(appDir).relativeFilePath(imgAbsPath);
-    }
-
-    QIcon icon_loaded(resolvedPath);
+    // Relative paths always pass through loadSafeInAppImageAsset() via loadTabCustomImageForDisplay().
+    QString normalizedPath;
+    QIcon icon_loaded = loadTabCustomImageForDisplay(pathToLoad, Q_NULLPTR, &normalizedPath);
     if (!icon_loaded.isNull()) {
-        iconpath = storedPath;
+        iconpath = normalizedPath.isEmpty() ? pathToLoad : normalizedPath;
 #ifdef DEBUG_LOGOUT_ON
-        qDebug() << "[QKeyMapper::loadSettingCustomIcon] Store path:" << storedPath;
+        qDebug() << "[QKeyMapper::loadSettingCustomIcon] Store path:" << iconpath;
 #endif
     }
     else {
 #ifdef DEBUG_LOGOUT_ON
-        qDebug() << "[QKeyMapper::loadSettingCustomIcon] Failed to load icon from path:" << resolvedPath;
+        qDebug() << "[QKeyMapper::loadSettingCustomIcon] Failed to load icon from path:" << pathToLoad;
 #endif
     }
 
@@ -24232,7 +24231,7 @@ OrderedMap<QString, QVariant> QKeyMapper::collectWindowMatchSaveValues(const QSt
     if (m_MapProcessInfo.CustomIconPath.isEmpty()) {
         values[QString::fromLatin1(PROCESSINFO_CUSTOMICONPATH)] = m_MapProcessInfo.CustomIconPath;
     }
-    else if (!resolveExistingTabCustomImagePath(m_MapProcessInfo.CustomIconPath).isEmpty()){
+    else if (!loadTabCustomImageForDisplay(m_MapProcessInfo.CustomIconPath).isNull()){
         values[QString::fromLatin1(PROCESSINFO_CUSTOMICONPATH)] = m_MapProcessInfo.CustomIconPath;
     }
 
@@ -29256,8 +29255,9 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
 
         if (true == settingFile.contains(settingSelectStr+PROCESSINFO_CUSTOMICONPATH)){
             QString customiconpath = settingFile.value(settingSelectStr+PROCESSINFO_CUSTOMICONPATH).toString();
-            if (!resolveExistingTabCustomImagePath(customiconpath).isEmpty()){
-                m_MapProcessInfo.CustomIconPath = customiconpath;
+            QString normalizedPath;
+            if (!loadTabCustomImageForDisplay(customiconpath, Q_NULLPTR, &normalizedPath).isNull()){
+                m_MapProcessInfo.CustomIconPath = normalizedPath.isEmpty() ? customiconpath : normalizedPath;
             }
             else {
                 m_MapProcessInfo.CustomIconPath.clear();
@@ -34713,7 +34713,7 @@ void QKeyMapper::updateProcessInfoDisplay()
         ui->processLineEdit->setToolTip(m_MapProcessInfo.FilePath);
     }
 
-    if (!resolveExistingTabCustomImagePath(m_MapProcessInfo.CustomIconPath).isEmpty()){
+    if (!m_MapProcessInfo.CustomIconPath.isEmpty()){
         QString customiconpath = m_MapProcessInfo.CustomIconPath;
         QIcon icon_loaded = loadSettingCustomIcon(customiconpath);
         if (!icon_loaded.isNull()) {
@@ -42358,7 +42358,14 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             }
             duplicatedEntries = QMacroListDialog::buildDuplicatedMacros(
                 targetListConst, sourceEntries, QMacroListDialog::tr("_copy"));
-            if (duplicatedEntries.size() != sourceEntries.size()) {
+            bool duplicateCollisionDetected = false;
+            for (auto it = duplicatedEntries.begin(); it != duplicatedEntries.end(); ++it) {
+                if (targetListConst.contains(it.key())) {
+                    duplicateCollisionDetected = true;
+                    break;
+                }
+            }
+            if (duplicatedEntries.size() != sourceEntries.size() || duplicateCollisionDetected) {
                 reject(QStringLiteral("result_too_large"), QStringLiteral("Unable to generate unique copy names for all requested macros."));
                 return;
             }
@@ -42604,6 +42611,12 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             else if (duplicating) {
                 auto &targetList = effectiveTargetScope == QLatin1String("universal")
                     ? s_UniversalMappingMacroList : s_MappingMacroList;
+                for (auto it = duplicatedEntries.begin(); it != duplicatedEntries.end(); ++it) {
+                    if (targetList.contains(it.key())) {
+                        reject(QStringLiteral("stale_preview"), QStringLiteral("Duplicate macro names now collide with existing macros in the target scope."));
+                        return;
+                    }
+                }
                 QMacroListDialog::insertMacrosAtRow(targetList, duplicatedEntries, duplicateInsertRow);
             }
             else if (renaming) {
@@ -44685,9 +44698,23 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             const auto intInRange = [](int val, int prev, int minVal, int maxVal) -> bool {
                 return val == prev || (val >= minVal && val <= maxVal);
             };
-            const auto opacityInRange = [](double val, double prev) -> bool {
-                return qIsFinite(val)
-                    && (val == prev || (FLOATINGBUTTON_OPACITY_MIN <= val && val <= FLOATINGBUTTON_OPACITY_MAX));
+            const bool hasLegacyOpacity = !applyResult.missingKeys.contains(QString::fromLatin1(KEYMAPDATA_FLOATINGBUTTON_OPACITY));
+            const bool hasNormalOpacity = !applyResult.missingKeys.contains(QString::fromLatin1(KEYMAPDATA_FLOATINGBUTTON_NORMALOPACITY));
+            const bool hasPressedOpacity = !applyResult.missingKeys.contains(QString::fromLatin1(KEYMAPDATA_FLOATINGBUTTON_PRESSEDOPACITY));
+            const bool hasLockedOpacity = !applyResult.missingKeys.contains(QString::fromLatin1(KEYMAPDATA_FLOATINGBUTTON_LOCKEDOPACITY));
+            const auto validateAndNormalizeOpacity = [](double &val, double prev, bool provided) -> bool {
+                if (!qIsFinite(val)) {
+                    return false;
+                }
+                if (!provided && val == prev) {
+                    return true;
+                }
+                if (val < FLOATINGBUTTON_OPACITY_MIN || val > FLOATINGBUTTON_OPACITY_MAX
+                    || qAbs(val * 100.0 - double(qRound(val * 100.0))) > 1e-6) {
+                    return false;
+                }
+                val = double(qRound(val * 100.0)) / 100.0;
+                return true;
             };
             if (!intInRange(after.BurstPressTime, before.BurstPressTime, BURST_TIME_MIN, BURST_TIME_MAX)
                 || !intInRange(after.BurstReleaseTime, before.BurstReleaseTime, BURST_TIME_MIN, BURST_TIME_MAX)
@@ -44717,13 +44744,28 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 || !intInRange(after.FloatingButton_ReferencePoint, before.FloatingButton_ReferencePoint, FLOATINGWINDOW_REFERENCEPOINT_MIN, FLOATINGWINDOW_REFERENCEPOINT_MAX)
                 || !intInRange(after.FloatingButton_X_Offset, before.FloatingButton_X_Offset, FLOATINGBUTTON_OFFSET_MIN, FLOATINGBUTTON_OFFSET_MAX)
                 || !intInRange(after.FloatingButton_Y_Offset, before.FloatingButton_Y_Offset, FLOATINGBUTTON_OFFSET_MIN, FLOATINGBUTTON_OFFSET_MAX)
-                || !intInRange(after.FloatingButton_SyncGroupId, before.FloatingButton_SyncGroupId, FLOATINGBUTTON_SYNCGROUPID_MIN, FLOATINGBUTTON_SYNCGROUPID_MAX)
-                || !opacityInRange(after.FloatingButton_Opacity, before.FloatingButton_Opacity)
-                || !opacityInRange(after.FloatingButton_NormalOpacity, before.FloatingButton_NormalOpacity)
-                || !opacityInRange(after.FloatingButton_PressedOpacity, before.FloatingButton_PressedOpacity)
-                || !opacityInRange(after.FloatingButton_LockedOpacity, before.FloatingButton_LockedOpacity)) {
+                || !intInRange(after.FloatingButton_SyncGroupId, before.FloatingButton_SyncGroupId, FLOATINGBUTTON_SYNCGROUPID_MIN, FLOATINGBUTTON_SYNCGROUPID_MAX)) {
                 reject(QStringLiteral("invalid_arguments"), QStringLiteral("One or more numeric fields in mapping_code are out of allowed bounds."));
                 return;
+            }
+            if (!validateAndNormalizeOpacity(after.FloatingButton_Opacity, before.FloatingButton_Opacity, hasLegacyOpacity)
+                || !validateAndNormalizeOpacity(after.FloatingButton_NormalOpacity, before.FloatingButton_NormalOpacity, hasNormalOpacity)
+                || !validateAndNormalizeOpacity(after.FloatingButton_PressedOpacity, before.FloatingButton_PressedOpacity, hasPressedOpacity)
+                || !validateAndNormalizeOpacity(after.FloatingButton_LockedOpacity, before.FloatingButton_LockedOpacity, hasLockedOpacity)) {
+                reject(QStringLiteral("invalid_arguments"),
+                    QStringLiteral("Floating button opacity fields in mapping_code must be between 0.01 and 1.00 with at most 2 decimal places."));
+                return;
+            }
+            if (hasLegacyOpacity && hasNormalOpacity) {
+                if (qAbs(after.FloatingButton_Opacity - after.FloatingButton_NormalOpacity) > 1e-6) {
+                    reject(QStringLiteral("invalid_arguments"),
+                        QStringLiteral("KeyMapData_FloatingButton_Opacity and KeyMapData_FloatingButton_NormalOpacity must match when both are provided."));
+                    return;
+                }
+            } else if (hasLegacyOpacity) {
+                after.FloatingButton_NormalOpacity = after.FloatingButton_Opacity;
+            } else if (hasNormalOpacity) {
+                after.FloatingButton_Opacity = after.FloatingButton_NormalOpacity;
             }
             if (after.SendTiming != before.SendTiming) {
                 if (after.Mapping_Keys.isEmpty() || after.MappingKeys_KeyUp.isEmpty() || !validateSendTimingByKeyMapData(after)) {
@@ -59679,8 +59721,7 @@ void GroupSelectionWidget::setGroups(const QStringList &groups, const QString &c
                 bool useCustomIcon = false;
                 if (true == settingFile->contains(tempSettingSelectStr+PROCESSINFO_CUSTOMICONPATH)){
                     customiconpath = settingFile->value(tempSettingSelectStr+PROCESSINFO_CUSTOMICONPATH).toString();
-                    if ((false == customiconpath.isEmpty())
-                        && (true == QFileInfo::exists(customiconpath))){
+                    if (false == customiconpath.isEmpty()){
                         QIcon icon_loaded = QKeyMapper::loadSettingCustomIcon(customiconpath);
                         if (!icon_loaded.isNull()) {
                             settingIcon = icon_loaded;
