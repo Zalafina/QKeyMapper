@@ -46,6 +46,6 @@ libraryInstance->setDetector([](ArgType1 a1, ArgType2 a2, const QString& s) -> b
 - **vs Q_PROPERTY/setting**: Callback allows complex multi-field logic, not just simple flag checks
 
 ## Use in This Project
-- [[joystick-hotplug-toctou-crash]] — `SDL_Joysticks::VirtualGamepadDetector` for X360/DS4 ViGEm detection
+- [2026-07-17-joystick-hotplug-toctou-crash.md](episodic/2026-07-17-joystick-hotplug-toctou-crash.md) — `SDL_Joysticks::VirtualGamepadDetector` for X360/DS4 ViGEm detection
 
 **Why**: The alternative (giving `SDL_Joysticks` direct knowledge of ViGEm VID/PID constants) would couple a general-purpose joystick library to a specific application's virtual device concepts. **How to apply**: Add `using Callback = std::function<ReturnType(Args...)>;` and a setter. Call at the natural hook point. Register from application init code.

@@ -1,52 +1,46 @@
 # QKeyMapper Workspace Instructions
 
-- This is the shared repository instruction file for Claude Code and Codex.
-- Windows-only Qt Widgets + WinAPI C++.
-- Keep changes small and local; reuse existing QKeyMapper architecture; avoid new frameworks and large refactors.
-- For QKeyMapper work, use `.agents/skills/qkeymapper-workflow/SKILL.md` as the repo playbook.
-- For workspace gsudo PID cache status or temporary duration changes, use [.agents/skills/qkeymapper-gsudo-cache/SKILL.md](.agents/skills/qkeymapper-gsudo-cache/SKILL.md). Cache timing does not grant new test scope or resume paused development; keep development tools non-elevated.
-- For local unpushed commit review loops between Gemini and Codex (stored locally under ignored out/codex_review/), use [.agents/skills/qkeymapper-codex-review/SKILL.md](.agents/skills/qkeymapper-codex-review/SKILL.md). Reviewer defaults to strictly read-only; respect the submission's post_review_action and never push.
-- Qt/C++ source files use UTF-8 without BOM; new code comments in English.
-- Translation resources: The Agent presents English/Chinese/Japanese recommendations for user review. Approval authorizes the Agent to update the corresponding formal TS/QM through the project lupdate-pro/lrelease workflow; the user need not edit or generate them manually. Preserve actual LF line breaks and Qt placeholders in multiline entries, then report their verified rendering for confirmation. Follow the [reviewed TS/QM workflow](.agents/skills/qkeymapper-workflow/SKILL.md#reviewed-tsqm-update); do not change unapproved translations.
-- User-visible Qt text must use English translation sources (`tr(...)` or translatable `.ui` strings), with runtime language refresh. Dialog buttons normally use `autoDefault=false`; prefer NoFocus/ClickFocus unless keyboard Tab navigation is specifically needed. See the playbook's localization and dialog-button rules.
-- Qt compatibility: The shared source targets Qt 6.8.3 and Qt 5.15.2. Check Qt5 for affected version-dependent APIs, styles/layout, serialization differences or a planned compatibility acceptance; do not add it to every local fix.
-- Plans, confirmations, and summaries are in Chinese. When a user decision is needed, ask a clear question and allow a freeform response.
-- UI language priority: Chinese is the primary acceptance language; preserve its functionality, display and interaction experience first. Continue maintaining and validating English and Japanese. If a minor visual defect in either language would require disproportionate cost or risk to stability, performance or architecture, present evidence and tradeoffs for the user to decide whether to accept it; this is not advance approval to ignore defects.
-- If a change touches stability, driver behavior, or system API side effects, call it out and ask the user to decide.
-- Proportional validation: Choose validation from the task purpose (evidence collection, fix, feature, or important integration/release acceptance), actual affected paths/configurations, concrete failure risks and existing evidence. File type or the presence of control flow/state/callbacks alone does not mandate an ordinary build or strict static analysis. Select the smallest checks that prove the intended result; consider broader interactions and compatibility at important acceptance stages rather than automatically applying full gates. State the risk, recommended checks and important omissions; offer 精简／推荐／扩展 only for meaningful tradeoffs. Complete the selected scope and follow the playbook for tool selection.
-- Diagnostic-only observation: Before a fix, log-collection builds default to diff/sampling-safety review and one incremental build of the requested diagnostic target under the existing error/warning policy. Check log output through an existing safe entry when available; otherwise hand off for user reproduction. Do not default to ordinary Release, strict static analysis, Qt5, ASan or maintenance-test gates. Expand only for a concrete risk introduced by the instrumentation; validate the actual fix separately under the normal risk rules.
-- Accepted vendor linker warning: The user-approved official Qt 5.15.2 x64 `msvc2019_64` and x86 `msvc2019` kits' `qtmain.lib(qtmain_win.obj)` missing-PDB LNK4099 is a standing exception under the playbook's exact matching rules. Keep raw logs; omit repetitive routine reminders. Other warnings and the Qt6 zero-warning gate remain unchanged.
-- Visual debugging & acceptance: Use `scripts\capture_ui_snapshots.ps1` to capture UI screenshots and inspect them autonomously with the available image-viewing tool (for example `view_image` or `view_file`). Do not request interactive Computer Use or ask the user to do routine visual inspections that can be verified through static snapshots.
-- Low-disruption UI validation: Prefer real-window validation on an available private Windows desktop when it can fully prove the result. Plans must identify necessary `Default` desktop scenarios, reasons, capture/input methods, visible/focus/input impact and estimated duration, or explicitly state none. After plan approval, announce and execute the planned tests, including short real-input use, without reconfirming timing. Disclose additional scenarios; obtain authorization for new input/foreground scope. Follow the [playbook's desktop-selection rules](.agents/skills/qkeymapper-workflow/SKILL.md#desktop-selection-and-user-disruption) and record the target window's actual desktop and coverage.
-- Non-elevated execution boundary: Keep source edits, Git, builds, static analysis, and UI snapshots non-elevated. Only necessary test startup/close (driver privileges or the original executable manifest) may use already-authorized gsudo with user-confirmed UAC; do not elevate the whole development workflow or alter the formal manifest.
-- Review and handover protocol: At completion, state whether the work forms a local development checkpoint ("本地开发检查点") or an independent commit slice ("独立提交切点"). Without explicit user commit instruction, do not automatically commit or push.
-- For cross-session or cross-PC handoff, read [handoff/README.md](handoff/README.md) and the task's canonical plan before continuing; update that plan's progress and handoff card at verified checkpoints.
-- Validation evidence: Record source commit/relevant worktree changes, build configuration, tested EXE path and results with necessary logs. No default whole-source fingerprints, repeated hashes or JSON receipts; hash relevant artifacts only when identity, provenance, deployment or handover needs it. Distinguish current, reused and unperformed checks, disclose diagnostics, and never call omitted coverage passed. Stop after selected checks pass unless new changes, failures or unresolved risks justify more.
-- Shared project experience memory is in `.agents/context/`; start with `.agents/context/project-memory.md` and consult its linked index before relevant work. Update it only with durable, verified knowledge.
-- For QKeyMapper work, self-improving-agent artifacts must be stored in `.agents/context/lessons/` and indexed in `.agents/context/lessons/MEMORY.md`; never write QKeyMapper-specific experience to a global skill `memory/` directory.
-- Knowledge graph at `.understand-anything/knowledge-graph.json`; use an available knowledge-graph tool when present, otherwise inspect the file directly.
+Shared repository constitution for **Codex**, **Claude Code** (`CLAUDE.md` imports this file), and **Antigravity** (layered with Antigravity-only guardrails in `GEMINI.md`).
 
-## Architecture quick reference (按需查阅)
+## Core Principles
 
-| Layer | Key files | What it does |
-|-------|-----------|--------------|
-| **Entry** | `QKeyMapper/main.cpp` | Qt 初始化、缩放适配、启动主窗口 |
-| **Main UI** | `QKeyMapper/qkeymapper.cpp` (47k), `QKeyMapper/QKeyMapper.h` (2.5k), `QKeyMapper/qkeymapper.ui` | 主窗口、系统托盘、浮动按钮面板、准星叠加、窗口匹配、设置序列化、INI 读写 |
-| **Mapping Engine** | `QKeyMapper/qkeymapper_worker.cpp` (21k), `QKeyMapper/qkeymapper_worker.h` (1.8k) | 核心映射线程：键盘/鼠标 Hook、手柄事件处理、连发/锁定/长按/双击、按键序列发送、Forza 自动映射 |
-| **Constants** | `QKeyMapper/qkeymapper_constants.h` (2k) | 所有按键码、默认值、枚举、宏定义 |
-| **Item Setup** | `QKeyMapper/qitemsetupdialog.cpp` (4.3k), `.h`, `.ui` | 单条映射项的完整编辑 UI（原始键/映射键/抬起键/连发/锁定/时机） |
-| **Macro** | `QKeyMapper/qmacrolistdialog.cpp` (3.9k), `.h`, `.ui` | 宏列表管理、类别筛选、拖拽排序 |
-| **Sequence Edit** | `QKeyMapper/qmappingsequenceedit.cpp` (1.9k), `.h`, `.ui` | 按键序列编辑器（undo/redo、拖拽排序） |
-| **Floating Button** | `QKeyMapper/qfloatingbuttonsetupdialog.cpp` (1.5k), `QKeyMapper/qvbuttonpanel.cpp`, `.h` | 浮动按钮样式编辑、虚拟按钮面板 |
-| **Input Drivers** | `QKeyMapper/interception_worker.cpp`, `QKeyMapper/Interception/include/interception.h` | Interception 键盘/鼠标拦截驱动封装 |
-| **Joystick** | `QKeyMapper/QJoysticks/src/QJoysticks.cpp`, `QKeyMapper/QJoysticks/src/SDL_Joysticks.cpp` | 物理/虚拟手柄管理、SDL2 后端 |
-| **Virtual Gamepad** | `QKeyMapper/ViGEm/include/ViGEm/Client.h`, `Common.h` | ViGEm 虚拟 Xbox/DS4 手柄 |
-| **Gyro/Touchpad** | `QKeyMapper/GamepadMotion/GamepadMotion.hpp` | 陀螺仪→鼠标转换、触摸板手势 |
-| **FakerInput** | `QKeyMapper/FakerInput/include/fakerinputclient.h`, `fakerinputcommon.h` | 虚拟键盘/鼠标输入设备 |
-| **Updater** | `QKeyMapper/QSimpleUpdater/src/QSimpleUpdater.cpp`, `Updater.cpp`, `Downloader.cpp` | 在线版本检查与更新下载 |
-| **Volume** | `QKeyMapper/volumecontroller.cpp`, `.h` | Windows 音频端点音量控制 |
-| **Single Instance** | `QKeyMapper/singleapp/singleapplication.cpp`, `.h` | 单实例应用、主/副实例通信 |
-| **OrderedMap** | `QKeyMapper/orderedmap/orderedmap.h` | 插入顺序保持的哈希映射 |
-| **AHK Scripts** | `QKeyMapper/ahk_utils/script/*.ahk`, `*.vbs` | 窗口管理、输入法切换辅助脚本 |
-| **Build Config** | `QKeyMapper/QKeyMapper.pro`, `*.pri`, `*.qrc` | QMake 项目文件、第三方库引用、资源文件 |
-| **Docs** | `README.md`, `README_en.md`, `KeyNameChanged.md`, `CombinationSupportKeys.md` | 项目文档 |
+- **Platform & scope**: Windows-only Qt Widgets + WinAPI C++ (plus Rust/Python MCP sidecar & tooling). Keep edits small and local; reuse existing QKeyMapper architecture; avoid new frameworks or large refactors.
+- **Encoding & language**: First-party C++/Qt, Markdown, and scripts use **UTF-8 without BOM** and **LF**; new code comments in English. Plans, confirmations, and summaries in **Chinese**; ask clear questions allowing freeform replies when user decisions are needed.
+- **Risk escalation**: Call out any change touching stability, driver behavior, or system API side effects and ask the user before proceeding.
+
+## Skill & Entry Routing
+
+| Scenario | Entry | Key Boundary |
+|---|---|---|
+| Daily dev, UI, i18n, validation & debugging | [qkeymapper-workflow](.agents/skills/qkeymapper-workflow/SKILL.md) | Primary playbook (manually mirrored to `.claude/skills/qkeymapper-workflow/SKILL.md`); tool/sandbox details under its `references/` |
+| Workspace gsudo PID cache status / duration | [qkeymapper-gsudo-cache](.agents/skills/qkeymapper-gsudo-cache/SKILL.md) | Timing never grants new test scope or resumes paused work; dev tools stay non-elevated |
+| Local unpushed commit review (Gemini ↔ Codex) | [qkeymapper-codex-review](.agents/skills/qkeymapper-codex-review/SKILL.md) | Artifacts in ignored `out/codex_review/`; Reviewer defaults read-only, honors `post_review_action`, never pushes |
+| Offline Chinese HTML user manual | [qkeymapper-manual-update](.agents/skills/qkeymapper-manual-update/SKILL.md) | `readme/manual/` maintenance only (`readme/manual/build.py`) |
+| Chinese `README.md` release notes (+ EN sync) | [qkeymapper-release-notes](.agents/skills/qkeymapper-release-notes/SKILL.md) | Draft review first; two-stage scoped local commits only after approval |
+| English `README_en.md` sync | [qkeymapper-readme-en-sync](.agents/skills/qkeymapper-readme-en-sync/SKILL.md) | Draft review first; supports targeted Build/section sync |
+| Cross-session / cross-PC handoff | [handoff/README.md](handoff/README.md) | Read canonical plan first; update progress & handoff card at verified checkpoints |
+| Pitfalls, verified patterns & lessons | [project-memory.md](.agents/context/project-memory.md) | Scan module invariants before editing; store QKeyMapper `self-improving-agent` lessons only in `.agents/context/lessons/` + `lessons/MEMORY.md` (never global `memory/`) |
+
+## Non-Negotiable Guardrails
+
+- **Localization & Controls**: Use English `tr(...)` / translatable `.ui` text with runtime refresh. Chinese is primary acceptance language; keep validating EN/JA (escalate disproportionate EN/JA visual tradeoffs with evidence—never treat Chinese priority as an automatic waiver). Present EN/ZH/JA three-row recommendations for review; approval authorizes Agent-run formal TS/QM updates via [reviewed TS/QM workflow](.agents/skills/qkeymapper-workflow/SKILL.md#reviewed-tsqm-update) (preserving LF and placeholders). Dialog buttons use `autoDefault=false` and prefer `NoFocus`/`ClickFocus` unless Tab navigation is specifically needed.
+- **Qt Compatibility**: Shared source targets **Qt 6.8.3** and **Qt 5.15.2** (centralize shims in `qkeymapper_qt_compat.h`). Run Qt5 checks for affected version-dependent APIs, styles/layout, serialization, or planned compatibility acceptance. Official Qt 5.15.2 x64 `msvc2019_64` and x86 `msvc2019` `qtmain.lib(qtmain_win.obj)` missing-PDB `LNK4099` is a standing user-approved exception under exact playbook rules (keep raw logs; Qt6 zero-warning gate unchanged).
+- **Proportional Validation**: Select the smallest checks proving the intended result from purpose, affected paths/configs, concrete risks, and existing evidence—never by file type or control-flow presence alone. State risk, recommended checks, and omissions; offer `精简／推荐／扩展` only for meaningful tradeoffs. Pre-fix **diagnostic-only observation** defaults to diff/sampling-safety review + one incremental diagnostic build and safe output check or user handoff (no default ordinary Release/static-analysis/Qt5/ASan/maintenance-test sweeps); validate the fix separately.
+- **Low-Disruption UI & Privileges**: Capture static UI via `scripts/capture_ui_snapshots.ps1` and inspect autonomously with the host image viewer (no routine Computer Use or user visual checks). Prefer private Windows desktops when sufficient; plans must declare necessary `Default` scenarios (reason, method, impact, duration) or state none; after plan approval announce and run planned tests without reconfirming timing, and seek authorization for new input/foreground scope ([desktop-selection rules](.agents/skills/qkeymapper-workflow/SKILL.md#desktop-selection-and-user-disruption)). Keep edits, Git, builds, analysis, and capture non-elevated; only necessary test startup/close may use authorized gsudo + user UAC—never alter the formal manifest.
+- **Evidence & Commit Protocol**: Record commit/diff, build config, tested EXE path, target desktop (if applicable), and logs; distinguish current/reused/unperformed checks and disclose diagnostics. No default whole-source fingerprints, repeated hashes, or JSON receipts (hash only when identity/provenance/deployment/handover needs it). Stop once selected checks pass. State **本地开发检查点** vs **独立提交切点**; never commit or push without explicit user instruction.
+- **Knowledge Graph**: `.understand-anything/knowledge-graph.json` is a `2026-06-24` baseline snapshot (`commit 16f98de1`); verify newer changes and subsystems (MCP, IbInput, diagnostics, Rust sidecar, post-June UI/engine updates) directly against current source.
+
+## Architecture Quick Reference
+
+| Layer | Key Files | Responsibility |
+|---|---|---|
+| **Entry & Compat** | `QKeyMapper/main.cpp`, `qkeymapper_qt_compat.h` | Startup, DPI/scale init, Qt 5.15.2 / 6.8.3 shims |
+| **Main UI** | `QKeyMapper/qkeymapper.cpp`, `qkeymapper.h`, `qkeymapper.ui` | Main window, tray, floating panel, crosshair, window matching, INI persistence |
+| **Mapping Engine** | `QKeyMapper/qkeymapper_worker.cpp`, `qkeymapper_worker.h`, `qkeymapper_constants.h` | KB/mouse hooks, gamepad dispatch, burst/lock/long-press/double-click, sequences, Forza, constants |
+| **Setup Dialogs** | `qitemsetupdialog.*`, `qmacrolistdialog.*`, `qmappingsequenceedit.*`, `qfloatingbuttonsetupdialog.*`, `qgeneraladvanceddialog.*`, `qcrosshairsetupdialog.*`, `qvbuttonpanel.*`, etc. | Mapping/macro/sequence/floating/advanced/crosshair/gyro/device/ignore/record dialogs |
+| **MCP Automation** | `QKeyMapper/automation/*` (`automation.pri`, `qkm_local_listener.*`, `qkm_session_server.*`, `qkm_source_snapshot.*`, `qkm_mapping_changes.*`, `qkm_control_dialog.*`, `qkm_demo_*`) | Local IPC, auth/pairing, read/edit preview/commit/save contracts, MCP dialog & demo host |
+| **MCP Sidecar** | `mcp_bridge_rust/` (`tools/build_windows.ps1`), `mcp_bridge/` | Production Rust MCP sidecar (`+crt-static` via `build_windows.ps1`) & Python bridge/acceptance drivers |
+| **Input & Drivers** | `interception_worker.*`, `Interception/`, `FakerInput/`, `IbInputSimulator/`, `qkm_ibinput_*`, `RazerDriver/`, `QHotkey/` | Interception, FakerInput, IbInputSimulator, Razer & global hotkey backends |
+| **Gamepad & Motion** | `QJoysticks/`, `ViGEm/`, `GamepadMotion/` | SDL2 joystick, ViGEm virtual Xbox/DS4, gyro & touchpad |
+| **Diagnostics & Support** | `diagnostics/*`, `QSimpleUpdater/`, `volumecontroller.*`, `singleapp/`, `orderedmap/`, `ahk_utils/` | Out-of-process crash reporter & hang monitor, updater, volume, single-instance, AHK helpers |
+| **Build, i18n, Tests & Scripts** | `QKeyMapper.pro`, `translations/*`, `QKeyMapper/tests/*` (7 suites), `scripts/*` (`build_qt6/5.ps1`, `capture_ui_snapshots.ps1`, `run_static_analysis.ps1`, `run_asan_check.ps1`, `test_process.ps1`, `release/*`) | QMake config, EN/ZH/JA TS+QM, first-party test suites & repo scripts |

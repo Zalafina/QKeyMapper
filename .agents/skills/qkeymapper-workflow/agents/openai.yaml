@@ -1,0 +1,4 @@
+interface:
+  display_name: "QKeyMapper 开发与验证工作流"
+  short_description: "QKeyMapper 规划、模块修改、Qt5/Qt6 兼容、本地化 TS/QM 与按风险分层验证手册"
+  default_prompt: "使用 $qkeymapper-workflow 遵循 QKeyMapper 模块约定、先查 .agents/context/project-memory.md 高频红线，并按实际改动风险执行最小充分验证。"

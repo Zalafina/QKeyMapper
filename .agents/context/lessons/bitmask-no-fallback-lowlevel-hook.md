@@ -24,4 +24,4 @@ Only `s_BlockKeyboard` (global QAtomicBool) should control blocking when device 
 
 ## Context
 
-Used in [[block-input-device-index-session]]. The Interception worker path (interception_worker.cpp) always has device index and does NOT need this guard.
+Used in [2026-07-24-block-input-device-index.md](episodic/2026-07-24-block-input-device-index.md). The Interception worker path (`interception_worker.cpp`) always has device index and does NOT need this guard.

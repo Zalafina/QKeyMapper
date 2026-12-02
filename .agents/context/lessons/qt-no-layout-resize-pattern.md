@@ -31,5 +31,5 @@ boundaryShift = dw / 2                      // proportional split, independent o
 5. **Avoid cascade growth**: When column-1 ComboBoxes grow wider, column-2 labels/inputs must shift extra to avoid being covered. Simplest fix: keep ComboBox widths at original values, only shift X positions.
 
 ### Related files
-- [[qkeymapper-applyResizeLayout]]
-- [[window-size-persistence]]
+- `QKeyMapper::applyResizeLayout()` in `QKeyMapper/qkeymapper.cpp`
+- [window-size-persistence.md](window-size-persistence.md)

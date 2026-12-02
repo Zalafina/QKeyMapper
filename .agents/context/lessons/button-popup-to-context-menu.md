@@ -11,7 +11,7 @@ metadata:
 
 The `macroListBackupButton` (QPushButton) showed an `ActionPopup` with Export/Import actions on click. Needed to move to the QTableWidget right-click context menu to prepare for button removal from .ui.
 
-This differs from [[ui-button-to-menu-migration]] — that covers **toggle** buttons (checked/unchecked state). This covers **popup** buttons (click → show popup → user picks action).
+This differs from [ui-button-to-menu-migration.md](ui-button-to-menu-migration.md) — that covers **toggle** buttons (checked/unchecked state). This covers **popup** buttons (click → show popup → user picks action).
 
 ## Pattern
 

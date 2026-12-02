@@ -35,7 +35,7 @@ The original logic used `settingFile.contains(CLOSETO_SYSTEMTRAY)` to gate the f
 - User clicks a button in the first-time MessageBox, OR
 - User clicks the CheckBox (`QCheckBox::clicked` signal — user-interaction only, not programmatic)
 
-See [[first-time-prompt-decided-flag]] for the reusable pattern.
+See [first-time-prompt-decided-flag.md](../first-time-prompt-decided-flag.md) for the reusable pattern.
 
 ### Pattern followed
 Used `startupAutoMonitoringCheckBox` as the template: .ui, loadKeyMapSetting, loadGeneralSetting, saveKeyMapSetting, setUILanguage, setFont×3, connectCheckable.

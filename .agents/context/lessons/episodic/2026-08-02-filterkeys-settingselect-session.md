@@ -15,4 +15,4 @@ FilterKeys options became SettingSelect-scoped, so the previous Worker-owned sin
 
 ## Validation status
 
-Source call paths and diffs were checked. Qt 5.12.10/Qt 6.8.3 compilation and Windows behavior validation remain user-run.
+Source call paths and diffs were checked at the time of implementation (historical Qt 5.12.10 / Qt 6.8.3 baseline; current repository target is Qt 5.15.2 / Qt 6.8.3). Windows runtime behavior validation remains a manual/real-session boundary. Reusable rules extracted to [winapi-filterkeys-session-management.md](../winapi-filterkeys-session-management.md).

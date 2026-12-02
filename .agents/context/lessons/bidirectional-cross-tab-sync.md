@@ -46,4 +46,4 @@ Use `s_KeyMappingTabWidgetCurrentIndex` (the current display tab) as the **displ
 
 ## Related
 
-- [[floating-button-sync-group-session]] — original bug discovery context
+- [2026-07-08-floating-button-sync-group-session.md](episodic/2026-07-08-floating-button-sync-group-session.md) — original bug discovery context

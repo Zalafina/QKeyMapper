@@ -42,4 +42,4 @@ QKeyMapper 中 `m_KeyMappingDataTable->rowCount()` 不等于 `KeyMappingDataList
 
 **How to apply:** 在 `insertNewMappingData()` 和类似操作中，使用 `KeyMappingDataList->size()` 作为新追加项的行号，而非 `rowCount()`。
 
-Related: [[display-row-vs-data-list-size-pitfall]]
+Related: [display-row-vs-data-list-size.md](../display-row-vs-data-list-size.md)

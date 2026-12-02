@@ -57,6 +57,6 @@ This ruled out:
 
 And pointed toward:
 - Qt internal tooltip timer not working for this widget type
-- Led to [[floatingbutton-tooltip-manual-qttooltip]] workaround
+- Led to [floatingbutton-tooltip-manual-qttooltip.md](floatingbutton-tooltip-manual-qttooltip.md) workaround
 
 **Why:** Qt internal mechanisms can fail silently on non-standard widget configurations. Add when: diagnosing any Qt widget behavior where the widget receives some events but a specific event never arrives.

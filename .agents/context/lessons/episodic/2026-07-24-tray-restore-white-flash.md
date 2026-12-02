@@ -80,4 +80,4 @@ metadata:
 
 ## 关联记忆
 
-- [[qt-hide-show-white-flash-fix]] — 可复用的恢复期首帧保护模式
+- [qt-hide-show-white-flash-fix.md](../qt-hide-show-white-flash-fix.md) — 可复用的恢复期首帧保护模式

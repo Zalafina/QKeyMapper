@@ -47,3 +47,5 @@ workspace state.
 - The original 42 memory files were preserved during the migration.
 - The two workflow skill copies were verified to have identical content after
   the workspace memory routing rule was added.
+
+> **Current status note**: Subsequent workflow updates extended this shared layout to Codex, Claude Code, and Antigravity (`GEMINI.md`) and moved validation/sandbox guides to `.agents/skills/qkeymapper-workflow/references/`; see [project-memory.md](../../project-memory.md).

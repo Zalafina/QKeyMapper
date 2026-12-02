@@ -73,8 +73,8 @@ if (!list.isEmpty()) {
 
 ### Existing references in codebase
 
-- `QKeyMapper/qkeymapper.cpp:20787-20865` — save of `COMMONMAPPINGDATA` (full MAP_KEYDATA serialization with ~50 fields)
-- `QKeyMapper/qkeymapper.cpp:25609-25689` — load of `COMMONMAPPINGDATA` (full MAP_KEYDATA deserialization)
+- `QKeyMapper/qkeymapper.cpp` (`saveKeyMapSetting` / `COMMONMAPPINGDATA` block) — full `MAP_KEYDATA` serialization (~50 fields)
+- `QKeyMapper/qkeymapper.cpp` (`loadKeyMapSetting` / `COMMONMAPPINGDATA` block) — full `MAP_KEYDATA` deserialization
 - `QKeyMapper/qmacrolistdialog.cpp:1002-1060` — macro list export using same pattern (over ~15 fields per entry)
 
 ### Related files

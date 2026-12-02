@@ -13,7 +13,7 @@ metadata:
 
 ## Problem
 
-In `snapshotSyncGroupMembers()` ([qkeymapper.cpp:11639](QKeyMapper/qkeymapper.cpp#L11639)), the function iterates all mapping entries and collects those matching the given `groupId`:
+In `QKeyMapper::snapshotSyncGroupMembers()` (`QKeyMapper/qkeymapper.cpp`), the function iterates all mapping entries and collects those matching the given `groupId`:
 
 ```cpp
 for (int row = 0; row < sourceDataList->size(); ++row) {
@@ -45,7 +45,7 @@ But `snapshotSyncGroupMembers` can be called from other paths (e.g., context men
 
 ## Related
 
-- Was triggered by [[qmenu-null-action-comparison-pitfall]] which bypassed the `altDrag` guard
-- See [[floating-button-sync-group-session]] for full sync group implementation context
+- Was triggered by [qmenu-null-action-comparison-pitfall.md](qmenu-null-action-comparison-pitfall.md) which bypassed the `altDrag` guard
+- See [2026-07-08-floating-button-sync-group-session.md](episodic/2026-07-08-floating-button-sync-group-session.md) for full sync group implementation context
 
 **Why:** Group ID 0 is the default/unassigned sentinel, not a valid group. Add when: any new group operation that iterates by groupId without checking >0.

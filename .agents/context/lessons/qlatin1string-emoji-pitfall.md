@@ -28,4 +28,4 @@ emoji == QStringLiteral("⌨")
 
 ## Related
 
-- [[regex-character-class-unicode-pitfall]] — regex `[...]` may also fail on non-BMP chars
+- Regex character classes `[...]` may also fail on non-BMP UTF-16 surrogate pairs (e.g. `🖱` U+1F5B1); prefer alternation `(a|b)` when matching emoji or supplementary Unicode characters.

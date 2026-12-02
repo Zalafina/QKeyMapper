@@ -119,5 +119,5 @@ void MyWindow::paintEvent(QPaintEvent *event)
 
 ## 相关模式
 
-- 本项目浮动控件使用 `WA_TranslucentBackground` + `WA_NoSystemBackground` 实现透明无边框覆盖层 → 见 [[floatingbutton-tooltip-manual-qttooltip]]
+- 本项目浮动控件使用 `WA_TranslucentBackground` + `WA_NoSystemBackground` 实现透明无边框覆盖层 → 见 [floatingbutton-tooltip-manual-qttooltip.md](floatingbutton-tooltip-manual-qttooltip.md)
 - 本项目弹窗使用 opacity fade-in 实现无闪烁淡入 → 见 `qkeymapper.cpp` 的 `QPopupNotification` 动画
