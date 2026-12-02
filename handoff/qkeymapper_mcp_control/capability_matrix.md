@@ -4,6 +4,8 @@
 
 ## 当前状态与填写规则
 
+> **最新基线（`003186d0`，`2026-12-02`）**：当前源码已实现 **`25` 个 Rust MCP 工具、`180` 项标准 / `172` 项演示业务能力**（含 `162～281` 与 `REVIEW-FIX-274-281-R1` 且均已获 Codex 复审 `PASS` 并推远端）。下方早期 `2026-10` 段落保留为历史演进记录；当前已交付能力与验收状态以[唯一主计划顶部卡片](qkeymapper_mcp_automation_plan_codex.md)及下表逐项标注为准。
+
 EDIT-COMMON-155 补充 Common 同表原键冲突：现有启用冲突行保持，当前行禁用或保持禁用，预览只列本行且没有连带确认。需要禁用其他表仍走 154 确认；独立 disabled 开关保持原守卫。[选定验收](mapping_edit_validation.md#edit-common-155common-同表原键冲突)。
 
 EDIT-COMMON-154 接续 153：mapping.update 的 Common 原键更新按行列出采用 Common 的普通表中将被禁用的现有冲突行，含初始禁用的 Common。预览不改源；显式 confirm_conflicts=true 且同一完整计划仍有效才提交。改动只在内存，保存单独确认。Common 同表自禁用和独立开关的连带操作仍拒绝。[选定验收](mapping_edit_validation.md#edit-common-154common-原键更新的连带禁用)。
@@ -996,140 +998,7 @@ PC-W10／a8b8a6fa 的解析及 GUI 链路，当前 WRITE-64 候选不改这些�
 
 本清单合计 387 个定义／构造定位项（UI 316，动态 71），不含运行时重复实例数。动态动作族见上节；DSL、设备／驱动能力及快捷键事件仍须独立盘点。
 
-## DEMO-P1-108：正式有界窗口PNG
+## 历史切片附录压缩索引（DEMO-P1-108 ～ IB-MCP-139，全文固定锚点 `003186d0`）
 
-windows.capture／qkm_capture_window固定main／item_setup、window_ref、source_revision及source_tab_ref，Read+CaptureWindows独立准入，不接受原生目标／路径；GUI短绘制等待前后及抓图后复核同一请求／窗口／完整源和实际展示Tab，单项另核对源行与三个键文本。只捕获已显示且恢复的自身Qt客户区，不调用显示／激活，不从Worker STOPPED推定安全源。上限160KiB PNG／8M像素及完整帧，普通桥接核验准确认证对端／请求／PNG结构与CRC并返回原生ImageContent及无重复Base64的元数据／SHA256，无正式文件输出。
+> `DOC-TRIM-282 [Gemini]` 将 `2026-10-28`～`2026-11-02` 的早期切片附录（`DEMO-P1-108`～`110`、`DELETE-111`～`113`、`DEMO-P2-114`～`129`、`PKG-130`、`DEMO-P3-131`～`133`、`PERSIST-134`～`136A`、`IB-MCP-139`）按固定锚点压缩归档，以保持本矩阵体积远低于 `256 KiB` 建议上限；完整逐行正文随时可通过 `git show 003186d0:handoff/qkeymapper_mcp_control/capability_matrix.md` 取回，对应运行证据保留在 [map67c1_validation.md](map67c1_validation.md) 与 [ibinput_mcp_integration_validation.md](ibinput_mcp_integration_validation.md)。当前最新已实现能力基线以[唯一计划顶部卡片](qkeymapper_mcp_automation_plan_codex.md)为准（`003186d0` 起为 `25` Rust MCP 工具、`180` 标准 / `172` 演示业务能力）。
 
-Win11双Qt组件各3、IPC各3及Python图片7项通过；正式原manifest产品三场18项CPP，最终109次记录调用＋7次schema拒绝。两套有Capture取得六张MCP图片，Agent原尺寸查看中文／A→B，旧源／旧窗／错Tab、未应用C草稿、最小化／关闭及无Capture拒绝，源／INI保持且清理五项零。当前十三工具／十二能力；详见[同一C1证据](map67c1_validation.md#demo-p1-108正式有界窗口png2026-10-28pc-w11)。仅DPR1私有桌面，单项打开仍经维护真实GUI；正式展示、其他页面、实际超时／撤权交错、串行重置、预热／免Python及QQ仍待，完整P1／M1未完成。
-
-## DEMO-P1-109：私有后台源行设定窗打开
-
-mapping.editor.open／qkm_open_mapping_editor只接稳定source_ref与private_background，固定本实例单项窗、Read+ShowWindows=129。执行层核验非Default且非输入的实际WinSta0桌面、当前安全源／可见Tab／非隐藏显示行到真实源的对应，复用原showItemSetupDialog；已有编辑窗／草稿、表格编辑或模态／弹窗拒绝，临时禁止激活后恢复原属性，不改映射／INI或切Tab。返回目标／源／新window引用，不收原生目标或路径。
-
-Win11双Qt私有组件各4、Default只读拒绝各3、IPC权限各3通过（含init／cleanup）；三场正式原manifest产品18项CPP、77次记录调用＋12次schema拒绝，八张MCP图由Agent查看，Qt6正式打开／真实GUI双击两角色PNG字节相同。源／dirty／加载／INI不变，重复打开／C草稿守卫及无Show拒绝，逐场清理五项零；两正例各三次Default前台采样非本测试PID，不当作全程因果证明。当前十四工具／十三能力；详见[同一C1证据](map67c1_validation.md#demo-p1-109私有后台正式打开源行窗口2026-10-28pc-w11)。正式安全关闭／串行重置、普通Default显示确认、其他页面、预热／免Python和QQ仍待，完整P1／M1未完。
-
-## DEMO-P1-110：正式打开记录与安全关闭
-
-mapping.editor.close／qkm_close_mapping_editor要求Read+ShowWindows、稳定source_ref／window_ref及private_background；仅本owner正式open记录且完整安全源／全部当前输入与pending备注摘要未变可关闭。固定本实例单项窗，不接discard或原生目标；可见子窗、其他编辑、模态／popup／源或草稿变化拒绝，原GUI close后核实隐藏／源不变，不清空映射。摘要内存单记录，不返回原文／控件指针；默认hasOpenMappingEditor语义保持。
-
-Win11双Qt最终私有组件各4、IPC各3通过（含init／cleanup）；正式双Qt各两轮安全关闭，连同复用无Show负例为18项CPP／94次调用＋15次schema拒绝。GUI未归属窗口、C草稿及旧源／旧窗拒绝，恢复B后关闭，源／dirty／加载／INI保持、逐场清理零。十张图审阅，最终正例与子窗前图字节一致；两套GUI／正式／重开单项图字节相同。详见[同一C1证据](map67c1_validation.md#demo-p1-110正式打开记录及安全关闭2026-10-28pc-w11)。当前十五工具／十四能力；实际备注／数值／子窗业务交错、P2源重置、预热／免Python及QQ仍待，完整P1／M1未完。
-
-## DELETE-GUI-111：删除原GUI基线，尚无正式MCP删除
-
-P1-110之上仅增加固定维护观察，产品deleteSelectedMappingData及头文件未改。Win11双Qt普通最后行／共通首行／共通全行六场，各7项共42项、native exit0，真实Qt选表／选行和Delete／Ctrl+A；完整源剩余fields／derived、其他快照源保持，dirty、加载代次、选择与INI已核对，正常退出及清理五项零。见[同一C1证据](map67c1_validation.md#delete-gui-111源行删除原gui基线2026-10-28pc-w11)。仅原GUI基线，未覆盖过滤／附加共通／分隔行／混合来源、独立备份或正式MCP引用／删除；工具15／能力14不变，完整EQ-MAP-DELETE／M1未完成。
-
-## DELETE-112：共用单源删除，正式MCP删除待接通
-
-111之上提取私有removeMappingRows，GUI仍负责可见选行／混合源限制；共用入口全部预检后倒序去重，原刷新／鼠标点／接替选区／dirty保留。双Qt八场66项通过，其中六场GUI完整记录与111精确相等，另两场共用边界覆盖无效参数零修改及逆序重复行。原manifest／实际私有桌面／正常退出／逐场清理全零。见[同一C1证据](map67c1_validation.md#delete-112单源删除共用业务2026-10-29pc-w11)。15工具／14能力不变；未开放正式MCP删除／重置，过滤／附加Common等扩展矩阵仍待，不标完整EQ-MAP-DELETE／M1完成。
-
-## DELETE-113：稳定源行删除已接通，完整删除／重置矩阵待验
-
-mapping.delete.preview／apply复用现有工具，Read+Configure及独立confirm_delete，完整owner源修订、当前附着可见单源1–100引用、去重／预检、无编辑窗／表格编辑／弹出菜单、完整清理及runtime互斥后调用112原业务。仅改内存／dirty，结果归原实例，旧引用失效、成功重放不再删除；当前15工具／16能力。双Qt十二场96项native、450 handler／471 SDK＋84 schema，八次正式删除，原GUI剩余全字段／派生对照及其他源保持；hidden为组件注入，原GUI基线111独立保留。版本／复用／原件及未验边界见[同一C1证据](map67c1_validation.md#delete-113稳定源行删除2026-10-29pc-w11)。不支持普通Tab间接删除附加Common或隐藏／分隔行，不自动切表／关闭／保存／启停；完整EQ-MAP-DELETE、真实筛选／派生／运行清理／其他实例、Win10及P2重置未标完成。
-
-## DEMO-P2-114：可选宿主记录及只读预检
-
---demo-record仅额外启用无参数qkm_get_demo_state；严格私有记录与固定可信EXE／认证实例／实际进程及桌面匹配，Read+Configure+Show+Capture、固定已加载单一普通空源及空Common备份、完整空闲读取基准、主窗可见／无编辑窗／无dirty才报告ready。返回仅观察，不授权写入／租约／重置或预热；普通15工具／产品16能力保持。双Qt八场64项native、104 handler／176 SDK＋8 schema，27项Python及双Qt各4项窗口组件通过；全部源INI及状态保持、正常退出／五项清理零，见[同一C1证据](map67c1_validation.md#demo-p2-114只读专用实例预检2026-10-29pc-w11)。测试宿主记录不冒充正式预热，非映射上下文／串行回收／免Python和QQ仍待，未标完整P2。
-
-## DEMO-P2-115：非行保存足迹只读查询
-
-demo.context.read／qkm_query(demo_context)需Read+Configure和实际私有后台／完整空闲门槛，复用C1完整保存副本，仅排除74项源行键，保留其余Tab／配置／全局／共享／磁盘及GUI名，绑定实例／pair／epoch／加载／runtime；不建保存预览、不写产品INI／重载／自动关窗。双Qt四场50项native、58 handler／70 SDK＋2 schema，已实测dirty为true时名称改变但源修订不变、非行签名仍检出；基本新增／关窗／删除签名稳定、磁盘字节变化检出及投影组件通过，见[同一C1证据](map67c1_validation.md#demo-p2-115非行保存足迹2026-10-29pc-w11)。源行／窗口须另验，不授写权限或租约；普通15工具／17产品能力，可选桥接预检16工具。串行场景、失败隔离、完整P2／M1及预热／交付缺口保留。
-
-## DEMO-P2-116：提交源绑定结果
-
-新增／删除apply声明commit_snapshot_or_null，在既有源写围栏内完整采样并返回commit_snapshot_only绑定；新增带创建行ref、删除为null，采样不可得仍如实applied／modified=true。历史不漂移，后续只能按该绑定使用，不能重查认领相似行。双Qt四场38项Native、48 handler／65 SDK：正常绑定交叉查询、Read零修改、生产回复后真实GUI Delete使旧引用／开窗stale_source及历史归属通过，全部正常退出／五项清理零；两次纯测试时间字段断言失败原件保留，产品未因此更改。见[同一C1证据](map67c1_validation.md#demo-p2-116提交时源绑定2026-10-29pc-w11)。15工具／17产品能力不变，实际捕获失败／最大源耗时、完整串行回收／P2及其他系统覆盖仍待。
-
-## DEMO-P2-117：显式单行串行场景
-
-宿主demo-record＋enable-demo-mapping才提供qkm_demo_mapping，单大写字母／数字，原Read+Configure+Show+Capture及全部身份／源／窗口门槛；单worker执行原新增／开窗／PNG／关窗／本轮归属行删除，联合提交源绑定与非行足迹核验回收。dirty保留，仅同桥接已证回收记录允许连续；未知／外来变化隔离、不清草稿／重试／改连。普通15／仅记录16／显式演示17工具，产品17能力。最终Python22及复用协议／反馈29项，双Qt四场28 Native／152 handler／62外层SDK＋32 schema、四张真实A→B／C→D中文图片经Agent查看，全部正常退出／五项清理零；两次预览合同失败原件及原始证据边界见[同一C1证据](map67c1_validation.md#demo-p2-117正式串行单行演示2026-10-29pc-w11)。主窗／代表高级页、真实失败与跨实例因果、Win10／高DPI、正式预热／免Python及QQ仍待；图像可由gateway消费不等于QQ送达，完整P2／M1未完成。
-
-## DEMO-P2-118：固定main串行视图
-
-同一显式演示工具支持view=main或默认item_setup；实际角色合同在写入前核验，main只查询／捕获已有主窗，不开单项窗或切页／激活。原身份／权限／源绑定及回收保持。19项目标测试及双Qt四场28 Native／150 handler／62外层SDK＋32 schema通过，主窗A→B后默认单项C→D，四图经Agent检查、全源／INI及退出清理零；复用117已验相同Native二进制，无构建。主窗仅证明可见列和Qt客户区，高级页／真实失败／其他系统及交付缺口见[同一C1证据](map67c1_validation.md#demo-p2-118主窗口串行视图2026-10-29pc-w11)，完整P2／M1仍未完成。
-
-## DEMO-GUI-119：独立高级窗GUI基线，正式接口仍待
-
-产品／权限不改，MCP A→B后真实Qt Tab／原按钮打开映射高级窗，100ms后自身客户区PNG，Escape关闭及真实Tab恢复。双Qt两场12 Native／32 handler／38 SDK，完整源／非行context／INI／GUI名及高级输入指纹保持，正式回收恰+2源变更、dirty保留，正常退出／清理零；四张主窗mapping页／高级窗中文图已看。首缺声明构建及实际私有Qt激活范围见[同一C1证据](map67c1_validation.md#demo-gui-119映射高级设定原gui基线2026-10-29pc-w11)。仅GUI基线文件，未交付正式高级观察／捕获／开关或编辑；工具／能力数量不变，完整P1／P2／M1、系统及部署缺口保留。
-
-## DEMO-P1-120：固定高级只读角色
-
-默认windows仍main／item_setup；显式window_role=mapping_advanced观察固定高级窗，Read不创建／显示。Read+Capture可取得已显示高级窗真实PNG，当前源Tab／完整安全源及窗口代次复核，settings_scope明确实时非行设定未由源修订提交。Python37、双Qt组件各5含init／cleanup及四场24 Native／98 handler／112 SDK通过；两张正式图与同次GUI帧字节相等并经Agent查看，无Capture131零MCP图，完整源／设定／INI及退出清理保持。见[同一C1证据](map67c1_validation.md#demo-p1-120高级窗只读角色观察捕获2026-10-29pc-w11)。工具／能力数量不变，正式高级显示／归属关闭／demo view及编辑、系统与交付缺口仍待，完整P1／P2／M1未完成。
-
-## DEMO-P1-121：高级窗受限开关
-
-固定open／close settings工具及两项能力，Read+Show、当前源Tab／实际私有后台及窗口归属、完整源／全部输入稳定性复核；不接任意目标或discard。只关闭本owner正式打开且无草稿窗，原GUI窗不可接管；高级捕获额外可选settings_editor_unchanged不改普通实时图片含义。普通17／仅记录18／显式演示19工具，产品19能力。双Qt组件18、复用本片Python38及四场36 Native／96 handler／112 SDK＋56 schema；六张正式图与实际3→4→3／拒绝恢复、原GUI及120字节对照、源context／INI和退出清理通过。见[同一C1证据](map67c1_validation.md#demo-p1-121高级窗私有归属开关2026-10-29pc-w11)。高级串行view／正式设置编辑、系统及部署缺口仍待，未标完整P1／P2／M1。
-
-## DEMO-P2-122：正式高级串行视图
-
-显式qkm_demo_mapping补固定mapping_advanced，写前能力复核，121后台开窗／安全关闭及原完整提交源／非行足迹和本轮行回收；高级图必须输入未变标记true，否则不交付，未知或草稿失败隔离。普通17／仅记录18／演示19工具及19能力保持。Python26、复用121精确本机Native及双Qt四场28 Native／154 handler／64 SDK＋32 schema，真实高级A→B后默认单项C→D、Read零修改、四张中文图／源INI及清理通过，见[同一C1证据](map67c1_validation.md#demo-p2-122固定高级窗串行视图2026-10-29pc-w11)。高级图展示当前参数、行由正式源证明；设置编辑、实际异常矩阵／其他系统、正式预热／免Python与QQ未完成，不标完整P2／M1。
-
-## PKG-123：免全局Python桥接组件
-
-固定3.11.9 x64嵌入运行时＋29项原锁wheel，标准库离线输入组装，新目录／ZIP与1614项载荷清单、PE签名／hash及提取边界检查；包内-I／._pth隔离，无运行端pip／仓库／全局解释器。独立builder 7项、中文／空格及污染环境的导入／17工具／无产品异步失败、原manifest Qt6私有目标高级／默认单项两轮通过，6 Native／68 handler／23 SDK＋8 schema及两图／源INI与清理保持，见[同一C1证据](map67c1_validation.md#pkg-123固定嵌入运行时桥接组件包2026-10-29pc-w11)。工具／能力不增加。仅组件包，本机未断网／卸载Python，普通Release集成、干净双系统／断网、Qt5包集成、P3／完整M3-B和QQ未完成；开发缓存不随包。
-
-
-## DEMO-P3-124：只配置启动门禁
-
-固定--demo-configuration-only在QApplication／所有单例前不可变确定，限定实际非Default／非输入桌面。原事件线程及完整关闭保留，设备／Hook／SDL运行初始化、系统输入／映射／任务准入、驱动／外部命令／更新和Windows任务／FilterKeys写入口受产品拒绝；UI禁用不是安全边界。模式会话上限387，新Run拒绝，旧511配对仅运行时交集、持久权限／密钥不变；模式能力／状态提供execution_policy，普通结果及MCP默认关闭保持。双Qt六构建、40组件及六场72 Native／302 handler／122 SDK＋48 schema、八图／源INI和清理通过，见[同一C1证据](map67c1_validation.md#demo-p3-124只配置门禁2026-10-29pc-w11)。仅自有私有与安全初始INI，无Default、实际危险动作／驱动／运行态输入或QQ覆盖；固定预热角色／正式创建证明和一次UAC／人工配对、完整P3／M3-B尚待，不作为完整交付承诺。
-
-
-## DEMO-P3-125：演示用途与认证策略绑定
-
-演示记录严格version2及configuration_only_demo，旧开发记录不自动迁移；认证state／caps须有完整严格false策略，缺失／普通模式／有效Run在preview／修改／显示前拒绝，记录自报或私有桌面不足以放行。普通MCP、权限及17／18／19工具不变。34项Python、复用124精确双Qt制品的四场44 Native／174 handler／100 SDK＋16 schema与四图字节等同、旧记录拒绝／恢复和普通模式拒绝通过，见[同一C1证据](map67c1_validation.md#demo-p3-125正式演示绑定契约2026-10-29pc-w11)。一场exit0后status响应读errno13，独立清理复核通过且未重放，原因未核实。正式自发记录／预热宿主、完整P3／M3-B、Default／Win10／QQ仍待。
-
-
-## DEMO-P3-126：产品自身私有记录
-
-只配置产品固定初始加载组，启用MCP时在原私有目录／租约发布自身九字段version2记录；普通模式／发现七字段／默认关闭保持。Read认证caps给demo_record位置，读句柄禁止写删，关闭只对本次身份及原始字节一致的记录按句柄删除。双Qt六目标及夹具修正编译、48组件与Qt6正式消费产品记录／写拒绝32／两轮回收通过，14 Native／74 handler／27 SDK＋8 schema，两图等同124已审阅图，正常退出记录消失／清理零，见[同一C1证据](map67c1_validation.md#demo-p3-126产品自身私有创建记录2026-10-29pc-w11)。首Native2是替换测试服务器漏声明，SDK未启动；仅修夹具，产品拒绝不放宽。Qt5本片SDK、默认存储GUI／一次原生UAC／Default／预热宿主／整包／Win10和QQ仍待；今日以本片聚焦本地commit收尾，不推送或启动下一片。
-
-
-## DEMO-P3-127：固定同镜像进程归属核心
-
-正式DemoProcess仅创建固定同EXE／只配置子实例及本次随机私有桌面，显式安全部署标记、目录／Session租约、实际进程身份和同路径存活冲突拒绝；运行后仅正常WM_CLOSE／实际退出，超时保留身份不强杀。只配置绕开SingleApplication通知，普通入口保持。双Qt四构建／最终20实际私有组件、双Qt父子及正式两轮四图、Qt6普通入口拒绝通过，三场38 Native／158 handler／70 SDK＋16 schema，实际退出／记录删除／五项清理零；见[同一C1](map67c1_validation.md#demo-p3-127固定宿主进程归属核心2026-10-30pc-w11)。真实产品本轮自行退出；运行中关闭／超时仅Qt组件，正式宿主GUI／人工配对／Default、异常宿主死亡恢复、整包／Win10／QQ仍待。测试父不是交付宿主，工具／能力不增加，P3／M3-B未完。
-
-
-## DEMO-P3-128：正式宿主入口／存活子实例关闭
-
-固定唯一--demo-host在产品／SingleApplication前分流为独立宿主Application，只调用127固定核心；身份状态可选择，Escape／关闭按钮／窗口关闭走同一正常清理，失败保留窗口和拥有关系。批准H1–H5三语TS/QM、真实LF／原1175条不变及三语刷新通过。双Qt四构建／20选定实际私有组件；首跨桌面截图归属拒绝保留，仅把普通助手放同桌面后三语图审阅。双Qt正式入口父无产品单例、只读ready后正常关闭仍存活产品，各17 Native／13 handler／12 SDK，实际父子0退出／记录删除／清理零，见[同一C1](map67c1_validation.md#demo-p3-128正式宿主入口与存活产品关闭2026-10-30pc-w11)。配对显示／返回与完整预热未交付，Default／人工配对／一次原生UAC、带草稿关闭／意外宿主死亡恢复、整包／Win10／QQ仍待；工具／能力不增加。
-
-
-## DEMO-P3-129：拥有者专用管理窗显示
-
-固定宿主仅通过精确继承的两个匿名事件向其已核实同EXE私有子实例请求原管理窗；早期父身份校验／环境清除、无确认超时及双Qt真实原GUI按钮基线后两次显示通过，MCP保持关闭、源／引用／INI不变，实际父子0及本轮清理零。句柄探针数值复用失败及修正单列，见[同一C1](map67c1_validation.md#demo-p3-129父子专用管理窗通道2026-10-30pc-w11)。无新MCP工具或权限；H6–H8、显示／返回及Default／人工配对／完整预热待，不把通道选验算作交付。
-
-## PKG-130：当前version2桥接组件刷新
-
-复用123既有无pip环境／锁输入，当前桥接生成新目录与ZIP；1614载荷、九个Python源码、29依赖、签名及运行前后不变核验，污染环境／中文空格／无关cwd中包内隔离与17／18／19工具、无产品及未连接演示拒绝通过。仅修扩展测试错误状态期望，不改行为；见[同一C1](map67c1_validation.md#pkg-130version2契约的组件包刷新2026-10-30pc-w11)。同包与当前Qt6私有产品的version2记录／两场景两图、回收和实际退出接续已通过，载荷不变且Agent已查看；固定维护／配对夹具不等于正式部署。新Qt5包内产品、完整Release预热、干净双系统／断网及QQ仍待，不增加产品能力或标成完整M3-B完成。
-
-## DEMO-P3-131：固定宿主人工配对显示
-
-已接H6–H9及拥有者原生提示线程，不向MCP开放窗口或切桌面参数。双Qt私有20组件／九图、三语TS/QM旧1180保留＋新4、五构建和正式宿主只读就绪／关闭通过；失败与修正在[同一C1](map67c1_validation.md#demo-p3-131人工配对入口及私有原生提示2026-10-30pc-w11)单列。真实SwitchDesktop／Default返回／人工配对及无缓存UAC未验，H9只验排版；完整预热／交付未完成，工具／权限数量不变。
-
-## DEMO-P3-132：真实GUI预热及返回修正
-
-普通Qt6原生Shell／产品UAC与人工387配对、包内桥接两图及回收已选验；首次Read误批／申请过期／脚本失败保持真实范围。Default暴露thread_restore_failed170，批准后仅删一次性线程结束前多余迁移，双Qt20项及新版Default持久配对重连／无错误返回／父子实际0通过。两图为修前cf56未变业务结果，新版未重复；详[同一C1](map67c1_validation.md#demo-p3-132真实gui预热及一次性线程收束2026-10-30pc-w11)。开发缓存未参与原生启动，未新增工具或权限。私有桌面预热引导／完整Release配置、真实恢复失败／异常宿主死亡／Win10／QQ仍待，P3／M3-B不标完成。
-
-## DEMO-P3-133：固定产品记录与随包引导
-
-新增显式--product-demo-record与旧路径互斥，仅从已认证固定实例／私有目录定位；旧引用／回收不迁移，无自动发现／启动／配对。27普通定向、最终包／1614载荷／九源码及五配置工具17／18／19／两CLI拒绝，复用129 Qt6私有产品两图／回收／实际0及五项零通过；失败与范围见[同一C1](map67c1_validation.md#demo-p3-133固定产品记录与随包引导2026-10-30pc-w11)。随包步骤已补，密钥与持久启用尚未改变；跨登录／workspace持久使用接PERSIST-134，不称完整Release／Win10／QQ验收。
-
-## PERSIST-134：持久使用设计（待实现／待验证）
-
-用户确认客户端密钥仅凭据管理器／DPAPI，服务端沿私有加密配对库，workspace仅复用客户端非秘密配置。客户端须明确加载，同登录先后会话可共用关联，不把两份配置说成权限隔离。当前双边绑定含SessionId，133／132证据不等于跨Windows登录；用户保存的启动恢复仍待实现。主计划PERSIST-134列135关联／占用、136GUI保存恢复、137稳定上下文／兼容及另批系统验收；不自动迁移旧凭据、抢连接或扩Default，不标上述能力完成。
-
-## PERSIST-135：workspace先后复用与明确忙碌
-
-已有客户端配置由SDK显式加载，两workspace明确共享同一配对；同登录／同产品三次独立认证只一次夹具批准，忙碌pipe_busy不抢占、错EXE及缺失／损坏配置拒绝。5＋7普通项、1614包载荷／九源码、Qt6私有17 Native及父子实际0／五项零通过，首扫描失败保留。详[同一C1](map67c1_validation.md#persist-135workspace先后复用与明确忙碌2026-10-30pc-w11)。不等于真实Agent／gateway加载、跨登录／重启或权限隔离；保存启用136／稳定上下文137仍待，产品／凭据格式未改。
-
-## PERSIST-136：用户明确保存启动选择
-
-新增GUI独立保存当前开关，首次未保存关闭；按用户本机／EXE／普通演示角色私有存储，产品就绪后尝试一次，失败保留意愿与实际原因，不代配对／权限／UAC。双Qt组件独立冷进程、运行切换未保存／存关、角色不符、坏文件／写失败／恢复Busy及受影响配对选验通过；最终三构建零警告，三语旧1184＋9／QM往返及12张私有图查看通过。首构建／观察失败、原因覆盖修正及证据见[同一C1](map67c1_validation.md#persist-136用户明确保存启动选择2026-10-30pc-w11)。完整Release／High偏好路径／PC或登录重启及实际Agent／QQ仍待；137未启动，今日本片提交后停止，无新增MCP工具或完整阶段完成。
-
-## PERSIST-136A：真实普通Release启动选择与同登录复用
-
-修复完整EXE applicationName污染默认启动目录；不改配对／权限／协议，仅稳定的用户本机根。双Qt默认构造各3项、最终普通Qt6及双Qt control构建通过；真实普通Qt6 GUI保存开／关、同路径产品重启、一次Read＋Configure配对、新桥接认证、A→B正式预览／提交／完整保存／冷读及旧源／预览拒绝、旧操作unknown已选验。失败、只读重建／续接和八次actual0见[同一C1](map67c1_validation.md#persist-136a真实普通release启动选择与同登录复用2026-11-02pc-w11)。本轮不启动映射／系统输入、不切Default；Qt5产品／Win10／跨登录／PC重启、完整交付／QQ仍待。IbInput合流与137未实施，未合流发送方式回落风险仅登记主计划。
-
-## IB-MCP-139：IbInput 固定 Popup
-
-已实现并在PC-W11选定验收：windows.read显式window_role=ibinput_settings惰性观察；mapping.settings.open／close可选该固定角色，省略仍为mapping_advanced；windows.capture允许其自身Qt客户区。仅后台私有非输入桌面及当前安全源。Read查询；Read+ShowWindows开关；Read+CaptureWindows捕获，均不附带Configure、主动连接检查或输入权限。只关闭当前认证连接正式打开、源／窗口／偏好修订未变的Popup；GUI窗口与旧连接不能接管。
-
-普通Release的独立GUI动作／正式MCP、Show／Capture／Configure分离、陈旧窗口及偏好变化拒绝、配置／INI不变与中文PNG通过；双Qt窗口组件、Qt6只配置演示三张图及逐API零调用选验见[同一证据页](ibinput_mcp_integration_validation.md)。qkm_demo_mapping自动view集合未增加IbInput，须显式窗口工具。普通外部PrintWindow捕获High失败单列；无新Default／Win10或QQ渠道通过。
