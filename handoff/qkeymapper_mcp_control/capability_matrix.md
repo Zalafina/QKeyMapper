@@ -657,7 +657,7 @@ PC-W10／a8b8a6fa 的解析及 GUI 链路，当前 WRITE-64 候选不改这些�
 | `U-main/mappingStartKeyLineEdit` | QLineEdit | 手动／间接绑定待逐项定位 | `SET-MAPPING-HOTKEYS-271 [Gemini]` 已重构 `onHotKeyLineEditEditingFinished()` 共用 `applyMappingStartKeySetting()`，选验合法规范化／非法回滚／全局与 Common 编辑及双 Qt INI 读回（待 Codex 复核） |
 | `U-main/autoStartMappingCheckBox` | QCheckBox；Auto Match Foreground | `on_autoStartMappingCheckBox_stateChanged @49333` | 静态见 WIN-AUTOSTART；业务／运行未验 |
 | `U-main/mappingStopKeyLineEdit` | QLineEdit | 手动／间接绑定待逐项定位 | `SET-MAPPING-HOTKEYS-271 [Gemini]` 已重构 `onHotKeyLineEditEditingFinished()` 共用 `applyMappingStopKeySetting()`，选验 `run.actual_stop_shortcut` 同步、托盘文案及双 Qt INI 读回（待 Codex 复核） |
-| `U-main/enableSystemFilterKeyButton` | QPushButton；SystemFilterKey | `connect clicked @34357` | 运行约束待核 |
+| `U-main/enableSystemFilterKeyButton` | QPushButton；SystemFilterKey | `connect clicked @34357` | `SET-SYSTEM-FILTERKEY-275 [Gemini]` 已将弹窗两项 per-profile 开关接通至 `configuration.set_system_filter_key_settings` 与 `get_state.system_filter_key_settings`（编辑仅改内存草稿、不立即调用 `SPI_SETFILTERKEYS`），私有 `run1` 与双 Qt INI 读回已选验（运行态系统 FilterKeys 切换与弹窗交互待验，待 Codex 复核） |
 | `U-main/mappingAdvancedSettingButton` | QPushButton；Mapping Advanced | `on_mappingAdvancedSettingButton_clicked @49940` | 运行约束待核 |
 | `U-main/sendToSameTitleWindowsCheckBox` | QCheckBox；Send To Same Windows | 手动／间接绑定待逐项定位 | 静态见 WIN-SAME-WINDOWS；业务／运行未验 |
 | `U-main/mappingMacroListButton` | QPushButton；Mapping MacroList | `on_mappingMacroListButton_clicked @50083` | 运行约束待核 |
@@ -957,8 +957,8 @@ PC-W10／a8b8a6fa 的解析及 GUI 链路，当前 WRITE-64 候选不改这些�
 | 稳定定位 ID | 类型 | 定位／绑定线索 |
 |---|---|---|
 | `D-QKeyMapper/cb` | QCheckBox | 构造 @33264；`connect toggled @33278` |
-| `D-QKeyMapper/m_EnableSystemFilterKeyPopupCheckBox` | QCheckBox | 构造 @34346；`connect checkStateChanged @34360` |
-| `D-QKeyMapper/m_DisableFilterKeyClickSoundPopupCheckBox` | QCheckBox | 构造 @34347；手动／间接绑定待逐项定位 |
+| `D-QKeyMapper/m_EnableSystemFilterKeyPopupCheckBox` | QCheckBox | 构造 @34346；`connect checkStateChanged @34360`；`SET-SYSTEM-FILTERKEY-275 [Gemini]` 已接通 `configuration.set_system_filter_key_settings.enable_system_filter_key`（默认 `ENABLE_SYSTEM_FILTERKEY_CHECKED_DEFAULT` -> `EnableSystemFilterKeyChecked`），私有 `run1` 与双 Qt INI 已选验（待 Codex 复核） |
+| `D-QKeyMapper/m_DisableFilterKeyClickSoundPopupCheckBox` | QCheckBox | 构造 @34347；`SET-SYSTEM-FILTERKEY-275 [Gemini]` 已接通 `configuration.set_system_filter_key_settings.disable_click_sound_on_enable`（默认 `DISABLE_FILTERKEY_CLICKSOUND_ON_ENABLE_DEFAULT` -> `DisableFilterKeyClickSoundChecked`），私有 `run1` 与双 Qt INI 已选验（待 Codex 复核） |
 | `D-QKeyMapper/m_CategoryFilterAllCheckBox` | QCheckBox | 构造 @34521；`connect checkStateChanged @34544`<br>`connect stateChanged @34567` |
 | `D-KeyListComboBoxPopup/m_SearchLineEdit` | QLineEdit | 构造 @41884；`connect textChanged @41972` |
 | `D-KeyListComboBoxPopup/m_FavoritesToolButton` | QToolButton | 构造 @41886；`connect clicked @41973`<br>`connect customContextMenuRequested @41993` |

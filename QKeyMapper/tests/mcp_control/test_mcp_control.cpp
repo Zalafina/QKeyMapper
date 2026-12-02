@@ -1163,9 +1163,9 @@ __declspec(noinline)
 #endif
 static void verifyExtendedMappingChangeCapabilities(const QJsonArray &capabilities)
 {
-    QCOMPARE(capabilities.size(), 164);
+    QCOMPARE(capabilities.size(), 166);
     const auto demoCapabilities = mappingChangeCapabilities(false);
-    QCOMPARE(demoCapabilities.size(), 156);
+    QCOMPARE(demoCapabilities.size(), 158);
     QCOMPARE(capabilities.at(85).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("general.set_sound_effect.preview"));
     QCOMPARE(capabilities.at(86).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("general.set_sound_effect.apply"));
     QCOMPARE(capabilities.at(87).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("general.set_global_switch_timeout.preview"));
@@ -1290,8 +1290,14 @@ static void verifyExtendedMappingChangeCapabilities(const QJsonArray &capabiliti
     QCOMPARE(capabilities.at(156).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_forza_settings.apply"));
     QCOMPARE(capabilities.at(156).toObject().value(QStringLiteral("required_scopes")).toInt(), int(Read | Configure));
     QVERIFY(!capabilities.at(156).toObject().value(QStringLiteral("read_only")).toBool());
-    QCOMPARE(capabilities.at(161).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_auto_match_foreground.preview"));
-    QCOMPARE(capabilities.at(162).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_auto_match_foreground.apply"));
+    QCOMPARE(capabilities.at(157).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_system_filter_key_settings.preview"));
+    QCOMPARE(capabilities.at(157).toObject().value(QStringLiteral("required_scopes")).toInt(), int(Read | Configure));
+    QVERIFY(capabilities.at(157).toObject().value(QStringLiteral("read_only")).toBool());
+    QCOMPARE(capabilities.at(158).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_system_filter_key_settings.apply"));
+    QCOMPARE(capabilities.at(158).toObject().value(QStringLiteral("required_scopes")).toInt(), int(Read | Configure));
+    QVERIFY(!capabilities.at(158).toObject().value(QStringLiteral("read_only")).toBool());
+    QCOMPARE(capabilities.at(163).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_auto_match_foreground.preview"));
+    QCOMPARE(capabilities.at(164).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_auto_match_foreground.apply"));
     for (const char *demoId : {
             "general.set_floating_button_drag_coordinate.apply",
             "configuration.set_floating_button_sync_group_note.apply",
@@ -1303,6 +1309,7 @@ static void verifyExtendedMappingChangeCapabilities(const QJsonArray &capabiliti
             "configuration.set_gyro2mouse_params.apply",
             "configuration.set_vjoy_mouse_settings.apply",
             "configuration.set_forza_settings.apply",
+            "configuration.set_system_filter_key_settings.apply",
         }) {
         QVERIFY(std::any_of(demoCapabilities.begin(), demoCapabilities.end(), [demoId](const QJsonValue &item) {
             return item.toObject().value(QStringLiteral("id")).toString() == QLatin1String(demoId);
@@ -2549,6 +2556,42 @@ static void verifyForzaSettingsValidation(const QString &previewMethod, const QJ
 #ifdef Q_CC_MSVC
 __declspec(noinline)
 #endif
+static void verifySystemFilterKeySettingsValidation(const QString &previewMethod, const QJsonObject &input)
+{
+    const QString tabRef = input.value(QStringLiteral("source_tab_ref")).toString();
+    QVERIFY(previewRequestValid(previewMethod, {
+        {QStringLiteral("action"), QStringLiteral("configuration.set_system_filter_key_settings")},
+        {QStringLiteral("source_tab_ref"), tabRef},
+        {QStringLiteral("system_filter_key_settings"), QJsonObject{
+            {QStringLiteral("enable_system_filter_key"), true},
+            {QStringLiteral("disable_click_sound_on_enable"), false},
+        }}}));
+    QVERIFY(previewRequestValid(previewMethod, {
+        {QStringLiteral("action"), QStringLiteral("configuration.set_system_filter_key_settings")},
+        {QStringLiteral("source_tab_ref"), tabRef},
+        {QStringLiteral("system_filter_key_settings"), QJsonObject{
+            {QStringLiteral("enable_system_filter_key"), false},
+        }}}));
+    for (const QJsonObject &badSettings : {
+        QJsonObject{},
+        QJsonObject{{QStringLiteral("enable_system_filter_key"), 1}},
+        QJsonObject{{QStringLiteral("enable_system_filter_key"), QStringLiteral("true")}},
+        QJsonObject{{QStringLiteral("enable_system_filter_key"), QJsonValue::Null}},
+        QJsonObject{{QStringLiteral("disable_click_sound_on_enable"), 0}},
+        QJsonObject{{QStringLiteral("disable_click_sound_on_enable"), QStringLiteral("false")}},
+        QJsonObject{{QStringLiteral("disable_click_sound_on_enable"), QJsonValue::Null}},
+        QJsonObject{{QStringLiteral("enable_system_filter_key"), true}, {QStringLiteral("extra"), false}},
+    }) {
+        QVERIFY(!previewRequestValid(previewMethod, {
+            {QStringLiteral("action"), QStringLiteral("configuration.set_system_filter_key_settings")},
+            {QStringLiteral("source_tab_ref"), tabRef},
+            {QStringLiteral("system_filter_key_settings"), badSettings}}));
+    }
+}
+
+#ifdef Q_CC_MSVC
+__declspec(noinline)
+#endif
 static void verifyTabManagementArgumentsValidation(const QString &previewMethod, const QString &revision, const QString &sourceRef)
 {
     QJsonObject changed;
@@ -3420,6 +3463,7 @@ void McpControlTest::mappingChangeArguments()
     verifyGyro2MouseParamsValidation(previewMethod, input);
     verifyVJoyMouseSettingsValidation(previewMethod, input);
     verifyForzaSettingsValidation(previewMethod, input);
+    verifySystemFilterKeySettingsValidation(previewMethod, input);
     verifyWindowAndTrayArgumentsValidation(previewMethod, input);
     verifyWindowMatchAndStartupValidation(previewMethod, input);
     if (QTest::currentTestFailed()) return;

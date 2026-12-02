@@ -19827,6 +19827,43 @@ void QKeyMapper::resetForzaSettingsToDefaults(void)
     applyForzaSettings(ForzaSettings{});
 }
 
+static bool systemFilterKeySettingsEqual(const SystemFilterKeySettings &a, const SystemFilterKeySettings &b)
+{
+    return a.enableSystemFilterKey == b.enableSystemFilterKey
+        && a.disableClickSoundOnEnable == b.disableClickSoundOnEnable;
+}
+
+SystemFilterKeySettings QKeyMapper::getSystemFilterKeySettings(void) const
+{
+    SystemFilterKeySettings settings;
+    if (m_EnableSystemFilterKeyPopupCheckBox) {
+        settings.enableSystemFilterKey = m_EnableSystemFilterKeyPopupCheckBox->isChecked();
+    }
+    if (m_DisableFilterKeyClickSoundPopupCheckBox) {
+        settings.disableClickSoundOnEnable = m_DisableFilterKeyClickSoundPopupCheckBox->isChecked();
+    }
+    return settings;
+}
+
+bool QKeyMapper::applySystemFilterKeySettings(const SystemFilterKeySettings &settings, bool markDirty)
+{
+    if (!m_EnableSystemFilterKeyPopupCheckBox || !m_DisableFilterKeyClickSoundPopupCheckBox) {
+        return false;
+    }
+    const bool changed = !systemFilterKeySettingsEqual(getSystemFilterKeySettings(), settings);
+    setEnableSystemFilterKeyCheckedInternal(settings.enableSystemFilterKey);
+    setDisableFilterKeyClickSoundCheckedInternal(settings.disableClickSoundOnEnable);
+    if (changed && markDirty) {
+        markSaveSettingDirty();
+    }
+    return changed;
+}
+
+void QKeyMapper::resetSystemFilterKeySettingsToDefaults(void)
+{
+    applySystemFilterKeySettings(SystemFilterKeySettings{}, false);
+}
+
 bool QKeyMapper::setMappingTabCommonInheritance(int tabIndex, bool includeCommon)
 {
     if (tabIndex < 0 || tabIndex >= s_KeyMappingTabInfoList.size() || isCommonMappingTabIndex(tabIndex)) return false;
@@ -29141,8 +29178,7 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
             ui->checkWindowTitleComboBox->setCurrentIndex(WINDOWINFO_MATCH_INDEX_DEFAULT);
             ui->checkClassNameComboBox->setCurrentIndex(WINDOWINFO_MATCH_INDEX_IGNORE);
             ui->checkDisplayModeComboBox->setCurrentIndex(WINDOWINFO_DISPLAYMODE_MATCH_INDEX_DEFAULT);
-            setEnableSystemFilterKeyCheckedInternal(ENABLE_SYSTEM_FILTERKEY_CHECKED_DEFAULT);
-            setDisableFilterKeyClickSoundCheckedInternal(DISABLE_FILTERKEY_CLICKSOUND_ON_ENABLE_DEFAULT);
+            resetSystemFilterKeySettingsToDefaults();
             ui->sendToSameTitleWindowsCheckBox->setChecked(false);
             m_MappingAdvancedDialog->setProcessIconAsTrayIcon(false);
             m_MapProcessInfo = MAP_PROCESSINFO();
@@ -29573,27 +29609,21 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
         ui->autoStartMappingCheckBox->setCheckState(Qt::Checked);
     }
 
+    SystemFilterKeySettings loadedSystemFilterKey;
     if (true == settingFile.contains(settingSelectStr+ENABLESYSTEMFILTERKEY_CHECKED)){
-        bool enableSystemFilterKeyChecked = settingFile.value(settingSelectStr+ENABLESYSTEMFILTERKEY_CHECKED).toBool();
-        setEnableSystemFilterKeyCheckedInternal(enableSystemFilterKeyChecked);
+        loadedSystemFilterKey.enableSystemFilterKey = settingFile.value(settingSelectStr+ENABLESYSTEMFILTERKEY_CHECKED).toBool();
 #ifdef DEBUG_LOGOUT_ON
-        qDebug() << "[loadKeyMapSetting]" << "EnableSystemFilterKeyChecked =" << enableSystemFilterKeyChecked;
+        qDebug() << "[loadKeyMapSetting]" << "EnableSystemFilterKeyChecked =" << loadedSystemFilterKey.enableSystemFilterKey;
 #endif
-    }
-    else {
-        setEnableSystemFilterKeyCheckedInternal(ENABLE_SYSTEM_FILTERKEY_CHECKED_DEFAULT);
     }
 
     if (true == settingFile.contains(settingSelectStr+DISABLEFILTERKEYCLICKSOUND_CHECKED)) {
-        bool disableFilterKeyClickSoundChecked = settingFile.value(settingSelectStr+DISABLEFILTERKEYCLICKSOUND_CHECKED).toBool();
-        setDisableFilterKeyClickSoundCheckedInternal(disableFilterKeyClickSoundChecked);
+        loadedSystemFilterKey.disableClickSoundOnEnable = settingFile.value(settingSelectStr+DISABLEFILTERKEYCLICKSOUND_CHECKED).toBool();
 #ifdef DEBUG_LOGOUT_ON
-        qDebug() << "[loadKeyMapSetting]" << "DisableFilterKeyClickSoundChecked =" << disableFilterKeyClickSoundChecked;
+        qDebug() << "[loadKeyMapSetting]" << "DisableFilterKeyClickSoundChecked =" << loadedSystemFilterKey.disableClickSoundOnEnable;
 #endif
     }
-    else {
-        setDisableFilterKeyClickSoundCheckedInternal(DISABLE_FILTERKEY_CLICKSOUND_ON_ENABLE_DEFAULT);
-    }
+    applySystemFilterKeySettings(loadedSystemFilterKey, false);
 
     if (true == settingFile.contains(settingSelectStr+SENDTOSAMEWINDOWS_CHECKED)){
         bool sendToSameWindowsChecked = settingFile.value(settingSelectStr+SENDTOSAMEWINDOWS_CHECKED).toBool();
@@ -30055,8 +30085,7 @@ void QKeyMapper::loadEmptyMapSetting()
     resetForzaSettingsToDefaults();
 
     ui->autoStartMappingCheckBox->setCheckState(Qt::Checked);
-    setEnableSystemFilterKeyCheckedInternal(ENABLE_SYSTEM_FILTERKEY_CHECKED_DEFAULT);
-    setDisableFilterKeyClickSoundCheckedInternal(DISABLE_FILTERKEY_CLICKSOUND_ON_ENABLE_DEFAULT);
+    resetSystemFilterKeySettingsToDefaults();
     ui->sendToSameTitleWindowsCheckBox->setChecked(false);
     ui->sendToSameTitleWindowsCheckBox->setEnabled(false);
     m_MappingAdvancedDialog->setAcceptVirtualGamepadInput(false);
@@ -39378,6 +39407,14 @@ static QJsonObject automationForzaSettings(const ForzaSettings &settings)
         {QStringLiteral("data_port"), settings.dataPort}};
 }
 
+static QJsonObject automationSystemFilterKeySettings(const SystemFilterKeySettings &settings)
+{
+    return {{QStringLiteral("enable_system_filter_key"), settings.enableSystemFilterKey},
+        {QStringLiteral("disable_click_sound_on_enable"), settings.disableClickSoundOnEnable},
+        {QStringLiteral("effective_disable_click_sound"),
+            settings.enableSystemFilterKey && settings.disableClickSoundOnEnable}};
+}
+
 static QJsonObject automationGeneralUiPreferences(const GeneralUiPreferencesSettings &settings)
 {
     return {{QStringLiteral("language"), settings.language},
@@ -40270,6 +40307,8 @@ QJsonObject QKeyMapper::collectAutomationState(bool includeAssetMetadata) const
             ui && ui->enableVirtualJoystickCheckBox && ui->enableVirtualJoystickCheckBox->isChecked()));
     result.insert(QStringLiteral("forza_settings"),
         automationForzaSettings(getForzaSettings()));
+    result.insert(QStringLiteral("system_filter_key_settings"),
+        automationSystemFilterKeySettings(getSystemFilterKeySettings()));
     const auto categoryFilter = getCurrentCategoryFilters();
     result.insert(QStringLiteral("category_view"), QJsonObject{
         {QStringLiteral("available"), m_KeyMappingDataTable && m_KeyMappingDataTable->isCategoryColumnVisible()},
@@ -42623,6 +42662,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         const bool changingGyro2MouseParams = updating && update.gyro2MouseParams.has_value();
         const bool changingVJoyMouseSettings = updating && update.vJoyMouseSettings.has_value();
         const bool changingForzaSettings = updating && update.forzaSettings.has_value();
+        const bool changingSystemFilterKeySettings = updating && update.systemFilterKeySettings.has_value();
         const bool addingBlankTab = updating && update.addBlankTab;
         const bool copyingTab = updating && update.copyTab;
         const bool deletingTab = updating && update.deleteTab;
@@ -42633,7 +42673,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         const bool changingCommon = updating && update.tabIncludeCommon.has_value();
         const bool collapsingCommon = updating && update.tabCommonCollapsed.has_value();
         const bool changingCommonFeature = updating && update.commonFeatureEnabled.has_value();
-        const bool editingTab = renamingTab || changingTabHotkey || changingTabNotification || changingTabNotificationColors || changingTabFloatingWindow || changingTabCustomImage || changingFloatingButtonDragCoord || changingSyncGroupNote || movingFloatingButtonSyncGroup || changingGeneralUiPreferences || changingGeneralBehavior || changingMappingHotkeys || changingProfileDescription || changingGyro2MouseParams || changingVJoyMouseSettings || changingForzaSettings || addingBlankTab || copyingTab || removingTabData
+        const bool editingTab = renamingTab || changingTabHotkey || changingTabNotification || changingTabNotificationColors || changingTabFloatingWindow || changingTabCustomImage || changingFloatingButtonDragCoord || changingSyncGroupNote || movingFloatingButtonSyncGroup || changingGeneralUiPreferences || changingGeneralBehavior || changingMappingHotkeys || changingProfileDescription || changingGyro2MouseParams || changingVJoyMouseSettings || changingForzaSettings || changingSystemFilterKeySettings || addingBlankTab || copyingTab || removingTabData
             || movingTab || changingCommon || collapsingCommon || changingCommonFeature || selectingTab
             || filteringCategories || settingDisabledVisibility || changingMappingDisplay || changingGeneralPreference
             || changingWindowDisplayMode || changingKey2Mouse || changingGyro2MouseOptions || changingGamepadThresholds || changingGamepadTouchpad || changingAcceptVirtualGamepadInput || changingVButtonPanel
@@ -42701,6 +42741,15 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             }
             return false;
         };
+        auto systemFilterKeyBusy = [this, changingSystemFilterKeySettings]() -> bool {
+            if (!changingSystemFilterKeySettings) {
+                return false;
+            }
+            if (!m_EnableSystemFilterKeyPopupCheckBox || !m_DisableFilterKeyClickSoundPopupCheckBox) {
+                return true;
+            }
+            return m_SystemFilterKeyPopupFrame && m_SystemFilterKeyPopupFrame->isVisible();
+        };
         if (!mappingAdditionAllowed(tab) || hasOpenMappingEditor() || QApplication::activePopupWidget()
             || m_KeyMappingDataTable->hasActiveEditor()
             || (changingGeneralPreference && !m_GeneralAdvancedDialog)
@@ -42716,7 +42765,8 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             || (changingProfileDescription && (!ui || !ui->descriptionLineEdit))
             || gyro2MouseParamsBusy()
             || vJoyMouseBusy()
-            || forzaBusy()) {
+            || forzaBusy()
+            || systemFilterKeyBusy()) {
             reject(QStringLiteral("context_busy"), QStringLiteral("Settings updates require the current idle source and completed cleanup, with no open editor or popup."));
             return;
         }
@@ -42726,7 +42776,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             && !changingGeneralNotificationStyle && !changingCustomNotificationStyle && !changingTrayIcons && !changingProcessIconAsTrayIcon
             && !changingPointDisplayKeys && !changingCustomNotification && !changingWindowMatchCriteria
             && !changingAutoMatchForeground && !changingSendToSameWindows && !restoringProcessPath && !changingDisplayScale && !changingTabCustomImage
-            && !changingFloatingButtonDragCoord && !changingSyncGroupNote && !movingFloatingButtonSyncGroup && !changingGeneralUiPreferences && !changingGeneralBehavior && !changingMappingHotkeys && !changingProfileDescription && !changingGyro2MouseParams && !changingVJoyMouseSettings && !changingForzaSettings
+            && !changingFloatingButtonDragCoord && !changingSyncGroupNote && !movingFloatingButtonSyncGroup && !changingGeneralUiPreferences && !changingGeneralBehavior && !changingMappingHotkeys && !changingProfileDescription && !changingGyro2MouseParams && !changingVJoyMouseSettings && !changingForzaSettings && !changingSystemFilterKeySettings
             && isCommonMappingTabIndex(tab)) {
             reject(QStringLiteral("unsupported_capability"), QStringLiteral("This Tab action requires the current normal source."));
             return;
@@ -42747,7 +42797,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         }
         if ((changingWindowDisplayMode || changingKey2Mouse || changingGyro2MouseOptions || changingGamepadThresholds || changingGamepadTouchpad || changingAcceptVirtualGamepadInput || changingVButtonPanel || changingCustomNotificationStyle || changingProcessIconAsTrayIcon
                 || changingPointDisplayKeys || changingCustomNotification || changingWindowMatchCriteria
-                || changingAutoMatchForeground || changingSendToSameWindows || restoringProcessPath || changingSyncGroupNote || changingMappingHotkeys || changingProfileDescription || changingGyro2MouseParams || changingVJoyMouseSettings || changingForzaSettings)
+                || changingAutoMatchForeground || changingSendToSameWindows || restoringProcessPath || changingSyncGroupNote || changingMappingHotkeys || changingProfileDescription || changingGyro2MouseParams || changingVJoyMouseSettings || changingForzaSettings || changingSystemFilterKeySettings)
             && currentSettingSelectGroupName() != m_LoadedMappingSettingGroup) {
             reject(QStringLiteral("stale_source"), QStringLiteral("The selected configuration does not match the loaded source."));
             return;
@@ -43877,6 +43927,21 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                     {QStringLiteral("before"), automationForzaSettings(before)},
                     {QStringLiteral("after"), automationForzaSettings(after)},
                     {QStringLiteral("persisted"), false}};
+            } else if (changingSystemFilterKeySettings) {
+                const SystemFilterKeySettings before = getSystemFilterKeySettings();
+                SystemFilterKeySettings after = before;
+                const auto &sfk = *update.systemFilterKeySettings;
+                if (sfk.enableSystemFilterKey) after.enableSystemFilterKey = *sfk.enableSystemFilterKey;
+                if (sfk.disableClickSoundOnEnable) after.disableClickSoundOnEnable = *sfk.disableClickSoundOnEnable;
+                modified = !systemFilterKeySettingsEqual(before, after);
+                target.insert(QStringLiteral("scope"), QStringLiteral("loaded_configuration"));
+                target.insert(QStringLiteral("group"), m_LoadedMappingSettingGroup);
+                change = {{QStringLiteral("kind"), QStringLiteral("set_system_filter_key_settings")},
+                    {QStringLiteral("before"), automationSystemFilterKeySettings(before)},
+                    {QStringLiteral("after"), automationSystemFilterKeySettings(after)},
+                    {QStringLiteral("affects_system_filter_keys_immediately"), false},
+                    {QStringLiteral("disables_recommended_filter_keys"), before.enableSystemFilterKey && !after.enableSystemFilterKey},
+                    {QStringLiteral("persisted"), false}};
             } else if (changingTabCustomImage) {
                 const auto &before = preparedTabImage.expectedBefore;
                 const auto &after = preparedTabImage.after;
@@ -44317,6 +44382,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             : changingGyro2MouseParams ? QStringLiteral("configuration.set_gyro2mouse_params")
             : changingVJoyMouseSettings ? QStringLiteral("configuration.set_vjoy_mouse_settings")
             : changingForzaSettings ? QStringLiteral("configuration.set_forza_settings")
+            : changingSystemFilterKeySettings ? QStringLiteral("configuration.set_system_filter_key_settings")
             : changingProcessIconAsTrayIcon ? QStringLiteral("configuration.set_process_icon_as_tray_icon")
             : changingPointDisplayKeys ? QStringLiteral("configuration.set_point_display_keys")
             : changingCustomNotification ? QStringLiteral("configuration.set_custom_notification")
@@ -44618,6 +44684,15 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 if (fz.dataPort) after.dataPort = *fz.dataPort;
                 if (!forzaSettingsEqual(before, after)) {
                     applyForzaSettings(after);
+                }
+            } else if (changingSystemFilterKeySettings) {
+                const SystemFilterKeySettings before = getSystemFilterKeySettings();
+                SystemFilterKeySettings after = before;
+                const auto &sfk = *update.systemFilterKeySettings;
+                if (sfk.enableSystemFilterKey) after.enableSystemFilterKey = *sfk.enableSystemFilterKey;
+                if (sfk.disableClickSoundOnEnable) after.disableClickSoundOnEnable = *sfk.disableClickSoundOnEnable;
+                if (!systemFilterKeySettingsEqual(before, after)) {
+                    applySystemFilterKeySettings(after, true);
                 }
             } else if (changingProcessIconAsTrayIcon) {
                 m_MappingAdvancedDialog->setProcessIconAsTrayIcon(*update.processIconAsTrayIcon);

@@ -1110,6 +1110,23 @@ struct ForzaSettingsUpdate {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+struct SystemFilterKeySettingsFields {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    enable_system_filter_key: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    disable_click_sound_on_enable: Option<bool>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SystemFilterKeySettingsUpdate {
+    action: String,
+    source_tab_ref: String,
+    system_filter_key_settings: SystemFilterKeySettingsFields,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct ProcessIconAsTrayIcon {
     action: String,
     source_tab_ref: String,
@@ -2325,6 +2342,21 @@ pub fn parse(tool: &str, arguments: Object) -> Result<Object, InvalidMessage> {
                             && f.brake_threshold.is_none_or(valid_threshold)
                             && f.accel_threshold.is_none_or(valid_threshold)
                             && f.data_port.is_none_or(|n| (1..=65535).contains(&n))
+                    });
+                }
+                Some("configuration.set_system_filter_key_settings") => {
+                    if arguments
+                        .get("system_filter_key_settings")
+                        .and_then(Value::as_object)
+                        .is_some_and(|fields| fields.values().any(Value::is_null))
+                    {
+                        return Err(InvalidMessage);
+                    }
+                    return typed(arguments, |v: &SystemFilterKeySettingsUpdate| {
+                        let f = &v.system_filter_key_settings;
+                        let has_any = f.enable_system_filter_key.is_some()
+                            || f.disable_click_sound_on_enable.is_some();
+                        tab_ref(&v.source_tab_ref) && has_any
                     });
                 }
                 Some("configuration.set_auto_match_foreground") => {
@@ -4248,6 +4280,45 @@ mod tests {
                 "action": "configuration.set_forza_settings",
                 "source_tab_ref": tab,
                 "forza_settings": bad
+            }))
+            .is_err());
+        }
+    }
+
+    #[test]
+    fn configuration_system_filter_key_settings_checks_fields_and_types() {
+        let preview =
+            |value: &Value| parse("qkm_preview_changes", value.as_object().unwrap().clone());
+        let tab = format!("{}:source:0", "a".repeat(64));
+        for good in [
+            json!({"enable_system_filter_key": true}),
+            json!({"enable_system_filter_key": false}),
+            json!({"disable_click_sound_on_enable": false}),
+            json!({"enable_system_filter_key": true, "disable_click_sound_on_enable": false}),
+            json!({"enable_system_filter_key": false, "disable_click_sound_on_enable": true}),
+        ] {
+            let parsed = preview(&json!({
+                "action": "configuration.set_system_filter_key_settings",
+                "source_tab_ref": tab,
+                "system_filter_key_settings": good
+            }))
+            .unwrap();
+            assert_eq!(parsed.get("action").and_then(Value::as_str), Some("configuration.set_system_filter_key_settings"));
+        }
+        for bad in [
+            json!({}),
+            json!({"enable_system_filter_key": 1}),
+            json!({"enable_system_filter_key": "true"}),
+            json!({"enable_system_filter_key": null}),
+            json!({"disable_click_sound_on_enable": 0}),
+            json!({"disable_click_sound_on_enable": "false"}),
+            json!({"disable_click_sound_on_enable": null}),
+            json!({"enable_system_filter_key": true, "extra": false}),
+        ] {
+            assert!(preview(&json!({
+                "action": "configuration.set_system_filter_key_settings",
+                "source_tab_ref": tab,
+                "system_filter_key_settings": bad
             }))
             .is_err());
         }

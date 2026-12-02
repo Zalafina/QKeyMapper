@@ -287,6 +287,17 @@ struct ForzaSettingsUpdate {
     }
 };
 
+struct SystemFilterKeySettingsUpdate {
+    std::optional<bool> enableSystemFilterKey;
+    std::optional<bool> disableClickSoundOnEnable;
+
+    bool hasAny() const
+    {
+        return enableSystemFilterKey.has_value()
+            || disableClickSoundOnEnable.has_value();
+    }
+};
+
 struct MappingUpdateArguments {
     QString sourceReference;
     QString sourceRevision;
@@ -365,6 +376,7 @@ struct MappingUpdateArguments {
     std::optional<Gyro2MouseParamsUpdate> gyro2MouseParams;
     std::optional<VJoyMouseSettingsUpdate> vJoyMouseSettings;
     std::optional<ForzaSettingsUpdate> forzaSettings;
+    std::optional<SystemFilterKeySettingsUpdate> systemFilterKeySettings;
     std::optional<bool> processIconAsTrayIcon;
     std::optional<QString> showWindowPointKey;
     std::optional<QString> showScreenPointKey;

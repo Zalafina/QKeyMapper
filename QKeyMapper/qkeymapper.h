@@ -681,6 +681,12 @@ struct ForzaSettings
     int dataPort = QKeyMapperConstants::DATA_PORT_DEFAULT;
 };
 
+struct SystemFilterKeySettings
+{
+    bool enableSystemFilterKey = QKeyMapperConstants::ENABLE_SYSTEM_FILTERKEY_CHECKED_DEFAULT;
+    bool disableClickSoundOnEnable = QKeyMapperConstants::DISABLE_FILTERKEY_CLICKSOUND_ON_ENABLE_DEFAULT;
+};
+
 struct ActiveKeyMappingRowSourceInfo
 {
     int SourceTabIndex = -1;
@@ -2417,6 +2423,9 @@ public:
     ForzaSettings getForzaSettings(void) const;
     bool applyForzaSettings(const ForzaSettings &settings);
     void resetForzaSettingsToDefaults(void);
+    SystemFilterKeySettings getSystemFilterKeySettings(void) const;
+    bool applySystemFilterKeySettings(const SystemFilterKeySettings &settings, bool markDirty = true);
+    void resetSystemFilterKeySettingsToDefaults(void);
 private:
     void refreshAllKeyMappingTabWidget(void);
     QString automationSourceReadBasis(void) const;

@@ -1701,6 +1701,45 @@ static bool parseForzaSettingsUpdate(const QJsonValue &raw,
 #ifdef Q_CC_MSVC
 __declspec(noinline)
 #endif
+static bool parseSystemFilterKeySettingsUpdate(const QJsonValue &raw, SystemFilterKeySettingsUpdate &out, const char *&errorOut)
+{
+    const auto failMsg = [&](const char *message) {
+        errorOut = message;
+        return false;
+    };
+    if (!raw.isObject()) {
+        return failMsg("system_filter_key_settings must be an object.");
+    }
+    const QJsonObject fields = raw.toObject();
+    if (fields.isEmpty()) {
+        return failMsg("Provide at least one system_filter_key_settings field.");
+    }
+    for (auto it = fields.constBegin(); it != fields.constEnd(); ++it) {
+        const QString &key = it.key();
+        const QJsonValue &val = it.value();
+        if (key == QLatin1String("enable_system_filter_key")) {
+            if (!val.isBool()) {
+                return failMsg("system_filter_key_settings.enable_system_filter_key must be a boolean.");
+            }
+            out.enableSystemFilterKey = val.toBool();
+        } else if (key == QLatin1String("disable_click_sound_on_enable")) {
+            if (!val.isBool()) {
+                return failMsg("system_filter_key_settings.disable_click_sound_on_enable must be a boolean.");
+            }
+            out.disableClickSoundOnEnable = val.toBool();
+        } else {
+            return failMsg("Unsupported system_filter_key_settings field.");
+        }
+    }
+    if (!out.hasAny()) {
+        return failMsg("Provide at least one system_filter_key_settings field.");
+    }
+    return true;
+}
+
+#ifdef Q_CC_MSVC
+__declspec(noinline)
+#endif
 static bool parseTabAndSettingsPreviewUpdates(const QJsonValue &action, const QJsonObject &arguments,
     const QJsonValue &reference, const QString &revision, MappingUpdateArguments &update, const char *&errorOut)
 {
@@ -1738,6 +1777,7 @@ static bool parseTabAndSettingsPreviewUpdates(const QJsonValue &action, const QJ
     const bool gyro2MouseParamsPreview = action == QLatin1String("configuration.set_gyro2mouse_params");
     const bool vJoyMouseSettingsPreview = action == QLatin1String("configuration.set_vjoy_mouse_settings");
     const bool forzaSettingsPreview = action == QLatin1String("configuration.set_forza_settings");
+    const bool systemFilterKeySettingsPreview = action == QLatin1String("configuration.set_system_filter_key_settings");
     const bool processIconTrayPreview = action == QLatin1String("configuration.set_process_icon_as_tray_icon");
     const bool pointDisplayKeysPreview = action == QLatin1String("configuration.set_point_display_keys");
     const bool customNotificationPreview = action == QLatin1String("configuration.set_custom_notification");
@@ -1880,6 +1920,13 @@ static bool parseTabAndSettingsPreviewUpdates(const QJsonValue &action, const QJ
                 return false;
             }
             update.forzaSettings = parsedForza;
+        }
+        if (systemFilterKeySettingsPreview) {
+            SystemFilterKeySettingsUpdate parsedSystemFilterKey;
+            if (!parseSystemFilterKeySettingsUpdate(arguments.value(QStringLiteral("system_filter_key_settings")), parsedSystemFilterKey, errorOut)) {
+                return false;
+            }
+            update.systemFilterKeySettings = parsedSystemFilterKey;
         }
         if (globalSwitchTimeoutPreview) {
             using namespace QKeyMapperConstants;
@@ -2504,6 +2551,7 @@ MappingChangeRequest validateMappingChangeRequest(const QString &method, const Q
     const bool gyro2MouseParamsPreview = preview && action == QLatin1String("configuration.set_gyro2mouse_params");
     const bool vJoyMouseSettingsPreview = preview && action == QLatin1String("configuration.set_vjoy_mouse_settings");
     const bool forzaSettingsPreview = preview && action == QLatin1String("configuration.set_forza_settings");
+    const bool systemFilterKeySettingsPreview = preview && action == QLatin1String("configuration.set_system_filter_key_settings");
     const bool processIconTrayPreview = preview && action == QLatin1String("configuration.set_process_icon_as_tray_icon");
     const bool pointDisplayKeysPreview = preview && action == QLatin1String("configuration.set_point_display_keys");
     const bool customNotificationPreview = preview && action == QLatin1String("configuration.set_custom_notification");
@@ -2529,7 +2577,7 @@ MappingChangeRequest validateMappingChangeRequest(const QString &method, const Q
         || windowDisplayModePreview || saveWindowSizePreview || saveSplitterPositionPreview || playSoundEffectPreview
         || globalSwitchTimeoutPreview || fullscreenGlobalMappingPreview || key2MousePreview || gyro2MouseOptionsPreview || gamepadThresholdsPreview || gamepadTouchpadPreview || acceptVirtualGamepadInputPreview || vbuttonPanelPreview
         || generalNotificationStylePreview || customNotificationStylePreview || trayIconsPreview || tabFloatingWindowPreview || tabCustomImagePreview
-        || floatingButtonDragCoordPreview || floatingButtonSyncGroupNotePreview || floatingButtonSyncGroupMovePreview || generalUiPreferencesPreview || generalBehaviorPreview || mappingHotkeysPreview || profileDescriptionPreview || gyro2MouseParamsPreview || vJoyMouseSettingsPreview || forzaSettingsPreview || processIconTrayPreview
+        || floatingButtonDragCoordPreview || floatingButtonSyncGroupNotePreview || floatingButtonSyncGroupMovePreview || generalUiPreferencesPreview || generalBehaviorPreview || mappingHotkeysPreview || profileDescriptionPreview || gyro2MouseParamsPreview || vJoyMouseSettingsPreview || forzaSettingsPreview || systemFilterKeySettingsPreview || processIconTrayPreview
         || pointDisplayKeysPreview || customNotificationPreview || windowMatchCriteriaPreview || autoMatchForegroundPreview || sendToSameWindowsPreview || restoreProcessPathPreview || displayScalePreview || startupPositionPreview;
     const bool preferencesPreview = preview && action == QJsonValue(QStringLiteral("ibinput.preferences.update"));
     if (preview && !action.isUndefined() && (!action.isString()
@@ -2556,6 +2604,7 @@ MappingChangeRequest validateMappingChangeRequest(const QString &method, const Q
         : gyro2MouseParamsPreview ? "gyro2mouse_params"
         : vJoyMouseSettingsPreview ? "vjoy_mouse_settings"
         : forzaSettingsPreview ? "forza_settings"
+        : systemFilterKeySettingsPreview ? "system_filter_key_settings"
         : globalSwitchTimeoutPreview ? "timeout_ms"
         : fullscreenGlobalMappingPreview ? "fullscreen_global_mapping"
         : key2MousePreview ? "key2mouse"
@@ -3728,6 +3777,36 @@ void appendForzaSettingsCapabilities(QJsonArray &capabilities, const CapabilityS
 #ifdef Q_CC_MSVC
 __declspec(noinline)
 #endif
+void appendSystemFilterKeySettingsCapabilities(QJsonArray &capabilities, const CapabilitySchemaContext &ctx)
+{
+    const QJsonObject boolSchema{{QStringLiteral("type"), QStringLiteral("boolean")}};
+    const QJsonObject filterKeySchema{
+        {QStringLiteral("type"), QStringLiteral("object")},
+        {QStringLiteral("additionalProperties"), false},
+        {QStringLiteral("minProperties"), 1},
+        {QStringLiteral("properties"), QJsonObject{
+            {QStringLiteral("enable_system_filter_key"), boolSchema},
+            {QStringLiteral("disable_click_sound_on_enable"), boolSchema},
+        }},
+    };
+    auto previewCap = CapabilitySchemaContext::capability("configuration.set_system_filter_key_settings.preview", "qkm_preview_changes", Read | Configure, true,
+        CapabilitySchemaContext::schema({{QStringLiteral("action"), QJsonObject{{QStringLiteral("const"), QStringLiteral("configuration.set_system_filter_key_settings")}}},
+            {QStringLiteral("source_tab_ref"), ctx.reference},
+            {QStringLiteral("system_filter_key_settings"), filterKeySchema}},
+            {QStringLiteral("action"), QStringLiteral("source_tab_ref"), QStringLiteral("system_filter_key_settings")}));
+    auto applyCap = CapabilitySchemaContext::capability("configuration.set_system_filter_key_settings.apply", "qkm_apply_changes", Read | Configure, false, ctx.settingsApplySchema);
+    for (auto *item : {&previewCap, &applyCap}) {
+        item->insert(QStringLiteral("limitations"), QJsonArray{QStringLiteral("loaded_configuration_profile"),
+            QStringLiteral("no_immediate_system_filterkeys_mutation"),
+            QStringLiteral("idle_after_completed_cleanup"), QStringLiteral("memory_only_no_save_or_start")});
+        item->insert(QStringLiteral("validation_budget_ms"), MappingChangeBudgetMs);
+        capabilities.append(*item);
+    }
+}
+
+#ifdef Q_CC_MSVC
+__declspec(noinline)
+#endif
 void appendScaleGyroThresholdAndConfigLoadCapabilities(QJsonArray &capabilities, bool standardMode, const CapabilitySchemaContext &ctx)
 {
     auto restoreProcessPathPreviewCap = CapabilitySchemaContext::capability("configuration.restore_process_path.preview", "qkm_preview_changes", Read | Configure, true,
@@ -3871,6 +3950,7 @@ void appendScaleGyroThresholdAndConfigLoadCapabilities(QJsonArray &capabilities,
     appendGyro2MouseParamsCapabilities(capabilities, ctx);
     appendVJoyMouseSettingsCapabilities(capabilities, ctx);
     appendForzaSettingsCapabilities(capabilities, ctx);
+    appendSystemFilterKeySettingsCapabilities(capabilities, ctx);
     if (standardMode) {
         auto load = CapabilitySchemaContext::capability("configuration.load.preview", "qkm_preview_changes", Read | Configure, true,
             CapabilitySchemaContext::schema({{QStringLiteral("action"), QJsonObject{{QStringLiteral("const"), QStringLiteral("configuration.load")}}},
