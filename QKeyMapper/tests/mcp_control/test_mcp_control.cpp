@@ -1163,9 +1163,9 @@ __declspec(noinline)
 #endif
 static void verifyExtendedMappingChangeCapabilities(const QJsonArray &capabilities)
 {
-    QCOMPARE(capabilities.size(), 162);
+    QCOMPARE(capabilities.size(), 164);
     const auto demoCapabilities = mappingChangeCapabilities(false);
-    QCOMPARE(demoCapabilities.size(), 154);
+    QCOMPARE(demoCapabilities.size(), 156);
     QCOMPARE(capabilities.at(85).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("general.set_sound_effect.preview"));
     QCOMPARE(capabilities.at(86).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("general.set_sound_effect.apply"));
     QCOMPARE(capabilities.at(87).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("general.set_global_switch_timeout.preview"));
@@ -1284,8 +1284,14 @@ static void verifyExtendedMappingChangeCapabilities(const QJsonArray &capabiliti
     QCOMPARE(capabilities.at(154).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_vjoy_mouse_settings.apply"));
     QCOMPARE(capabilities.at(154).toObject().value(QStringLiteral("required_scopes")).toInt(), int(Read | Configure));
     QVERIFY(!capabilities.at(154).toObject().value(QStringLiteral("read_only")).toBool());
-    QCOMPARE(capabilities.at(159).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_auto_match_foreground.preview"));
-    QCOMPARE(capabilities.at(160).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_auto_match_foreground.apply"));
+    QCOMPARE(capabilities.at(155).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_forza_settings.preview"));
+    QCOMPARE(capabilities.at(155).toObject().value(QStringLiteral("required_scopes")).toInt(), int(Read | Configure));
+    QVERIFY(capabilities.at(155).toObject().value(QStringLiteral("read_only")).toBool());
+    QCOMPARE(capabilities.at(156).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_forza_settings.apply"));
+    QCOMPARE(capabilities.at(156).toObject().value(QStringLiteral("required_scopes")).toInt(), int(Read | Configure));
+    QVERIFY(!capabilities.at(156).toObject().value(QStringLiteral("read_only")).toBool());
+    QCOMPARE(capabilities.at(161).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_auto_match_foreground.preview"));
+    QCOMPARE(capabilities.at(162).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_auto_match_foreground.apply"));
     for (const char *demoId : {
             "general.set_floating_button_drag_coordinate.apply",
             "configuration.set_floating_button_sync_group_note.apply",
@@ -1296,6 +1302,7 @@ static void verifyExtendedMappingChangeCapabilities(const QJsonArray &capabiliti
             "configuration.set_description.apply",
             "configuration.set_gyro2mouse_params.apply",
             "configuration.set_vjoy_mouse_settings.apply",
+            "configuration.set_forza_settings.apply",
         }) {
         QVERIFY(std::any_of(demoCapabilities.begin(), demoCapabilities.end(), [demoId](const QJsonValue &item) {
             return item.toObject().value(QStringLiteral("id")).toString() == QLatin1String(demoId);
@@ -2496,6 +2503,52 @@ static void verifyVJoyMouseSettingsValidation(const QString &previewMethod, cons
 #ifdef Q_CC_MSVC
 __declspec(noinline)
 #endif
+static void verifyForzaSettingsValidation(const QString &previewMethod, const QJsonObject &input)
+{
+    const QString tabRef = input.value(QStringLiteral("source_tab_ref")).toString();
+    QVERIFY(previewRequestValid(previewMethod, {
+        {QStringLiteral("action"), QStringLiteral("configuration.set_forza_settings")},
+        {QStringLiteral("source_tab_ref"), tabRef},
+        {QStringLiteral("forza_settings"), QJsonObject{
+            {QStringLiteral("brake_threshold"), 0.00001},
+            {QStringLiteral("accel_threshold"), 1000.0},
+            {QStringLiteral("data_port"), 65535},
+        }}}));
+    QVERIFY(previewRequestValid(previewMethod, {
+        {QStringLiteral("action"), QStringLiteral("configuration.set_forza_settings")},
+        {QStringLiteral("source_tab_ref"), tabRef},
+        {QStringLiteral("forza_settings"), QJsonObject{
+            {QStringLiteral("brake_threshold"), 12.34567},
+            {QStringLiteral("data_port"), 1},
+        }}}));
+    for (const QJsonObject &badSettings : {
+        QJsonObject{},
+        QJsonObject{{QStringLiteral("brake_threshold"), 0.0}},
+        QJsonObject{{QStringLiteral("brake_threshold"), 0.000009}},
+        QJsonObject{{QStringLiteral("brake_threshold"), -0.00001}},
+        QJsonObject{{QStringLiteral("brake_threshold"), 1000.00001}},
+        QJsonObject{{QStringLiteral("brake_threshold"), 1.234567}},
+        QJsonObject{{QStringLiteral("accel_threshold"), 0.0}},
+        QJsonObject{{QStringLiteral("accel_threshold"), 1000.00001}},
+        QJsonObject{{QStringLiteral("accel_threshold"), 7.000001}},
+        QJsonObject{{QStringLiteral("accel_threshold"), QStringLiteral("7.0")}},
+        QJsonObject{{QStringLiteral("data_port"), 0}},
+        QJsonObject{{QStringLiteral("data_port"), 65536}},
+        QJsonObject{{QStringLiteral("data_port"), 5300.5}},
+        QJsonObject{{QStringLiteral("data_port"), true}},
+        QJsonObject{{QStringLiteral("data_port"), QJsonValue::Null}},
+        QJsonObject{{QStringLiteral("data_port"), 5300}, {QStringLiteral("extra"), 1}},
+    }) {
+        QVERIFY(!previewRequestValid(previewMethod, {
+            {QStringLiteral("action"), QStringLiteral("configuration.set_forza_settings")},
+            {QStringLiteral("source_tab_ref"), tabRef},
+            {QStringLiteral("forza_settings"), badSettings}}));
+    }
+}
+
+#ifdef Q_CC_MSVC
+__declspec(noinline)
+#endif
 static void verifyTabManagementArgumentsValidation(const QString &previewMethod, const QString &revision, const QString &sourceRef)
 {
     QJsonObject changed;
@@ -3366,6 +3419,7 @@ void McpControlTest::mappingChangeArguments()
     verifyProfileHotkeysAndDescriptionValidation(previewMethod, input);
     verifyGyro2MouseParamsValidation(previewMethod, input);
     verifyVJoyMouseSettingsValidation(previewMethod, input);
+    verifyForzaSettingsValidation(previewMethod, input);
     verifyWindowAndTrayArgumentsValidation(previewMethod, input);
     verifyWindowMatchAndStartupValidation(previewMethod, input);
     if (QTest::currentTestFailed()) return;

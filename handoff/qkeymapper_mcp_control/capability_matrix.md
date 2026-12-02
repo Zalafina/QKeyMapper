@@ -688,9 +688,9 @@ PC-W10／a8b8a6fa 的解析及 GUI 链路，当前 WRITE-64 候选不改这些�
 | `U-main/multiInputDeviceListButton` | QPushButton；DeviceList | `on_multiInputDeviceListButton_clicked @47278` | 运行约束待核 |
 | `U-main/installInterceptionButton` | QPushButton；Install Driver | `on_installInterceptionButton_clicked @47199` | 运行约束待核 |
 | `U-main/filterKeysCheckBox` | QCheckBox；FilterKeys | `on_filterKeysCheckBox_stateChanged @47373` | 运行约束待核 |
-| `U-main/brakeThresholdDoubleSpinBox` | QDoubleSpinBox | 手动／间接绑定待逐项定位 | 运行约束待核 |
-| `U-main/accelThresholdDoubleSpinBox` | QDoubleSpinBox | 手动／间接绑定待逐项定位 | 运行约束待核 |
-| `U-main/dataPortSpinBox` | QSpinBox | 手动／间接绑定待逐项定位 | 运行约束待核 |
+| `U-main/brakeThresholdDoubleSpinBox` | QDoubleSpinBox | 手动／间接绑定待逐项定位 | `SET-FORZA-274 [Gemini]` 已实现共用 `getForzaSettings()`/`applyForzaSettings()`（`0.00001..1000.0`、最多 5 位小数、默认 `1.0` -> `GripThresholdBrake`），私有 `run1` 与双 Qt INI 读回已选验（Forza 实时 UDP 遥测待验，待 Codex 复核） |
+| `U-main/accelThresholdDoubleSpinBox` | QDoubleSpinBox | 手动／间接绑定待逐项定位 | `SET-FORZA-274 [Gemini]` 已实现共用 `getForzaSettings()`/`applyForzaSettings()`（`0.00001..1000.0`、最多 5 位小数、默认 `7.0` -> `GripThresholdAccel`），私有 `run1` 与双 Qt INI 读回已选验（Forza 实时 UDP 遥测待验，待 Codex 复核） |
+| `U-main/dataPortSpinBox` | QSpinBox | 手动／间接绑定待逐项定位 | `SET-FORZA-274 [Gemini]` 已实现共用 `getForzaSettings()`/`applyForzaSettings()`（`1..65535` 整数、默认 `5300` -> `DataPortNumber`），私有 `run1` 与双 Qt INI 读回已选验（Forza 实时 UDP 遥测待验，待 Codex 复核） |
 | `U-main/oriList_SelectKeyboardButton` | QPushButton | `on_oriList_SelectKeyboardButton_toggled @49623` | checkable=true |
 | `U-main/oriList_SelectMouseButton` | QPushButton | `on_oriList_SelectMouseButton_toggled @49633` | checkable=true |
 | `U-main/oriList_SelectGamepadButton` | QPushButton | `on_oriList_SelectGamepadButton_toggled @49643` | checkable=true |

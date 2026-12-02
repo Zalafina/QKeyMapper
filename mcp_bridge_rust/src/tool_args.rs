@@ -1087,6 +1087,29 @@ struct VJoyMouseSettingsUpdate {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+struct ForzaSettingsFields {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    brake_threshold: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    accel_threshold: Option<f64>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_opt_json_int",
+        skip_serializing_if = "Option::is_none"
+    )]
+    data_port: Option<i64>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ForzaSettingsUpdate {
+    action: String,
+    source_tab_ref: String,
+    forza_settings: ForzaSettingsFields,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct ProcessIconAsTrayIcon {
     action: String,
     source_tab_ref: String,
@@ -2277,6 +2300,31 @@ pub fn parse(tool: &str, arguments: Object) -> Result<Object, InvalidMessage> {
                             && f.x_sensitivity.is_none_or(|n| (0..=50000).contains(&n))
                             && f.y_sensitivity.is_none_or(|n| (0..=50000).contains(&n))
                             && f.recenter_timeout_ms.is_none_or(|n| (0..=1000).contains(&n))
+                    });
+                }
+                Some("configuration.set_forza_settings") => {
+                    if arguments
+                        .get("forza_settings")
+                        .and_then(Value::as_object)
+                        .is_some_and(|fields| fields.values().any(Value::is_null))
+                    {
+                        return Err(InvalidMessage);
+                    }
+                    return typed(arguments, |v: &ForzaSettingsUpdate| {
+                        let valid_threshold = |val: f64| {
+                            val.is_finite()
+                                && (0.00001..=1000.0).contains(&val)
+                                && ((val * 100000.0) - (val * 100000.0).round()).abs() <= 1e-6
+                        };
+                        let f = &v.forza_settings;
+                        let has_any = f.brake_threshold.is_some()
+                            || f.accel_threshold.is_some()
+                            || f.data_port.is_some();
+                        tab_ref(&v.source_tab_ref)
+                            && has_any
+                            && f.brake_threshold.is_none_or(valid_threshold)
+                            && f.accel_threshold.is_none_or(valid_threshold)
+                            && f.data_port.is_none_or(|n| (1..=65535).contains(&n))
                     });
                 }
                 Some("configuration.set_auto_match_foreground") => {
@@ -4133,6 +4181,73 @@ mod tests {
                 "action": "configuration.set_vjoy_mouse_settings",
                 "source_tab_ref": tab,
                 "vjoy_mouse_settings": bad
+            }))
+            .is_err());
+        }
+    }
+
+    #[test]
+    fn configuration_forza_settings_checks_bounds_precision_and_types() {
+        let preview =
+            |value: &Value| parse("qkm_preview_changes", value.as_object().unwrap().clone());
+        let tab = format!("{}:source:0", "a".repeat(64));
+        let wire = json!({
+            "action": "configuration.set_forza_settings",
+            "source_tab_ref": tab,
+            "forza_settings": {
+                "brake_threshold": 0.00001,
+                "accel_threshold": 1000.0,
+                "data_port": 65535
+            }
+        });
+        assert_eq!(preview(&wire).unwrap(), *wire.as_object().unwrap());
+
+        let integral_float = json!({
+            "action": "configuration.set_forza_settings",
+            "source_tab_ref": tab,
+            "forza_settings": {
+                "brake_threshold": 12.34567,
+                "data_port": 5300.0
+            }
+        });
+        let expected_canonical = json!({
+            "action": "configuration.set_forza_settings",
+            "source_tab_ref": tab,
+            "forza_settings": {
+                "brake_threshold": 12.34567,
+                "data_port": 5300
+            }
+        });
+        assert_eq!(
+            preview(&integral_float).unwrap(),
+            *expected_canonical.as_object().unwrap()
+        );
+
+        for bad in [
+            json!({}),
+            json!({"brake_threshold": 0.0}),
+            json!({"brake_threshold": -0.00001}),
+            json!({"brake_threshold": 0.000009}),
+            json!({"brake_threshold": 1000.00001}),
+            json!({"brake_threshold": 1.234567}),
+            json!({"brake_threshold": null}),
+            json!({"accel_threshold": 0.0}),
+            json!({"accel_threshold": 1000.00001}),
+            json!({"accel_threshold": 7.000001}),
+            json!({"accel_threshold": "7.0"}),
+            json!({"data_port": 0}),
+            json!({"data_port": 0.0}),
+            json!({"data_port": 65536}),
+            json!({"data_port": 65536.0}),
+            json!({"data_port": 5300.5}),
+            json!({"data_port": true}),
+            json!({"data_port": null}),
+            json!({"data_port": 5300, "extra": 1}),
+        ] {
+            assert!(preview(&json!({
+                "action": "configuration.set_forza_settings",
+                "source_tab_ref": tab,
+                "forza_settings": bad
             }))
             .is_err());
         }

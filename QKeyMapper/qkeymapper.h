@@ -674,6 +674,13 @@ struct VJoyMouseSettings
     bool directMode = false;
 };
 
+struct ForzaSettings
+{
+    double brakeThreshold = QKeyMapperConstants::GRIP_THRESHOLD_BRAKE_DEFAULT;
+    double accelThreshold = QKeyMapperConstants::GRIP_THRESHOLD_ACCEL_DEFAULT;
+    int dataPort = QKeyMapperConstants::DATA_PORT_DEFAULT;
+};
+
 struct ActiveKeyMappingRowSourceInfo
 {
     int SourceTabIndex = -1;
@@ -2407,6 +2414,9 @@ public:
     VJoyMouseSettings getVJoyMouseSettings(void) const;
     bool applyVJoyMouseSettings(const VJoyMouseSettings &settings);
     void resetVJoyMouseSettingsToDefaults(void);
+    ForzaSettings getForzaSettings(void) const;
+    bool applyForzaSettings(const ForzaSettings &settings);
+    void resetForzaSettingsToDefaults(void);
 private:
     void refreshAllKeyMappingTabWidget(void);
     QString automationSourceReadBasis(void) const;

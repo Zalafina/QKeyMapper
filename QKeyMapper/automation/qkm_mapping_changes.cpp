@@ -1635,6 +1635,72 @@ static bool parseVJoyMouseSettingsUpdate(const QJsonValue &raw,
 #ifdef Q_CC_MSVC
 __declspec(noinline)
 #endif
+static bool parseForzaSettingsUpdate(const QJsonValue &raw,
+    ForzaSettingsUpdate &out, const char *&errorOut)
+{
+    using namespace QKeyMapperConstants;
+    const auto failMsg = [&](const char *message) {
+        errorOut = message;
+        return false;
+    };
+    const QJsonObject fields = raw.toObject();
+    if (!raw.isObject() || fields.isEmpty()) {
+        return failMsg("Provide at least one forza_settings field.");
+    }
+    const QSet<QString> allowedFields{
+        QStringLiteral("brake_threshold"),
+        QStringLiteral("accel_threshold"),
+        QStringLiteral("data_port"),
+    };
+    for (auto it = fields.constBegin(); it != fields.constEnd(); ++it) {
+        if (!allowedFields.contains(it.key())) {
+            return failMsg("Unknown field in forza_settings.");
+        }
+    }
+    constexpr double ForzaScale = 100000.0;
+    const auto parseThreshold = [&](const QString &key, double minVal, double maxVal, std::optional<double> &target) -> bool {
+        if (!fields.contains(key)) {
+            return true;
+        }
+        const auto val = fields.value(key);
+        if (!val.isDouble()) {
+            return false;
+        }
+        const double d = val.toDouble();
+        if (!std::isfinite(d) || d < minVal || d > maxVal) {
+            return false;
+        }
+        const double scaled = d * ForzaScale;
+        const double rounded = std::round(scaled);
+        if (std::abs(scaled - rounded) > 1e-6) {
+            return false;
+        }
+        target = rounded / ForzaScale;
+        return true;
+    };
+    if (!parseThreshold(QStringLiteral("brake_threshold"), GRIP_THRESHOLD_BRAKE_MIN, GRIP_THRESHOLD_BRAKE_MAX, out.brakeThreshold)
+        || !parseThreshold(QStringLiteral("accel_threshold"), GRIP_THRESHOLD_ACCEL_MIN, GRIP_THRESHOLD_ACCEL_MAX, out.accelThreshold)) {
+        return failMsg("forza_settings brake_threshold and accel_threshold must be finite numbers in 0.00001..1000.0 with at most 5 decimal places.");
+    }
+    if (fields.contains(QStringLiteral("data_port"))) {
+        const auto val = fields.value(QStringLiteral("data_port"));
+        const int parsed = val.toInt(DATA_PORT_MIN - 1);
+        if (!val.isDouble() || !std::isfinite(val.toDouble())
+            || std::floor(val.toDouble()) != val.toDouble()
+            || parsed < DATA_PORT_MIN || parsed > DATA_PORT_MAX) {
+            return failMsg("forza_settings data_port must be an integer in 1..65535.");
+        }
+        out.dataPort = parsed;
+    }
+    if (!out.hasAny()) {
+        return failMsg("Provide at least one forza_settings field.");
+    }
+    return true;
+}
+
+#ifdef Q_CC_MSVC
+__declspec(noinline)
+#endif
 static bool parseTabAndSettingsPreviewUpdates(const QJsonValue &action, const QJsonObject &arguments,
     const QJsonValue &reference, const QString &revision, MappingUpdateArguments &update, const char *&errorOut)
 {
@@ -1671,6 +1737,7 @@ static bool parseTabAndSettingsPreviewUpdates(const QJsonValue &action, const QJ
     const bool profileDescriptionPreview = action == QLatin1String("configuration.set_description");
     const bool gyro2MouseParamsPreview = action == QLatin1String("configuration.set_gyro2mouse_params");
     const bool vJoyMouseSettingsPreview = action == QLatin1String("configuration.set_vjoy_mouse_settings");
+    const bool forzaSettingsPreview = action == QLatin1String("configuration.set_forza_settings");
     const bool processIconTrayPreview = action == QLatin1String("configuration.set_process_icon_as_tray_icon");
     const bool pointDisplayKeysPreview = action == QLatin1String("configuration.set_point_display_keys");
     const bool customNotificationPreview = action == QLatin1String("configuration.set_custom_notification");
@@ -1806,6 +1873,13 @@ static bool parseTabAndSettingsPreviewUpdates(const QJsonValue &action, const QJ
                 return false;
             }
             update.vJoyMouseSettings = parsedVJoyMouse;
+        }
+        if (forzaSettingsPreview) {
+            ForzaSettingsUpdate parsedForza;
+            if (!parseForzaSettingsUpdate(arguments.value(QStringLiteral("forza_settings")), parsedForza, errorOut)) {
+                return false;
+            }
+            update.forzaSettings = parsedForza;
         }
         if (globalSwitchTimeoutPreview) {
             using namespace QKeyMapperConstants;
@@ -2429,6 +2503,7 @@ MappingChangeRequest validateMappingChangeRequest(const QString &method, const Q
     const bool profileDescriptionPreview = preview && action == QLatin1String("configuration.set_description");
     const bool gyro2MouseParamsPreview = preview && action == QLatin1String("configuration.set_gyro2mouse_params");
     const bool vJoyMouseSettingsPreview = preview && action == QLatin1String("configuration.set_vjoy_mouse_settings");
+    const bool forzaSettingsPreview = preview && action == QLatin1String("configuration.set_forza_settings");
     const bool processIconTrayPreview = preview && action == QLatin1String("configuration.set_process_icon_as_tray_icon");
     const bool pointDisplayKeysPreview = preview && action == QLatin1String("configuration.set_point_display_keys");
     const bool customNotificationPreview = preview && action == QLatin1String("configuration.set_custom_notification");
@@ -2454,7 +2529,7 @@ MappingChangeRequest validateMappingChangeRequest(const QString &method, const Q
         || windowDisplayModePreview || saveWindowSizePreview || saveSplitterPositionPreview || playSoundEffectPreview
         || globalSwitchTimeoutPreview || fullscreenGlobalMappingPreview || key2MousePreview || gyro2MouseOptionsPreview || gamepadThresholdsPreview || gamepadTouchpadPreview || acceptVirtualGamepadInputPreview || vbuttonPanelPreview
         || generalNotificationStylePreview || customNotificationStylePreview || trayIconsPreview || tabFloatingWindowPreview || tabCustomImagePreview
-        || floatingButtonDragCoordPreview || floatingButtonSyncGroupNotePreview || floatingButtonSyncGroupMovePreview || generalUiPreferencesPreview || generalBehaviorPreview || mappingHotkeysPreview || profileDescriptionPreview || gyro2MouseParamsPreview || vJoyMouseSettingsPreview || processIconTrayPreview
+        || floatingButtonDragCoordPreview || floatingButtonSyncGroupNotePreview || floatingButtonSyncGroupMovePreview || generalUiPreferencesPreview || generalBehaviorPreview || mappingHotkeysPreview || profileDescriptionPreview || gyro2MouseParamsPreview || vJoyMouseSettingsPreview || forzaSettingsPreview || processIconTrayPreview
         || pointDisplayKeysPreview || customNotificationPreview || windowMatchCriteriaPreview || autoMatchForegroundPreview || sendToSameWindowsPreview || restoreProcessPathPreview || displayScalePreview || startupPositionPreview;
     const bool preferencesPreview = preview && action == QJsonValue(QStringLiteral("ibinput.preferences.update"));
     if (preview && !action.isUndefined() && (!action.isString()
@@ -2480,6 +2555,7 @@ MappingChangeRequest validateMappingChangeRequest(const QString &method, const Q
         : profileDescriptionPreview ? "description"
         : gyro2MouseParamsPreview ? "gyro2mouse_params"
         : vJoyMouseSettingsPreview ? "vjoy_mouse_settings"
+        : forzaSettingsPreview ? "forza_settings"
         : globalSwitchTimeoutPreview ? "timeout_ms"
         : fullscreenGlobalMappingPreview ? "fullscreen_global_mapping"
         : key2MousePreview ? "key2mouse"
@@ -3609,6 +3685,49 @@ void appendVJoyMouseSettingsCapabilities(QJsonArray &capabilities, const Capabil
 #ifdef Q_CC_MSVC
 __declspec(noinline)
 #endif
+void appendForzaSettingsCapabilities(QJsonArray &capabilities, const CapabilitySchemaContext &ctx)
+{
+    using namespace QKeyMapperConstants;
+    const auto thresholdSchema = [](double minVal, double maxVal) {
+        return QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("number")},
+            {QStringLiteral("minimum"), minVal},
+            {QStringLiteral("maximum"), maxVal},
+        };
+    };
+    const QJsonObject portSchema{
+        {QStringLiteral("type"), QStringLiteral("integer")},
+        {QStringLiteral("minimum"), DATA_PORT_MIN},
+        {QStringLiteral("maximum"), DATA_PORT_MAX},
+    };
+    const QJsonObject forzaSchema{
+        {QStringLiteral("type"), QStringLiteral("object")},
+        {QStringLiteral("additionalProperties"), false},
+        {QStringLiteral("minProperties"), 1},
+        {QStringLiteral("properties"), QJsonObject{
+            {QStringLiteral("brake_threshold"), thresholdSchema(GRIP_THRESHOLD_BRAKE_MIN, GRIP_THRESHOLD_BRAKE_MAX)},
+            {QStringLiteral("accel_threshold"), thresholdSchema(GRIP_THRESHOLD_ACCEL_MIN, GRIP_THRESHOLD_ACCEL_MAX)},
+            {QStringLiteral("data_port"), portSchema},
+        }},
+    };
+    auto previewCap = CapabilitySchemaContext::capability("configuration.set_forza_settings.preview", "qkm_preview_changes", Read | Configure, true,
+        CapabilitySchemaContext::schema({{QStringLiteral("action"), QJsonObject{{QStringLiteral("const"), QStringLiteral("configuration.set_forza_settings")}}},
+            {QStringLiteral("source_tab_ref"), ctx.reference},
+            {QStringLiteral("forza_settings"), forzaSchema}},
+            {QStringLiteral("action"), QStringLiteral("source_tab_ref"), QStringLiteral("forza_settings")}));
+    auto applyCap = CapabilitySchemaContext::capability("configuration.set_forza_settings.apply", "qkm_apply_changes", Read | Configure, false, ctx.settingsApplySchema);
+    for (auto *item : {&previewCap, &applyCap}) {
+        item->insert(QStringLiteral("limitations"), QJsonArray{QStringLiteral("loaded_configuration_profile"),
+            QStringLiteral("thresholds_max_5_decimals"),
+            QStringLiteral("idle_after_completed_cleanup"), QStringLiteral("memory_only_no_save_or_start")});
+        item->insert(QStringLiteral("validation_budget_ms"), MappingChangeBudgetMs);
+        capabilities.append(*item);
+    }
+}
+
+#ifdef Q_CC_MSVC
+__declspec(noinline)
+#endif
 void appendScaleGyroThresholdAndConfigLoadCapabilities(QJsonArray &capabilities, bool standardMode, const CapabilitySchemaContext &ctx)
 {
     auto restoreProcessPathPreviewCap = CapabilitySchemaContext::capability("configuration.restore_process_path.preview", "qkm_preview_changes", Read | Configure, true,
@@ -3751,6 +3870,7 @@ void appendScaleGyroThresholdAndConfigLoadCapabilities(QJsonArray &capabilities,
     appendProfileHotkeysAndDescriptionCapabilities(capabilities, ctx);
     appendGyro2MouseParamsCapabilities(capabilities, ctx);
     appendVJoyMouseSettingsCapabilities(capabilities, ctx);
+    appendForzaSettingsCapabilities(capabilities, ctx);
     if (standardMode) {
         auto load = CapabilitySchemaContext::capability("configuration.load.preview", "qkm_preview_changes", Read | Configure, true,
             CapabilitySchemaContext::schema({{QStringLiteral("action"), QJsonObject{{QStringLiteral("const"), QStringLiteral("configuration.load")}}},

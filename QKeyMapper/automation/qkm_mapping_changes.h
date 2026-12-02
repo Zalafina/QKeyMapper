@@ -274,6 +274,19 @@ struct VJoyMouseSettingsUpdate {
     }
 };
 
+struct ForzaSettingsUpdate {
+    std::optional<double> brakeThreshold;
+    std::optional<double> accelThreshold;
+    std::optional<int> dataPort;
+
+    bool hasAny() const
+    {
+        return brakeThreshold.has_value()
+            || accelThreshold.has_value()
+            || dataPort.has_value();
+    }
+};
+
 struct MappingUpdateArguments {
     QString sourceReference;
     QString sourceRevision;
@@ -351,6 +364,7 @@ struct MappingUpdateArguments {
     std::optional<QString> profileDescription;
     std::optional<Gyro2MouseParamsUpdate> gyro2MouseParams;
     std::optional<VJoyMouseSettingsUpdate> vJoyMouseSettings;
+    std::optional<ForzaSettingsUpdate> forzaSettings;
     std::optional<bool> processIconAsTrayIcon;
     std::optional<QString> showWindowPointKey;
     std::optional<QString> showScreenPointKey;

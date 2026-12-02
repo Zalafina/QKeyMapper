@@ -690,6 +690,48 @@ async def check_contract(exe):
                 assert not validator.is_valid(request), bad_vjoy_mouse
                 denied = await client.call_tool("qkm_preview_changes", request)
                 assert denied.is_error is True and denied.structured_content is None
+            forza_req = {"action": "configuration.set_forza_settings", "source_tab_ref": tab}
+            for good_forza in (
+                {"brake_threshold": 0.00001, "accel_threshold": 1000.0, "data_port": 65535},
+                {"brake_threshold": 12.34567, "data_port": 1},
+                {"accel_threshold": 7, "data_port": 5300.0},
+                {"data_port": 65535.0},
+            ):
+                request = {**forza_req, "forza_settings": good_forza}
+                validator.validate(request)
+                expect_not_connected(await client.call_tool("qkm_preview_changes", request))
+            for bad_forza in (
+                {"forza_settings": {}},
+                {"forza_settings": {"brake_threshold": 0.0}},
+                {"forza_settings": {"brake_threshold": -0.00001}},
+                {"forza_settings": {"brake_threshold": 0.000009}},
+                {"forza_settings": {"brake_threshold": 1000.00001}},
+                {"forza_settings": {"brake_threshold": None}},
+                {"forza_settings": {"accel_threshold": 0.0}},
+                {"forza_settings": {"accel_threshold": 1000.00001}},
+                {"forza_settings": {"accel_threshold": "7.0"}},
+                {"forza_settings": {"data_port": 0}},
+                {"forza_settings": {"data_port": 0.0}},
+                {"forza_settings": {"data_port": 65536}},
+                {"forza_settings": {"data_port": 65536.0}},
+                {"forza_settings": {"data_port": 5300.5}},
+                {"forza_settings": {"data_port": True}},
+                {"forza_settings": {"data_port": None}},
+                {"forza_settings": {"data_port": 5300, "extra": 1}},
+                {"forza_settings": {"data_port": 5300}, "extra": 1},
+            ):
+                request = {**forza_req, **bad_forza}
+                assert not validator.is_valid(request), bad_forza
+                denied = await client.call_tool("qkm_preview_changes", request)
+                assert denied.is_error is True and denied.structured_content is None
+            for bad_forza_precision in (
+                {"brake_threshold": 1.234567},
+                {"accel_threshold": 7.000001},
+            ):
+                request = {**forza_req, "forza_settings": bad_forza_precision}
+                assert validator.is_valid(request), bad_forza_precision
+                denied = await client.call_tool("qkm_preview_changes", request)
+                assert denied.is_error is True and denied.structured_content is None
             point_keys = {"action": "configuration.set_point_display_keys", "source_tab_ref": tab}
             for fields in ({"window_point_key": "None"}, {"screen_point_key": "F10"},
                            {"window_point_key": "None", "screen_point_key": "F10"},
@@ -879,7 +921,7 @@ async def check_contract(exe):
             legacy_preview_fields = set(previews["properties"]) - {
                 "copy_to", "macro", "ignore_rule", "table_insert_mode", "table_edit_trigger", "window_display_mode", "file_name",
                 "save_window_size", "save_splitter_position", "play_sound_effect", "timeout_ms",
-                "fullscreen_global_mapping", "key2mouse", "gyro2mouse_options", "gamepad_thresholds", "gamepad_touchpad", "accept_virtual_gamepad_input", "vbutton_panel", "notification_style", "tray_icons", "floating_window", "custom_image", "crosshair", "floating_button", "show_drag_coordinate", "sync_group_note", "sync_group_move", "general_ui_preferences", "general_behavior", "mapping_hotkeys", "description", "gyro2mouse_params", "vjoy_mouse_settings", "process_icon_as_tray_icon", "point_display_keys",
+                "fullscreen_global_mapping", "key2mouse", "gyro2mouse_options", "gamepad_thresholds", "gamepad_touchpad", "accept_virtual_gamepad_input", "vbutton_panel", "notification_style", "tray_icons", "floating_window", "custom_image", "crosshair", "floating_button", "show_drag_coordinate", "sync_group_note", "sync_group_move", "general_ui_preferences", "general_behavior", "mapping_hotkeys", "description", "gyro2mouse_params", "vjoy_mouse_settings", "forza_settings", "process_icon_as_tray_icon", "point_display_keys",
                 "custom_notification", "window_match_criteria", "auto_match_foreground", "send_to_same_windows", "startup_position",
                 "display_scale", "catalog_revision", "groups", "on_conflict", "import_draft_id", "group", "target_group"}
             move_rule, = (rule for rule in previews["oneOf"]

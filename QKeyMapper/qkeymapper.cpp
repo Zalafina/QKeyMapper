@@ -19755,6 +19755,78 @@ void QKeyMapper::resetVJoyMouseSettingsToDefaults(void)
     applyVJoyMouseSettings(VJoyMouseSettings{});
 }
 
+static double canonicalizeForzaThreshold(double value, double minVal, double maxVal)
+{
+    constexpr double ForzaScale = 100000.0;
+    const double bounded = qBound(minVal, std::isfinite(value) ? value : minVal, maxVal);
+    return std::round(bounded * ForzaScale) / ForzaScale;
+}
+
+static bool forzaSettingsEqual(const ForzaSettings &a, const ForzaSettings &b)
+{
+    constexpr double ForzaScale = 100000.0;
+    return qRound64(a.brakeThreshold * ForzaScale) == qRound64(b.brakeThreshold * ForzaScale)
+        && qRound64(a.accelThreshold * ForzaScale) == qRound64(b.accelThreshold * ForzaScale)
+        && a.dataPort == b.dataPort;
+}
+
+ForzaSettings QKeyMapper::getForzaSettings(void) const
+{
+    ForzaSettings settings;
+    if (!ui || !ui->brakeThresholdDoubleSpinBox || !ui->accelThresholdDoubleSpinBox || !ui->dataPortSpinBox) {
+        return settings;
+    }
+    settings.brakeThreshold = canonicalizeForzaThreshold(ui->brakeThresholdDoubleSpinBox->value(),
+        GRIP_THRESHOLD_BRAKE_MIN, GRIP_THRESHOLD_BRAKE_MAX);
+    settings.accelThreshold = canonicalizeForzaThreshold(ui->accelThresholdDoubleSpinBox->value(),
+        GRIP_THRESHOLD_ACCEL_MIN, GRIP_THRESHOLD_ACCEL_MAX);
+    settings.dataPort = ui->dataPortSpinBox->value();
+    return settings;
+}
+
+bool QKeyMapper::applyForzaSettings(const ForzaSettings &settings)
+{
+    if (!ui || !ui->brakeThresholdDoubleSpinBox || !ui->accelThresholdDoubleSpinBox || !ui->dataPortSpinBox) {
+        return false;
+    }
+    ForzaSettings normalized;
+    normalized.brakeThreshold = canonicalizeForzaThreshold(settings.brakeThreshold,
+        GRIP_THRESHOLD_BRAKE_MIN, GRIP_THRESHOLD_BRAKE_MAX);
+    normalized.accelThreshold = canonicalizeForzaThreshold(settings.accelThreshold,
+        GRIP_THRESHOLD_ACCEL_MIN, GRIP_THRESHOLD_ACCEL_MAX);
+    normalized.dataPort = qBound(DATA_PORT_MIN, settings.dataPort, DATA_PORT_MAX);
+
+    const bool changed = !forzaSettingsEqual(getForzaSettings(), normalized);
+
+    QWidget *const widgets[3] = {
+        ui->brakeThresholdDoubleSpinBox,
+        ui->accelThresholdDoubleSpinBox,
+        ui->dataPortSpinBox,
+    };
+    bool prevBlocked[3]{};
+    for (int i = 0; i < 3; ++i) {
+        prevBlocked[i] = widgets[i]->blockSignals(true);
+    }
+
+    ui->brakeThresholdDoubleSpinBox->setValue(normalized.brakeThreshold);
+    ui->accelThresholdDoubleSpinBox->setValue(normalized.accelThreshold);
+    ui->dataPortSpinBox->setValue(normalized.dataPort);
+
+    for (int i = 0; i < 3; ++i) {
+        widgets[i]->blockSignals(prevBlocked[i]);
+    }
+
+    if (changed) {
+        markSaveSettingDirty();
+    }
+    return changed;
+}
+
+void QKeyMapper::resetForzaSettingsToDefaults(void)
+{
+    applyForzaSettings(ForzaSettings{});
+}
+
 bool QKeyMapper::setMappingTabCommonInheritance(int tabIndex, bool includeCommon)
 {
     if (tabIndex < 0 || tabIndex >= s_KeyMappingTabInfoList.size() || isCommonMappingTabIndex(tabIndex)) return false;
@@ -29465,38 +29537,26 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
 #endif
     }
 
+    ForzaSettings forzaSettings;
     if (true == settingFile.contains(settingSelectStr+DATAPORT_NUMBER)){
-        int dataPortNumber = settingFile.value(settingSelectStr+DATAPORT_NUMBER).toInt();
-        ui->dataPortSpinBox->setValue(dataPortNumber);
+        forzaSettings.dataPort = settingFile.value(settingSelectStr+DATAPORT_NUMBER).toInt();
 #ifdef DEBUG_LOGOUT_ON
-        qDebug() << "[loadKeyMapSetting]" << "DataPortNumber =" << dataPortNumber;
+        qDebug() << "[loadKeyMapSetting]" << "DataPortNumber =" << forzaSettings.dataPort;
 #endif
     }
-    else {
-        ui->dataPortSpinBox->setValue(DATA_PORT_DEFAULT);
-    }
-
     if (true == settingFile.contains(settingSelectStr+GRIP_THRESHOLD_BRAKE)){
-        double gripThresholdBrake = settingFile.value(settingSelectStr+GRIP_THRESHOLD_BRAKE).toDouble();
-        ui->brakeThresholdDoubleSpinBox->setValue(gripThresholdBrake);
+        forzaSettings.brakeThreshold = settingFile.value(settingSelectStr+GRIP_THRESHOLD_BRAKE).toDouble();
 #ifdef DEBUG_LOGOUT_ON
-        qDebug() << "[loadKeyMapSetting]" << "GripThresholdBrake =" << gripThresholdBrake;
+        qDebug() << "[loadKeyMapSetting]" << "GripThresholdBrake =" << forzaSettings.brakeThreshold;
 #endif
     }
-    else {
-        ui->brakeThresholdDoubleSpinBox->setValue(GRIP_THRESHOLD_BRAKE_DEFAULT);
-    }
-
     if (true == settingFile.contains(settingSelectStr+GRIP_THRESHOLD_ACCEL)){
-        double gripThresholdAccel = settingFile.value(settingSelectStr+GRIP_THRESHOLD_ACCEL).toDouble();
-        ui->accelThresholdDoubleSpinBox->setValue(gripThresholdAccel);
+        forzaSettings.accelThreshold = settingFile.value(settingSelectStr+GRIP_THRESHOLD_ACCEL).toDouble();
 #ifdef DEBUG_LOGOUT_ON
-        qDebug() << "[loadKeyMapSetting]" << "GripThresholdAccel =" << gripThresholdAccel;
+        qDebug() << "[loadKeyMapSetting]" << "GripThresholdAccel =" << forzaSettings.accelThreshold;
 #endif
     }
-    else {
-        ui->accelThresholdDoubleSpinBox->setValue(GRIP_THRESHOLD_ACCEL_DEFAULT);
-    }
+    applyForzaSettings(forzaSettings);
 
     if (true == settingFile.contains(settingSelectStr+AUTOSTARTMAPPING_CHECKED)){
         bool ok = false;
@@ -29992,9 +30052,7 @@ void QKeyMapper::loadEmptyMapSetting()
     m_Gyro2MouseOptionDialog->setGyro2Mouse_MouseYRevert(false);
     resetVJoyMouseSettingsToDefaults();
     ui->filterKeysCheckBox->setChecked(true);
-    ui->dataPortSpinBox->setValue(DATA_PORT_DEFAULT);
-    ui->brakeThresholdDoubleSpinBox->setValue(GRIP_THRESHOLD_BRAKE_DEFAULT);
-    ui->accelThresholdDoubleSpinBox->setValue(GRIP_THRESHOLD_ACCEL_DEFAULT);
+    resetForzaSettingsToDefaults();
 
     ui->autoStartMappingCheckBox->setCheckState(Qt::Checked);
     setEnableSystemFilterKeyCheckedInternal(ENABLE_SYSTEM_FILTERKEY_CHECKED_DEFAULT);
@@ -39311,6 +39369,15 @@ static QJsonObject automationVJoyMouseState(const VJoyMouseSettings &settings, b
     return obj;
 }
 
+static QJsonObject automationForzaSettings(const ForzaSettings &settings)
+{
+    return {{QStringLiteral("brake_threshold"), canonicalizeForzaThreshold(settings.brakeThreshold,
+                GRIP_THRESHOLD_BRAKE_MIN, GRIP_THRESHOLD_BRAKE_MAX)},
+        {QStringLiteral("accel_threshold"), canonicalizeForzaThreshold(settings.accelThreshold,
+                GRIP_THRESHOLD_ACCEL_MIN, GRIP_THRESHOLD_ACCEL_MAX)},
+        {QStringLiteral("data_port"), settings.dataPort}};
+}
+
 static QJsonObject automationGeneralUiPreferences(const GeneralUiPreferencesSettings &settings)
 {
     return {{QStringLiteral("language"), settings.language},
@@ -40201,6 +40268,8 @@ QJsonObject QKeyMapper::collectAutomationState(bool includeAssetMetadata) const
     result.insert(QStringLiteral("vjoy_mouse_settings"),
         automationVJoyMouseState(getVJoyMouseSettings(), isVJoyMouseSettingsEditable(),
             ui && ui->enableVirtualJoystickCheckBox && ui->enableVirtualJoystickCheckBox->isChecked()));
+    result.insert(QStringLiteral("forza_settings"),
+        automationForzaSettings(getForzaSettings()));
     const auto categoryFilter = getCurrentCategoryFilters();
     result.insert(QStringLiteral("category_view"), QJsonObject{
         {QStringLiteral("available"), m_KeyMappingDataTable && m_KeyMappingDataTable->isCategoryColumnVisible()},
@@ -42553,6 +42622,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         const bool changingProfileDescription = updating && update.profileDescription.has_value();
         const bool changingGyro2MouseParams = updating && update.gyro2MouseParams.has_value();
         const bool changingVJoyMouseSettings = updating && update.vJoyMouseSettings.has_value();
+        const bool changingForzaSettings = updating && update.forzaSettings.has_value();
         const bool addingBlankTab = updating && update.addBlankTab;
         const bool copyingTab = updating && update.copyTab;
         const bool deletingTab = updating && update.deleteTab;
@@ -42563,7 +42633,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         const bool changingCommon = updating && update.tabIncludeCommon.has_value();
         const bool collapsingCommon = updating && update.tabCommonCollapsed.has_value();
         const bool changingCommonFeature = updating && update.commonFeatureEnabled.has_value();
-        const bool editingTab = renamingTab || changingTabHotkey || changingTabNotification || changingTabNotificationColors || changingTabFloatingWindow || changingTabCustomImage || changingFloatingButtonDragCoord || changingSyncGroupNote || movingFloatingButtonSyncGroup || changingGeneralUiPreferences || changingGeneralBehavior || changingMappingHotkeys || changingProfileDescription || changingGyro2MouseParams || changingVJoyMouseSettings || addingBlankTab || copyingTab || removingTabData
+        const bool editingTab = renamingTab || changingTabHotkey || changingTabNotification || changingTabNotificationColors || changingTabFloatingWindow || changingTabCustomImage || changingFloatingButtonDragCoord || changingSyncGroupNote || movingFloatingButtonSyncGroup || changingGeneralUiPreferences || changingGeneralBehavior || changingMappingHotkeys || changingProfileDescription || changingGyro2MouseParams || changingVJoyMouseSettings || changingForzaSettings || addingBlankTab || copyingTab || removingTabData
             || movingTab || changingCommon || collapsingCommon || changingCommonFeature || selectingTab
             || filteringCategories || settingDisabledVisibility || changingMappingDisplay || changingGeneralPreference
             || changingWindowDisplayMode || changingKey2Mouse || changingGyro2MouseOptions || changingGamepadThresholds || changingGamepadTouchpad || changingAcceptVirtualGamepadInput || changingVButtonPanel
@@ -42617,6 +42687,20 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             }
             return false;
         };
+        auto forzaBusy = [this, changingForzaSettings]() -> bool {
+            if (!changingForzaSettings) {
+                return false;
+            }
+            if (!ui || !ui->brakeThresholdDoubleSpinBox || !ui->accelThresholdDoubleSpinBox || !ui->dataPortSpinBox) {
+                return true;
+            }
+            if ((ui->brakeThresholdDoubleSpinBox->hasFocus() && !ui->brakeThresholdDoubleSpinBox->hasAcceptableInput())
+                || (ui->accelThresholdDoubleSpinBox->hasFocus() && !ui->accelThresholdDoubleSpinBox->hasAcceptableInput())
+                || (ui->dataPortSpinBox->hasFocus() && !ui->dataPortSpinBox->hasAcceptableInput())) {
+                return true;
+            }
+            return false;
+        };
         if (!mappingAdditionAllowed(tab) || hasOpenMappingEditor() || QApplication::activePopupWidget()
             || m_KeyMappingDataTable->hasActiveEditor()
             || (changingGeneralPreference && !m_GeneralAdvancedDialog)
@@ -42631,7 +42715,8 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             || (changingMappingHotkeys && (!ui || !ui->mappingStartKeyLineEdit || !ui->mappingStopKeyLineEdit || (update.mappingHotkeys->mappingStartKey.has_value() && ui->mappingStartKeyLineEdit->text() != s_MappingStartKeyString) || (update.mappingHotkeys->mappingStopKey.has_value() && ui->mappingStopKeyLineEdit->text() != s_MappingStopKeyString)))
             || (changingProfileDescription && (!ui || !ui->descriptionLineEdit))
             || gyro2MouseParamsBusy()
-            || vJoyMouseBusy()) {
+            || vJoyMouseBusy()
+            || forzaBusy()) {
             reject(QStringLiteral("context_busy"), QStringLiteral("Settings updates require the current idle source and completed cleanup, with no open editor or popup."));
             return;
         }
@@ -42641,7 +42726,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             && !changingGeneralNotificationStyle && !changingCustomNotificationStyle && !changingTrayIcons && !changingProcessIconAsTrayIcon
             && !changingPointDisplayKeys && !changingCustomNotification && !changingWindowMatchCriteria
             && !changingAutoMatchForeground && !changingSendToSameWindows && !restoringProcessPath && !changingDisplayScale && !changingTabCustomImage
-            && !changingFloatingButtonDragCoord && !changingSyncGroupNote && !movingFloatingButtonSyncGroup && !changingGeneralUiPreferences && !changingGeneralBehavior && !changingMappingHotkeys && !changingProfileDescription && !changingGyro2MouseParams && !changingVJoyMouseSettings
+            && !changingFloatingButtonDragCoord && !changingSyncGroupNote && !movingFloatingButtonSyncGroup && !changingGeneralUiPreferences && !changingGeneralBehavior && !changingMappingHotkeys && !changingProfileDescription && !changingGyro2MouseParams && !changingVJoyMouseSettings && !changingForzaSettings
             && isCommonMappingTabIndex(tab)) {
             reject(QStringLiteral("unsupported_capability"), QStringLiteral("This Tab action requires the current normal source."));
             return;
@@ -42662,7 +42747,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         }
         if ((changingWindowDisplayMode || changingKey2Mouse || changingGyro2MouseOptions || changingGamepadThresholds || changingGamepadTouchpad || changingAcceptVirtualGamepadInput || changingVButtonPanel || changingCustomNotificationStyle || changingProcessIconAsTrayIcon
                 || changingPointDisplayKeys || changingCustomNotification || changingWindowMatchCriteria
-                || changingAutoMatchForeground || changingSendToSameWindows || restoringProcessPath || changingSyncGroupNote || changingMappingHotkeys || changingProfileDescription || changingGyro2MouseParams || changingVJoyMouseSettings)
+                || changingAutoMatchForeground || changingSendToSameWindows || restoringProcessPath || changingSyncGroupNote || changingMappingHotkeys || changingProfileDescription || changingGyro2MouseParams || changingVJoyMouseSettings || changingForzaSettings)
             && currentSettingSelectGroupName() != m_LoadedMappingSettingGroup) {
             reject(QStringLiteral("stale_source"), QStringLiteral("The selected configuration does not match the loaded source."));
             return;
@@ -43778,6 +43863,20 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                     {QStringLiteral("before"), automationVJoyMouseSettings(before)},
                     {QStringLiteral("after"), automationVJoyMouseSettings(after)},
                     {QStringLiteral("persisted"), false}};
+            } else if (changingForzaSettings) {
+                const ForzaSettings before = getForzaSettings();
+                ForzaSettings after = before;
+                const auto &fz = *update.forzaSettings;
+                if (fz.brakeThreshold) after.brakeThreshold = *fz.brakeThreshold;
+                if (fz.accelThreshold) after.accelThreshold = *fz.accelThreshold;
+                if (fz.dataPort) after.dataPort = *fz.dataPort;
+                modified = !forzaSettingsEqual(before, after);
+                target.insert(QStringLiteral("scope"), QStringLiteral("loaded_configuration"));
+                target.insert(QStringLiteral("group"), m_LoadedMappingSettingGroup);
+                change = {{QStringLiteral("kind"), QStringLiteral("set_forza_settings")},
+                    {QStringLiteral("before"), automationForzaSettings(before)},
+                    {QStringLiteral("after"), automationForzaSettings(after)},
+                    {QStringLiteral("persisted"), false}};
             } else if (changingTabCustomImage) {
                 const auto &before = preparedTabImage.expectedBefore;
                 const auto &after = preparedTabImage.after;
@@ -44217,6 +44316,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             : changingProfileDescription ? QStringLiteral("configuration.set_description")
             : changingGyro2MouseParams ? QStringLiteral("configuration.set_gyro2mouse_params")
             : changingVJoyMouseSettings ? QStringLiteral("configuration.set_vjoy_mouse_settings")
+            : changingForzaSettings ? QStringLiteral("configuration.set_forza_settings")
             : changingProcessIconAsTrayIcon ? QStringLiteral("configuration.set_process_icon_as_tray_icon")
             : changingPointDisplayKeys ? QStringLiteral("configuration.set_point_display_keys")
             : changingCustomNotification ? QStringLiteral("configuration.set_custom_notification")
@@ -44508,6 +44608,16 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 if (vm.directMode) after.directMode = *vm.directMode;
                 if (!vJoyMouseSettingsEqual(before, after)) {
                     applyVJoyMouseSettings(after);
+                }
+            } else if (changingForzaSettings) {
+                const ForzaSettings before = getForzaSettings();
+                ForzaSettings after = before;
+                const auto &fz = *update.forzaSettings;
+                if (fz.brakeThreshold) after.brakeThreshold = *fz.brakeThreshold;
+                if (fz.accelThreshold) after.accelThreshold = *fz.accelThreshold;
+                if (fz.dataPort) after.dataPort = *fz.dataPort;
+                if (!forzaSettingsEqual(before, after)) {
+                    applyForzaSettings(after);
                 }
             } else if (changingProcessIconAsTrayIcon) {
                 m_MappingAdvancedDialog->setProcessIconAsTrayIcon(*update.processIconAsTrayIcon);
