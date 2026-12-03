@@ -4,7 +4,7 @@
 
 ## 当前状态与填写规则
 
-> **最新基线（`CFG-TRANSFER-EXT-283 [Gemini]`，基于 `003186d0` / `72a467f9`，`2026-12-03`）**：当前源码已实现 **`25` 个 Rust MCP 工具、`180` 项标准 / `172` 项演示映射变更能力（`qkm_get_capabilities` 总 `business_capabilities` `186`/`178`）**；`162～281` 与 `REVIEW-FIX-274-281-R1` 已获 Codex 复审 `PASS` 并推远端，`KEY-SYNTAX-282 [Gemini]`（`72a467f9`）与 `CFG-TRANSFER-EXT-283 [Gemini]`（配置导入／导出与删除扩展）已完成本机选验并待 Codex 复核。下方早期 `2026-10` 段落保留为历史演进记录；当前已交付能力与验收状态以[唯一主计划顶部卡片](qkeymapper_mcp_automation_plan_codex.md)及下表逐项标注为准。
+> **最新基线（`START-STOP-EXT-286 [Gemini]`，基于 `003186d0` / `f718425a`，`2026-12-03`）**：当前源码已实现 **`25` 个 Rust MCP 工具、`182` 项标准 / `174` 项演示映射变更能力（`qkm_get_capabilities` 总 `business_capabilities` `188`/`180`）**；`162～281` 与 `REVIEW-FIX-274-281-R1` 已获 Codex 复审 `PASS` 并推远端，`DOC-TRIM-282`（`70d17a74`）、`KEY-SYNTAX-282`（`72a467f9`）、`CFG-TRANSFER-EXT-283`（`a4acf99d`）、`WINDOW-GEOM-284`（`44be05f9`）、`SAFE-CONTROLS-ROLES-285`（`bb07943e`）与 `START-STOP-EXT-286`（`f718425a`）已完成本机选验并待 Codex 复核。下方早期 `2026-10` 段落保留为历史演进记录；当前已交付能力与验收状态以[唯一主计划顶部卡片](qkeymapper_mcp_automation_plan_codex.md)及下表逐项标注为准。
 
 EDIT-COMMON-155 补充 Common 同表原键冲突：现有启用冲突行保持，当前行禁用或保持禁用，预览只列本行且没有连带确认。需要禁用其他表仍走 154 确认；独立 disabled 开关保持原守卫。[选定验收](mapping_edit_validation.md#edit-common-155common-同表原键冲突)。
 
@@ -1001,4 +1001,3 @@ PC-W10／a8b8a6fa 的解析及 GUI 链路，当前 WRITE-64 候选不改这些�
 ## 历史切片附录压缩索引（DEMO-P1-108 ～ IB-MCP-139，全文固定锚点 `003186d0`）
 
 > `DOC-TRIM-282 [Gemini]` 将 `2026-10-28`～`2026-11-02` 的早期切片附录（`DEMO-P1-108`～`110`、`DELETE-111`～`113`、`DEMO-P2-114`～`129`、`PKG-130`、`DEMO-P3-131`～`133`、`PERSIST-134`～`136A`、`IB-MCP-139`）按固定锚点压缩归档，以保持本矩阵体积远低于 `256 KiB` 建议上限；完整逐行正文随时可通过 `git show 003186d0:handoff/qkeymapper_mcp_control/capability_matrix.md` 取回，对应运行证据保留在 [map67c1_validation.md](map67c1_validation.md) 与 [ibinput_mcp_integration_validation.md](ibinput_mcp_integration_validation.md)。当前最新已实现能力基线以[唯一计划顶部卡片](qkeymapper_mcp_automation_plan_codex.md)为准（`003186d0` 起为 `25` Rust MCP 工具、`180` 标准 / `172` 演示业务能力）。
-
