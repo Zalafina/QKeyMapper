@@ -41223,8 +41223,13 @@ void QKeyMapper::handleAutomationConfigurationExport(const QkmAutomation::Automa
             savedProfiles.insert(config.value(QStringLiteral("group")).toString());
     }
     for (const auto &group : std::as_const(groups)) {
-        if (!savedProfiles.contains(group) || group.compare(QLatin1String(CONFIG_FILE_TOPLEVEL_GROUPNAME), Qt::CaseInsensitive) == 0) {
-            fail(QStringLiteral("invalid_target"), QStringLiteral("Select ordinary saved groups from the current configuration catalog."));
+        const bool isGeneral = group == QLatin1String(CONFIG_FILE_TOPLEVEL_GROUPNAME);
+        const bool isGlobal = group == QLatin1String(GROUPNAME_GLOBALSETTING);
+        if (!isGeneral && !isGlobal
+            && (!savedProfiles.contains(group)
+                || group.compare(QLatin1String(CONFIG_FILE_TOPLEVEL_GROUPNAME), Qt::CaseInsensitive) == 0
+                || group.compare(QLatin1String(GROUPNAME_GLOBALSETTING), Qt::CaseInsensitive) == 0)) {
+            fail(QStringLiteral("invalid_target"), QStringLiteral("Select saved profiles, QKeyMapperGlobalSetting, or General from the current configuration catalog."));
             return;
         }
     }
@@ -41240,7 +41245,8 @@ void QKeyMapper::handleAutomationConfigurationExport(const QkmAutomation::Automa
     QStringList exported;
     for (auto it = values.begin(); it != values.end(); ++it) {
         const auto slash = it.key().indexOf(QLatin1Char('/'));
-        const auto group = it.key().left(slash);
+        const auto group = slash < 0 ? QString::fromLatin1(CONFIG_FILE_TOPLEVEL_GROUPNAME) : it.key().left(slash);
+        const auto fieldKey = slash < 0 ? it.key() : it.key().mid(slash + 1);
         if (exported.isEmpty() || exported.last() != group) {
             const auto section = '[' + encodeBackupIniIdentifier(group) + "]\n";
             if (document.size() + section.size() > MaxConfigurationBackupBytes) {
@@ -41250,7 +41256,7 @@ void QKeyMapper::handleAutomationConfigurationExport(const QkmAutomation::Automa
             document.append(section);
             exported.append(group);
         }
-        if (!appendBackupIniValue(document, encodeBackupIniIdentifier(it.key().mid(slash + 1)), it.value(), MaxConfigurationBackupBytes)) {
+        if (!appendBackupIniValue(document, encodeBackupIniIdentifier(fieldKey), it.value(), MaxConfigurationBackupBytes)) {
             fail(QStringLiteral("result_too_large"), QStringLiteral("The configuration backup exceeds 128 KiB."));
             return;
         }
@@ -41330,16 +41336,47 @@ void QKeyMapper::handleAutomationConfigurationImport(const QkmAutomation::Automa
         source.overwrite ? ConfigurationImportConflict::Overwrite : ConfigurationImportConflict::Keep);
     if (plan.status != ConfigurationImportStatus::Ok) {
         reject(plan.status == ConfigurationImportStatus::ExternalPath ? QStringLiteral("unsupported_profile_fields") : QStringLiteral("invalid_target"),
-            QStringLiteral("The selected group %1 cannot be imported. Check its exact name, active status and external path fields.").arg(plan.group));
+            QStringLiteral("The selected group %1 cannot be imported. Check its exact name and external path fields.").arg(plan.group));
         return;
+    }
+    if (plan.overwritesLoadedGroup) {
+        if (configurationOnlyDemo()) {
+            reject(QStringLiteral("unsupported_mode"), QStringLiteral("Overwriting the active configuration requires a standard product instance."));
+            return;
+        }
+        if (hasUnsavedSettingChanges()) {
+            reject(QStringLiteral("unsaved_changes"), QStringLiteral("Resolve the current draft explicitly before overwriting the active configuration."));
+            return;
+        }
     }
     OrderedMap<QString, QVariant> values;
     QSet<QString> changedGroups;
     QJsonArray changes;
     bool merging = false;
+    const auto extractVariantList = [](const QVariant &var, QVariantList &out) -> bool {
+        out.clear();
+        if (!var.isValid() || var.isNull()) return true;
+        if (var.userType() == QMetaType::QVariantList) {
+            out = var.toList();
+            return true;
+        }
+        if (var.userType() == QMetaType::QVariantMap) {
+            out.append(var);
+            return true;
+        }
+        if (var.userType() == QMetaType::QString && var.toString().isEmpty()) return true;
+        return false;
+    };
+    const auto hasBlockedKeySequence = [&](const QStringList &segments,
+        const OrderedMap<QString, MappingMacroData> &configMacros) -> bool {
+        if (segments.isEmpty()) return false;
+        const auto analysis = analyzeAutomationMappingSequence(segments, configMacros, s_UniversalMappingMacroList);
+        return analysis.blocked();
+    };
     for (const auto &group : plan.groups) {
         using Action = ConfigurationImportAction;
         const auto prefix = group.name + QLatin1Char('/');
+        const bool isGlobalGroup = group.name == QLatin1String(GROUPNAME_GLOBALSETTING);
         QJsonArray keys;
         if (group.action != Action::Keep) {
             const auto after = [&](const char *field) {
@@ -41351,19 +41388,100 @@ void QKeyMapper::handleAutomationConfigurationImport(const QkmAutomation::Automa
             QVariantMap paths;
             for (const char *field : {PROCESSINFO_FILEPATH, PROCESSINFO_CUSTOMICONPATH, MAPPINGTABLE_TABCUSTOMIMAGE_PATHLIST})
                 paths.insert(QLatin1String(field), after(field));
-            if (!configurationImportExternalPathField(paths).isEmpty() || after(ENABLESYSTEMFILTERKEY_CHECKED).toBool()
-                || after(AUTOSTARTMAPPING_CHECKED).toInt() == Qt::Checked) {
+            if (!configurationImportExternalPathField(paths, isGlobalGroup).isEmpty()) {
                 reject(QStringLiteral("unsupported_profile_fields"),
-                    QStringLiteral("The resulting group %1 uses external paths, automatic matching or system Filter Keys.").arg(group.name));
+                    QStringLiteral("The resulting group %1 uses external or disallowed path fields.").arg(group.name));
+                return;
+            }
+            if (configurationOnlyDemo() && after(AUTOSTARTMAPPING_CHECKED).toInt() == Qt::Checked) {
+                reject(QStringLiteral("unsupported_mode"),
+                    QStringLiteral("Automatic foreground matching requires a standard product instance."));
                 return;
             }
             const QVariant originals = after(KEYMAPDATA_ORIGINALKEYS);
             const QVariant mappings = after(KEYMAPDATA_MAPPINGKEYS);
+            const QVariant keyUpMappings = after(KEYMAPDATA_MAPPINGKEYS_KEYUP);
             if (originals.userType() != QMetaType::QString || mappings.userType() != QMetaType::QString
+                || (keyUpMappings.isValid() && !keyUpMappings.isNull() && keyUpMappings.userType() != QMetaType::QString)
                 || originals.toString().count(QLatin1String(SEPARATOR_KEYMAPDATA_LEVEL2))
                     != mappings.toString().count(QLatin1String(SEPARATOR_KEYMAPDATA_LEVEL2))) {
                 reject(QStringLiteral("invalid_configuration_backup"), QStringLiteral("The resulting group %1 lacks paired mapping columns.").arg(group.name));
                 return;
+            }
+            QVariantList rawMacros;
+            if (!extractVariantList(after(MACROLIST), rawMacros)) {
+                reject(QStringLiteral("invalid_configuration_backup"), QStringLiteral("The resulting group %1 contains an invalid MacroList.").arg(group.name));
+                return;
+            }
+            OrderedMap<QString, MappingMacroData> importedConfigMacros;
+            deserializeMappingMacros(rawMacros, importedConfigMacros);
+            for (auto it = importedConfigMacros.begin(); it != importedConfigMacros.end(); ++it) {
+                const QStringList segments = splitMappingKeyString(it.value().MappingMacro, SPLIT_WITH_NEXT);
+                if (hasBlockedKeySequence(segments, importedConfigMacros)) {
+                    reject(QStringLiteral("unsupported_capability"),
+                        QStringLiteral("Group %1 contains a macro referencing Run(...) or an unclassifiable macro chain.").arg(group.name));
+                    return;
+                }
+            }
+            const QStringList origTabs = originals.toString().split(QLatin1String(SEPARATOR_KEYMAPDATA_LEVEL2));
+            for (const QString &tabStr : origTabs) {
+                if (tabStr.isEmpty()) continue;
+                const QStringList rows = tabStr.split(QLatin1String(SEPARATOR_KEYMAPDATA_LEVEL1));
+                for (const QString &origKey : rows) {
+                    if (!origKey.isEmpty() && isAutomationSendOnOriginalKey(origKey)) {
+                        reject(QStringLiteral("unsupported_capability"),
+                            QStringLiteral("Group %1 contains a SendOnMapping* original key blocked for MCP import.").arg(group.name));
+                        return;
+                    }
+                }
+            }
+            const auto scanMappingColumns = [&](const QString &raw) -> bool {
+                const QStringList tabs = raw.split(QLatin1String(SEPARATOR_KEYMAPDATA_LEVEL2));
+                for (const QString &tabStr : tabs) {
+                    if (tabStr.isEmpty()) continue;
+                    const QStringList rows = tabStr.split(QLatin1String(SEPARATOR_KEYMAPDATA_LEVEL1));
+                    for (const QString &rowStr : rows) {
+                        if (rowStr.isEmpty()) continue;
+                        if (hasBlockedKeySequence(splitMappingKeyString(rowStr, SPLIT_WITH_NEXT), importedConfigMacros)) {
+                            return false;
+                        }
+                    }
+                }
+                return true;
+            };
+            if (!scanMappingColumns(mappings.toString())
+                || (keyUpMappings.userType() == QMetaType::QString && !scanMappingColumns(keyUpMappings.toString()))) {
+                reject(QStringLiteral("unsupported_capability"),
+                    QStringLiteral("Group %1 contains a mapping referencing Run(...) or an unclassifiable macro chain.").arg(group.name));
+                return;
+            }
+            QVariantList commonRows;
+            if (!extractVariantList(after(COMMONMAPPINGDATA), commonRows)) {
+                reject(QStringLiteral("invalid_configuration_backup"), QStringLiteral("The resulting group %1 contains invalid CommonMappingData.").arg(group.name));
+                return;
+            }
+            for (const QVariant &entry : commonRows) {
+                const QVariantMap rowMap = entry.toMap();
+                const QString origKey = rowMap.value(QLatin1String(KEYMAPDATA_ORIGINALKEYS)).toString();
+                if (!origKey.isEmpty() && isAutomationSendOnOriginalKey(origKey)) {
+                    reject(QStringLiteral("unsupported_capability"),
+                        QStringLiteral("Group %1 contains a CommonMappingData SendOnMapping* original key blocked for MCP import.").arg(group.name));
+                    return;
+                }
+                for (const char *col : {KEYMAPDATA_MAPPINGKEYS, KEYMAPDATA_MAPPINGKEYS_KEYUP}) {
+                    const QVariant colVar = rowMap.value(QLatin1String(col));
+                    QStringList segs;
+                    if (colVar.userType() == QMetaType::QStringList) {
+                        segs = colVar.toStringList();
+                    } else if (colVar.userType() == QMetaType::QString && !colVar.toString().isEmpty()) {
+                        segs = splitMappingKeyString(colVar.toString(), SPLIT_WITH_NEXT);
+                    }
+                    if (hasBlockedKeySequence(segs, importedConfigMacros)) {
+                        reject(QStringLiteral("unsupported_capability"),
+                            QStringLiteral("Group %1 contains a CommonMappingData mapping referencing Run(...) or an unclassifiable macro chain.").arg(group.name));
+                        return;
+                    }
+                }
             }
             merging = merging || group.action == Action::Merge;
             changedGroups.insert(group.name);
@@ -41399,6 +41517,7 @@ void QKeyMapper::handleAutomationConfigurationImport(const QkmAutomation::Automa
     const QJsonObject description{{QStringLiteral("action"), saving ? QStringLiteral("configuration.save_import") : QStringLiteral("configuration.import")},
         {QStringLiteral("target"), target}, {QStringLiteral("changes"), changes},
         {QStringLiteral("backup_sha256"), QString::fromLatin1(backupHash)},
+        {QStringLiteral("reloads_current_group"), plan.overwritesLoadedGroup},
         {QStringLiteral("confirmation_required"), saving || merging}, {QStringLiteral("modified"), false},
         {QStringLiteral("saved"), false}, {QStringLiteral("started_by_operation"), false}};
     if (QJsonDocument(description).toJson(QJsonDocument::Compact).size() > MaxFramePayload - 2048) {
@@ -41476,25 +41595,28 @@ void QKeyMapper::handleAutomationConfigurationImport(const QkmAutomation::Automa
     result.insert(QStringLiteral("modified"), true);
     result.insert(QStringLiteral("reloaded"), false);
     const QString selected = currentSettingSelectGroupName();
+    changedGroups.remove(QString::fromLatin1(GROUPNAME_GLOBALSETTING));
     const auto order = orderedSettingSelectUserGroups(file);
     auto *combo = ui->settingselectComboBox;
-    QSignalBlocker selectionGuard(combo);
-    for (int index = 0; index < order.size(); ++index) {
-        const auto &group = order.at(index);
-        if (!changedGroups.remove(group)) continue;
-        const auto label = settingSelectDisplayText(group, file.value(group + QLatin1Char('/') + QLatin1String(PROCESSINFO_DESCRIPTION)).toString());
-        const int existing = findSettingSelectIndexByGroupName(group);
-        if (existing >= 0) {
-            combo->setItemText(existing, label);
-            combo->setItemIcon(existing, s_Icon_Blank);
-        } else {
-            const int insertion = qMin(GLOBALSETTING_INDEX + 1 + index, combo->count());
-            combo->insertItem(insertion, s_Icon_Blank, label);
-            combo->setItemData(insertion, group, SETTINGSELECT_ACTUAL_GROUP_ROLE);
-            m_SettingSelectListWithoutDescription.insert(insertion, group);
+    {
+        QSignalBlocker selectionGuard(combo);
+        for (int index = 0; index < order.size(); ++index) {
+            const auto &group = order.at(index);
+            if (!changedGroups.remove(group)) continue;
+            const SettingSelectDisplayData displayData = buildSettingSelectDisplayData(file, group);
+            const int existing = findSettingSelectIndexByGroupName(group);
+            if (existing >= 0) {
+                combo->setItemText(existing, displayData.displayText);
+                combo->setItemIcon(existing, displayData.icon);
+            } else {
+                const int insertion = qMin(GLOBALSETTING_INDEX + 1 + index, combo->count());
+                combo->insertItem(insertion, displayData.icon, displayData.displayText);
+                combo->setItemData(insertion, group, SETTINGSELECT_ACTUAL_GROUP_ROLE);
+                m_SettingSelectListWithoutDescription.insert(insertion, group);
+            }
         }
+        setCurrentSettingSelectByGroupName(selected);
     }
-    setCurrentSettingSelectByGroupName(selected);
     const bool refreshed = changedGroups.isEmpty() && currentSettingSelectGroupName() == selected;
     result.insert(QStringLiteral("catalog_refreshed"), refreshed);
     if (!refreshed) {
@@ -41503,6 +41625,30 @@ void QKeyMapper::handleAutomationConfigurationImport(const QkmAutomation::Automa
         store.finish(owner, validation.id, QStringLiteral("failed"), result, code, message);
         server.replyError(request.connectionId, request.requestId, code, message);
         return;
+    }
+    if (plan.overwritesLoadedGroup) {
+        access.unlock();
+        bool reloaded = false;
+        if (m_KeyMapStatus == KEYMAP_IDLE && QKeyMapper_Worker::s_SourceReadAccess.runtimeRevision() == runtime
+            && server.isRequestCurrent(request)) {
+            reloaded = loadSelectedSettingGroup(selected) == selected
+                && m_MappingSourceLoadAccepted
+                && m_LoadedMappingSettingGroup == selected
+                && currentSettingSelectGroupName() == selected;
+        }
+        result.insert(QStringLiteral("reloaded"), reloaded);
+        result.insert(QStringLiteral("selected_group"), currentSettingSelectGroupName());
+        result.insert(QStringLiteral("loaded_group"), m_MappingSourceLoadAccepted
+            ? QJsonValue(m_LoadedMappingSettingGroup) : QJsonValue(QJsonValue::Null));
+        result.insert(QStringLiteral("load_generation"), QString::number(m_MappingLoadGeneration));
+        result.insert(QStringLiteral("has_unsaved_changes"), hasUnsavedSettingChanges());
+        if (!reloaded) {
+            const auto code = QStringLiteral("configuration_load_failed");
+            const auto message = QStringLiteral("The active configuration was saved to disk, but reloading it failed.");
+            store.finish(owner, validation.id, QStringLiteral("failed"), result, code, message);
+            server.replyError(request.connectionId, request.requestId, code, message);
+            return;
+        }
     }
     store.finish(owner, validation.id, QStringLiteral("applied"), result);
     server.reply(request.connectionId, request.requestId, store.operation(owner, validation.id));
@@ -41542,12 +41688,17 @@ void QKeyMapper::handleAutomationConfigurationList(const QkmAutomation::Automati
         reject(QStringLiteral("context_busy"), QStringLiteral("Configuration list changes require current authorization and an idle source after cleanup."));
         return;
     }
-    if (switching && configurationOnlyDemo()) {
-        reject(QStringLiteral("unsupported_mode"), QStringLiteral("Configuration loading requires a standard product instance."));
+    const bool removingCurrent = removing && !binding.group.isEmpty() && binding.group == m_LoadedMappingSettingGroup;
+    if ((switching || removingCurrent) && configurationOnlyDemo()) {
+        reject(QStringLiteral("unsupported_mode"), removingCurrent
+            ? QStringLiteral("Removing the active configuration requires a standard product instance.")
+            : QStringLiteral("Configuration loading requires a standard product instance."));
         return;
     }
-    if (switching && hasUnsavedSettingChanges()) {
-        reject(QStringLiteral("unsaved_changes"), QStringLiteral("Resolve the current draft explicitly before loading another configuration."));
+    if ((switching || removingCurrent) && hasUnsavedSettingChanges()) {
+        reject(QStringLiteral("unsaved_changes"), removingCurrent
+            ? QStringLiteral("Resolve the current draft explicitly before removing the active configuration.")
+            : QStringLiteral("Resolve the current draft explicitly before loading another configuration."));
         return;
     }
     QElapsedTimer budget;
@@ -41571,7 +41722,7 @@ void QKeyMapper::handleAutomationConfigurationList(const QkmAutomation::Automati
         {QStringLiteral("configuration_sha256"), QString::fromLatin1(QCryptographicHash::hash(
             snapshot.configurationData, QCryptographicHash::Sha256).toHex())},
         {QStringLiteral("runtime_revision"), QString::number(runtime)}};
-    if (switching) {
+    if (switching || removingCurrent) {
         context.insert(QStringLiteral("load_generation"), QString::number(m_MappingLoadGeneration));
         context.insert(QStringLiteral("source_epoch"), QString::number(m_AutomationSourceEpoch));
     }
@@ -41592,6 +41743,7 @@ void QKeyMapper::handleAutomationConfigurationList(const QkmAutomation::Automati
     QStringList after = before;
     int destination = -1;
     QString action = QStringLiteral("configuration.move");
+    QString predictedNextGroup;
     if (reset) {
         action = QStringLiteral("configuration.reset_order");
         after = settingSelectUserGroupsFromChildGroups(cache.childGroups());
@@ -41618,11 +41770,12 @@ void QKeyMapper::handleAutomationConfigurationList(const QkmAutomation::Automati
             }
             action = QStringLiteral("configuration.load");
         } else if (removing) {
-            if (binding.group == m_LoadedMappingSettingGroup) {
-                reject(QStringLiteral("invalid_target"), QStringLiteral("Only a non-current ordinary group can be removed."));
-                return;
-            }
             action = QStringLiteral("configuration.remove");
+            if (removingCurrent) {
+                predictedNextGroup = (source + 1 < before.size())
+                    ? before.at(source + 1)
+                    : (source > 0 ? before.at(source - 1) : QString::fromLatin1(GROUPNAME_GLOBALSETTING));
+            }
             after.removeAt(source);
         } else {
             destination = int(before.indexOf(binding.targetGroup));
@@ -41652,7 +41805,14 @@ void QKeyMapper::handleAutomationConfigurationList(const QkmAutomation::Automati
         result.insert(QStringLiteral("before_order"), QJsonArray::fromStringList(before));
         result.insert(QStringLiteral("after_order"), QJsonArray::fromStringList(after));
     }
-    if (removing) result.insert(QStringLiteral("clears_startup_selection"), cache.value(SETTINGSELECT).toString() == binding.group);
+    if (removing) {
+        result.insert(QStringLiteral("clears_startup_selection"), cache.value(SETTINGSELECT).toString() == binding.group);
+        result.insert(QStringLiteral("removes_current_group"), removingCurrent);
+        if (removingCurrent) {
+            result.insert(QStringLiteral("previous_group"), previousGroup);
+            result.insert(QStringLiteral("next_group"), predictedNextGroup);
+        }
+    }
     if (QJsonDocument(result).toJson(QJsonDocument::Compact).size() > MaxFramePayload - 2048) {
         reject(QStringLiteral("result_too_large"), QStringLiteral("The configuration list exceeds the preview response limit."));
         return;
@@ -41758,7 +41918,15 @@ void QKeyMapper::handleAutomationConfigurationList(const QkmAutomation::Automati
             saved = resetStoredSettingSelectOrder(file);
             if (saved) refreshSettingSelectOrder(file);
         } else if (removing) {
-            saved = removeSettingByIndex(findSettingSelectIndexByGroupName(binding.group), false);
+            if (removingCurrent) {
+                access.unlock();
+                if (!ready() || QKeyMapper_Worker::s_SourceReadAccess.runtimeRevision() != runtime
+                    || hasUnsavedSettingChanges() || !server.isRequestCurrent(request)) {
+                    reject(QStringLiteral("context_busy"), QStringLiteral("The source or authorization changed before removing the active configuration."));
+                    return;
+                }
+            }
+            saved = removeSettingByIndex(findSettingSelectIndexByGroupName(binding.group), false, removingCurrent);
         } else {
             saved = moveSettingSelectOrderEntry(binding.group, destination, false);
         }
@@ -41772,7 +41940,21 @@ void QKeyMapper::handleAutomationConfigurationList(const QkmAutomation::Automati
         }
         result.insert(QStringLiteral("saved"), true);
         result.insert(QStringLiteral("modified"), true);
-        if (currentSettingSelectUserGroups() != after || currentSettingSelectGroupName() != selection) {
+        if (removingCurrent) {
+            result.insert(QStringLiteral("reloaded"), m_MappingSourceLoadAccepted);
+            result.insert(QStringLiteral("selected_group"), currentSettingSelectGroupName());
+            result.insert(QStringLiteral("loaded_group"), m_MappingSourceLoadAccepted
+                ? QJsonValue(m_LoadedMappingSettingGroup) : QJsonValue(QJsonValue::Null));
+            result.insert(QStringLiteral("load_generation"), QString::number(m_MappingLoadGeneration));
+            result.insert(QStringLiteral("has_unsaved_changes"), hasUnsavedSettingChanges());
+            if (currentSettingSelectUserGroups() != after || currentSettingSelectGroupName() == binding.group || !m_MappingSourceLoadAccepted) {
+                const auto code = QStringLiteral("save_catalog_refresh_failed");
+                const auto message = QStringLiteral("The configuration was removed, but the replacement configuration could not be verified.");
+                store.finish(owner, validation.id, QStringLiteral("failed"), result, code, message);
+                server.replyError(request.connectionId, request.requestId, code, message);
+                return;
+            }
+        } else if (currentSettingSelectUserGroups() != after || currentSettingSelectGroupName() != selection) {
             const auto code = QStringLiteral("save_catalog_refresh_failed");
             const auto message = QStringLiteral("The change was saved but the visible catalog could not be verified.");
             store.finish(owner, validation.id, QStringLiteral("failed"), result, code, message);
@@ -46951,7 +47133,7 @@ void QKeyMapper::handleAutomationRequest(const QkmAutomation::AutomationRequest 
                 {QStringLiteral("required_scopes"), int(QkmAutomation::Read)}, {QStringLiteral("read_only"), true},
                 {QStringLiteral("max_groups"), QkmAutomation::MaxConfigurationBackupGroups},
                 {QStringLiteral("max_document_bytes"), QkmAutomation::MaxConfigurationBackupBytes},
-                {QStringLiteral("limitations"), QJsonArray{QStringLiteral("saved_profiles_only"),
+                {QStringLiteral("limitations"), QJsonArray{QStringLiteral("saved_profiles_global_and_general"),
                     QStringLiteral("current_idle_configuration_catalog"), QStringLiteral("document_only")}}},
             QJsonObject{{QStringLiteral("id"), QStringLiteral("source.read")},
                 {QStringLiteral("method"), QStringLiteral("qkm_query")},
@@ -55976,7 +56158,7 @@ bool QKeyMapper::removeSettingByIndex(int targetSettingIndex)
     return removeSettingByIndex(targetSettingIndex, true);
 }
 
-bool QKeyMapper::removeSettingByIndex(int targetSettingIndex, bool interactive)
+bool QKeyMapper::removeSettingByIndex(int targetSettingIndex, bool interactive, bool allowCurrentSelection)
 {
     if (targetSettingIndex == 0 || targetSettingIndex == GLOBALSETTING_INDEX) {
         return false;
@@ -56017,7 +56199,7 @@ bool QKeyMapper::removeSettingByIndex(int targetSettingIndex, bool interactive)
 
         const QString selection = currentSettingSelectGroupName();
         const bool removesSelection = selection == settingSelectStr;
-        if (!interactive && removesSelection) return false;
+        if (!interactive && !allowCurrentSelection && removesSelection) return false;
         const QString orderKey = QString::fromLatin1(SETTINGSELECT_ORDER_LIST);
         const QString startupKey = QString::fromLatin1(SETTINGSELECT);
         const bool hadOrder = settingFile.contains(orderKey);
@@ -56067,6 +56249,7 @@ bool QKeyMapper::removeSettingByIndex(int targetSettingIndex, bool interactive)
             ui->settingselectComboBox->removeItem(targetSettingIndex);
             m_SettingSelectListWithoutDescription.removeAt(targetSettingIndex);
             if (!removesSelection) setCurrentSettingSelectByGroupName(selection);
+            else ui->settingselectComboBox->setToolTip(ui->settingselectComboBox->currentText());
         }
 #ifdef DEBUG_LOGOUT_ON
         qDebug() << "[removeSetting] Remove setting select ->" << settingSelectStr;

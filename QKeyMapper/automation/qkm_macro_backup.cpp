@@ -1,4 +1,5 @@
 #include "qkm_macro_backup.h"
+#include "qkm_safe_image_asset.h"
 #include "../qkeymapper_constants.h"
 
 #include <QColor>
@@ -490,8 +491,7 @@ ConfigurationBackupDocument decodeConfigurationBackup(const QByteArray &document
             || section.compare("%General", Qt::CaseInsensitive) == 0) return Status::Ok;
         const auto name = decodeIniIdentifier(section);
         if (name.isEmpty()) return Status::InvalidFormat;
-        if (name.compare(QLatin1String(QKeyMapperConstants::CONFIG_FILE_TOPLEVEL_GROUPNAME), Qt::CaseInsensitive) == 0
-            || name.compare(QLatin1String(QKeyMapperConstants::GROUPNAME_GLOBALSETTING), Qt::CaseInsensitive) == 0) return Status::Ok;
+        if (name.compare(QLatin1String(QKeyMapperConstants::CONFIG_FILE_TOPLEVEL_GROUPNAME), Qt::CaseInsensitive) == 0) return Status::Ok;
 
         const auto foldedName = name.toCaseFolded();
         int index = indexByName.value(foldedName, -1);
@@ -520,18 +520,40 @@ ConfigurationBackupDocument decodeConfigurationBackup(const QByteArray &document
     return {Status::Ok, groups};
 }
 
-QString configurationImportExternalPathField(const QVariantMap &values)
+QString configurationImportExternalPathField(const QVariantMap &values, bool isGlobalGroup)
 {
     using namespace QKeyMapperConstants;
+    const auto validInAppRelative = [](const QString &path) {
+        if (path.isEmpty()) return true;
+        QString normalized;
+        QString error;
+        return isSafeInAppRelativeImageSyntax(path, normalized, error);
+    };
     for (auto field = values.cbegin(); field != values.cend(); ++field) {
-        const bool tabImages = field.key().compare(QLatin1String(MAPPINGTABLE_TABCUSTOMIMAGE_PATHLIST), Qt::CaseInsensitive) == 0;
-        if (!tabImages && field.key().compare(QLatin1String(PROCESSINFO_FILEPATH), Qt::CaseInsensitive) != 0
-            && field.key().compare(QLatin1String(PROCESSINFO_CUSTOMICONPATH), Qt::CaseInsensitive) != 0) continue;
-        if (!field.value().isValid()) continue;
-        if (field.value().userType() == QMetaType::QString && field.value().toString().isEmpty()) continue;
-        if (tabImages && field.value().userType() == QMetaType::QStringList) {
+        const bool isProcessPath = field.key().compare(QLatin1String(PROCESSINFO_FILEPATH), Qt::CaseInsensitive) == 0;
+        const bool isCustomIcon = field.key().compare(QLatin1String(PROCESSINFO_CUSTOMICONPATH), Qt::CaseInsensitive) == 0;
+        const bool isTabImages = field.key().compare(QLatin1String(MAPPINGTABLE_TABCUSTOMIMAGE_PATHLIST), Qt::CaseInsensitive) == 0;
+        if (!isProcessPath && !isCustomIcon && !isTabImages) continue;
+        if (!field.value().isValid() || field.value().isNull()) continue;
+        if (isProcessPath) {
+            if (field.value().userType() == QMetaType::QString && field.value().toString().isEmpty()) continue;
+            return field.key();
+        }
+        if (isCustomIcon) {
+            if (field.value().userType() == QMetaType::QString) {
+                const QString path = field.value().toString();
+                if (path.isEmpty()) continue;
+                if (!isGlobalGroup && validInAppRelative(path)) continue;
+            }
+            return field.key();
+        }
+        if (field.value().userType() == QMetaType::QString) {
+            if (validInAppRelative(field.value().toString())) continue;
+            return field.key();
+        }
+        if (field.value().userType() == QMetaType::QStringList) {
             const auto paths = field.value().toStringList();
-            if (std::all_of(paths.cbegin(), paths.cend(), [](const QString &path) { return path.isEmpty(); })) continue;
+            if (std::all_of(paths.cbegin(), paths.cend(), validInAppRelative)) continue;
         }
         return field.key();
     }
@@ -544,7 +566,7 @@ ConfigurationImportPlan planConfigurationImport(const ConfigurationBackupDocumen
     using ImportStatus = ConfigurationImportStatus;
     using Action = ConfigurationImportAction;
     if (document.status != Status::Ok || selected.isEmpty() || selected.size() > MaxConfigurationBackupGroups)
-        return {ImportStatus::InvalidSelection, {}, {}, {}};
+        return {ImportStatus::InvalidSelection, {}, {}, {}, false};
     QHash<QString, const ConfigurationBackupGroup *> byName;
     for (const auto &group : document.groups) byName.insert(group.name, &group);
 
@@ -558,27 +580,32 @@ ConfigurationImportPlan planConfigurationImport(const ConfigurationBackupDocumen
     const QString loadedName = loadedGroup.toCaseFolded();
     QSet<QString> seen;
     QList<ConfigurationImportGroup> groups;
+    bool overwritesLoadedGroup = false;
     for (const auto &name : selected) {
-        if (name.isEmpty() || seen.contains(name)) return {ImportStatus::InvalidSelection, name, {}, {}};
+        if (name.isEmpty() || seen.contains(name)) return {ImportStatus::InvalidSelection, name, {}, {}, false};
+        if (name.compare(QLatin1String(QKeyMapperConstants::GROUPNAME_GLOBALSETTING), Qt::CaseInsensitive) == 0
+            && name != QLatin1String(QKeyMapperConstants::GROUPNAME_GLOBALSETTING))
+            return {ImportStatus::InvalidSelection, name, {}, {}, false};
         seen.insert(name);
         const auto *source = byName.value(name);
-        if (!source) return {ImportStatus::UnknownGroup, name, {}, {}};
+        if (!source) return {ImportStatus::UnknownGroup, name, {}, {}, false};
         const auto folded = name.toCaseFolded();
         const auto saved = savedByFoldedName.constFind(folded);
         if (saved != savedByFoldedName.cend() && *saved != name)
-            return {ImportStatus::AmbiguousDestination, name, {}, {}};
+            return {ImportStatus::AmbiguousDestination, name, {}, {}, false};
         const bool exists = saved != savedByFoldedName.cend();
         if (exists && conflict == ConfigurationImportConflict::Keep) {
             groups.append(ConfigurationImportGroup{name, Action::Keep, {}});
             continue;
         }
-        if (folded == loadedName) return {ImportStatus::ActiveDestination, name, {}, {}};
-        const auto pathField = configurationImportExternalPathField(source->values);
-        if (!pathField.isEmpty()) return {ImportStatus::ExternalPath, name, pathField, {}};
+        if (!loadedName.isEmpty() && folded == loadedName) overwritesLoadedGroup = true;
+        const bool isGlobal = name == QLatin1String(QKeyMapperConstants::GROUPNAME_GLOBALSETTING);
+        const auto pathField = configurationImportExternalPathField(source->values, isGlobal);
+        if (!pathField.isEmpty()) return {ImportStatus::ExternalPath, name, pathField, {}, false};
         // The GUI writes the supplied keys into existing groups and leaves other keys intact.
         groups.append(ConfigurationImportGroup{name, exists ? Action::Merge : Action::Create, source->values});
     }
-    return {ImportStatus::Ok, {}, {}, groups};
+    return {ImportStatus::Ok, {}, {}, groups, overwritesLoadedGroup};
 }
 
 }

@@ -555,7 +555,7 @@ void McpControlTest::configurationBackupDecodesQtProfiles()
         for (auto it = previous.cbegin(); it != previous.cend(); ++it) file.setValue(it.key(), it.value());
         file.endGroup();
         file.setValue(second + QStringLiteral("/KeyMapData_OriginalKeys"), QStringLiteral("A"));
-        file.setValue(QStringLiteral("QKeyMapperGlobalSetting/Ignored"), QDateTime::currentDateTimeUtc());
+        file.setValue(QStringLiteral("QKeyMapperGlobalSetting/KeyMapData_OriginalKeys"), QStringLiteral("G"));
         file.setValue(QStringLiteral("Ignored"), QDateTime::currentDateTimeUtc());
         file.sync();
         QCOMPARE(file.status(), QSettings::NoError);
@@ -565,12 +565,12 @@ void McpControlTest::configurationBackupDecodesQtProfiles()
     const auto bytes = file.readAll();
     const auto legacy = decodeConfigurationBackup(bytes);
     QCOMPARE(legacy.status, BackupDecodeStatus::Ok);
-    QCOMPARE(legacy.groups.size(), 2);
+    QCOMPARE(legacy.groups.size(), 3);
     QVERIFY(QFile::copy(sourcePath, files.filePath(QStringLiteral("reference.ini"))));
     QSettings reference(files.filePath(QStringLiteral("reference.ini")), QSettings::IniFormat);
     QKeyMapperQtCompat::setIniCodecUtf8(reference);
     for (const auto &group : legacy.groups) {
-        QVERIFY(group.name == first || group.name == second);
+        QVERIFY(group.name == first || group.name == second || group.name == QLatin1String("QKeyMapperGlobalSetting"));
         reference.beginGroup(group.name);
         QCOMPARE(group.values.keys(), reference.childKeys());
         for (auto it = group.values.cbegin(); it != group.values.cend(); ++it) {
@@ -581,7 +581,7 @@ void McpControlTest::configurationBackupDecodesQtProfiles()
     }
 
     QByteArray mcp;
-    for (const auto &name : {second, first}) {
+    for (const auto &name : {second, first, QStringLiteral("QKeyMapperGlobalSetting")}) {
         mcp.append('[').append(encodeBackupIniIdentifier(name)).append("]\n");
         reference.beginGroup(name);
         const auto keys = reference.childKeys();
@@ -591,13 +591,15 @@ void McpControlTest::configurationBackupDecodesQtProfiles()
     }
     const auto current = decodeConfigurationBackup(mcp);
     QCOMPARE(current.status, BackupDecodeStatus::Ok);
-    QCOMPARE(current.groups.size(), 2);
+    QCOMPARE(current.groups.size(), 3);
     QCOMPARE(current.groups.at(0).name, second);
     QCOMPARE(current.groups.at(1).name, first);
+    QCOMPARE(current.groups.at(2).name, QStringLiteral("QKeyMapperGlobalSetting"));
     QCOMPARE(current.groups.at(1).values.value(QStringLiteral("position")).toPoint(), QPoint(-20, 300));
     QCOMPARE(current.groups.at(1).values.value(QStringLiteral("size")).toSize(), QSize(1050, 722));
     for (const auto &group : legacy.groups) {
-        const auto &decoded = current.groups.at(group.name == second ? 0 : 1);
+        const int idx = group.name == second ? 0 : (group.name == first ? 1 : 2);
+        const auto &decoded = current.groups.at(idx);
         QCOMPARE(decoded.values, group.values);
     }
 }
@@ -605,7 +607,8 @@ void McpControlTest::configurationBackupDecodesQtProfiles()
 void McpControlTest::configurationBackupChecksBoundsAndScope()
 {
     const auto status = [](const QByteArray &bytes) { return decodeConfigurationBackup(bytes).status; };
-    QCOMPARE(status("[General]\nLanguageIndex=1\n[QKeyMapperGlobalSetting]\nKey=A\n"), BackupDecodeStatus::MissingRequiredField);
+    QCOMPARE(status("[General]\nLanguageIndex=1\n"), BackupDecodeStatus::MissingRequiredField);
+    QCOMPARE(status("[General]\nLanguageIndex=1\n[QKeyMapperGlobalSetting]\nKey=A\n"), BackupDecodeStatus::Ok);
     QCOMPARE(status("[Primary]\nValue=A\nValue=B\n"), BackupDecodeStatus::InvalidFormat);
     QCOMPARE(status("[Primary]\nValue=A\nvalue=B\n"), BackupDecodeStatus::InvalidFormat);
     QCOMPARE(status("[Primary]\nValue=A\n[primary]\nOther=B\n"), BackupDecodeStatus::InvalidFormat);
@@ -676,25 +679,44 @@ void McpControlTest::configurationImportPreservesScope()
     using Conflict = ConfigurationImportConflict;
     using Status = ConfigurationImportStatus;
     const QString loaded = QStringLiteral("Loaded");
-    const auto document = decodeConfigurationBackup("[Loaded]\nPROCESSINFO_CUSTOMICONPATH=asset.ico\n"
-        "[UnsafeTab]\nMappingTable_TabCustomImage_PathList=, asset.png\n"
+    const QString globalName = QStringLiteral("QKeyMapperGlobalSetting");
+    const auto document = decodeConfigurationBackup(
+        "[Loaded]\nPROCESSINFO_CUSTOMICONPATH=icons/asset.ico\n"
+        "[UnsafeIcon]\nPROCESSINFO_CUSTOMICONPATH=C:/External/asset.ico\n"
+        "[TraversalIcon]\nPROCESSINFO_CUSTOMICONPATH=../escape.ico\n"
+        "[SafeTab]\nMappingTable_TabCustomImage_PathList=, icons/tab.png\n"
+        "[UnsafeTab]\nMappingTable_TabCustomImage_PathList=, C:/External/asset.png\n"
         "[UnsafeProcess]\nProcessInfo_FilePath=C:/Synthetic/Example.exe\n"
+        "[QKeyMapperGlobalSetting]\nPROCESSINFO_CUSTOMICONPATH=icons/global.ico\n"
         "[Clear]\nProcessInfo_FilePath=\nProcessInfo_CustomIconPath=\nMappingTable_TabCustomImage_PathList=, , \n");
     QCOMPARE(document.status, BackupDecodeStatus::Ok);
     const auto keepLoaded = planConfigurationImport(document, {loaded}, {loaded}, loaded, Conflict::Keep);
     QCOMPARE(keepLoaded.status, Status::Ok);
     QCOMPARE(keepLoaded.groups.first().action, ConfigurationImportAction::Keep);
+    QCOMPARE(keepLoaded.overwritesLoadedGroup, false);
     const auto overwriteLoaded = planConfigurationImport(document, {loaded}, {loaded}, loaded, Conflict::Overwrite);
-    QCOMPARE(overwriteLoaded.status, Status::ActiveDestination);
-    QCOMPARE(overwriteLoaded.group, loaded);
+    QCOMPARE(overwriteLoaded.status, Status::Ok);
+    QCOMPARE(overwriteLoaded.groups.first().action, ConfigurationImportAction::Merge);
+    QCOMPARE(overwriteLoaded.overwritesLoadedGroup, true);
     const auto caseCollision = planConfigurationImport(document, {loaded}, {QStringLiteral("loaded")}, {}, Conflict::Keep);
     QCOMPARE(caseCollision.status, Status::AmbiguousDestination);
     const auto twoMatches = planConfigurationImport(document, {loaded}, {loaded, QStringLiteral("LOADED")}, {}, Conflict::Keep);
     QCOMPARE(twoMatches.status, Status::AmbiguousDestination);
-    const auto icons = planConfigurationImport(document, {QStringLiteral("Clear"), loaded}, {}, {}, Conflict::Keep);
-    QCOMPARE(icons.status, Status::ExternalPath);
-    QCOMPARE(icons.field, QStringLiteral("PROCESSINFO_CUSTOMICONPATH"));
-    QVERIFY(icons.groups.isEmpty());
+    const auto wrongCaseGlobal = planConfigurationImport(document, {QStringLiteral("qkeymapperglobalsetting")}, {}, {}, Conflict::Overwrite);
+    QCOMPARE(wrongCaseGlobal.status, Status::InvalidSelection);
+    const auto unsafeIcon = planConfigurationImport(document, {QStringLiteral("Clear"), QStringLiteral("UnsafeIcon")}, {}, {}, Conflict::Keep);
+    QCOMPARE(unsafeIcon.status, Status::ExternalPath);
+    QCOMPARE(unsafeIcon.field, QStringLiteral("PROCESSINFO_CUSTOMICONPATH"));
+    QVERIFY(unsafeIcon.groups.isEmpty());
+    const auto traversalIcon = planConfigurationImport(document, {QStringLiteral("TraversalIcon")}, {}, {}, Conflict::Keep);
+    QCOMPARE(traversalIcon.status, Status::ExternalPath);
+    QCOMPARE(traversalIcon.field, QStringLiteral("PROCESSINFO_CUSTOMICONPATH"));
+    const auto globalIcon = planConfigurationImport(document, {globalName}, {}, {}, Conflict::Overwrite);
+    QCOMPARE(globalIcon.status, Status::ExternalPath);
+    QCOMPARE(globalIcon.field, QStringLiteral("PROCESSINFO_CUSTOMICONPATH"));
+    const auto safeTab = planConfigurationImport(document, {QStringLiteral("SafeTab")}, {}, {}, Conflict::Keep);
+    QCOMPARE(safeTab.status, Status::Ok);
+    QCOMPARE(safeTab.groups.first().action, ConfigurationImportAction::Create);
     const auto tab = planConfigurationImport(document, {QStringLiteral("UnsafeTab")}, {}, {}, Conflict::Keep);
     QCOMPARE(tab.status, Status::ExternalPath);
     QCOMPARE(tab.field, QStringLiteral("MappingTable_TabCustomImage_PathList"));

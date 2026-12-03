@@ -5103,8 +5103,9 @@ QJsonArray mappingChangeCapabilities(bool standardMode)
                 QStringLiteral("file_name"), QStringLiteral("on_conflict")}));
     stage.insert(QStringLiteral("max_document_bytes"), MaxConfigurationBackupBytes);
     stage.insert(QStringLiteral("max_groups"), MaxConfigurationBackupGroups);
-    const QJsonArray importLimits{QStringLiteral("ordinary_groups_no_external_assets"), QStringLiteral("idle_after_completed_cleanup"),
-        QStringLiteral("preserve_loaded_configuration"), QStringLiteral("same_name_merge_only_supplied_fields"),
+    const QJsonArray importLimits{QStringLiteral("ordinary_and_global_groups_in_app_assets_run_and_sendon_blocked"),
+        QStringLiteral("idle_after_completed_cleanup"),
+        QStringLiteral("reload_loaded_group_when_overwritten_clean"), QStringLiteral("same_name_merge_only_supplied_fields"),
         QStringLiteral("require_explicit_save_of_owned_draft")};
     auto stageApply = capability("configuration.import.apply", "qkm_apply_changes", Read | Configure, false, macroApplySchema);
     auto importSave = capability("configuration.save_import.preview", "qkm_preview_changes", Read | Configure, true,
@@ -5144,7 +5145,7 @@ QJsonArray mappingChangeCapabilities(bool standardMode)
             {QStringLiteral("catalog_revision"), revision}, {QStringLiteral("group"), groupName}},
             {QStringLiteral("action"), QStringLiteral("catalog_revision"), QStringLiteral("group")}));
     auto removeConfigurationApply = capability("configuration.remove.apply", "qkm_apply_changes", Read | Configure, false, deleteApplySchema);
-    const QJsonArray removeLimits{QStringLiteral("idle_after_completed_cleanup"), QStringLiteral("non_current_ordinary_group_only"),
+    const QJsonArray removeLimits{QStringLiteral("idle_after_completed_cleanup"), QStringLiteral("ordinary_groups_clean_current_reloads_next"),
         QStringLiteral("preserve_selected_configuration_and_drafts")};
     for (auto *item : {&removeConfiguration, &removeConfigurationApply}) {
         item->insert(QStringLiteral("limitations"), removeLimits);

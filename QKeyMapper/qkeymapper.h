@@ -2567,7 +2567,7 @@ private:
     void refreshSettingSelectOrder(QSettings &settingFile);
     bool moveSettingSelectOrderEntry(const QString &settingName, int targetUserIndex, bool showWriteFailure = true);
     bool removeSettingByName(const QString &settingName);
-    bool removeSettingByIndex(int targetSettingIndex, bool interactive);
+    bool removeSettingByIndex(int targetSettingIndex, bool interactive, bool allowCurrentSelection = false);
     struct SettingSaveResult {
         enum class Failure { None, StateRejected, InvalidTarget, OverwriteCancelled,
             ConfigurationUnavailable, WriteFailed, ReloadFailed };
