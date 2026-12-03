@@ -73,6 +73,14 @@ public:
         return mapper->m_mappingStopRestoreSetting == QStringLiteral("McpReturn")
             && !mapper->m_LastAutoMatchedSettingTimer.isActive();
     }
+    static bool windowGeometryAllowed(QKeyMapper *mapper)
+    {
+        return mapper->windowGeometryAdjustmentAllowed();
+    }
+    static QString idleBusyMessage(QKeyMapper *mapper, const QString &fallback)
+    {
+        return mapper->automationIdleContextBusyMessage(fallback);
+    }
     static quint64 loadGeneration(QKeyMapper *mapper) { return mapper->m_MappingLoadGeneration; }
     static QString loadedGroup(QKeyMapper *mapper) { return mapper->m_LoadedMappingSettingGroup; }
     static bool loadAccepted(QKeyMapper *mapper) { return mapper->m_MappingSourceLoadAccepted; }
@@ -530,6 +538,8 @@ void installGuiStopTest(QKeyMapper_Worker *worker, const QString &mode, int cycl
                 ++result->guiStopTimeouts;
                 result->guiStopTrace.append(QStringLiteral("%1:timeout").arg(operation));
                 result->guiStopBlockedAtTimeout = mapper->m_KeyMapStatus == QKeyMapper::KEYMAP_STOPPING
+                    && !QkmMappingStopTestAccess::windowGeometryAllowed(mapper)
+                    && QkmMappingStopTestAccess::idleBusyMessage(mapper, QStringLiteral("fallback")).contains(QStringLiteral("stopping"))
                     && QKeyMapper_Worker::s_MappingInputClosed.loadAcquire()
                     && !button->isEnabled() && !editor->isEnabled() && result->guiStopUnhooks == cycle - 1
                     && result->guiStopCompletions == cycle - 1
@@ -544,6 +554,8 @@ void installGuiStopTest(QKeyMapper_Worker *worker, const QString &mode, int cycl
                 ++result->guiStopCompletions;
                 result->guiStopTrace.append(QStringLiteral("%1:completed:%2").arg(operation).arg(timedOut));
                 result->passed = result->passed && mapper->m_KeyMapStatus == QKeyMapper::KEYMAP_IDLE
+                    && QkmMappingStopTestAccess::windowGeometryAllowed(mapper)
+                    && QkmMappingStopTestAccess::idleBusyMessage(mapper, QStringLiteral("fallback")) == QStringLiteral("fallback")
                     && !QKeyMapper_Worker::s_MappingInputClosed.loadAcquire() && button->isEnabled() && editor->isEnabled()
                     && result->guiStopUnhooks == cycle && result->guiStopDowns.loadAcquire() == cycle
                     && result->guiStopUps.loadAcquire() == cycle && result->guiStopCompletions == cycle

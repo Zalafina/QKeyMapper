@@ -1372,7 +1372,8 @@ struct WindowGeometryFields {
 #[serde(deny_unknown_fields)]
 struct WindowGeometry {
     action: String,
-    source_tab_ref: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_tab_ref: Option<String>,
     window_geometry: WindowGeometryFields,
 }
 
@@ -1733,6 +1734,13 @@ pub fn parse(tool: &str, arguments: Object) -> Result<Object, InvalidMessage> {
         }),
         "qkm_wait_state" => typed(arguments, StateWait::valid),
         "qkm_preview_changes" => {
+            let mut arguments = arguments;
+            let after_stop = match arguments.remove("after_stop_operation_id") {
+                Some(Value::String(s)) if id(&s) => Some(s),
+                Some(_) => return Err(InvalidMessage),
+                None => None,
+            };
+            let parse_preview = |arguments: Object| -> Result<Object, InvalidMessage> {
             match arguments.get("action").and_then(Value::as_str) {
                 Some("general.set_table_insert_mode") => {
                     return typed(arguments, |v: &TableInsertMode| {
@@ -2686,16 +2694,17 @@ pub fn parse(tool: &str, arguments: Object) -> Result<Object, InvalidMessage> {
                     });
                 }
                 Some("general.set_window_geometry") => {
-                    if arguments
-                        .get("window_geometry")
-                        .and_then(Value::as_object)
-                        .is_some_and(|fields| fields.values().any(Value::is_null))
+                    if arguments.get("source_tab_ref").is_some_and(Value::is_null)
+                        || arguments
+                            .get("window_geometry")
+                            .and_then(Value::as_object)
+                            .is_some_and(|fields| fields.values().any(Value::is_null))
                     {
                         return Err(InvalidMessage);
                     }
                     return typed(arguments, |v: &WindowGeometry| {
                         let fields = &v.window_geometry;
-                        tab_ref(&v.source_tab_ref)
+                        v.source_tab_ref.as_deref().is_none_or(tab_ref)
                             && (fields.base_size.is_some()
                                 || fields.position.is_some()
                                 || fields.splitter_sizes.is_some()
@@ -3073,6 +3082,12 @@ pub fn parse(tool: &str, arguments: Object) -> Result<Object, InvalidMessage> {
                 values.entry("insert_row".to_owned()).or_insert(Value::Null);
             }
             Ok(values)
+            };
+            let mut validated = parse_preview(arguments)?;
+            if let Some(op_id) = after_stop {
+                validated.insert("after_stop_operation_id".to_owned(), Value::String(op_id));
+            }
+            Ok(validated)
         }
         "qkm_apply_changes" => {
             let mut values = typed(arguments, |v: &Apply| id(&v.preview_id))?;
@@ -4906,10 +4921,26 @@ mod tests {
             json!({"action": "general.set_window_geometry", "source_tab_ref": tab, "window_geometry": {"splitter_sizes": [420, 680]}}),
             json!({"action": "general.set_window_geometry", "source_tab_ref": tab, "window_geometry": {"reset_splitter": true}}),
             json!({"action": "general.set_window_geometry", "source_tab_ref": tab, "window_geometry": {"base_size": {"width": 1130, "height": 462}, "position": {"x": -100, "y": 0}, "splitter_sizes": [500, 600]}}),
+            json!({"action": "general.set_window_geometry", "window_geometry": {"base_size": {"width": 1200, "height": 680}}}),
+            json!({"action": "general.set_window_geometry", "window_geometry": {"position": {"x": 120, "y": 80}}}),
+            json!({"action": "general.set_window_geometry", "window_geometry": {"splitter_sizes": [420, 680]}}),
+            json!({"action": "general.set_window_geometry", "window_geometry": {"reset_splitter": true}}),
+            json!({"action": "general.set_window_geometry", "window_geometry": {"position": {"x": 120, "y": 80}}, "after_stop_operation_id": "0123456789abcdef0123456789abcdef"}),
+            json!({"action": "tab.rename", "source_tab_ref": tab, "tab_name": "AfterStop", "after_stop_operation_id": "0123456789abcdef0123456789abcdef"}),
         ] {
-            assert!(preview(&ok).is_ok(), "{ok}");
+            let parsed = preview(&ok);
+            assert!(parsed.is_ok(), "{ok}");
+            if let Some(expected_stop) = ok.get("after_stop_operation_id") {
+                assert_eq!(parsed.unwrap().get("after_stop_operation_id"), Some(expected_stop));
+            }
         }
         for bad in [
+            json!({"action": "general.set_window_geometry", "source_tab_ref": null, "window_geometry": {"reset_splitter": true}}),
+            json!({"action": "general.set_window_geometry", "source_tab_ref": "", "window_geometry": {"reset_splitter": true}}),
+            json!({"action": "general.set_window_geometry", "window_geometry": {"reset_splitter": true}, "after_stop_operation_id": null}),
+            json!({"action": "general.set_window_geometry", "window_geometry": {"reset_splitter": true}, "after_stop_operation_id": "not-hex"}),
+            json!({"action": "general.set_window_geometry", "window_geometry": {"reset_splitter": true}, "after_stop_operation_id": "0123456789ABCDEF0123456789abcdef"}),
+            json!({"action": "tab.rename", "source_tab_ref": tab, "tab_name": "BadStop", "after_stop_operation_id": "012345"}),
             json!({"action": "general.set_window_geometry", "source_tab_ref": tab, "window_geometry": {}}),
             json!({"action": "general.set_window_geometry", "source_tab_ref": tab, "window_geometry": {"base_size": {"width": 1129, "height": 500}}}),
             json!({"action": "general.set_window_geometry", "source_tab_ref": tab, "window_geometry": {"base_size": {"width": 1200, "height": 461}}}),

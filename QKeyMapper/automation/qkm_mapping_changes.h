@@ -517,6 +517,7 @@ struct MappingChangeRequest {
     QString instance;
     QString startSourceRevision;
     QString startSourceTabRef;
+    QString afterStopOperationId;
     bool confirmConflicts = false;
     bool confirmScope = false;
     bool confirmOverwrite = false;
@@ -604,9 +605,11 @@ public:
     enum class RunReservation { Reserved, Conflict, Full };
     RunReservation reserveStart(const MappingChangeOwner &owner, const QString &id, const QJsonObject &target);
     RunReservation reserveStop(const MappingChangeOwner &owner, const QString &id, bool idle, bool initiated,
-        bool cleanupObserved);
+        bool cleanupObserved, quint64 cleanupGeneration = 0, quint64 runtimeRevision = 0);
     void bindStop(const QString &id, quint64 generation, bool timedOut);
-    void observeStop(quint64 generation, bool completed, bool timedOut);
+    void observeStop(quint64 generation, bool completed, bool timedOut, quint64 completedRuntimeRevision = 0);
+    bool verifyCompletedStop(const MappingChangeOwner &owner, const QString &stopOperationId,
+        bool currentIdle, quint64 currentCleanupGeneration, quint64 currentRuntimeRevision, QString &errorOut);
     QJsonObject operation(const MappingChangeOwner &owner, const QString &id);
     void clear();
 private:
@@ -618,6 +621,7 @@ private:
         QJsonObject value;
         qint64 created = 0;
         quint64 stopGeneration = 0;
+        quint64 completedRuntimeRevision = 0;
         std::optional<ConfigurationImportBinding> configurationImportDraft;
     };
     qint64 now();
@@ -627,7 +631,7 @@ private:
     bool remember(const MappingChangeOwner &owner, const QString &id, QJsonObject value);
     bool releaseConfigurationImportDraft(const MappingChangeOwner &owner, const QString &id, const QString &state);
     RunReservation reserveRun(const MappingChangeOwner &owner, const QString &id, QJsonObject value);
-    void updateStop(Operation &operation, bool completed, bool timedOut);
+    void updateStop(Operation &operation, bool completed, bool timedOut, quint64 completedRuntimeRevision = 0);
     QElapsedTimer m_clock;
     QHash<QString, MappingChangePreview> m_previews;
     QHash<QString, Operation> m_results;

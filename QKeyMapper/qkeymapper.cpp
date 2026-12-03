@@ -3832,7 +3832,9 @@ QKeyMapper::QKeyMapper(QWidget *parent) :
         if (m_AutomationMappingChanges) m_AutomationMappingChanges->observeStop(generation, false, true);
     });
     connect(this, &QKeyMapper::mappingCleanupCompleted_Signal, this, [this](quint64 generation, bool timedOut) {
-        if (m_AutomationMappingChanges) m_AutomationMappingChanges->observeStop(generation, true, timedOut);
+        if (m_AutomationMappingChanges) {
+            m_AutomationMappingChanges->observeStop(generation, true, timedOut, m_AutomationSourceCleanupRevision);
+        }
     });
     connect(m_GeneralAdvancedDialog, &QGeneralAdvancedDialog::mcpControlRequested, this, &QKeyMapper::showMcpControlDialog);
     m_IgnoreRulesListDialog = new QIgnoreWindowInfoListDialog(this);
@@ -41499,7 +41501,8 @@ void QKeyMapper::handleAutomationConfigurationImport(const QkmAutomation::Automa
     };
     if (!ready() || !m_AutomationSettingsReader || (request.scopes & (Read | Configure)) != (Read | Configure)
         || !server.isRequestCurrent(request)) {
-        reject(QStringLiteral("context_busy"), QStringLiteral("Configuration import requires current authorization and an idle source after cleanup."));
+        reject(QStringLiteral("context_busy"),
+            automationIdleContextBusyMessage(QStringLiteral("Configuration import requires current authorization and an idle source after cleanup.")));
         return;
     }
     const auto confirmed = saving ? store.configurationImportDraft(owner, requested.draftId) : std::nullopt;
@@ -41922,7 +41925,8 @@ void QKeyMapper::handleAutomationConfigurationList(const QkmAutomation::Automati
     }
     if (!ready() || !m_AutomationSettingsReader || (request.scopes & (Read | Configure)) != (Read | Configure)
         || !server.isRequestCurrent(request)) {
-        reject(QStringLiteral("context_busy"), QStringLiteral("Configuration list changes require current authorization and an idle source after cleanup."));
+        reject(QStringLiteral("context_busy"),
+            automationIdleContextBusyMessage(QStringLiteral("Configuration list changes require current authorization and an idle source after cleanup.")));
         return;
     }
     const bool removingCurrent = removing && !binding.group.isEmpty() && binding.group == m_LoadedMappingSettingGroup;
@@ -42522,7 +42526,8 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 QKeyMapper_Worker::s_MappingInputClosed.storeRelease(true);
         } else {
             reservation = store.reserveStop(owner, validation.id, idle, false,
-                idle && automationSourceReadBasis() == QLatin1String("completed_cleanup"));
+                idle && automationSourceReadBasis() == QLatin1String("completed_cleanup"),
+                m_AutomationSourceCleanupGeneration, QKeyMapper_Worker::s_SourceReadAccess.runtimeRevision());
         }
         if (!reserved(reservation)) return;
         if (initiated) beginMappingStop();
@@ -42574,6 +42579,15 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         reject(QStringLiteral("stale_preview"), QStringLiteral("IbInput preferences changed after preview; obtain a fresh preview."));
         return;
     }
+    if (!applying && !validation.afterStopOperationId.isEmpty()) {
+        QString stopError;
+        const bool currentIdle = m_KeyMapStatus == KEYMAP_IDLE && m_mappingStopPhase == MappingStopPhase::None;
+        if (!store.verifyCompletedStop(owner, validation.afterStopOperationId, currentIdle,
+                m_AutomationSourceCleanupGeneration, QKeyMapper_Worker::s_SourceReadAccess.runtimeRevision(), stopError)) {
+            fail(QStringLiteral("context_busy"), stopError);
+            return;
+        }
+    }
     if ((!applying && (validation.action == MappingChangeAction::ImportConfiguration
             || validation.action == MappingChangeAction::SaveConfigurationImport))
         || (applyingPreview && applyingPreview->configurationImport)) {
@@ -42598,7 +42612,8 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 && !QApplication::activePopupWidget() && !m_KeyMappingDataTable->hasActiveEditor();
         };
         if (!idle()) {
-            reject(QStringLiteral("context_busy"), QStringLiteral("Table import requires an idle source and completed cleanup, with no open editor or popup."));
+            reject(QStringLiteral("context_busy"),
+                automationIdleContextBusyMessage(QStringLiteral("Table import requires an idle source and completed cleanup, with no open editor or popup.")));
             return;
         }
         if (currentSettingSelectGroupName() != m_LoadedMappingSettingGroup) {
@@ -42775,7 +42790,8 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         }
         if (!mappingAdditionAllowed(s_KeyMappingTabWidgetCurrentIndex) || hasOpenMappingEditor()
             || QApplication::activePopupWidget() || m_KeyMappingDataTable->hasActiveEditor()) {
-            reject(QStringLiteral("context_busy"), QStringLiteral("Macro edits require the current idle source and closed editors."));
+            reject(QStringLiteral("context_busy"),
+                automationIdleContextBusyMessage(QStringLiteral("Macro edits require the current idle source and closed editors.")));
             return;
         }
         OrderedMap<QString, MappingMacroData> incoming;
@@ -43297,7 +43313,8 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         if (!mappingAdditionAllowed(s_KeyMappingTabWidgetCurrentIndex) || hasOpenMappingEditor()
             || (m_IgnoreRulesListDialog && m_IgnoreRulesListDialog->isVisible())
             || QApplication::activePopupWidget() || m_KeyMappingDataTable->hasActiveEditor()) {
-            reject(QStringLiteral("context_busy"), QStringLiteral("Ignore rule edits require the current idle source and closed editors."));
+            reject(QStringLiteral("context_busy"),
+                automationIdleContextBusyMessage(QStringLiteral("Ignore rule edits require the current idle source and closed editors.")));
             return;
         }
         QMutexLocker access(&QKeyMapper_Worker::s_SourceReadAccess.mutex());
@@ -43560,6 +43577,144 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         server.reply(request.connectionId, request.requestId, store.operation(owner, validation.id));
         return;
     }
+    const bool liveWindowGeometry =
+        ((!applying && validation.action == MappingChangeAction::UpdateMapping
+            && validation.update.windowGeometry.has_value() && validation.update.sourceTabRef.isEmpty())
+        || (applyingPreview && applyingPreview->update.has_value()
+            && applyingPreview->update->windowGeometry.has_value() && applyingPreview->update->sourceTabRef.isEmpty()));
+    if (liveWindowGeometry) {
+        if (validation.confirmConflicts || validation.confirmScope || validation.confirmOverwrite || validation.confirmDelete) {
+            reject(QStringLiteral("invalid_arguments"), QStringLiteral("Other operation confirmations cannot authorize a window geometry update."));
+            return;
+        }
+        if (!windowGeometryAdjustmentAllowed()) {
+            const bool stopping = m_KeyMapStatus == KEYMAP_STOPPING || m_mappingStopPhase != MappingStopPhase::None;
+            reject(QStringLiteral("context_busy"), stopping
+                ? QStringLiteral("Mapping is currently stopping and waiting for cleanup to complete. Wait for stop cleanup before adjusting window geometry.")
+                : QStringLiteral("Window geometry updates require an initialized window with no open modal dialog, editor, or popup."));
+            return;
+        }
+        const auto update = applying ? *applyingPreview->update : validation.update;
+        const auto &geom = *update.windowGeometry;
+        const HWND hwnd = reinterpret_cast<HWND>(internalWinId());
+        const bool maximized = isMaximized() || (hwnd != nullptr && IsZoomed(hwnd));
+        const bool minimized = isMinimized() || (hwnd != nullptr && IsIconic(hwnd));
+        if ((geom.baseSize || geom.position) && (maximized || minimized)) {
+            reject(QStringLiteral("unsupported_capability"),
+                QStringLiteral("Changing window base_size or position requires a non-maximized, non-minimized main window."));
+            return;
+        }
+        if ((geom.splitterSizes || geom.resetSplitter) && (!m_ProcessListVisible || !ui || !ui->mainTableSplitter || minimized)) {
+            reject(QStringLiteral("unsupported_capability"),
+                QStringLiteral("Changing splitter sizes requires a visible process list and a non-minimized main window."));
+            return;
+        }
+        const QJsonObject beforeGeom = collectAutomationMainWindowGeometry();
+        const QSize beforeBaseSize = m_normalWindowBaseSize;
+        const QPoint beforePos = pos();
+        const QList<int> beforeSplitter = (ui && ui->mainTableSplitter) ? ui->mainTableSplitter->sizes() : QList<int>{};
+        const QSize afterBaseSize = geom.baseSize.value_or(beforeBaseSize);
+        const QPoint afterPos = geom.position.value_or(beforePos);
+        QList<int> afterSplitter = beforeSplitter;
+        if (geom.resetSplitter) {
+            afterSplitter = defaultMainTableSplitterSizes();
+        } else if (geom.splitterSizes) {
+            afterSplitter = *geom.splitterSizes;
+        }
+        bool modified = (afterBaseSize != beforeBaseSize) || (afterPos != beforePos)
+            || ((geom.splitterSizes || geom.resetSplitter) && afterSplitter != beforeSplitter);
+        QJsonObject requestedAfter{
+            {QStringLiteral("base_size"), QJsonObject{{QStringLiteral("width"), afterBaseSize.width()}, {QStringLiteral("height"), afterBaseSize.height()}}},
+            {QStringLiteral("position"), QJsonObject{{QStringLiteral("x"), afterPos.x()}, {QStringLiteral("y"), afterPos.y()}}},
+            {QStringLiteral("save_window_size"), m_GeneralAdvancedDialog && m_GeneralAdvancedDialog->getSaveWindowSize()},
+            {QStringLiteral("save_splitter_position"), m_GeneralAdvancedDialog && m_GeneralAdvancedDialog->getSaveSplitterPosition()}};
+        if (geom.splitterSizes || geom.resetSplitter) {
+            QJsonArray splitArr;
+            for (int s : afterSplitter) splitArr.append(s);
+            requestedAfter.insert(QStringLiteral("splitter_sizes"), splitArr);
+            if (geom.resetSplitter) requestedAfter.insert(QStringLiteral("reset_splitter"), true);
+        }
+        const QJsonObject runState{
+            {QStringLiteral("gui_state"), automationRunGuiState()},
+            {QStringLiteral("monitoring_enabled"), m_KeyMapStatus != KEYMAP_IDLE && m_KeyMapStatus != KEYMAP_STOPPING}};
+        const QJsonObject target{
+            {QStringLiteral("instance_id"), owner.instance},
+            {QStringLiteral("scope"), QStringLiteral("application_preferences")},
+            {QStringLiteral("mode"), QStringLiteral("live_window_geometry")}};
+        const QJsonObject change{
+            {QStringLiteral("kind"), QStringLiteral("set_window_geometry")},
+            {QStringLiteral("before"), beforeGeom},
+            {QStringLiteral("after"), requestedAfter}};
+        const QJsonObject description{
+            {QStringLiteral("action"), QStringLiteral("general.set_window_geometry")},
+            {QStringLiteral("target"), target},
+            {QStringLiteral("changes"), QJsonArray{change}},
+            {QStringLiteral("run_state"), runState},
+            {QStringLiteral("modified"), false},
+            {QStringLiteral("saved"), false},
+            {QStringLiteral("started_by_operation"), false},
+            {QStringLiteral("confirmation_required"), false}};
+        if (!server.isRequestCurrent(request) || validationBudget.hasExpired(MappingChangeBudgetMs)) {
+            reject(QStringLiteral("context_busy"), QStringLiteral("Authorization changed or preview validation exceeded its budget."));
+            return;
+        }
+        if (!applying) {
+            const auto preview = store.createUpdate(owner, update, description, automationIbInputPreferencesRevision());
+            if (!preview) {
+                reject(QStringLiteral("preview_limit"), QStringLiteral("The bounded preview store is full."));
+                return;
+            }
+            server.reply(request.connectionId, request.requestId, {{QStringLiteral("preview_id"), preview->id},
+                {QStringLiteral("operation_id"), preview->id}, {QStringLiteral("expires_in_ms"), double(MappingChangeStore::PreviewTtlMs)},
+                {QStringLiteral("description"), description}});
+            return;
+        }
+        if (store.expired(*applyingPreview)) {
+            reject(QStringLiteral("preview_expired"), QStringLiteral("The window geometry preview expired before commit."));
+            return;
+        }
+        if (applyingPreview->description != description) {
+            reject(QStringLiteral("stale_preview"), QStringLiteral("Window geometry or operational state changed after preview; obtain a fresh preview."));
+            return;
+        }
+        if (modified) {
+            const QSize actualBeforeBaseSize = m_normalWindowBaseSize;
+            const QSize actualBeforeLogicalSize = size();
+            const QPoint actualBeforePos = pos();
+            const QList<int> actualBeforeSplitter = (ui && ui->mainTableSplitter) ? ui->mainTableSplitter->sizes() : QList<int>{};
+            if (geom.baseSize) applyMainWindowBaseSize(*geom.baseSize);
+            if (geom.position) move(*geom.position);
+            if (geom.resetSplitter) resetMainTableSplitterToDefault();
+            else if (geom.splitterSizes && ui && ui->mainTableSplitter) ui->mainTableSplitter->setSizes(*geom.splitterSizes);
+            const QSize actualAfterBaseSize = m_normalWindowBaseSize;
+            const QSize actualAfterLogicalSize = size();
+            const QPoint actualAfterPos = pos();
+            const QList<int> actualAfterSplitter = (ui && ui->mainTableSplitter) ? ui->mainTableSplitter->sizes() : QList<int>{};
+            modified = (actualAfterBaseSize != actualBeforeBaseSize)
+                || (actualAfterLogicalSize != actualBeforeLogicalSize)
+                || (actualAfterPos != actualBeforePos)
+                || (actualAfterSplitter != actualBeforeSplitter);
+            // Preserve pure display isolation while mapping runs; mark dirty only in idle state to match WINDOW-GEOM-284.
+            if (modified && m_KeyMapStatus == KEYMAP_IDLE) {
+                requestSaveSettingDirty();
+            }
+        }
+        const QJsonObject result{
+            {QStringLiteral("action"), QStringLiteral("general.set_window_geometry")},
+            {QStringLiteral("target"), target},
+            {QStringLiteral("modified"), modified},
+            {QStringLiteral("saved"), false},
+            {QStringLiteral("started_by_operation"), false},
+            {QStringLiteral("preferences_revision_after"), automationIbInputPreferencesRevision()},
+            {QStringLiteral("query_source_again"), false},
+            {QStringLiteral("actual_geometry"), collectAutomationMainWindowGeometry()},
+            {QStringLiteral("run_state"), runState},
+            {QStringLiteral("source_binding_status"), QStringLiteral("not_applicable")},
+            {QStringLiteral("source_binding_after"), QJsonValue(QJsonValue::Null)}};
+        store.finish(owner, validation.id, QStringLiteral("applied"), result);
+        server.reply(request.connectionId, request.requestId, store.operation(owner, validation.id));
+        return;
+    }
     const bool updating = (!applying && validation.action == MappingChangeAction::UpdateMapping)
         || (applyingPreview && applyingPreview->update.has_value());
     const bool preferencesUpdate = (!applying && validation.action == MappingChangeAction::UpdateIbInputPreferences)
@@ -43744,7 +43899,8 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             || systemFilterKeyBusy()
             || (changingMultiInputFilterKeys && (!ui || !ui->filterKeysCheckBox))
             || (changingProfileCustomIcon && (!ui || !ui->selectSettingCustomIconButton || (m_SelectSettingCustomIconFileDialog && m_SelectSettingCustomIconFileDialog->isVisible())))) {
-            reject(QStringLiteral("context_busy"), QStringLiteral("Settings updates require the current idle source and completed cleanup, with no open editor or popup."));
+            reject(QStringLiteral("context_busy"),
+                automationIdleContextBusyMessage(QStringLiteral("Settings updates require the current idle source and completed cleanup, with no open editor or popup.")));
             return;
         }
         if (editingTab && !clearingTab && !changingCommonFeature && !selectingTab && !filteringCategories
@@ -46620,7 +46776,9 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                     : candidate.save.error == Error::FileTooLarge ? QStringLiteral("result_too_large")
                     : candidate.save.error == Error::FormatError ? QStringLiteral("invalid_source_data") : QStringLiteral("context_busy");
             }
-            fail(code, QStringLiteral("A safe full save preview is unavailable. Check the explicit target, current authorization, editors and pending configuration. No settings were saved."));
+            fail(code, code == QStringLiteral("context_busy")
+                ? automationIdleContextBusyMessage(QStringLiteral("A safe full save preview is unavailable. Check the explicit target, current authorization, editors and pending configuration. No settings were saved."))
+                : QStringLiteral("A safe full save preview is unavailable. Check the explicit target, current authorization, editors and pending configuration. No settings were saved."));
             return;
         }
         const QJsonObject target{{QStringLiteral("instance_id"), owner.instance},
@@ -46670,7 +46828,9 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             if (errorCode == QStringLiteral("invalid_target")) errorCode = QStringLiteral("stale_preview");
             if (errorCode.isEmpty() || errorCode == QStringLiteral("validation_timeout")
                 || errorCode == QStringLiteral("save_preparation_failed")) errorCode = QStringLiteral("context_busy");
-            reject(errorCode, QStringLiteral("Save admission was refused before persistence. Recheck authorization, the complete preview, confirmations, source, file and cleanup state; obtain a fresh preview."));
+            reject(errorCode, errorCode == QStringLiteral("context_busy")
+                ? automationIdleContextBusyMessage(QStringLiteral("Save admission was refused before persistence. Recheck authorization, the complete preview, confirmations, source, file and cleanup state; obtain a fresh preview."))
+                : QStringLiteral("Save admission was refused before persistence. Recheck authorization, the complete preview, confirmations, source, file and cleanup state; obtain a fresh preview."));
             return;
         }
         const bool writeFailed = outcome.failure == Failure::WriteFailed;
@@ -46708,7 +46868,8 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         const int sourceIndex = removal.sourceTabRef.section(QLatin1Char(':'), 2, 2).toInt();
         if (!mappingAdditionAllowed(sourceIndex) || hasOpenMappingEditor()
             || QApplication::activePopupWidget() || m_KeyMappingDataTable->hasActiveEditor()) {
-            reject(QStringLiteral("context_busy"), QStringLiteral("Deletion requires the current attached source, completed idle cleanup and no open mapping editor. No stop, Tab switch or editor close is automatic."));
+            reject(QStringLiteral("context_busy"),
+                automationIdleContextBusyMessage(QStringLiteral("Deletion requires the current attached source, completed idle cleanup and no open mapping editor. No stop, Tab switch or editor close is automatic.")));
             return;
         }
         const quint64 runtimeRevision = QKeyMapper_Worker::s_SourceReadAccess.runtimeRevision();
@@ -46824,7 +46985,8 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
     }
     const int targetIndex = arguments.sourceTabRef.section(QLatin1Char(':'), 2, 2).toInt();
     if (!mappingAdditionAllowed(targetIndex) || hasOpenMappingEditor()) {
-        reject(QStringLiteral("context_busy"), QStringLiteral("Mapping addition requires the current attached source, idle completed cleanup, and no open mapping editor. No stop, Tab switch or editor close is performed automatically."));
+        reject(QStringLiteral("context_busy"),
+            automationIdleContextBusyMessage(QStringLiteral("Mapping addition requires the current attached source, idle completed cleanup, and no open mapping editor. No stop, Tab switch or editor close is performed automatically.")));
         return;
     }
     const quint64 snapshotRuntimeRevision = QKeyMapper_Worker::s_SourceReadAccess.runtimeRevision();
@@ -50072,6 +50234,41 @@ bool QKeyMapper::mappingAdditionAllowed(int tabIndex) const
         && tabIndex == s_KeyMappingTabWidgetCurrentIndex && tabIndex == ui->keyMappingTabWidget->currentIndex()
         && m_KeyMappingDataTable && m_KeyMappingDataTable == s_KeyMappingTabInfoList.at(tabIndex).KeyMappingDataTable
         && KeyMappingDataList && KeyMappingDataList == s_KeyMappingTabInfoList.at(tabIndex).KeyMappingData;
+}
+
+bool QKeyMapper::windowGeometryAdjustmentAllowed() const
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    return ui && isInitialized() && !loadSetting_flag && !m_MappingSourceLoading
+        && m_KeyMapStatus != KEYMAP_STOPPING && m_mappingStopPhase == MappingStopPhase::None
+        && !QApplication::activeModalWidget() && !hasOpenMappingEditor()
+        && !QApplication::activePopupWidget()
+        && !(m_KeyMappingDataTable && m_KeyMappingDataTable->hasActiveEditor());
+}
+
+QString QKeyMapper::automationRunGuiState() const
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    switch (m_KeyMapStatus) {
+    case KEYMAP_IDLE: return QStringLiteral("idle");
+    case KEYMAP_CHECKING: return QStringLiteral("checking");
+    case KEYMAP_MAPPING_GLOBAL: return QStringLiteral("mapping_global");
+    case KEYMAP_MAPPING_MATCHED: return QStringLiteral("mapping_matched");
+    case KEYMAP_STOPPING: return QStringLiteral("stopping");
+    }
+    return QStringLiteral("unknown");
+}
+
+QString QKeyMapper::automationIdleContextBusyMessage(const QString &fallback) const
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    if (m_KeyMapStatus == KEYMAP_STOPPING || m_mappingStopPhase != MappingStopPhase::None) {
+        return QStringLiteral("Mapping is currently stopping and waiting for cleanup to complete. Wait for stop cleanup before requesting edits.");
+    }
+    if (m_KeyMapStatus != KEYMAP_IDLE) {
+        return QStringLiteral("Mapping is currently running or monitoring. Idle-only edits require explicit user confirmation to stop mapping and complete cleanup first.");
+    }
+    return fallback;
 }
 
 QKeyMapper::MappingAdditionPlan QKeyMapper::prepareMappingAddition(int tabIndex, int insertRow,

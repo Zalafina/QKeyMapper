@@ -4,7 +4,7 @@
 
 ## 当前状态与填写规则
 
-> **最新基线（`START-STOP-EXT-286 [Gemini]`，基于 `003186d0` / `f718425a`，`2026-12-03`）**：当前源码已实现 **`25` 个 Rust MCP 工具、`182` 项标准 / `174` 项演示映射变更能力（`qkm_get_capabilities` 总 `business_capabilities` `188`/`180`）**；`162～281` 与 `REVIEW-FIX-274-281-R1` 已完成 Codex 复审收口并推远端（其中 `20261201_ui_fix_and_273` 复审结论为 `PASS_WITH_P2_P3`，其余批次为 `PASS`），`DOC-TRIM-282`（`70d17a74`）、`KEY-SYNTAX-282`（`72a467f9`）、`CFG-TRANSFER-EXT-283`（`a4acf99d`）、`WINDOW-GEOM-284`（`44be05f9`）、`SAFE-CONTROLS-ROLES-285`（`bb07943e`）与 `START-STOP-EXT-286`（`f718425a`）及本次 r1 复审修复（`REVIEW-FIX-282-286-R1`）待 Codex 复审收口。下方早期 `2026-10` 段落保留为历史演进记录；当前已交付能力与验收状态以[唯一主计划顶部卡片](qkeymapper_mcp_automation_plan_codex.md)及下表逐项标注为准。
+> **最新基线（`EQ-OPSTATE-287 [Gemini]`，基于远端已审基线 `84fb413b`，`2026-12-03`）**：当前源码已实现 **`25` 个 Rust MCP 工具、`182` 项标准 / `174` 项演示映射变更能力（`qkm_get_capabilities` 总 `business_capabilities` `188`/`180`）**；`162～286` 与 `REVIEW-FIX-282-286-R1`（`84fb413b`）已完成 Codex 复审收口并推远端（其中 `20261201_ui_fix_and_273` 复审结论为 `PASS_WITH_P2_P3`，其余批次含 `20261203_mcp_282_286` 均为 `PASS`），当前待 Codex 复核切片为 `EQ-OPSTATE-287 [Gemini]`。下方早期 `2026-10` 段落保留为历史演进记录；当前已交付能力与验收状态以[唯一主计划顶部卡片](qkeymapper_mcp_automation_plan_codex.md)及下表逐项标注为准。
 
 EDIT-COMMON-155 补充 Common 同表原键冲突：现有启用冲突行保持，当前行禁用或保持禁用，预览只列本行且没有连带确认。需要禁用其他表仍走 154 确认；独立 disabled 开关保持原守卫。[选定验收](mapping_edit_validation.md#edit-common-155common-同表原键冲突)。
 
@@ -125,21 +125,21 @@ GUI／MCP 采用同一逐项状态限制。现有 GUI 要求空闲的配置及�
 
 | 操作／阶段 | GUI 入口 | 允许状态与共用校验要求 | 实际副作用、持久化及用例 |
 |---|---|---|---|
-| UI-WINDOW-MOVE／M2-B | 主窗口标题栏／系统移动；当前 pos() 由 saveKeyMapSetting 保存 | `WINDOW-GEOM-284 [Gemini]` 已接入空闲态 `general.set_window_geometry` `position`（`-50000..50000`）与 `qkm_query(entity="windows")` `logical_x`/`logical_y`/`maximized` 及 `QEvent::Move` `window_ref` 失效；映射运行态即时移动（`EQ-OPSTATE-01`）待后续独立评估 | 仅改变实际窗口位置并沿用 `LAST_WINDOWPOSITION` 保存语义，不激活窗口、不修改“启动位置”选项；284 私有桌面 `run6`（`(140,96)` 实读回＋冷启＋双 Qt INI `changed_other_keys=0`＋演示模式零写盘）已通过（禁用 FakerInput 连接），待 Codex 复核 |
-| UI-WINDOW-RESIZE／M2-B | 原生窗口边框拖动 → resizeEvent → applyResizeLayout；用户手势更新 m_normalWindowBaseSize | `WINDOW-GEOM-284 [Gemini]` 已提取共用 `applyMainWindowBaseSize()`、`defaultMainTableSplitterSizes()` 与 `collectAutomationMainWindowGeometry()` 接入空闲态 `general.set_window_geometry`（`base_size 1130..8192 x 462..8192`、`splitter_sizes`、`reset_splitter`），最大化／最小化／隐藏进程表按守卫拒接；映射运行态即时缩放（`EQ-OPSTATE-01`）与混合 DPI 物理拖动待另验 | 返回 `actual_geometry` 真实窗口与 `QSplitter` 读回值，同步维护 `m_normalWindowBaseSize` 与 `LAST_WINDOW_SIZE`/`LAST_SPLITTER_POSITION` 保存恢复语义；284 私有桌面 `run6`（`1240x740`、`[422,784]`、`reset_splitter`、`[442,764]`、冷启＋双 Qt INI＋演示模式）已通过（禁用 FakerInput 连接），待 Codex 复核 |
+| UI-WINDOW-MOVE／M2-B | 主窗口标题栏／系统移动；当前 pos() 由 saveKeyMapSetting 保存 | `WINDOW-GEOM-284 [Gemini]` 已接入空闲态 `general.set_window_geometry` `position`（`-50000..50000`）与 `qkm_query(entity="windows")` `logical_x`/`logical_y`/`maximized` 及 `QEvent::Move` `window_ref` 失效；`EQ-OPSTATE-287 [Gemini]` 已进一步放宽省略 `source_tab_ref` 的映射运行态即时移动（不触碰工作线程锁、不标脏、拒 `KEYMAP_STOPPING` 与弹窗／编辑态）；物理标题栏拖动留待 `Default` 桌面验收 | 仅改变实际窗口位置并沿用 `LAST_WINDOWPOSITION` 保存语义，不激活窗口、不修改“启动位置”选项；284（已审 `84fb413b`）＋ 287 私有桌面 `run5`（运行态 `(168,112)`／`(184,126)` 实读回＋零 dirty＋停止保存冷启＋双 Qt INI `changed_other_keys=0`＋演示模式零写盘）已通过（禁用 FakerInput 连接），287 待 Codex 复核 |
+| UI-WINDOW-RESIZE／M2-B | 原生窗口边框拖动 → resizeEvent → applyResizeLayout；用户手势更新 m_normalWindowBaseSize | `WINDOW-GEOM-284 [Gemini]` 已提取共用 `applyMainWindowBaseSize()`、`defaultMainTableSplitterSizes()` 与 `collectAutomationMainWindowGeometry()` 接入空闲态 `general.set_window_geometry`（`base_size 1130..8192 x 462..8192`、`splitter_sizes`、`reset_splitter`），最大化／最小化／隐藏进程表按守卫拒接；`EQ-OPSTATE-287 [Gemini]` 已接入省略 `source_tab_ref` 的映射运行态即时缩放与分割条调整（不触碰工作线程锁、不标脏、拒 `KEYMAP_STOPPING`）；混合 DPI 物理拖动待 `Default` 桌面另验 | 返回 `actual_geometry` 真实窗口与 `QSplitter` 读回值，同步维护 `m_normalWindowBaseSize` 与 `LAST_WINDOW_SIZE`/`LAST_SPLITTER_POSITION` 保存恢复语义；284（已审 `84fb413b`）＋ 287 私有桌面 `run5`（运行态 `1260x740`／`[455,771]`、`reset_splitter`、`1248x732`／`[448,766]`、停止保存冷启＋双 Qt INI＋演示模式）已通过（禁用 FakerInput 连接），287 待 Codex 复核 |
 | SET-STARTUP-POSITION／M2-B | 通用高级设定的启动位置模式／指定坐标及 updateStartupSpecifyPositionState | 这是设定编辑，按该 GUI 实际允许状态及联动校验；不能继承即时移动的运行中许可 | 启动位置 getter、模式／坐标、dirty 及保存／下一次启动语义；不通过移动窗口代替设置提交。EQ-SET-GENERAL、EQ-OPSTATE-02／03 |
 | SET-REMEMBER-SIZE／M2-B | 通用高级“保存窗口尺寸”复选框 → setSaveWindowSize／dirty | 221 复用已加载空闲源守卫和既有全局设置；即时窗口尺寸保持 | 221 私有真 GUI 两种冷启尺寸、正式 Rust 草稿、SAVE_WINDOW_SIZE 保存及新进程恢复通过。物理手势、活动态和混合 DPI 另验 |
 
 MAP-ADD／MAP-EDIT／MAP-DELETE 及 SET-SCALE 等现有 GUI 要求空闲的操作继续保留原限制，在其共用业务入口补齐状态与清理守卫；具体参数／链路仍见下文。既有所有设置和操作接入时都按本表字段逐项记录，不以模块级一句“运行中禁止”代替。
 
-| 待验组 | 独立 GUI／正式 MCP 验收判据 |
+| 待验组 | 独立 GUI／正式 MCP 验收判据与当前进度 |
 |---|---|
-| EQ-OPSTATE-01 运行中显示 | 从等价隔离状态启动，GUI 窗口移动／缩放与正式 MCP 各自独立驱动均获允许，不请求停止；核对实际位置／尺寸、布局和尺寸基线，不直接调用共用函数充当 GUI 基线 |
-| EQ-OPSTATE-02 状态拒绝 | 监视等待、实际映射和 STOPPING 中均拒绝要求空闲的设置及映射增删改；覆盖预览后启动／停止／切配置／改目标及批量拒绝，无部分数据、派生状态、dirty 或写盘 |
-| EQ-OPSTATE-03 停止后修改 | 用户同意、拒绝、取消；正常停止及必要任务／池／GUI 尾部清理，失败、超时和迟到完成；仅同意且当前请求成功清理、重新校验后提交，修改后停止，不自动开始 |
-| EQ-OPSTATE-04 显示效果隔离 | 显示调整不改映射内容／引擎配置；比较既有尺寸／位置保存与冷启动恢复。固定焦点／匹配条件对照执行效果，显示／激活引起的既有匹配变化另记；真实拖动／DPI 另按 Default 范围实测 |
+| EQ-OPSTATE-01 运行中显示 | `EQ-OPSTATE-287 [Gemini]` 已实现省略 `source_tab_ref` 的 `general.set_window_geometry.{preview,apply}` 非源绑定运行态通道（私有桌面 `run5` `KEYMAP_CHECKING` 位置／尺寸／分割条／幂等／重置／`run_state` 变更 `stale_preview` 及演示模式全通过；`QKeyMapperSendInputLifecycleTest` `lifecycle_run2` 3 项超时实测验证 `KEYMAP_STOPPING` 拒接）；真实物理拖动／混合 DPI 与命中匹配窗口实机对照仍留待后续 `Default` 桌面验收，287 待 Codex 复核 |
+| EQ-OPSTATE-02 状态拒绝 | `EQ-OPSTATE-287 [Gemini]` 已细化全部空闲态编辑 `context_busy` 提示区分运行／监视中与停止清理中，私有桌面 `run5` 验证启动前预览与运行态 `mapping.add`/`tab.rename`/`general.set_startup_position`/`configuration.save`/带 `source_tab_ref` 几何全拒且零数据／零 `dirty`／零写盘，`lifecycle_run2` 验证 `KEYMAP_STOPPING` 及超时态全面阻塞；287 待 Codex 复核 |
+| EQ-OPSTATE-03 停止后修改 | `EQ-OPSTATE-287 [Gemini]` 严守无隐式自动停止与无服务端后台排队，新增 `qkm_preview_changes` 可选 `after_stop_operation_id` 及 `MappingChangeStore::verifyCompletedStop()` 服务端校验（双 Qt `QKeyMapperMcpControlTest` 覆核超时后迟到完成、未完成、跨会话与过期覆盖拒接；私有桌面 `run5` 验证取消保持运行、正常停止 `stopped_and_quiescent`、重查 `completed_cleanup`、携带 `after_stop_operation_id` 新增／保存后保持停止且二次启停后旧停止 ID 拒接）；287 待 Codex 复核 |
+| EQ-OPSTATE-04 显示效果隔离 | `EQ-OPSTATE-287 [Gemini]` 确认运行态几何调整不触碰 `s_SourceReadAccess` 锁、不改映射表与引擎状态、不置 `dirty`，后续停止显式保存并在 `run5` 冷启恢复 `1248x732`、`(184,126)`、`[448,766]` 及双 Qt INI `changed_other_keys=0`；物理拖动／混合 DPI／真实焦点激活对照仍按 `Default` 范围实测，287 待 Codex 复核 |
 
-状态／拒绝保护纳入 M1，纯显示能力逐项接入及完整对照纳入 M2-B；物理操作可与主计划 TARGET-07 的 Default 时段合并。上述均待实现／待验证，不将当前 source.read 或 STOP-56 组件证据当作此组通过。
+状态／拒绝保护纳入 M1，纯显示能力逐项接入及完整对照纳入 M2-B；物理操作与混合 DPI 可与主计划 TARGET-07 的 Default 时段合并（`EQ-OPSTATE-287 [Gemini]` 私有桌面与组件选验已闭环，待 Codex 复核）。
 
 ### 当前只读能力：M1.2a-1
 

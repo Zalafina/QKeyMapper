@@ -1365,6 +1365,19 @@ static void verifyExtendedMappingChangeCapabilities(const QJsonArray &capabiliti
     QCOMPARE(capabilities.at(173).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("general.set_window_geometry.preview"));
     QCOMPARE(capabilities.at(173).toObject().value(QStringLiteral("required_scopes")).toInt(), int(Read | Configure));
     QVERIFY(capabilities.at(173).toObject().value(QStringLiteral("read_only")).toBool());
+    {
+        const auto geomPreviewObj = capabilities.at(173).toObject();
+        const auto geomSchema = geomPreviewObj.value(QStringLiteral("arguments_schema")).toObject();
+        const auto geomRequired = geomSchema.value(QStringLiteral("required")).toArray();
+        QVERIFY(!geomRequired.contains(QJsonValue(QStringLiteral("source_tab_ref"))));
+        QVERIFY(geomRequired.contains(QJsonValue(QStringLiteral("action"))));
+        QVERIFY(geomRequired.contains(QJsonValue(QStringLiteral("window_geometry"))));
+        QVERIFY(geomSchema.value(QStringLiteral("properties")).toObject().contains(QStringLiteral("after_stop_operation_id")));
+        const auto geomLimits = geomPreviewObj.value(QStringLiteral("limitations")).toArray();
+        QVERIFY(geomLimits.contains(QJsonValue(QStringLiteral("allowed_while_mapping_running_without_source_tab_ref"))));
+        QVERIFY(geomLimits.contains(QJsonValue(QStringLiteral("blocked_while_stopping"))));
+    }
+    QVERIFY(QJsonDocument(capabilities).toJson(QJsonDocument::Compact).size() < MaxFramePayload);
     QCOMPARE(capabilities.at(174).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("general.set_window_geometry.apply"));
     QCOMPARE(capabilities.at(174).toObject().value(QStringLiteral("required_scopes")).toInt(), int(Read | Configure));
     QVERIFY(!capabilities.at(174).toObject().value(QStringLiteral("read_only")).toBool());
@@ -2928,7 +2941,59 @@ static void verifyMappingCodeValidation(const QString &previewMethod, const QStr
     QVERIFY(validResetReq.update.windowGeometry->resetSplitter);
     QVERIFY(!validResetReq.update.windowGeometry->splitterSizes.has_value());
 
+    const QJsonObject validLiveGeom{
+        {QStringLiteral("action"), QStringLiteral("general.set_window_geometry")},
+        {QStringLiteral("window_geometry"), QJsonObject{
+            {QStringLiteral("position"), QJsonObject{{QStringLiteral("x"), 140}, {QStringLiteral("y"), 96}}},
+            {QStringLiteral("base_size"), QJsonObject{{QStringLiteral("width"), 1240}, {QStringLiteral("height"), 740}}},
+        }},
+    };
+    const auto validLiveGeomReq = validateMappingChangeRequest(previewMethod, validLiveGeom);
+    QVERIFY(validLiveGeomReq.ok() && validLiveGeomReq.update.windowGeometry.has_value());
+    QVERIFY(validLiveGeomReq.update.sourceTabRef.isEmpty());
+    QVERIFY(validLiveGeomReq.update.sourceRevision.isEmpty());
+    QCOMPARE(validLiveGeomReq.update.windowGeometry->position.value(), QPoint(140, 96));
+
+    const QString validStopId(32, QLatin1Char('b'));
+    const auto validAfterStopTab = validateMappingChangeRequest(previewMethod, QJsonObject{
+        {QStringLiteral("action"), QStringLiteral("tab.rename")},
+        {QStringLiteral("source_tab_ref"), tabRef},
+        {QStringLiteral("tab_name"), QStringLiteral("AfterStop")},
+        {QStringLiteral("after_stop_operation_id"), validStopId},
+    });
+    QVERIFY(validAfterStopTab.ok());
+    QCOMPARE(validAfterStopTab.afterStopOperationId, validStopId);
+    const auto validAfterStopSave = validateMappingChangeRequest(previewMethod, QJsonObject{
+        {QStringLiteral("action"), QStringLiteral("configuration.save")},
+        {QStringLiteral("setting_name"), QStringLiteral("TestProfile")},
+        {QStringLiteral("after_stop_operation_id"), validStopId},
+    });
+    QVERIFY(validAfterStopSave.ok());
+    QCOMPARE(validAfterStopSave.afterStopOperationId, validStopId);
+    QVERIFY(!validateMappingChangeRequest(QStringLiteral("qkm_apply_changes"), QJsonObject{
+        {QStringLiteral("preview_id"), validStopId},
+        {QStringLiteral("after_stop_operation_id"), validStopId},
+    }).ok());
+
     for (const QJsonObject &badReq : {
+        QJsonObject{{QStringLiteral("action"), QStringLiteral("general.set_window_geometry")},
+            {QStringLiteral("source_tab_ref"), QJsonValue::Null},
+            {QStringLiteral("window_geometry"), QJsonObject{{QStringLiteral("reset_splitter"), true}}}},
+        QJsonObject{{QStringLiteral("action"), QStringLiteral("general.set_window_geometry")},
+            {QStringLiteral("source_tab_ref"), QString()},
+            {QStringLiteral("window_geometry"), QJsonObject{{QStringLiteral("reset_splitter"), true}}}},
+        QJsonObject{{QStringLiteral("action"), QStringLiteral("tab.rename")},
+            {QStringLiteral("source_tab_ref"), tabRef},
+            {QStringLiteral("tab_name"), QStringLiteral("BadStop")},
+            {QStringLiteral("after_stop_operation_id"), QJsonValue::Null}},
+        QJsonObject{{QStringLiteral("action"), QStringLiteral("tab.rename")},
+            {QStringLiteral("source_tab_ref"), tabRef},
+            {QStringLiteral("tab_name"), QStringLiteral("BadStop")},
+            {QStringLiteral("after_stop_operation_id"), QString(32, QLatin1Char('A'))}},
+        QJsonObject{{QStringLiteral("action"), QStringLiteral("tab.rename")},
+            {QStringLiteral("source_tab_ref"), tabRef},
+            {QStringLiteral("tab_name"), QStringLiteral("BadStop")},
+            {QStringLiteral("after_stop_operation_id"), QStringLiteral("short")}},
         QJsonObject{{QStringLiteral("action"), QStringLiteral("general.set_window_geometry")},
             {QStringLiteral("source_tab_ref"), tabRef}},
         QJsonObject{{QStringLiteral("action"), QStringLiteral("general.set_window_geometry")},
@@ -4165,8 +4230,41 @@ void McpControlTest::mappingStopLifecycle()
     QCOMPARE(late, done);
     MappingChangeStoreTestAccess::expireResult(store, id);
     QCOMPARE(store.operation(owner, id).value(status).toString(), QStringLiteral("unknown"));
-    QVERIFY(store.reserveStop(owner, QStringLiteral("idle"), true, false, false) == Reservation::Reserved);
+    QVERIFY(store.reserveStop(owner, QStringLiteral("idle"), true, false, false, 100, 77) == Reservation::Reserved);
     QCOMPARE(store.operation(owner, QStringLiteral("idle")).value(status).toString(), QStringLiteral("already_idle"));
+
+    // EQ-OPSTATE-03: verifyCompletedStop enforces clean completion, rejects timeout/late-completion, supersession, and foreign owners.
+    QString stopVerifyError;
+    QVERIFY(store.verifyCompletedStop(owner, QStringLiteral("idle"), true, 100, 77, stopVerifyError));
+    QVERIFY(!store.verifyCompletedStop(owner, QStringLiteral("idle"), false, 100, 77, stopVerifyError));
+    QVERIFY(!store.verifyCompletedStop(owner, QStringLiteral("idle"), true, 101, 77, stopVerifyError));
+    QVERIFY(!store.verifyCompletedStop(owner, QStringLiteral("idle"), true, 100, 78, stopVerifyError));
+    QVERIFY(!store.verifyCompletedStop({instance, QStringLiteral("other"), 1}, QStringLiteral("idle"), true, 100, 77, stopVerifyError));
+
+    const QString cleanStopId = QStringLiteral("11111111111111111111111111111111");
+    QVERIFY(store.reserveStop(owner, cleanStopId, false, true, false) == Reservation::Reserved);
+    store.bindStop(cleanStopId, 200, false);
+    QVERIFY(!store.verifyCompletedStop(owner, cleanStopId, true, 200, 88, stopVerifyError));
+    QVERIFY(stopVerifyError.contains(QStringLiteral("waiting for cleanup")));
+    store.observeStop(200, true, false, 88);
+    QVERIFY(store.verifyCompletedStop(owner, cleanStopId, true, 200, 88, stopVerifyError));
+    QVERIFY(!store.verifyCompletedStop(owner, cleanStopId, true, 201, 88, stopVerifyError));
+
+    const QString lateStopId = QStringLiteral("22222222222222222222222222222222");
+    QVERIFY(store.reserveStop(owner, lateStopId, false, true, false) == Reservation::Reserved);
+    store.bindStop(lateStopId, 201, false);
+    store.observeStop(201, false, true, 0);
+    store.observeStop(201, true, true, 89);
+    const auto lateOp = store.operation(owner, lateStopId);
+    QCOMPARE(lateOp.value(status).toString(), QStringLiteral("completed"));
+    QVERIFY(lateOp.value(timedOut).toBool());
+    QVERIFY(!store.verifyCompletedStop(owner, lateStopId, true, 201, 89, stopVerifyError));
+    QVERIFY(stopVerifyError.contains(QStringLiteral("timed out")));
+
+    const QString startOpId = QStringLiteral("33333333333333333333333333333333");
+    QVERIFY(store.reserveStart(owner, startOpId, {}) == Reservation::Reserved);
+    QVERIFY(!store.verifyCompletedStop(owner, startOpId, true, 201, 89, stopVerifyError));
+    QVERIFY(!store.verifyCompletedStop(owner, QStringLiteral("44444444444444444444444444444444"), true, 201, 89, stopVerifyError));
 }
 
 void McpControlTest::configurationSaveLifecycle()

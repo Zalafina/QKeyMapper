@@ -2697,6 +2697,9 @@ private:
         bool ok() const { return errorCode.isEmpty() && tabIndex >= 0; }
     };
     bool mappingAdditionAllowed(int tabIndex) const;
+    bool windowGeometryAdjustmentAllowed() const;
+    QString automationRunGuiState() const;
+    QString automationIdleContextBusyMessage(const QString &fallback) const;
     bool removeMappingRows(int sourceTabIndex, QList<int> sourceRows, int topDisplayRow);
     void moveMappingRowsByOne(int topSourceRow, int bottomSourceRow, int topDisplayRow, int bottomDisplayRow, int step);
     void moveMappingRowsToEdge(int firstSourceRow, int lastSourceRow, bool toTop);

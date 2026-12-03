@@ -124,7 +124,7 @@ async def check_contract(exe):
             macro_rule, = (rule for rule in previews["oneOf"]
                            if rule["properties"]["action"].get("const") == "macro.upsert")
             assert macro_rule["required"] == ["action", "macro"]
-            assert macro_rule["propertyNames"] == {"enum": ["action", "macro"]}
+            assert macro_rule["propertyNames"] == {"enum": ["action", "macro", "after_stop_operation_id"]}
             macro_fields = previews["properties"]["macro"]
             assert not macro_fields["additionalProperties"]
             assert macro_fields["required"] == ["catalog_revision", "scope"]
@@ -895,6 +895,23 @@ async def check_contract(exe):
                 req = {**geom_req, "window_geometry": good_geom}
                 validator.validate(req)
                 expect_not_connected(await client.call_tool("qkm_preview_changes", req))
+                live_req = {"action": "general.set_window_geometry", "window_geometry": good_geom}
+                validator.validate(live_req)
+                expect_not_connected(await client.call_tool("qkm_preview_changes", live_req))
+            stop_op_id = "0123456789abcdef0123456789abcdef"
+            for after_stop_req in (
+                {"action": "tab.rename", "source_tab_ref": tab, "tab_name": "AfterStop", "after_stop_operation_id": stop_op_id},
+                {"action": "configuration.set_window_display_mode", "source_tab_ref": tab, "window_display_mode": 1, "after_stop_operation_id": stop_op_id},
+                {"action": "mapping.add", "source_revision": revision, "source_tab_ref": tab, "original_key": "A", "mapping_key": "B", "after_stop_operation_id": stop_op_id},
+                {"action": "general.set_window_geometry", "window_geometry": {"position": {"x": 140, "y": 96}}, "after_stop_operation_id": stop_op_id},
+            ):
+                validator.validate(after_stop_req)
+                expect_not_connected(await client.call_tool("qkm_preview_changes", after_stop_req))
+            for bad_after_stop in (None, "", "not-hex", "0123456789ABCDEF0123456789abcdef", "a" * 31, "a" * 33):
+                bad_req = {"action": "tab.rename", "source_tab_ref": tab, "tab_name": "AfterStop", "after_stop_operation_id": bad_after_stop}
+                assert not validator.is_valid(bad_req), bad_req
+                denied = await client.call_tool("qkm_preview_changes", bad_req)
+                assert denied.is_error is True and denied.structured_content is None
             for bad_geom in (
                 {},
                 {"window_geometry": {}},
@@ -913,8 +930,11 @@ async def check_contract(exe):
                 assert not validator.is_valid(req), req
                 denied = await client.call_tool("qkm_preview_changes", req)
                 assert denied.is_error is True and denied.structured_content is None
-            denied = await client.call_tool("qkm_preview_changes", {"action": "general.set_window_geometry", "source_tab_ref": row, "window_geometry": {"reset_splitter": True}})
-            assert denied.is_error is True and denied.structured_content is None
+            for bad_ref in (row, None, ""):
+                bad_ref_req = {"action": "general.set_window_geometry", "source_tab_ref": bad_ref, "window_geometry": {"reset_splitter": True}}
+                assert not validator.is_valid(bad_ref_req), bad_ref_req
+                denied = await client.call_tool("qkm_preview_changes", bad_ref_req)
+                assert denied.is_error is True and denied.structured_content is None
             point_keys = {"action": "configuration.set_point_display_keys", "source_tab_ref": tab}
             for fields in ({"window_point_key": "None"}, {"screen_point_key": "F10"},
                            {"window_point_key": "None", "screen_point_key": "F10"},
@@ -1106,7 +1126,8 @@ async def check_contract(exe):
                 "save_window_size", "save_splitter_position", "play_sound_effect", "timeout_ms",
                 "fullscreen_global_mapping", "key2mouse", "gyro2mouse_options", "gamepad_thresholds", "gamepad_touchpad", "accept_virtual_gamepad_input", "vbutton_panel", "notification_style", "tray_icons", "floating_window", "custom_image", "crosshair", "floating_button", "show_drag_coordinate", "sync_group_note", "sync_group_move", "general_ui_preferences", "general_behavior", "mapping_hotkeys", "description", "gyro2mouse_params", "vjoy_mouse_settings", "forza_settings", "system_filter_key_settings", "multi_input_filter_keys", "custom_icon_path", "key_comments", "mapping_code", "window_geometry", "process_icon_as_tray_icon", "point_display_keys",
                 "custom_notification", "window_match_criteria", "auto_match_foreground", "send_to_same_windows", "startup_position",
-                "display_scale", "catalog_revision", "groups", "on_conflict", "import_draft_id", "group", "target_group"}
+                "display_scale", "catalog_revision", "groups", "on_conflict", "import_draft_id", "group", "target_group",
+                "after_stop_operation_id"}
             move_rule, = (rule for rule in previews["oneOf"]
                           if rule["properties"]["action"].get("enum") == moves)
             assert move_rule["required"] == ["action"]

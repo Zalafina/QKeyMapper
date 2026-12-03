@@ -2780,7 +2780,7 @@ static bool validateRowUpdateMoveOrDuplicate(const QJsonObject &arguments, Mappi
         return true;
 }
 
-MappingChangeRequest validateMappingChangeRequest(const QString &method, const QJsonObject &arguments)
+MappingChangeRequest validateMappingChangeRequest(const QString &method, const QJsonObject &rawArguments)
 {
     MappingChangeRequest result;
     const auto fail = [&](const char *message) {
@@ -2792,18 +2792,18 @@ MappingChangeRequest validateMappingChangeRequest(const QString &method, const Q
     const bool start = method == QLatin1String("qkm_start_mapping");
     if (start || method == QLatin1String("qkm_stop_mapping")) {
         result.method = start ? MappingChangeMethod::Start : MappingChangeMethod::Stop;
-        result.id = arguments.value(QStringLiteral("request_id")).toString();
-        result.instance = arguments.value(QStringLiteral("instance")).toString();
+        result.id = rawArguments.value(QStringLiteral("request_id")).toString();
+        result.instance = rawArguments.value(QStringLiteral("instance")).toString();
         if (!isLowerHex(result.id, 32) || !isLowerHex(result.instance, 32))
             return fail("Provide a lowercase hexadecimal instance and request_id, each 32 characters.");
         if (start) {
-            result.startSourceRevision = arguments.value(QStringLiteral("source_revision")).toString();
-            result.startSourceTabRef = arguments.value(QStringLiteral("source_tab_ref")).toString();
+            result.startSourceRevision = rawArguments.value(QStringLiteral("source_revision")).toString();
+            result.startSourceTabRef = rawArguments.value(QStringLiteral("source_tab_ref")).toString();
             const auto source = validateSourceQueryArguments({{QStringLiteral("entity"), QStringLiteral("mappings")},
                 {QStringLiteral("source_revision"), result.startSourceRevision}, {QStringLiteral("source_tab_ref"), result.startSourceTabRef}});
-            if (arguments.size() != 5 || arguments.value(QStringLiteral("save_policy")) != QLatin1String("start_only") || !source.ok())
+            if (rawArguments.size() != 5 || rawArguments.value(QStringLiteral("save_policy")) != QLatin1String("start_only") || !source.ok())
                 return fail("Provide the current source revision and Tab reference with save_policy=start_only.");
-        } else if (arguments.size() != 2) {
+        } else if (rawArguments.size() != 2) {
             return fail("Stop accepts only instance and request_id.");
         }
         return result;
@@ -2813,6 +2813,19 @@ MappingChangeRequest validateMappingChangeRequest(const QString &method, const Q
     const bool query = method == QStringLiteral("qkm_get_operation");
     result.method = preview ? MappingChangeMethod::Preview : apply ? MappingChangeMethod::Apply
         : query ? MappingChangeMethod::Operation : MappingChangeMethod::Cancel;
+    QJsonObject strippedArguments;
+    const QJsonObject *effectiveArguments = &rawArguments;
+    if (preview && rawArguments.contains(QStringLiteral("after_stop_operation_id"))) {
+        const auto afterStop = rawArguments.value(QStringLiteral("after_stop_operation_id"));
+        if (!afterStop.isString() || !isLowerHex(afterStop.toString(), 32)) {
+            return fail("after_stop_operation_id must be a 32-character lowercase hexadecimal operation_id.");
+        }
+        result.afterStopOperationId = afterStop.toString();
+        strippedArguments = rawArguments;
+        strippedArguments.remove(QStringLiteral("after_stop_operation_id"));
+        effectiveArguments = &strippedArguments;
+    }
+    const QJsonObject &arguments = *effectiveArguments;
     const auto action = arguments.value(QStringLiteral("action"));
     if (preview) {
         const char *handledError = nullptr;
@@ -3037,13 +3050,17 @@ MappingChangeRequest validateMappingChangeRequest(const QString &method, const Q
         if (renamePreview && (!name.isString() || text.size() > 32767 || text.contains(QLatin1Char('\0'))
             || text.contains(QLatin1Char('\r')) || text.contains(QLatin1Char('\n'))))
             return fail("A Tab name must be a single line of at most 32767 UTF-16 code units.");
-        const QString revision = reference.toString().left(64);
-        const auto source = validateSourceQueryArguments({{QStringLiteral("entity"), QStringLiteral("mappings")},
-            {QStringLiteral("source_revision"), revision}, {QStringLiteral("source_tab_ref"), reference}});
-        if (!source.ok()) return fail("A canonical current source Tab reference is required.");
+        const bool optionalSourceTab = windowGeometryPreview && !arguments.contains(QStringLiteral("source_tab_ref"));
+        QString revision;
+        if (!optionalSourceTab) {
+            revision = reference.toString().left(64);
+            const auto source = validateSourceQueryArguments({{QStringLiteral("entity"), QStringLiteral("mappings")},
+                {QStringLiteral("source_revision"), revision}, {QStringLiteral("source_tab_ref"), reference}});
+            if (!source.ok()) return fail("A canonical current source Tab reference is required.");
+            result.update.sourceRevision = revision;
+            result.update.sourceTabRef = reference.toString();
+        }
         result.action = MappingChangeAction::UpdateMapping;
-        result.update.sourceRevision = revision;
-        result.update.sourceTabRef = reference.toString();
         if (renamePreview) result.update.tabName = text;
         {
             const char *parseError = nullptr;
@@ -3177,13 +3194,22 @@ struct CapabilitySchemaContext
     static QJsonObject capability(const char *id, const char *method, quint32 scopes, bool readOnly, const QJsonObject &arguments)
     {
         QJsonArray limits{QStringLiteral("memory_only_no_save_or_start"), QStringLiteral("bounded_volatile_results")};
+        QJsonObject effectiveArguments = arguments;
+        if (QLatin1String(method) == QStringLiteral("qkm_preview_changes")) {
+            QJsonObject props = effectiveArguments.value(QStringLiteral("properties")).toObject();
+            if (!props.isEmpty() && !props.contains(QStringLiteral("after_stop_operation_id"))) {
+                props.insert(QStringLiteral("after_stop_operation_id"),
+                    string(QStringLiteral("^[0-9a-f]{32}$"), 32));
+                effectiveArguments.insert(QStringLiteral("properties"), props);
+            }
+        }
         if (QLatin1String(method) == QStringLiteral("qkm_preview_changes") || QLatin1String(method) == QStringLiteral("qkm_apply_changes")) {
             for (const char *limit : {"current_attached_source_only", "extended_key_syntax_run_and_sendon_blocked", "idle_after_cleanup",
                 "no_open_mapping_editor_session", "preview_is_not_write_permission"}) { limits.append(QString::fromLatin1(limit)); }
         }
         return QJsonObject{{QStringLiteral("id"), QString::fromLatin1(id)}, {QStringLiteral("method"), QString::fromLatin1(method)},
             {QStringLiteral("required_scopes"), int(scopes)}, {QStringLiteral("read_only"), readOnly},
-            {QStringLiteral("arguments_schema"), arguments}, {QStringLiteral("limitations"), limits}};
+            {QStringLiteral("arguments_schema"), effectiveArguments}, {QStringLiteral("limitations"), limits}};
     }
 };
 
@@ -4379,14 +4405,16 @@ void appendWindowGeometryCapabilities(QJsonArray &capabilities, const Capability
         CapabilitySchemaContext::schema({{QStringLiteral("action"), QJsonObject{{QStringLiteral("const"), QStringLiteral("general.set_window_geometry")}}},
             {QStringLiteral("source_tab_ref"), ctx.reference},
             {QStringLiteral("window_geometry"), geomSchema}},
-            {QStringLiteral("action"), QStringLiteral("source_tab_ref"), QStringLiteral("window_geometry")}));
+            {QStringLiteral("action"), QStringLiteral("window_geometry")}));
     auto applyCap = CapabilitySchemaContext::capability("general.set_window_geometry.apply", "qkm_apply_changes", Read | Configure, false, ctx.settingsApplySchema);
     for (auto *item : {&previewCap, &applyCap}) {
         item->insert(QStringLiteral("limitations"), QJsonArray{QStringLiteral("application_preferences"),
             QStringLiteral("normal_non_maximized_non_minimized_for_size_or_position"),
             QStringLiteral("splitter_requires_visible_process_list"),
             QStringLiteral("does_not_activate_window"),
-            QStringLiteral("idle_after_completed_cleanup"),
+            QStringLiteral("allowed_while_mapping_running_without_source_tab_ref"),
+            QStringLiteral("blocked_while_stopping"),
+            QStringLiteral("idle_after_completed_cleanup_when_source_tab_ref_provided"),
             QStringLiteral("memory_only_no_save_or_start")});
         item->insert(QStringLiteral("validation_budget_ms"), MappingChangeBudgetMs);
         capabilities.append(*item);
@@ -5324,7 +5352,7 @@ MappingChangeStore::RunReservation MappingChangeStore::reserveStart(const Mappin
 }
 
 MappingChangeStore::RunReservation MappingChangeStore::reserveStop(const MappingChangeOwner &owner,
-    const QString &id, bool idle, bool initiated, bool cleanupObserved)
+    const QString &id, bool idle, bool initiated, bool cleanupObserved, quint64 cleanupGeneration, quint64 runtimeRevision)
 {
     QJsonObject value{{QStringLiteral("action"), QStringLiteral("mapping.stop")},
         {QStringLiteral("status"), idle ? QStringLiteral("already_idle") : QStringLiteral("waiting_cleanup")},
@@ -5333,7 +5361,15 @@ MappingChangeStore::RunReservation MappingChangeStore::reserveStop(const Mapping
         {QStringLiteral("stop_completion"), cleanupObserved ? QStringLiteral("observed") : QStringLiteral("unobserved")},
         {QStringLiteral("cleanup_timed_out"), false}, {QStringLiteral("persistence"), QStringLiteral("memory_only")}};
     if (!idle) value.insert(QStringLiteral("pending_steps"), QJsonArray{QStringLiteral("stop_cleanup")});
-    return reserveRun(owner, id, std::move(value));
+    const auto reservation = reserveRun(owner, id, std::move(value));
+    if (reservation == RunReservation::Reserved && idle) {
+        auto it = m_results.find(id);
+        if (it != m_results.end()) {
+            it->stopGeneration = cleanupGeneration;
+            it->completedRuntimeRevision = runtimeRevision;
+        }
+    }
+    return reservation;
 }
 
 MappingChangeStore::RunReservation MappingChangeStore::reserveRun(const MappingChangeOwner &owner,
@@ -5352,16 +5388,51 @@ void MappingChangeStore::bindStop(const QString &id, quint64 generation, bool ti
     if (timedOut) updateStop(it.value(), false, true);
 }
 
-void MappingChangeStore::observeStop(quint64 generation, bool completed, bool timedOut)
+void MappingChangeStore::observeStop(quint64 generation, bool completed, bool timedOut, quint64 completedRuntimeRevision)
 {
     if (generation == 0) return;
     for (auto it = m_results.begin(); it != m_results.end(); ++it) {
         if (it->stopGeneration == generation && it->value.value(QStringLiteral("status")) == QLatin1String("waiting_cleanup"))
-            updateStop(it.value(), completed, timedOut);
+            updateStop(it.value(), completed, timedOut, completedRuntimeRevision);
     }
 }
 
-void MappingChangeStore::updateStop(Operation &operation, bool completed, bool timedOut)
+bool MappingChangeStore::verifyCompletedStop(const MappingChangeOwner &owner, const QString &stopOperationId,
+    bool currentIdle, quint64 currentCleanupGeneration, quint64 currentRuntimeRevision, QString &errorOut)
+{
+    prune();
+    const auto it = m_results.constFind(stopOperationId);
+    if (it == m_results.constEnd() || !(it->owner == owner)
+        || it->value.value(QStringLiteral("action")) != QLatin1String("mapping.stop")) {
+        errorOut = QStringLiteral("The referenced after_stop_operation_id is unavailable, expired, or not a mapping.stop operation from this session.");
+        return false;
+    }
+    const QString status = it->value.value(QStringLiteral("status")).toString();
+    const bool timedOut = it->value.value(QStringLiteral("cleanup_timed_out")).toBool();
+    if (status == QLatin1String("waiting_cleanup")) {
+        errorOut = QStringLiteral("The referenced stop operation is still waiting for cleanup to complete.");
+        return false;
+    }
+    if (timedOut) {
+        errorOut = QStringLiteral("The referenced stop operation timed out during cleanup; late completion cannot authorize an abandoned edit. Obtain fresh user confirmation and re-query the current source.");
+        return false;
+    }
+    if (status != QLatin1String("completed") && status != QLatin1String("already_idle")) {
+        errorOut = QStringLiteral("The referenced stop operation did not complete cleanly.");
+        return false;
+    }
+    if (!currentIdle) {
+        errorOut = QStringLiteral("Mapping is no longer idle after the referenced stop operation; wait for cleanup or obtain fresh confirmation.");
+        return false;
+    }
+    if (it->stopGeneration != currentCleanupGeneration || it->completedRuntimeRevision != currentRuntimeRevision) {
+        errorOut = QStringLiteral("Mapping activity occurred after the referenced stop operation; re-query the current source and obtain fresh confirmation.");
+        return false;
+    }
+    return true;
+}
+
+void MappingChangeStore::updateStop(Operation &operation, bool completed, bool timedOut, quint64 completedRuntimeRevision)
 {
     auto &value = operation.value;
     value.insert(QStringLiteral("sampled_at_utc"), sampleTime());
@@ -5371,6 +5442,7 @@ void MappingChangeStore::updateStop(Operation &operation, bool completed, bool t
         value.insert(QStringLiteral("stop_completion"), QStringLiteral("observed"));
         value.remove(QStringLiteral("error"));
         value.remove(QStringLiteral("pending_steps"));
+        operation.completedRuntimeRevision = completedRuntimeRevision;
         operation.created = now();
     } else if (timedOut) {
         value.insert(QStringLiteral("error"), QJsonObject{{QStringLiteral("code"), QStringLiteral("stop_timeout")},
