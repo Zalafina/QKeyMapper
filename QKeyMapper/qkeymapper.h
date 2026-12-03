@@ -1574,10 +1574,14 @@ public:
         bool containsDirectRun = false;
         bool containsTransitiveRun = false;
         bool unclassifiable = false;
+        bool exceedsExpansionLimit = false;
+        bool referencesConfigMacro = false;
+        quint64 estimatedExpandedLength = 0;
         QString runReferenceChain;
         QStringList referencedMacros;
         QStringList unresolvedMacros;
-        bool blocked() const { return containsDirectRun || containsTransitiveRun || unclassifiable; }
+        bool blocked() const { return containsDirectRun || containsTransitiveRun || unclassifiable || exceedsExpansionLimit; }
+        bool blockedForUniversalScope() const { return blocked() || referencesConfigMacro; }
     };
     static bool isAutomationSendOnOriginalKey(const QString &originalKey);
     static bool isAutomationSendOnStopOriginalKey(const QString &originalKey);

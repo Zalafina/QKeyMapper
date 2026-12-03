@@ -9052,48 +9052,108 @@ QKeyMapper::AutomationKeySyntaxAnalysis QKeyMapper::analyzeAutomationMappingSequ
     static const QRegularExpression runCmdRegex(QString::fromUtf8(REGEX_PATTERN_RUN));
     static const QRegularExpression macroRegex(QString::fromUtf8(REGEX_PATTERN_MACRO));
 
+    struct ExpandBudget {
+        quint64 keys = 0;
+        quint64 work = 0;
+    };
+
     constexpr int kMaxVisits = 4096;
+    constexpr quint64 kExpansionLimit = static_cast<quint64>(QKeyMapperConstants::KEY_SEQUENCE_MAX);
     int visits = 0;
 
-    auto inspect = [&](auto &self, const QStringList &segs, int depth, QSet<QString> &activeMacros, const QStringList &chain) -> void {
+    auto satAdd = [&](quint64 a, quint64 b) -> quint64 {
+        if (a > kExpansionLimit || b > kExpansionLimit || a > kExpansionLimit - b) {
+            analysis.exceedsExpansionLimit = true;
+            return kExpansionLimit + 1;
+        }
+        return a + b;
+    };
+    auto satMul = [&](quint64 a, quint64 factor) -> quint64 {
+        if (a == 0 || factor == 0) {
+            return 0;
+        }
+        if (a > kExpansionLimit || factor > kExpansionLimit || a > kExpansionLimit / factor) {
+            analysis.exceedsExpansionLimit = true;
+            return kExpansionLimit + 1;
+        }
+        return a * factor;
+    };
+    auto parseRepeatCount = [](const QString &countStr, int defaultValue, bool &okOut) -> int {
+        if (countStr.isEmpty()) {
+            okOut = true;
+            return defaultValue;
+        }
+        bool ok = false;
+        const int count = countStr.toInt(&ok);
+        if (!ok || countStr.startsWith(QLatin1Char('0'))
+            || count < QKeyMapperConstants::REPEAT_COUNT_MIN
+            || count > QKeyMapperConstants::REPEAT_COUNT_MAX) {
+            okOut = false;
+            return 0;
+        }
+        okOut = true;
+        return count;
+    };
+
+    auto inspect = [&](auto &self, const QStringList &segs, int depth, QSet<QString> &activeMacros, const QStringList &chain) -> ExpandBudget {
+        ExpandBudget total;
         if (depth > QKeyMapperConstants::WRAPPER_NESTING_LEVEL_MAX || analysis.unclassifiable) {
             analysis.unclassifiable = true;
-            return;
+            return total;
         }
         for (const QString &seg : segs) {
             if (++visits > kMaxVisits) {
                 analysis.unclassifiable = true;
-                return;
+                return total;
             }
-            if (seg.isEmpty()) {
+            const QString trimmedSeg = seg.trimmed();
+            if (trimmedSeg.isEmpty()) {
                 continue;
             }
-            const auto repeatMatch = repeatRegex.match(seg);
+            const auto repeatMatch = repeatRegex.match(trimmedSeg);
             if (repeatMatch.hasMatch()) {
+                bool countOk = false;
+                const int repeatCount = parseRepeatCount(repeatMatch.captured(2), 0, countOk);
+                if (!countOk || repeatCount < QKeyMapperConstants::REPEAT_COUNT_MIN) {
+                    analysis.unclassifiable = true;
+                    return total;
+                }
                 const QStringList inner = splitMappingKeyString(repeatMatch.captured(1), SPLIT_WITH_NEXT);
-                self(self, inner, depth + 1, activeMacros, chain);
-                if (analysis.unclassifiable) return;
+                const ExpandBudget child = self(self, inner, depth + 1, activeMacros, chain);
+                if (analysis.unclassifiable) return total;
+                total.keys = satAdd(total.keys, satMul(child.keys, static_cast<quint64>(repeatCount)));
+                total.work = satAdd(total.work, satMul(qMax<quint64>(1, child.work), static_cast<quint64>(repeatCount)));
                 continue;
             }
-            const auto onlyOnceMatch = onlyOnceRegex.match(seg);
+            const auto onlyOnceMatch = onlyOnceRegex.match(trimmedSeg);
             if (onlyOnceMatch.hasMatch()) {
+                bool countOk = false;
+                const int onlyOnceCount = parseRepeatCount(onlyOnceMatch.captured(2), 1, countOk);
+                if (!countOk) {
+                    analysis.unclassifiable = true;
+                    return total;
+                }
                 const QStringList inner = splitMappingKeyString(onlyOnceMatch.captured(1), SPLIT_WITH_NEXT);
-                self(self, inner, depth + 1, activeMacros, chain);
-                if (analysis.unclassifiable) return;
+                const ExpandBudget child = self(self, inner, depth + 1, activeMacros, chain);
+                if (analysis.unclassifiable) return total;
+                total.keys = satAdd(total.keys, satMul(child.keys, static_cast<quint64>(onlyOnceCount)));
+                total.work = satAdd(total.work, satMul(qMax<quint64>(1, child.work), static_cast<quint64>(onlyOnceCount)));
                 continue;
             }
-            const QStringList keys = splitMappingKeyString(seg, SPLIT_WITH_PLUS);
+            const QStringList keys = splitMappingKeyString(trimmedSeg, SPLIT_WITH_PLUS);
+            bool segmentHasMacro = false;
+            ExpandBudget macroBudget;
             for (const QString &mapKey : keys) {
                 if (++visits > kMaxVisits) {
                     analysis.unclassifiable = true;
-                    return;
+                    return total;
                 }
-                const auto mapKeyMatch = mapKeyRegex.match(mapKey);
+                const auto mapKeyMatch = mapKeyRegex.match(mapKey.trimmed());
                 if (!mapKeyMatch.hasMatch()) {
                     analysis.unclassifiable = true;
                     continue;
                 }
-                const QString body = mapKeyMatch.captured(2);
+                const QString body = mapKeyMatch.captured(2).trimmed();
                 if (runCmdRegex.match(body).hasMatch() || body.startsWith(QStringLiteral("Run("))) {
                     if (chain.isEmpty()) {
                         analysis.containsDirectRun = true;
@@ -9109,8 +9169,18 @@ QKeyMapper::AutomationKeySyntaxAnalysis QKeyMapper::analyzeAutomationMappingSequ
                 }
                 const auto macroMatch = macroRegex.match(body);
                 if (macroMatch.hasMatch()) {
+                    segmentHasMacro = true;
                     const QString macroType = macroMatch.captured(1);
                     const QString macroName = macroMatch.captured(2);
+                    bool countOk = false;
+                    const int repeatCount = parseRepeatCount(macroMatch.captured(3), 1, countOk);
+                    if (!countOk) {
+                        analysis.unclassifiable = true;
+                        continue;
+                    }
+                    if (macroType.isEmpty()) {
+                        analysis.referencesConfigMacro = true;
+                    }
                     const QString macroId = macroType + QStringLiteral("Macro(") + macroName + QLatin1Char(')');
                     if (!analysis.referencedMacros.contains(macroId)) {
                         analysis.referencedMacros.append(macroId);
@@ -9120,29 +9190,48 @@ QKeyMapper::AutomationKeySyntaxAnalysis QKeyMapper::analyzeAutomationMappingSequ
                         if (!analysis.unresolvedMacros.contains(macroId)) {
                             analysis.unresolvedMacros.append(macroId);
                         }
+                        macroBudget.work = satAdd(macroBudget.work, 1);
                         continue;
                     }
                     if (activeMacros.contains(macroId)) {
+                        macroBudget.work = satAdd(macroBudget.work, 1);
                         continue;
                     }
                     const QString trimmedContent = QKeyMapper::getTrimmedMappingKeyString(
                         QMacroListDialog::normalizedMacroText(macroTable.value(macroName).MappingMacro));
                     if (trimmedContent.isEmpty()) {
+                        macroBudget.work = satAdd(macroBudget.work, 1);
                         continue;
                     }
                     activeMacros.insert(macroId);
                     QStringList nextChain = chain;
                     nextChain.append(macroId);
                     const QStringList macroSegs = splitMappingKeyString(trimmedContent, SPLIT_WITH_NEXT);
-                    self(self, macroSegs, depth + 1, activeMacros, nextChain);
+                    const ExpandBudget child = self(self, macroSegs, depth + 1, activeMacros, nextChain);
                     activeMacros.remove(macroId);
+                    if (analysis.unclassifiable) return total;
+                    macroBudget.keys = satAdd(macroBudget.keys, satMul(child.keys, static_cast<quint64>(repeatCount)));
+                    macroBudget.work = satAdd(macroBudget.work, satMul(qMax<quint64>(1, child.work), static_cast<quint64>(repeatCount)));
                 }
             }
+            if (analysis.unclassifiable) {
+                return total;
+            }
+            if (segmentHasMacro) {
+                const quint64 segKeys = (keys.size() > 1) ? qMax<quint64>(1, macroBudget.keys) : macroBudget.keys;
+                total.keys = satAdd(total.keys, segKeys);
+                total.work = satAdd(total.work, qMax<quint64>(1, macroBudget.work));
+            } else {
+                total.keys = satAdd(total.keys, 1);
+                total.work = satAdd(total.work, 1);
+            }
         }
+        return total;
     };
 
     QSet<QString> activeMacros;
-    inspect(inspect, segments, 0, activeMacros, QStringList());
+    const ExpandBudget budget = inspect(inspect, segments, 0, activeMacros, QStringList());
+    analysis.estimatedExpandedLength = qMax(budget.keys, budget.work);
     return analysis;
 }
 
@@ -41572,26 +41661,63 @@ void QKeyMapper::handleAutomationConfigurationImport(const QkmAutomation::Automa
                 return;
             }
             for (const QVariant &entry : commonRows) {
+                if (entry.userType() != QMetaType::QVariantMap) {
+                    reject(QStringLiteral("invalid_configuration_backup"),
+                        QStringLiteral("The resulting group %1 contains a non-map CommonMappingData row.").arg(group.name));
+                    return;
+                }
                 const QVariantMap rowMap = entry.toMap();
-                const QString origKey = rowMap.value(QLatin1String(KEYMAPDATA_ORIGINALKEYS)).toString();
+                const QVariant origVar = rowMap.value(QLatin1String(KEYMAPDATA_ORIGINALKEYS));
+                const QString origKey = origVar.toString();
                 if (!origKey.isEmpty() && isAutomationSendOnOriginalKey(origKey)) {
                     reject(QStringLiteral("unsupported_capability"),
                         QStringLiteral("Group %1 contains a CommonMappingData SendOnMapping* original key blocked for MCP import.").arg(group.name));
                     return;
                 }
+                if (origVar.isValid() && !origVar.isNull() && origVar.userType() != QMetaType::QString) {
+                    reject(QStringLiteral("invalid_configuration_backup"),
+                        QStringLiteral("The resulting group %1 contains an unsupported CommonMappingData original key type.").arg(group.name));
+                    return;
+                }
                 for (const char *col : {KEYMAPDATA_MAPPINGKEYS, KEYMAPDATA_MAPPINGKEYS_KEYUP}) {
                     const QVariant colVar = rowMap.value(QLatin1String(col));
-                    QStringList segs;
-                    if (colVar.userType() == QMetaType::QStringList) {
-                        segs = colVar.toStringList();
-                    } else if (colVar.userType() == QMetaType::QString && !colVar.toString().isEmpty()) {
-                        segs = splitMappingKeyString(colVar.toString(), SPLIT_WITH_NEXT);
+                    if (!colVar.isValid() || colVar.isNull()) {
+                        continue;
                     }
-                    if (hasBlockedKeySequence(segs, importedConfigMacros)) {
+                    // Match loadKeyMapSetting()'s exact QVariant::toStringList() conversion first
+                    // so convertible types (QVariantList, QByteArray, QString) cannot bypass scanning.
+                    const QStringList loadedSegs = colVar.toStringList();
+                    if (hasBlockedKeySequence(loadedSegs, importedConfigMacros)) {
                         reject(QStringLiteral("unsupported_capability"),
-                            QStringLiteral("Group %1 contains a CommonMappingData mapping referencing Run(...) or an unclassifiable macro chain.").arg(group.name));
+                            QStringLiteral("Group %1 contains a CommonMappingData mapping referencing Run(...) or an unclassifiable/oversized macro chain.").arg(group.name));
                         return;
                     }
+                    if (colVar.userType() == QMetaType::QStringList) {
+                        continue;
+                    }
+                    if (colVar.userType() == QMetaType::QString) {
+                        if (!colVar.toString().isEmpty()
+                            && hasBlockedKeySequence(splitMappingKeyString(colVar.toString(), SPLIT_WITH_NEXT), importedConfigMacros)) {
+                            reject(QStringLiteral("unsupported_capability"),
+                                QStringLiteral("Group %1 contains a CommonMappingData mapping referencing Run(...) or an unclassifiable/oversized macro chain.").arg(group.name));
+                            return;
+                        }
+                        continue;
+                    }
+                    if (colVar.userType() == QMetaType::QVariantList) {
+                        const QVariantList rawList = colVar.toList();
+                        for (const QVariant &item : rawList) {
+                            if (item.userType() != QMetaType::QString) {
+                                reject(QStringLiteral("invalid_configuration_backup"),
+                                    QStringLiteral("The resulting group %1 contains a CommonMappingData column with unsupported list element types.").arg(group.name));
+                                return;
+                            }
+                        }
+                        continue;
+                    }
+                    reject(QStringLiteral("invalid_configuration_backup"),
+                        QStringLiteral("The resulting group %1 contains a CommonMappingData column with an unsupported type.").arg(group.name));
+                    return;
                 }
             }
             merging = merging || group.action == Action::Merge;
@@ -42766,6 +42892,8 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 reject(QStringLiteral("invalid_target"), QStringLiteral("All requested names must exist in the source macro scope."));
                 return;
             }
+            const bool targetUniversalScope = (effectiveTargetScope == QLatin1String("universal"));
+            const OrderedMap<QString, MappingMacroData> emptyConfigMacros;
             for (auto it = sourceEntries.begin(); it != sourceEntries.end(); ++it) {
                 QString checkedContent = QMacroListDialog::normalizedMacroText(it.value().MappingMacro);
                 if (checkedContent.isEmpty()) {
@@ -42778,10 +42906,15 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                     return;
                 }
                 const auto steps = splitMappingKeyString(checkedContent, SPLIT_WITH_NEXT);
-                const auto analysis = analyzeAutomationMappingSequence(steps, s_MappingMacroList, s_UniversalMappingMacroList);
-                if (analysis.blocked()) {
+                const auto analysis = analyzeAutomationMappingSequence(
+                    steps,
+                    targetUniversalScope ? emptyConfigMacros : s_MappingMacroList,
+                    s_UniversalMappingMacroList);
+                if (targetUniversalScope ? analysis.blockedForUniversalScope() : analysis.blocked()) {
                     reject(QStringLiteral("unsupported_capability"),
-                        QStringLiteral("Macros containing Run(...) actions (direct or transitive) or unclassifiable nested sequences cannot be duplicated via MCP; use the GUI."));
+                        targetUniversalScope && analysis.referencesConfigMacro
+                            ? QStringLiteral("Universal macros referencing profile-local Macro(...) cannot be duplicated into universal scope via MCP; use UniversalMacro(...) or the GUI.")
+                            : QStringLiteral("Macros containing Run(...) actions (direct or transitive), exceeding sequence expansion limits, or unclassifiable nested sequences cannot be duplicated via MCP; use the GUI."));
                     return;
                 }
             }
@@ -42850,11 +42983,18 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 reject(QStringLiteral("invalid_mapping"), validatedContent.errorMessage);
                 return;
             }
+            const bool universalScope = (macro.scope == QLatin1String("universal"));
+            const OrderedMap<QString, MappingMacroData> emptyConfigMacros;
             const auto steps = splitMappingKeyString(checkedContent, SPLIT_WITH_NEXT);
-            const auto analysis = analyzeAutomationMappingSequence(steps, s_MappingMacroList, s_UniversalMappingMacroList);
-            if (analysis.blocked()) {
+            const auto analysis = analyzeAutomationMappingSequence(
+                steps,
+                universalScope ? emptyConfigMacros : s_MappingMacroList,
+                s_UniversalMappingMacroList);
+            if (universalScope ? analysis.blockedForUniversalScope() : analysis.blocked()) {
                 reject(QStringLiteral("unsupported_capability"),
-                    QStringLiteral("Macros containing Run(...) actions (direct or transitive) or unclassifiable nested sequences cannot be renamed via MCP; use the GUI."));
+                    universalScope && analysis.referencesConfigMacro
+                        ? QStringLiteral("Universal macros referencing profile-local Macro(...) cannot be renamed via MCP; use the GUI.")
+                        : QStringLiteral("Macros containing Run(...) actions (direct or transitive), exceeding sequence expansion limits, or unclassifiable nested sequences cannot be renamed via MCP; use the GUI."));
                 return;
             }
             renameTargetName = macro.newName;
@@ -42925,16 +43065,20 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 imported.MappingMacro = checkedContent;
                 importDraft[importedName] = imported;
             }
-            const auto &effConfigMacros = (macro.scope == QLatin1String("universal")) ? std::as_const(s_MappingMacroList) : std::as_const(importDraft);
-            const auto &effUniversalMacros = (macro.scope == QLatin1String("universal")) ? std::as_const(importDraft) : std::as_const(s_UniversalMappingMacroList);
+            const bool universalScope = (macro.scope == QLatin1String("universal"));
+            const OrderedMap<QString, MappingMacroData> emptyConfigMacros;
+            const auto &effConfigMacros = universalScope ? emptyConfigMacros : std::as_const(importDraft);
+            const auto &effUniversalMacros = universalScope ? std::as_const(importDraft) : std::as_const(s_UniversalMappingMacroList);
             int index = importDraft.size() - int(importedNames.size());
             for (const auto &importedName : importedNames) {
                 const auto imported = importDraft.value(importedName);
                 const auto steps = splitMappingKeyString(imported.MappingMacro, SPLIT_WITH_NEXT);
                 const auto analysis = analyzeAutomationMappingSequence(steps, effConfigMacros, effUniversalMacros);
-                if (analysis.blocked()) {
+                if (universalScope ? analysis.blockedForUniversalScope() : analysis.blocked()) {
                     reject(QStringLiteral("unsupported_capability"),
-                        QStringLiteral("Imported macros containing Run(...) actions (direct or transitive) or unclassifiable nested sequences are blocked via MCP; use the GUI."));
+                        universalScope && analysis.referencesConfigMacro
+                            ? QStringLiteral("Imported universal macros referencing profile-local Macro(...) are blocked via MCP because local definitions vary across configurations; use UniversalMacro(...) or the GUI.")
+                            : QStringLiteral("Imported macros containing Run(...) actions (direct or transitive), exceeding sequence expansion limits, or unclassifiable nested sequences are blocked via MCP; use the GUI."));
                     return;
                 }
                 const int oldIndex = int(oldNames.indexOf(importedName));
@@ -42976,18 +43120,21 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 reject(QStringLiteral("invalid_mapping"), checked.errorMessage);
                 return;
             }
+            const bool universalScope = (macro.scope == QLatin1String("universal"));
             const auto steps = splitMappingKeyString(content, SPLIT_WITH_NEXT);
-            OrderedMap<QString, MappingMacroData> candidateConfigMacros = s_MappingMacroList;
+            OrderedMap<QString, MappingMacroData> candidateConfigMacros = universalScope ? OrderedMap<QString, MappingMacroData>{} : s_MappingMacroList;
             OrderedMap<QString, MappingMacroData> candidateUniversalMacros = s_UniversalMappingMacroList;
-            if (macro.scope == QLatin1String("universal")) {
+            if (universalScope) {
                 candidateUniversalMacros[name].MappingMacro = content;
             } else {
                 candidateConfigMacros[name].MappingMacro = content;
             }
             const auto analysis = analyzeAutomationMappingSequence(steps, candidateConfigMacros, candidateUniversalMacros);
-            if (analysis.blocked()) {
+            if (universalScope ? analysis.blockedForUniversalScope() : analysis.blocked()) {
                 reject(QStringLiteral("unsupported_capability"),
-                    QStringLiteral("Macros containing Run(...) actions (direct or transitive) or unclassifiable nested sequences are blocked via MCP; use the GUI."));
+                    universalScope && analysis.referencesConfigMacro
+                        ? QStringLiteral("Universal macros referencing profile-local Macro(...) are blocked via MCP because local definitions vary across configurations; use UniversalMacro(...) or the GUI.")
+                        : QStringLiteral("Macros containing Run(...) actions (direct or transitive), exceeding sequence expansion limits, or unclassifiable nested sequences are blocked via MCP; use the GUI."));
                 return;
             }
             replacing = list.contains(name);
@@ -45892,10 +46039,22 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 if (update.startupPositionPoint) m_GeneralAdvancedDialog->setSpecifyStartupPosition(*update.startupPositionPoint);
             } else if (changingWindowGeometry) {
                 const auto &geom = *update.windowGeometry;
+                const QSize actualBeforeBaseSize = m_normalWindowBaseSize;
+                const QSize actualBeforeLogicalSize = size();
+                const QPoint actualBeforePos = pos();
+                const QList<int> actualBeforeSplitter = (ui && ui->mainTableSplitter) ? ui->mainTableSplitter->sizes() : QList<int>{};
                 if (geom.baseSize) applyMainWindowBaseSize(*geom.baseSize);
                 if (geom.position) move(*geom.position);
                 if (geom.resetSplitter) resetMainTableSplitterToDefault();
                 else if (geom.splitterSizes && ui && ui->mainTableSplitter) ui->mainTableSplitter->setSizes(*geom.splitterSizes);
+                const QSize actualAfterBaseSize = m_normalWindowBaseSize;
+                const QSize actualAfterLogicalSize = size();
+                const QPoint actualAfterPos = pos();
+                const QList<int> actualAfterSplitter = (ui && ui->mainTableSplitter) ? ui->mainTableSplitter->sizes() : QList<int>{};
+                modified = (actualAfterBaseSize != actualBeforeBaseSize)
+                    || (actualAfterLogicalSize != actualBeforeLogicalSize)
+                    || (actualAfterPos != actualBeforePos)
+                    || (actualAfterSplitter != actualBeforeSplitter);
             } else if (changingWindowDisplayMode) {
                 ui->checkDisplayModeComboBox->setCurrentIndex(*update.windowDisplayMode);
             } else if (changingKey2Mouse) {

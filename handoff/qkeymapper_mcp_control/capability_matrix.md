@@ -4,7 +4,7 @@
 
 ## 当前状态与填写规则
 
-> **最新基线（`START-STOP-EXT-286 [Gemini]`，基于 `003186d0` / `f718425a`，`2026-12-03`）**：当前源码已实现 **`25` 个 Rust MCP 工具、`182` 项标准 / `174` 项演示映射变更能力（`qkm_get_capabilities` 总 `business_capabilities` `188`/`180`）**；`162～281` 与 `REVIEW-FIX-274-281-R1` 已获 Codex 复审 `PASS` 并推远端，`DOC-TRIM-282`（`70d17a74`）、`KEY-SYNTAX-282`（`72a467f9`）、`CFG-TRANSFER-EXT-283`（`a4acf99d`）、`WINDOW-GEOM-284`（`44be05f9`）、`SAFE-CONTROLS-ROLES-285`（`bb07943e`）与 `START-STOP-EXT-286`（`f718425a`）已完成本机选验并待 Codex 复核。下方早期 `2026-10` 段落保留为历史演进记录；当前已交付能力与验收状态以[唯一主计划顶部卡片](qkeymapper_mcp_automation_plan_codex.md)及下表逐项标注为准。
+> **最新基线（`START-STOP-EXT-286 [Gemini]`，基于 `003186d0` / `f718425a`，`2026-12-03`）**：当前源码已实现 **`25` 个 Rust MCP 工具、`182` 项标准 / `174` 项演示映射变更能力（`qkm_get_capabilities` 总 `business_capabilities` `188`/`180`）**；`162～281` 与 `REVIEW-FIX-274-281-R1` 已完成 Codex 复审收口并推远端（其中 `20261201_ui_fix_and_273` 复审结论为 `PASS_WITH_P2_P3`，其余批次为 `PASS`），`DOC-TRIM-282`（`70d17a74`）、`KEY-SYNTAX-282`（`72a467f9`）、`CFG-TRANSFER-EXT-283`（`a4acf99d`）、`WINDOW-GEOM-284`（`44be05f9`）、`SAFE-CONTROLS-ROLES-285`（`bb07943e`）与 `START-STOP-EXT-286`（`f718425a`）及本次 r1 复审修复（`REVIEW-FIX-282-286-R1`）待 Codex 复审收口。下方早期 `2026-10` 段落保留为历史演进记录；当前已交付能力与验收状态以[唯一主计划顶部卡片](qkeymapper_mcp_automation_plan_codex.md)及下表逐项标注为准。
 
 EDIT-COMMON-155 补充 Common 同表原键冲突：现有启用冲突行保持，当前行禁用或保持禁用，预览只列本行且没有连带确认。需要禁用其他表仍走 154 确认；独立 disabled 开关保持原守卫。[选定验收](mapping_edit_validation.md#edit-common-155common-同表原键冲突)。
 

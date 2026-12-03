@@ -7427,10 +7427,143 @@ static int runDemoProcessOwnerFixture(const QString &path)
     return write(path, summary) && passed ? 0 : 2;
 }
 
+static int runAutomationSyntaxBudgetFixture(const QString &path)
+{
+    if (path.isEmpty()) return 2;
+    QJsonArray checks;
+    bool allPassed = true;
+    auto record = [&](const QString &name, bool ok, const QString &detail = QString()) {
+        checks.append(QJsonObject{{QStringLiteral("name"), name}, {QStringLiteral("passed"), ok}, {QStringLiteral("detail"), detail}});
+        allPassed = allPassed && ok;
+    };
+
+    OrderedMap<QString, MappingMacroData> configMacros;
+    configMacros[QStringLiteral("SafeLocal")] = MappingMacroData{QStringLiteral("A"), QString(), QString(), {}};
+    configMacros[QStringLiteral("M10")] = MappingMacroData{QStringLiteral("Repeat{A»B}x5"), QString(), QString(), {}};
+    configMacros[QStringLiteral("M1000")] = MappingMacroData{QStringLiteral("Repeat{A}x1000"), QString(), QString(), {}};
+
+    OrderedMap<QString, MappingMacroData> universalMacros;
+    universalMacros[QStringLiteral("U_Pure")] = MappingMacroData{QStringLiteral("A»B"), QString(), QString(), {}};
+    universalMacros[QStringLiteral("U_CallsLocal")] = MappingMacroData{QStringLiteral("Macro(SafeLocal)"), QString(), QString(), {}};
+
+    const auto makeRow = [](const QString &orig, const QStringList &mapKeys, const QStringList &keyUp = QStringList()) {
+        MAP_KEYDATA row;
+        row.Original_Key = orig;
+        row.Mapping_Keys = mapKeys;
+        row.MappingKeys_KeyUp = keyUp;
+        row.SendMappingKeyMethod = SENDMAPPINGKEY_METHOD_SENDINPUT;
+        return row;
+    };
+
+    {
+        const auto a = QKeyMapper::analyzeAutomationMappingSequence(
+            splitMappingKeyString(QStringLiteral("Repeat{A»B}x10"), SPLIT_WITH_NEXT), configMacros, universalMacros);
+        const bool safe = QKeyMapper::isAutomationRowStartSafe(
+            makeRow(QStringLiteral("A"), {QStringLiteral("Repeat{A»B}x10")}), configMacros, universalMacros);
+        record(QStringLiteral("safe_small_repeat"), !a.blocked() && !a.exceedsExpansionLimit && a.estimatedExpandedLength == 20 && safe,
+            QString::number(a.estimatedExpandedLength));
+    }
+    {
+        const auto a = QKeyMapper::analyzeAutomationMappingSequence(
+            splitMappingKeyString(QStringLiteral("OnlyOnce{A»B}x5"), SPLIT_WITH_NEXT), configMacros, universalMacros);
+        record(QStringLiteral("safe_small_onlyonce"), !a.blocked() && a.estimatedExpandedLength == 10,
+            QString::number(a.estimatedExpandedLength));
+    }
+    {
+        const auto a = QKeyMapper::analyzeAutomationMappingSequence(
+            splitMappingKeyString(QStringLiteral("Macro(M10)x4"), SPLIT_WITH_NEXT), configMacros, universalMacros);
+        record(QStringLiteral("safe_config_macro_repeat"),
+            !a.blocked() && a.estimatedExpandedLength == 40 && a.referencesConfigMacro && a.blockedForUniversalScope(),
+            QString::number(a.estimatedExpandedLength));
+    }
+    {
+        const auto a = QKeyMapper::analyzeAutomationMappingSequence(
+            splitMappingKeyString(QStringLiteral("Repeat{Repeat{A}x1000}x1000"), SPLIT_WITH_NEXT), configMacros, universalMacros);
+        const bool safe = QKeyMapper::isAutomationRowStartSafe(
+            makeRow(QStringLiteral("A"), {QStringLiteral("Repeat{Repeat{A}x1000}x1000")}), configMacros, universalMacros);
+        record(QStringLiteral("exact_limit_1000000"),
+            !a.blocked() && !a.exceedsExpansionLimit && a.estimatedExpandedLength == quint64(KEY_SEQUENCE_MAX) && safe,
+            QString::number(a.estimatedExpandedLength));
+    }
+    {
+        const auto a = QKeyMapper::analyzeAutomationMappingSequence(
+            splitMappingKeyString(QStringLiteral("Repeat{Repeat{A}x1000}x1000»B"), SPLIT_WITH_NEXT), configMacros, universalMacros);
+        const bool safe = QKeyMapper::isAutomationRowStartSafe(
+            makeRow(QStringLiteral("A"), {QStringLiteral("Repeat{Repeat{A}x1000}x1000"), QStringLiteral("B")}), configMacros, universalMacros);
+        record(QStringLiteral("overflow_limit_1000001"),
+            a.blocked() && a.exceedsExpansionLimit && !safe,
+            QString::number(a.estimatedExpandedLength));
+    }
+    {
+        const auto a = QKeyMapper::analyzeAutomationMappingSequence(
+            splitMappingKeyString(QStringLiteral("Repeat{Repeat{A}x99999}x99999"), SPLIT_WITH_NEXT), configMacros, universalMacros);
+        const bool safe = QKeyMapper::isAutomationRowStartSafe(
+            makeRow(QStringLiteral("A"), {QStringLiteral("Repeat{Repeat{A}x99999}x99999")}), configMacros, universalMacros);
+        record(QStringLiteral("huge_nested_repeat_blocked"), a.blocked() && a.exceedsExpansionLimit && !safe);
+    }
+    {
+        const auto a = QKeyMapper::analyzeAutomationMappingSequence(
+            splitMappingKeyString(QStringLiteral("OnlyOnce{Repeat{A}x1000}x1001"), SPLIT_WITH_NEXT), configMacros, universalMacros);
+        record(QStringLiteral("huge_onlyonce_blocked"), a.blocked() && a.exceedsExpansionLimit);
+    }
+    {
+        const auto a = QKeyMapper::analyzeAutomationMappingSequence(
+            splitMappingKeyString(QStringLiteral("Macro(M1000)x1001"), SPLIT_WITH_NEXT), configMacros, universalMacros);
+        const bool safe = QKeyMapper::isAutomationRowStartSafe(
+            makeRow(QStringLiteral("A"), {QStringLiteral("Macro(M1000)x1001")}), configMacros, universalMacros);
+        record(QStringLiteral("huge_macro_repeat_blocked"), a.blocked() && a.exceedsExpansionLimit && !safe);
+    }
+    {
+        const auto a = QKeyMapper::analyzeAutomationMappingSequence(
+            splitMappingKeyString(QStringLiteral("Repeat{Repeat{Macro(Missing)}x99999}x99999"), SPLIT_WITH_NEXT), configMacros, universalMacros);
+        record(QStringLiteral("huge_empty_loop_work_blocked"), a.blocked() && a.exceedsExpansionLimit);
+    }
+    {
+        const bool safe = QKeyMapper::isAutomationRowStartSafe(
+            makeRow(QStringLiteral("A"), {QStringLiteral("B")}, {QStringLiteral("Repeat{Repeat{C}x99999}x99999")}),
+            configMacros, universalMacros);
+        record(QStringLiteral("keyup_oversized_blocked"), !safe);
+    }
+    {
+        const OrderedMap<QString, MappingMacroData> emptyConfig;
+        const auto directSafe = QKeyMapper::analyzeAutomationMappingSequence({QStringLiteral("Macro(SafeLocal)")}, emptyConfig, universalMacros);
+        const auto directMiss = QKeyMapper::analyzeAutomationMappingSequence({QStringLiteral("Macro(MissingLocal)")}, emptyConfig, universalMacros);
+        const auto transitive = QKeyMapper::analyzeAutomationMappingSequence({QStringLiteral("UniversalMacro(U_CallsLocal)")}, emptyConfig, universalMacros);
+        const auto pureUniv = QKeyMapper::analyzeAutomationMappingSequence({QStringLiteral("UniversalMacro(U_Pure)x3")}, emptyConfig, universalMacros);
+        record(QStringLiteral("universal_blocks_config_refs"),
+            directSafe.referencesConfigMacro && directSafe.blockedForUniversalScope()
+            && directMiss.referencesConfigMacro && directMiss.blockedForUniversalScope()
+            && transitive.referencesConfigMacro && transitive.blockedForUniversalScope()
+            && !pureUniv.referencesConfigMacro && !pureUniv.blockedForUniversalScope() && pureUniv.estimatedExpandedLength == 6);
+    }
+    {
+        const auto wsRun = QKeyMapper::analyzeAutomationMappingSequence({QStringLiteral(" Run(calc.exe) ")}, configMacros, universalMacros);
+        const auto wsRep = QKeyMapper::analyzeAutomationMappingSequence({QStringLiteral(" Repeat{Repeat{A}x99999}x99999 ")}, configMacros, universalMacros);
+        record(QStringLiteral("whitespace_obfuscation_blocked"),
+            wsRun.containsDirectRun && wsRun.blocked() && wsRep.exceedsExpansionLimit && wsRep.blocked());
+    }
+
+    QSaveFile output(path);
+    const QByteArray bytes = QJsonDocument(QJsonObject{
+        {QStringLiteral("passed"), allPassed},
+        {QStringLiteral("check_count"), checks.size()},
+        {QStringLiteral("checks"), checks}
+    }).toJson();
+    const bool written = output.open(QIODevice::WriteOnly) && output.write(bytes) == bytes.size() && output.commit();
+    if (qEnvironmentVariableIntValue("QKM_LIFECYCLE_WAIT_DONE") != 0) {
+        for (int attempt = 0; attempt < 1500 && !QFileInfo::exists(path + QStringLiteral(".done")); ++attempt) {
+            Sleep(10);
+        }
+        return written && allPassed && QFileInfo::exists(path + QStringLiteral(".done")) ? 0 : 2;
+    }
+    return written && allPassed ? 0 : 2;
+}
+
 int main(int argc, char *argv[])
 {
     const QString mode = qEnvironmentVariable("QKM_LIFECYCLE_CASE");
     const QString path = qEnvironmentVariable("QKM_LIFECYCLE_RESULT");
+    if (mode == QStringLiteral("automation_syntax_budget")) return runAutomationSyntaxBudgetFixture(path);
 #ifdef QKM_IBINPUT_OUTPUT_PROBE
     if (mode == QStringLiteral("ibinput_output_control")) {
         if (path.isEmpty() || !QkmAutomation::currentThreadOnPrivateDesktop()
