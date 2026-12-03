@@ -563,6 +563,7 @@ struct MappingChangePreview {
     std::optional<MacroChangeArguments> macro;
     std::optional<IgnoreRuleChangeArguments> ignoreRule;
     QString preferencesRevision;
+    QString afterStopOperationId;
     std::optional<ConfigurationImportBinding> configurationImport;
     std::optional<ConfigurationListBinding> configurationList;
 };
@@ -575,23 +576,32 @@ public:
     static constexpr int MaxPreviews = 32;
     static constexpr int MaxResults = 64;
     std::optional<MappingChangePreview> create(const MappingChangeOwner &owner,
-        const MappingAdditionArguments &arguments, const QJsonObject &description, const QString &preferencesRevision = {});
+        const MappingAdditionArguments &arguments, const QJsonObject &description, const QString &preferencesRevision = {},
+        const QString &afterStopOperationId = {});
     std::optional<MappingChangePreview> createSave(const MappingChangeOwner &owner,
-        const ConfigurationSaveBinding &binding, const QJsonObject &description, const QString &preferencesRevision = {});
+        const ConfigurationSaveBinding &binding, const QJsonObject &description, const QString &preferencesRevision = {},
+        const QString &afterStopOperationId = {});
     std::optional<MappingChangePreview> createRemoval(const MappingChangeOwner &owner,
-        const MappingRemovalArguments &arguments, const QJsonObject &description, const QString &preferencesRevision = {});
+        const MappingRemovalArguments &arguments, const QJsonObject &description, const QString &preferencesRevision = {},
+        const QString &afterStopOperationId = {});
     std::optional<MappingChangePreview> createUpdate(const MappingChangeOwner &owner,
-        const MappingUpdateArguments &arguments, const QJsonObject &description, const QString &preferencesRevision);
+        const MappingUpdateArguments &arguments, const QJsonObject &description, const QString &preferencesRevision,
+        const QString &afterStopOperationId = {});
     std::optional<MappingChangePreview> createPreferences(const MappingChangeOwner &owner,
-        const IbInputPreferencesArguments &arguments, const QJsonObject &description, const QString &preferencesRevision);
+        const IbInputPreferencesArguments &arguments, const QJsonObject &description, const QString &preferencesRevision,
+        const QString &afterStopOperationId = {});
     std::optional<MappingChangePreview> createMacro(const MappingChangeOwner &owner,
-        const MacroChangeArguments &arguments, const QJsonObject &description, const QString &preferencesRevision);
+        const MacroChangeArguments &arguments, const QJsonObject &description, const QString &preferencesRevision,
+        const QString &afterStopOperationId = {});
     std::optional<MappingChangePreview> createIgnoreRule(const MappingChangeOwner &owner,
-        const IgnoreRuleChangeArguments &arguments, const QJsonObject &description, const QString &preferencesRevision);
+        const IgnoreRuleChangeArguments &arguments, const QJsonObject &description, const QString &preferencesRevision,
+        const QString &afterStopOperationId = {});
     std::optional<MappingChangePreview> createConfigurationImport(const MappingChangeOwner &owner,
-        const ConfigurationImportBinding &binding, const QJsonObject &description, const QString &preferencesRevision);
+        const ConfigurationImportBinding &binding, const QJsonObject &description, const QString &preferencesRevision,
+        const QString &afterStopOperationId = {});
     std::optional<MappingChangePreview> createConfigurationList(const MappingChangeOwner &owner,
-        const ConfigurationListBinding &binding, const QJsonObject &description, const QString &preferencesRevision);
+        const ConfigurationListBinding &binding, const QJsonObject &description, const QString &preferencesRevision,
+        const QString &afterStopOperationId = {});
     bool stageConfigurationImport(const MappingChangePreview &preview, QJsonObject result);
     std::optional<ConfigurationImportBinding> configurationImportDraft(const MappingChangeOwner &owner, const QString &id);
     void completeConfigurationImportSave(const MappingChangeOwner &owner, const QString &id);
@@ -605,11 +615,13 @@ public:
     enum class RunReservation { Reserved, Conflict, Full };
     RunReservation reserveStart(const MappingChangeOwner &owner, const QString &id, const QJsonObject &target);
     RunReservation reserveStop(const MappingChangeOwner &owner, const QString &id, bool idle, bool initiated,
-        bool cleanupObserved, quint64 cleanupGeneration = 0, quint64 runtimeRevision = 0);
+        bool cleanupObserved);
     void bindStop(const QString &id, quint64 generation, bool timedOut);
-    void observeStop(quint64 generation, bool completed, bool timedOut, quint64 completedRuntimeRevision = 0);
+    void observeStop(quint64 generation, bool completed, bool timedOut,
+        quint64 completedRuntimeRevision = 0, quint64 completedRunEpoch = 0);
     bool verifyCompletedStop(const MappingChangeOwner &owner, const QString &stopOperationId,
-        bool currentIdle, quint64 currentCleanupGeneration, quint64 currentRuntimeRevision, QString &errorOut);
+        bool currentIdle, quint64 currentCleanupGeneration, quint64 currentRuntimeRevision,
+        quint64 currentRunEpoch, QString &errorOut);
     QJsonObject operation(const MappingChangeOwner &owner, const QString &id);
     void clear();
 private:
@@ -622,6 +634,7 @@ private:
         qint64 created = 0;
         quint64 stopGeneration = 0;
         quint64 completedRuntimeRevision = 0;
+        quint64 completedRunEpoch = 0;
         std::optional<ConfigurationImportBinding> configurationImportDraft;
     };
     qint64 now();
@@ -631,7 +644,8 @@ private:
     bool remember(const MappingChangeOwner &owner, const QString &id, QJsonObject value);
     bool releaseConfigurationImportDraft(const MappingChangeOwner &owner, const QString &id, const QString &state);
     RunReservation reserveRun(const MappingChangeOwner &owner, const QString &id, QJsonObject value);
-    void updateStop(Operation &operation, bool completed, bool timedOut, quint64 completedRuntimeRevision = 0);
+    void updateStop(Operation &operation, bool completed, bool timedOut,
+        quint64 completedRuntimeRevision = 0, quint64 completedRunEpoch = 0);
     QElapsedTimer m_clock;
     QHash<QString, MappingChangePreview> m_previews;
     QHash<QString, Operation> m_results;

@@ -2698,6 +2698,8 @@ private:
     };
     bool mappingAdditionAllowed(int tabIndex) const;
     bool windowGeometryAdjustmentAllowed() const;
+    void setKeyMapStatus(KeyMapStatus status);
+    bool verifyAutomationAfterStop(const QkmAutomation::MappingChangeOwner &owner, const QString &stopOperationId, QString &errorOut);
     QString automationRunGuiState() const;
     QString automationIdleContextBusyMessage(const QString &fallback) const;
     bool removeMappingRows(int sourceTabIndex, QList<int> sourceRows, int topDisplayRow);
@@ -3119,6 +3121,7 @@ private:
     quint64 m_AutomationRunSourceEpoch = 0;
     quint64 m_AutomationSourceCleanupRevision = 0;
     quint64 m_AutomationSourceCleanupGeneration = 0;
+    quint64 m_AutomationRunStateEpoch = 0;
     QString m_LoadedMappingSettingGroup;
     bool m_MappingSourceLoading = false;
     bool m_MappingSourceLoadAccepted = false;

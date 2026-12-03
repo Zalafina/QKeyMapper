@@ -3833,7 +3833,8 @@ QKeyMapper::QKeyMapper(QWidget *parent) :
     });
     connect(this, &QKeyMapper::mappingCleanupCompleted_Signal, this, [this](quint64 generation, bool timedOut) {
         if (m_AutomationMappingChanges) {
-            m_AutomationMappingChanges->observeStop(generation, true, timedOut, m_AutomationSourceCleanupRevision);
+            m_AutomationMappingChanges->observeStop(generation, true, timedOut,
+                m_AutomationSourceCleanupRevision, m_AutomationRunStateEpoch);
         }
     });
     connect(m_GeneralAdvancedDialog, &QGeneralAdvancedDialog::mcpControlRequested, this, &QKeyMapper::showMcpControlDialog);
@@ -4599,7 +4600,7 @@ void QKeyMapper::cycleCheckProcessProc(void)
 #endif
 
                         setKeyHook(NULL);
-                        m_KeyMapStatus = KEYMAP_MAPPING_GLOBAL;
+                        setKeyMapStatus(KEYMAP_MAPPING_GLOBAL);
                         mappingStartNotification();
                         m_CheckGlobalSettingSwitchTimer.stop();
                         emit updateLockStatus_Signal();
@@ -4650,7 +4651,7 @@ void QKeyMapper::cycleCheckProcessProc(void)
                     else {
                         setKeyHook(hwnd);
                     }
-                    m_KeyMapStatus = KEYMAP_MAPPING_MATCHED;
+                    setKeyMapStatus(KEYMAP_MAPPING_MATCHED);
                     mappingStartNotification();
                     m_CheckGlobalSettingSwitchTimer.stop();
                     emit updateLockStatus_Signal();
@@ -4698,7 +4699,7 @@ void QKeyMapper::cycleCheckProcessProc(void)
                 }
                 playStopSound();
                 setKeyUnHook();
-                m_KeyMapStatus = KEYMAP_CHECKING;
+                setKeyMapStatus(KEYMAP_CHECKING);
                 mappingStopNotification();
                 scheduleGlobalSettingSwitchCheck();
                 emit updateLockStatus_Signal();
@@ -5033,7 +5034,7 @@ void QKeyMapper::matchForegroundWindow()
 #endif
 
                         setKeyHook(NULL);
-                        m_KeyMapStatus = KEYMAP_MAPPING_GLOBAL;
+                        setKeyMapStatus(KEYMAP_MAPPING_GLOBAL);
                         mappingStartNotification();
                         m_CheckGlobalSettingSwitchTimer.stop();
                         emit updateLockStatus_Signal();
@@ -5092,7 +5093,7 @@ void QKeyMapper::matchForegroundWindow()
                     else {
                         setKeyHook(hwnd);
                     }
-                    m_KeyMapStatus = KEYMAP_MAPPING_MATCHED;
+                    setKeyMapStatus(KEYMAP_MAPPING_MATCHED);
                     mappingStartNotification();
                     m_CheckGlobalSettingSwitchTimer.stop();
                     emit updateLockStatus_Signal();
@@ -5179,7 +5180,7 @@ void QKeyMapper::matchForegroundWindow()
                                 } else {
                                     setKeyHook(hwnd);
                                 }
-                                m_KeyMapStatus = KEYMAP_MAPPING_MATCHED;
+                                setKeyMapStatus(KEYMAP_MAPPING_MATCHED);
                                 mappingStartNotification();
                                 m_CheckGlobalSettingSwitchTimer.stop();
                                 emit updateLockStatus_Signal();
@@ -5241,7 +5242,7 @@ void QKeyMapper::matchForegroundWindow()
                 }
                 playStopSound();
                 setKeyUnHook();
-                m_KeyMapStatus = KEYMAP_CHECKING;
+                setKeyMapStatus(KEYMAP_CHECKING);
                 mappingStopNotification();
                 scheduleGlobalSettingSwitchCheck();
                 emit updateLockStatus_Signal();
@@ -17302,7 +17303,7 @@ void QKeyMapper::beginMappingStop()
         m_mappingStopRestoreSetting = m_LastAutoMatchedSetting;
     }
     clearLastAutoMatchedSetting();
-    m_KeyMapStatus = KEYMAP_STOPPING;
+    setKeyMapStatus(KEYMAP_STOPPING);
     QKeyMapper_Worker::s_MappingInputClosed.storeRelease(true);
     m_mappingStopTimedOut = false;
     m_mappingStopButtonWasEnabled = ui->keymapButton->isEnabled();
@@ -17452,7 +17453,7 @@ void QKeyMapper::finishMappingStop(quint64 operation, quint64 generation)
     }
     m_mappingStopDeadline->stop();
     m_mappingStopPhase = MappingStopPhase::None;
-    m_KeyMapStatus = KEYMAP_IDLE;
+    setKeyMapStatus(KEYMAP_IDLE);
     QKeyMapper_Worker::s_MappingInputClosed.storeRelease(false);
     changeControlEnableStatus(true);
     ui->keymapButton->setToolTip(m_mappingStopButtonTooltip);
@@ -17490,7 +17491,7 @@ void QKeyMapper::MappingSwitch(QKeyMapper::MappingStartMode startmode)
 #ifdef CYCLECHECKTIMER_ENABLED
     m_CycleCheckTimer.start(CYCLE_CHECK_TIMEOUT);
 #endif
-    m_KeyMapStatus = KEYMAP_CHECKING;
+    setKeyMapStatus(KEYMAP_CHECKING);
     updateMappingStartButtonText();
     resetGlobalMappingBlockedByFullscreenState();
     startWinEventHook();
@@ -32450,7 +32451,7 @@ bool QKeyMapper::handleGlobalMappingBlockedByFullscreen(HWND hwnd, const QString
     if (m_KeyMapStatus == KEYMAP_MAPPING_GLOBAL) {
         playStopSound();
         setKeyUnHook();
-        m_KeyMapStatus = KEYMAP_CHECKING;
+        setKeyMapStatus(KEYMAP_CHECKING);
         emit updateLockStatus_Signal();
         statusChanged = true;
     }
@@ -41777,7 +41778,8 @@ void QKeyMapper::handleAutomationConfigurationImport(const QkmAutomation::Automa
     if (!applying) {
         auto binding = requested;
         binding.contextRevision = snapshot.revision;
-        const auto preview = store.createConfigurationImport(owner, binding, description, automationIbInputPreferencesRevision());
+        const auto preview = store.createConfigurationImport(owner, binding, description,
+            automationIbInputPreferencesRevision(), validation.afterStopOperationId);
         if (!preview) {
             reject(QStringLiteral("preview_limit"), QStringLiteral("The import preview or its owned draft slot is unavailable."));
             return;
@@ -41790,6 +41792,13 @@ void QKeyMapper::handleAutomationConfigurationImport(const QkmAutomation::Automa
     if (store.expired(*applying)) {
         reject(QStringLiteral("preview_expired"), QStringLiteral("The configuration import preview expired."));
         return;
+    }
+    if (!applying->afterStopOperationId.isEmpty()) {
+        QString stopError;
+        if (!verifyAutomationAfterStop(owner, applying->afterStopOperationId, stopError)) {
+            reject(QStringLiteral("context_busy"), stopError);
+            return;
+        }
     }
     if ((saving && !validation.confirmScope) || (!saving && merging && !validation.confirmOverwrite)) {
         reject(QStringLiteral("confirmation_required"), QStringLiteral("Review the exact group scope and confirm this step on a fresh preview."));
@@ -42067,7 +42076,8 @@ void QKeyMapper::handleAutomationConfigurationList(const QkmAutomation::Automati
     if (!applying) {
         auto reviewed = binding;
         reviewed.contextRevision = snapshot.revision;
-        const auto preview = store.createConfigurationList(owner, reviewed, result, automationIbInputPreferencesRevision());
+        const auto preview = store.createConfigurationList(owner, reviewed, result,
+            automationIbInputPreferencesRevision(), validation.afterStopOperationId);
         if (!preview) {
             reject(QStringLiteral("preview_limit"), QStringLiteral("The configuration list preview slot is unavailable."));
             return;
@@ -42080,6 +42090,13 @@ void QKeyMapper::handleAutomationConfigurationList(const QkmAutomation::Automati
     if (store.expired(*applying)) {
         reject(QStringLiteral("preview_expired"), QStringLiteral("The configuration list preview expired."));
         return;
+    }
+    if (!applying->afterStopOperationId.isEmpty()) {
+        QString stopError;
+        if (!verifyAutomationAfterStop(owner, applying->afterStopOperationId, stopError)) {
+            reject(QStringLiteral("context_busy"), stopError);
+            return;
+        }
     }
     if (!(removing ? validation.confirmDelete : validation.confirmScope)) {
         const auto message = removing ? QStringLiteral("Review the exact configuration group and confirm its permanent removal.")
@@ -42526,8 +42543,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 QKeyMapper_Worker::s_MappingInputClosed.storeRelease(true);
         } else {
             reservation = store.reserveStop(owner, validation.id, idle, false,
-                idle && automationSourceReadBasis() == QLatin1String("completed_cleanup"),
-                m_AutomationSourceCleanupGeneration, QKeyMapper_Worker::s_SourceReadAccess.runtimeRevision());
+                idle && automationSourceReadBasis() == QLatin1String("completed_cleanup"));
         }
         if (!reserved(reservation)) return;
         if (initiated) beginMappingStop();
@@ -42581,10 +42597,15 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
     }
     if (!applying && !validation.afterStopOperationId.isEmpty()) {
         QString stopError;
-        const bool currentIdle = m_KeyMapStatus == KEYMAP_IDLE && m_mappingStopPhase == MappingStopPhase::None;
-        if (!store.verifyCompletedStop(owner, validation.afterStopOperationId, currentIdle,
-                m_AutomationSourceCleanupGeneration, QKeyMapper_Worker::s_SourceReadAccess.runtimeRevision(), stopError)) {
+        if (!verifyAutomationAfterStop(owner, validation.afterStopOperationId, stopError)) {
             fail(QStringLiteral("context_busy"), stopError);
+            return;
+        }
+    }
+    if (applyingPreview && !applyingPreview->afterStopOperationId.isEmpty()) {
+        QString stopError;
+        if (!verifyAutomationAfterStop(owner, applyingPreview->afterStopOperationId, stopError)) {
+            reject(QStringLiteral("context_busy"), stopError);
             return;
         }
     }
@@ -42739,7 +42760,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             return;
         }
         if (!applying) {
-            const auto preview = store.createUpdate(owner, *tableImport, description, preferences);
+            const auto preview = store.createUpdate(owner, *tableImport, description, preferences, validation.afterStopOperationId);
             if (!preview) { reject(QStringLiteral("preview_limit"), QStringLiteral("The bounded preview store is full.")); return; }
             server.reply(request.connectionId, request.requestId, {{QStringLiteral("preview_id"), preview->id},
                 {QStringLiteral("operation_id"), preview->id}, {QStringLiteral("expires_in_ms"), double(MappingChangeStore::PreviewTtlMs)},
@@ -42749,6 +42770,13 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         if (store.expired(*applyingPreview)) {
             reject(QStringLiteral("preview_expired"), QStringLiteral("The table import preview expired before commit."));
             return;
+        }
+        if (!applyingPreview->afterStopOperationId.isEmpty()) {
+            QString stopError;
+            if (!verifyAutomationAfterStop(owner, applyingPreview->afterStopOperationId, stopError)) {
+                reject(QStringLiteral("context_busy"), stopError);
+                return;
+            }
         }
         if (applyingPreview->description != description) {
             reject(QStringLiteral("stale_preview"), QStringLiteral("The table import no longer matches the preview."));
@@ -43223,7 +43251,8 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             return;
         }
         if (!applying) {
-            const auto preview = store.createMacro(owner, macro, description, automationIbInputPreferencesRevision());
+            const auto preview = store.createMacro(owner, macro, description, automationIbInputPreferencesRevision(),
+                validation.afterStopOperationId);
             if (!preview) { reject(QStringLiteral("preview_limit"), QStringLiteral("The bounded preview store is full.")); return; }
             server.reply(request.connectionId, request.requestId, {{QStringLiteral("preview_id"), preview->id},
                 {QStringLiteral("operation_id"), preview->id}, {QStringLiteral("expires_in_ms"), double(MappingChangeStore::PreviewTtlMs)},
@@ -43233,6 +43262,13 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         if (store.expired(*applyingPreview)) {
             reject(QStringLiteral("preview_expired"), QStringLiteral("The macro preview expired before commit."));
             return;
+        }
+        if (!applyingPreview->afterStopOperationId.isEmpty()) {
+            QString stopError;
+            if (!verifyAutomationAfterStop(owner, applyingPreview->afterStopOperationId, stopError)) {
+                reject(QStringLiteral("context_busy"), stopError);
+                return;
+            }
         }
         if (applyingPreview->description != description) {
             reject(QStringLiteral("stale_preview"), QStringLiteral("The macro change no longer matches the preview."));
@@ -43492,7 +43528,8 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             return;
         }
         if (!applying) {
-            const auto preview = store.createIgnoreRule(owner, ruleArgs, description, automationIbInputPreferencesRevision());
+            const auto preview = store.createIgnoreRule(owner, ruleArgs, description, automationIbInputPreferencesRevision(),
+                validation.afterStopOperationId);
             if (!preview) { reject(QStringLiteral("preview_limit"), QStringLiteral("The bounded preview store is full.")); return; }
             server.reply(request.connectionId, request.requestId, {{QStringLiteral("preview_id"), preview->id},
                 {QStringLiteral("operation_id"), preview->id}, {QStringLiteral("expires_in_ms"), double(MappingChangeStore::PreviewTtlMs)},
@@ -43502,6 +43539,13 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         if (store.expired(*applyingPreview)) {
             reject(QStringLiteral("preview_expired"), QStringLiteral("The ignore rule preview expired before commit."));
             return;
+        }
+        if (!applyingPreview->afterStopOperationId.isEmpty()) {
+            QString stopError;
+            if (!verifyAutomationAfterStop(owner, applyingPreview->afterStopOperationId, stopError)) {
+                reject(QStringLiteral("context_busy"), stopError);
+                return;
+            }
         }
         if (applyingPreview->description != description) {
             reject(QStringLiteral("stale_preview"), QStringLiteral("The ignore rule change no longer matches the preview."));
@@ -43634,13 +43678,20 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             requestedAfter.insert(QStringLiteral("splitter_sizes"), splitArr);
             if (geom.resetSplitter) requestedAfter.insert(QStringLiteral("reset_splitter"), true);
         }
+        if (!m_AutomationWindows || m_AutomationWindows->mainWindowGeneration() == (std::numeric_limits<quint64>::max)()) {
+            reject(QStringLiteral("context_busy"), QStringLiteral("Main window generation tracking is unavailable."));
+            return;
+        }
+        const quint64 mainWindowGen = m_AutomationWindows->mainWindowGeneration();
         const QJsonObject runState{
             {QStringLiteral("gui_state"), automationRunGuiState()},
-            {QStringLiteral("monitoring_enabled"), m_KeyMapStatus != KEYMAP_IDLE && m_KeyMapStatus != KEYMAP_STOPPING}};
+            {QStringLiteral("monitoring_enabled"), m_KeyMapStatus != KEYMAP_IDLE && m_KeyMapStatus != KEYMAP_STOPPING},
+            {QStringLiteral("run_epoch"), QString::number(m_AutomationRunStateEpoch)}};
         const QJsonObject target{
             {QStringLiteral("instance_id"), owner.instance},
             {QStringLiteral("scope"), QStringLiteral("application_preferences")},
-            {QStringLiteral("mode"), QStringLiteral("live_window_geometry")}};
+            {QStringLiteral("mode"), QStringLiteral("live_window_geometry")},
+            {QStringLiteral("main_window_generation"), QString::number(mainWindowGen)}};
         const QJsonObject change{
             {QStringLiteral("kind"), QStringLiteral("set_window_geometry")},
             {QStringLiteral("before"), beforeGeom},
@@ -43659,7 +43710,8 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             return;
         }
         if (!applying) {
-            const auto preview = store.createUpdate(owner, update, description, automationIbInputPreferencesRevision());
+            const auto preview = store.createUpdate(owner, update, description, automationIbInputPreferencesRevision(),
+                validation.afterStopOperationId);
             if (!preview) {
                 reject(QStringLiteral("preview_limit"), QStringLiteral("The bounded preview store is full."));
                 return;
@@ -43672,6 +43724,13 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         if (store.expired(*applyingPreview)) {
             reject(QStringLiteral("preview_expired"), QStringLiteral("The window geometry preview expired before commit."));
             return;
+        }
+        if (!applyingPreview->afterStopOperationId.isEmpty()) {
+            QString stopError;
+            if (!verifyAutomationAfterStop(owner, applyingPreview->afterStopOperationId, stopError)) {
+                reject(QStringLiteral("context_busy"), stopError);
+                return;
+            }
         }
         if (applyingPreview->description != description) {
             reject(QStringLiteral("stale_preview"), QStringLiteral("Window geometry or operational state changed after preview; obtain a fresh preview."));
@@ -46135,8 +46194,8 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             reject(QStringLiteral("context_busy"), QStringLiteral("Authorization or settings context changed, or the validation budget expired.")); return;
         }
         if (!applying) {
-            const auto preview = updating ? store.createUpdate(owner, update, description, preferencesRevision)
-                : store.createPreferences(owner, preferenceArguments, description, preferencesRevision);
+            const auto preview = updating ? store.createUpdate(owner, update, description, preferencesRevision, validation.afterStopOperationId)
+                : store.createPreferences(owner, preferenceArguments, description, preferencesRevision, validation.afterStopOperationId);
             if (!preview) { reject(QStringLiteral("preview_limit"), QStringLiteral("The bounded preview store is full.")); return; }
             server.reply(request.connectionId, request.requestId, {{QStringLiteral("preview_id"), preview->id},
                 {QStringLiteral("operation_id"), preview->id}, {QStringLiteral("expires_in_ms"), double(MappingChangeStore::PreviewTtlMs)},
@@ -46144,6 +46203,13 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             return;
         }
         if (store.expired(*applyingPreview)) { reject(QStringLiteral("preview_expired"), QStringLiteral("The settings preview expired before commit.")); return; }
+        if (!applyingPreview->afterStopOperationId.isEmpty()) {
+            QString stopError;
+            if (!verifyAutomationAfterStop(owner, applyingPreview->afterStopOperationId, stopError)) {
+                reject(QStringLiteral("context_busy"), stopError);
+                return;
+            }
+        }
         if (updating && applyingPreview->description != description) {
             reject(QStringLiteral("stale_preview"), QStringLiteral("The mapping change no longer matches the preview; query the source and review a fresh preview."));
             return;
@@ -46803,7 +46869,8 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         }
         const ConfigurationSaveBinding binding{candidate.save.target.settingName, candidate.save.revision,
             candidate.context, candidate.scope, candidate.expiresAt};
-        const auto preview = store.createSave(owner, binding, description, automationIbInputPreferencesRevision());
+        const auto preview = store.createSave(owner, binding, description, automationIbInputPreferencesRevision(),
+            validation.afterStopOperationId);
         if (!preview) {
             fail(QStringLiteral("preview_limit"), QStringLiteral("The bounded preview store is unavailable. Cancel your pending preview or obtain a fresh one later."));
             return;
@@ -46817,6 +46884,13 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         if (validation.confirmConflicts || validation.confirmDelete) {
             reject(QStringLiteral("invalid_arguments"), QStringLiteral("Mapping-conflict confirmation cannot authorize a save. Confirm its complete scope and overwrite separately."));
             return;
+        }
+        if (!applyingPreview->afterStopOperationId.isEmpty()) {
+            QString stopError;
+            if (!verifyAutomationAfterStop(owner, applyingPreview->afterStopOperationId, stopError)) {
+                reject(QStringLiteral("context_busy"), stopError);
+                return;
+            }
         }
         QString errorCode;
         const auto outcome = executeAutomationSettingSave(request, *applyingPreview->save,
@@ -46938,7 +47012,8 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 reject(QStringLiteral("context_busy"), QStringLiteral("Deletion preview authorization or validation budget is no longer valid."));
                 return;
             }
-            const auto preview = store.createRemoval(owner, removal, description, automationIbInputPreferencesRevision());
+            const auto preview = store.createRemoval(owner, removal, description, automationIbInputPreferencesRevision(),
+                validation.afterStopOperationId);
             if (!preview) {
                 reject(QStringLiteral("preview_limit"), QStringLiteral("The bounded preview store is full; cancel your pending preview or wait for expiry."));
                 return;
@@ -46947,6 +47022,13 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 {{QStringLiteral("preview_id"), preview->id}, {QStringLiteral("operation_id"), preview->id},
                     {QStringLiteral("expires_in_ms"), double(MappingChangeStore::PreviewTtlMs)}, {QStringLiteral("description"), description}});
             return;
+        }
+        if (!applyingPreview->afterStopOperationId.isEmpty()) {
+            QString stopError;
+            if (!verifyAutomationAfterStop(owner, applyingPreview->afterStopOperationId, stopError)) {
+                reject(QStringLiteral("context_busy"), stopError);
+                return;
+            }
         }
         if (!validation.confirmDelete) {
             reject(QStringLiteral("confirmation_required"), QStringLiteral("Review the complete deletion preview and explicitly confirm deletion with a fresh preview."));
@@ -47079,7 +47161,8 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             reject(QStringLiteral("context_busy"), QStringLiteral("The request is no longer authorized or exceeded its validation budget; obtain a fresh preview."));
             return;
         }
-        const auto preview = store.create(owner, arguments, description, automationIbInputPreferencesRevision());
+        const auto preview = store.create(owner, arguments, description, automationIbInputPreferencesRevision(),
+            validation.afterStopOperationId);
         if (!preview) {
             reject(QStringLiteral("preview_limit"), QStringLiteral("The bounded preview store is full; cancel your pending preview or wait for expiry."));
             return;
@@ -47089,6 +47172,13 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 {QStringLiteral("expires_in_ms"), double(MappingChangeStore::PreviewTtlMs)},
                 {QStringLiteral("description"), description}});
         return;
+    }
+    if (!applyingPreview->afterStopOperationId.isEmpty()) {
+        QString stopError;
+        if (!verifyAutomationAfterStop(owner, applyingPreview->afterStopOperationId, stopError)) {
+            reject(QStringLiteral("context_busy"), stopError);
+            return;
+        }
     }
     if (applyingPreview->description != description) {
         reject(QStringLiteral("stale_preview"), QStringLiteral("The mapping addition no longer matches the preview; obtain a fresh preview."));
@@ -50244,6 +50334,29 @@ bool QKeyMapper::windowGeometryAdjustmentAllowed() const
         && !QApplication::activeModalWidget() && !hasOpenMappingEditor()
         && !QApplication::activePopupWidget()
         && !(m_KeyMappingDataTable && m_KeyMappingDataTable->hasActiveEditor());
+}
+
+void QKeyMapper::setKeyMapStatus(KeyMapStatus status)
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    if (m_KeyMapStatus != status) {
+        m_KeyMapStatus = status;
+        ++m_AutomationRunStateEpoch;
+    }
+}
+
+bool QKeyMapper::verifyAutomationAfterStop(const QkmAutomation::MappingChangeOwner &owner,
+    const QString &stopOperationId, QString &errorOut)
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    if (!m_AutomationMappingChanges) {
+        errorOut = QStringLiteral("The referenced after_stop_operation_id is unavailable in this session.");
+        return false;
+    }
+    const bool currentIdle = m_KeyMapStatus == KEYMAP_IDLE && m_mappingStopPhase == MappingStopPhase::None;
+    return m_AutomationMappingChanges->verifyCompletedStop(owner, stopOperationId, currentIdle,
+        m_AutomationSourceCleanupGeneration, QKeyMapper_Worker::s_SourceReadAccess.runtimeRevision(),
+        m_AutomationRunStateEpoch, errorOut);
 }
 
 QString QKeyMapper::automationRunGuiState() const

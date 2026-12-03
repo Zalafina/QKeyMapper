@@ -5352,7 +5352,7 @@ MappingChangeStore::RunReservation MappingChangeStore::reserveStart(const Mappin
 }
 
 MappingChangeStore::RunReservation MappingChangeStore::reserveStop(const MappingChangeOwner &owner,
-    const QString &id, bool idle, bool initiated, bool cleanupObserved, quint64 cleanupGeneration, quint64 runtimeRevision)
+    const QString &id, bool idle, bool initiated, bool cleanupObserved)
 {
     QJsonObject value{{QStringLiteral("action"), QStringLiteral("mapping.stop")},
         {QStringLiteral("status"), idle ? QStringLiteral("already_idle") : QStringLiteral("waiting_cleanup")},
@@ -5361,15 +5361,7 @@ MappingChangeStore::RunReservation MappingChangeStore::reserveStop(const Mapping
         {QStringLiteral("stop_completion"), cleanupObserved ? QStringLiteral("observed") : QStringLiteral("unobserved")},
         {QStringLiteral("cleanup_timed_out"), false}, {QStringLiteral("persistence"), QStringLiteral("memory_only")}};
     if (!idle) value.insert(QStringLiteral("pending_steps"), QJsonArray{QStringLiteral("stop_cleanup")});
-    const auto reservation = reserveRun(owner, id, std::move(value));
-    if (reservation == RunReservation::Reserved && idle) {
-        auto it = m_results.find(id);
-        if (it != m_results.end()) {
-            it->stopGeneration = cleanupGeneration;
-            it->completedRuntimeRevision = runtimeRevision;
-        }
-    }
-    return reservation;
+    return reserveRun(owner, id, std::move(value));
 }
 
 MappingChangeStore::RunReservation MappingChangeStore::reserveRun(const MappingChangeOwner &owner,
@@ -5388,17 +5380,19 @@ void MappingChangeStore::bindStop(const QString &id, quint64 generation, bool ti
     if (timedOut) updateStop(it.value(), false, true);
 }
 
-void MappingChangeStore::observeStop(quint64 generation, bool completed, bool timedOut, quint64 completedRuntimeRevision)
+void MappingChangeStore::observeStop(quint64 generation, bool completed, bool timedOut,
+    quint64 completedRuntimeRevision, quint64 completedRunEpoch)
 {
     if (generation == 0) return;
     for (auto it = m_results.begin(); it != m_results.end(); ++it) {
         if (it->stopGeneration == generation && it->value.value(QStringLiteral("status")) == QLatin1String("waiting_cleanup"))
-            updateStop(it.value(), completed, timedOut, completedRuntimeRevision);
+            updateStop(it.value(), completed, timedOut, completedRuntimeRevision, completedRunEpoch);
     }
 }
 
 bool MappingChangeStore::verifyCompletedStop(const MappingChangeOwner &owner, const QString &stopOperationId,
-    bool currentIdle, quint64 currentCleanupGeneration, quint64 currentRuntimeRevision, QString &errorOut)
+    bool currentIdle, quint64 currentCleanupGeneration, quint64 currentRuntimeRevision,
+    quint64 currentRunEpoch, QString &errorOut)
 {
     prune();
     const auto it = m_results.constFind(stopOperationId);
@@ -5408,6 +5402,7 @@ bool MappingChangeStore::verifyCompletedStop(const MappingChangeOwner &owner, co
         return false;
     }
     const QString status = it->value.value(QStringLiteral("status")).toString();
+    const QString completion = it->value.value(QStringLiteral("stop_completion")).toString();
     const bool timedOut = it->value.value(QStringLiteral("cleanup_timed_out")).toBool();
     if (status == QLatin1String("waiting_cleanup")) {
         errorOut = QStringLiteral("The referenced stop operation is still waiting for cleanup to complete.");
@@ -5417,22 +5412,28 @@ bool MappingChangeStore::verifyCompletedStop(const MappingChangeOwner &owner, co
         errorOut = QStringLiteral("The referenced stop operation timed out during cleanup; late completion cannot authorize an abandoned edit. Obtain fresh user confirmation and re-query the current source.");
         return false;
     }
-    if (status != QLatin1String("completed") && status != QLatin1String("already_idle")) {
-        errorOut = QStringLiteral("The referenced stop operation did not complete cleanly.");
+    if (status == QLatin1String("already_idle")) {
+        errorOut = QStringLiteral("The referenced stop operation returned already_idle without observing a completed stop cleanup; after_stop_operation_id requires a completed, non-timed-out stop operation.");
+        return false;
+    }
+    if (status != QLatin1String("completed") || completion != QLatin1String("observed") || it->stopGeneration == 0) {
+        errorOut = QStringLiteral("The referenced stop operation did not observe a completed cleanup.");
         return false;
     }
     if (!currentIdle) {
         errorOut = QStringLiteral("Mapping is no longer idle after the referenced stop operation; wait for cleanup or obtain fresh confirmation.");
         return false;
     }
-    if (it->stopGeneration != currentCleanupGeneration || it->completedRuntimeRevision != currentRuntimeRevision) {
+    if (it->stopGeneration != currentCleanupGeneration || it->completedRuntimeRevision != currentRuntimeRevision
+        || it->completedRunEpoch != currentRunEpoch) {
         errorOut = QStringLiteral("Mapping activity occurred after the referenced stop operation; re-query the current source and obtain fresh confirmation.");
         return false;
     }
     return true;
 }
 
-void MappingChangeStore::updateStop(Operation &operation, bool completed, bool timedOut, quint64 completedRuntimeRevision)
+void MappingChangeStore::updateStop(Operation &operation, bool completed, bool timedOut,
+    quint64 completedRuntimeRevision, quint64 completedRunEpoch)
 {
     auto &value = operation.value;
     value.insert(QStringLiteral("sampled_at_utc"), sampleTime());
@@ -5443,6 +5444,7 @@ void MappingChangeStore::updateStop(Operation &operation, bool completed, bool t
         value.remove(QStringLiteral("error"));
         value.remove(QStringLiteral("pending_steps"));
         operation.completedRuntimeRevision = completedRuntimeRevision;
+        operation.completedRunEpoch = completedRunEpoch;
         operation.created = now();
     } else if (timedOut) {
         value.insert(QStringLiteral("error"), QJsonObject{{QStringLiteral("code"), QStringLiteral("stop_timeout")},
@@ -5468,7 +5470,8 @@ void MappingChangeStore::prune()
 }
 
 std::optional<MappingChangePreview> MappingChangeStore::create(const MappingChangeOwner &owner,
-    const MappingAdditionArguments &arguments, const QJsonObject &description, const QString &preferencesRevision)
+    const MappingAdditionArguments &arguments, const QJsonObject &description, const QString &preferencesRevision,
+    const QString &afterStopOperationId)
 {
     prune();
     for (auto it = m_previews.begin(); it != m_previews.end();) {
@@ -5483,17 +5486,19 @@ std::optional<MappingChangePreview> MappingChangeStore::create(const MappingChan
     do { id = QUuid::createUuid().toString(QUuid::Id128); } while (m_previews.contains(id) || m_results.contains(id));
     MappingChangePreview preview{owner, arguments, description, id, now()};
     preview.preferencesRevision = preferencesRevision;
+    preview.afterStopOperationId = afterStopOperationId;
     m_previews.insert(id, preview);
     return preview;
 }
 
 std::optional<MappingChangePreview> MappingChangeStore::createSave(const MappingChangeOwner &owner,
-    const ConfigurationSaveBinding &binding, const QJsonObject &description, const QString &preferencesRevision)
+    const ConfigurationSaveBinding &binding, const QJsonObject &description, const QString &preferencesRevision,
+    const QString &afterStopOperationId)
 {
     if (binding.settingName.isEmpty() || !isLowerHex(binding.revision, 64) || binding.context.isEmpty() || binding.scope.isEmpty()
         || binding.expiresAt.isForever() || binding.expiresAt.hasExpired() || binding.expiresAt.remainingTime() > PreviewTtlMs)
         return std::nullopt;
-    auto preview = create(owner, MappingAdditionArguments(), description, preferencesRevision);
+    auto preview = create(owner, MappingAdditionArguments(), description, preferencesRevision, afterStopOperationId);
     if (preview) {
         preview->save = binding;
         m_previews[preview->id] = *preview;
@@ -5502,9 +5507,10 @@ std::optional<MappingChangePreview> MappingChangeStore::createSave(const Mapping
 }
 
 std::optional<MappingChangePreview> MappingChangeStore::createRemoval(const MappingChangeOwner &owner,
-    const MappingRemovalArguments &arguments, const QJsonObject &description, const QString &preferencesRevision)
+    const MappingRemovalArguments &arguments, const QJsonObject &description, const QString &preferencesRevision,
+    const QString &afterStopOperationId)
 {
-    auto preview = create(owner, MappingAdditionArguments(), description, preferencesRevision);
+    auto preview = create(owner, MappingAdditionArguments(), description, preferencesRevision, afterStopOperationId);
     if (preview) {
         preview->removal = arguments;
         m_previews[preview->id] = *preview;
@@ -5513,39 +5519,44 @@ std::optional<MappingChangePreview> MappingChangeStore::createRemoval(const Mapp
 }
 
 std::optional<MappingChangePreview> MappingChangeStore::createUpdate(const MappingChangeOwner &owner,
-    const MappingUpdateArguments &arguments, const QJsonObject &description, const QString &preferencesRevision)
+    const MappingUpdateArguments &arguments, const QJsonObject &description, const QString &preferencesRevision,
+    const QString &afterStopOperationId)
 {
-    auto preview = create(owner, MappingAdditionArguments(), description, preferencesRevision);
+    auto preview = create(owner, MappingAdditionArguments(), description, preferencesRevision, afterStopOperationId);
     if (preview) { preview->update = arguments; m_previews[preview->id] = *preview; }
     return preview;
 }
 
 std::optional<MappingChangePreview> MappingChangeStore::createPreferences(const MappingChangeOwner &owner,
-    const IbInputPreferencesArguments &arguments, const QJsonObject &description, const QString &preferencesRevision)
+    const IbInputPreferencesArguments &arguments, const QJsonObject &description, const QString &preferencesRevision,
+    const QString &afterStopOperationId)
 {
-    auto preview = create(owner, MappingAdditionArguments(), description, preferencesRevision);
+    auto preview = create(owner, MappingAdditionArguments(), description, preferencesRevision, afterStopOperationId);
     if (preview) { preview->preferences = arguments; m_previews[preview->id] = *preview; }
     return preview;
 }
 
 std::optional<MappingChangePreview> MappingChangeStore::createMacro(const MappingChangeOwner &owner,
-    const MacroChangeArguments &arguments, const QJsonObject &description, const QString &preferencesRevision)
+    const MacroChangeArguments &arguments, const QJsonObject &description, const QString &preferencesRevision,
+    const QString &afterStopOperationId)
 {
-    auto preview = create(owner, MappingAdditionArguments(), description, preferencesRevision);
+    auto preview = create(owner, MappingAdditionArguments(), description, preferencesRevision, afterStopOperationId);
     if (preview) { preview->macro = arguments; m_previews[preview->id] = *preview; }
     return preview;
 }
 
 std::optional<MappingChangePreview> MappingChangeStore::createIgnoreRule(const MappingChangeOwner &owner,
-    const IgnoreRuleChangeArguments &arguments, const QJsonObject &description, const QString &preferencesRevision)
+    const IgnoreRuleChangeArguments &arguments, const QJsonObject &description, const QString &preferencesRevision,
+    const QString &afterStopOperationId)
 {
-    auto preview = create(owner, MappingAdditionArguments(), description, preferencesRevision);
+    auto preview = create(owner, MappingAdditionArguments(), description, preferencesRevision, afterStopOperationId);
     if (preview) { preview->ignoreRule = arguments; m_previews[preview->id] = *preview; }
     return preview;
 }
 
 std::optional<MappingChangePreview> MappingChangeStore::createConfigurationImport(const MappingChangeOwner &owner,
-    const ConfigurationImportBinding &binding, const QJsonObject &description, const QString &preferencesRevision)
+    const ConfigurationImportBinding &binding, const QJsonObject &description, const QString &preferencesRevision,
+    const QString &afterStopOperationId)
 {
     if (!isLowerHex(binding.contextRevision, 64)) return std::nullopt;
     if (binding.draftId.isEmpty()) {
@@ -5557,7 +5568,7 @@ std::optional<MappingChangePreview> MappingChangeStore::createConfigurationImpor
         const auto draft = configurationImportDraft(owner, binding.draftId);
         if (!draft || draft->contextRevision != binding.contextRevision) return std::nullopt;
     }
-    auto preview = create(owner, MappingAdditionArguments{}, description, preferencesRevision);
+    auto preview = create(owner, MappingAdditionArguments{}, description, preferencesRevision, afterStopOperationId);
     if (preview) {
         preview->configurationImport = binding;
         m_previews[preview->id] = *preview;
@@ -5566,14 +5577,15 @@ std::optional<MappingChangePreview> MappingChangeStore::createConfigurationImpor
 }
 
 std::optional<MappingChangePreview> MappingChangeStore::createConfigurationList(const MappingChangeOwner &owner,
-    const ConfigurationListBinding &binding, const QJsonObject &description, const QString &preferencesRevision)
+    const ConfigurationListBinding &binding, const QJsonObject &description, const QString &preferencesRevision,
+    const QString &afterStopOperationId)
 {
     const bool targetMatches = binding.action == ConfigurationListAction::Move
         ? !binding.targetGroup.isEmpty() : binding.targetGroup.isEmpty();
     const bool needsGroup = !binding.reset() && !binding.loadsEmpty();
     if (!isLowerHex(binding.catalogRevision, 64) || !isLowerHex(binding.contextRevision, 64)
         || needsGroup == binding.group.isEmpty() || !targetMatches) return std::nullopt;
-    auto preview = create(owner, MappingAdditionArguments{}, description, preferencesRevision);
+    auto preview = create(owner, MappingAdditionArguments{}, description, preferencesRevision, afterStopOperationId);
     if (preview) {
         preview->configurationList = binding;
         m_previews[preview->id] = *preview;

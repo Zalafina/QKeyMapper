@@ -4230,41 +4230,74 @@ void McpControlTest::mappingStopLifecycle()
     QCOMPARE(late, done);
     MappingChangeStoreTestAccess::expireResult(store, id);
     QCOMPARE(store.operation(owner, id).value(status).toString(), QStringLiteral("unknown"));
-    QVERIFY(store.reserveStop(owner, QStringLiteral("idle"), true, false, false, 100, 77) == Reservation::Reserved);
+    QVERIFY(store.reserveStop(owner, QStringLiteral("idle"), true, false, false) == Reservation::Reserved);
     QCOMPARE(store.operation(owner, QStringLiteral("idle")).value(status).toString(), QStringLiteral("already_idle"));
 
-    // EQ-OPSTATE-03: verifyCompletedStop enforces clean completion, rejects timeout/late-completion, supersession, and foreign owners.
+    // EQ-OPSTATE-03: verifyCompletedStop requires a completed, non-timed-out stop bound to this session;
+    // already_idle no-op receipts (initial or post-late-completion), timeout/late-completion, supersession,
+    // stop-receipt expiry, and foreign owners are all rejected.
     QString stopVerifyError;
-    QVERIFY(store.verifyCompletedStop(owner, QStringLiteral("idle"), true, 100, 77, stopVerifyError));
-    QVERIFY(!store.verifyCompletedStop(owner, QStringLiteral("idle"), false, 100, 77, stopVerifyError));
-    QVERIFY(!store.verifyCompletedStop(owner, QStringLiteral("idle"), true, 101, 77, stopVerifyError));
-    QVERIFY(!store.verifyCompletedStop(owner, QStringLiteral("idle"), true, 100, 78, stopVerifyError));
-    QVERIFY(!store.verifyCompletedStop({instance, QStringLiteral("other"), 1}, QStringLiteral("idle"), true, 100, 77, stopVerifyError));
+    QVERIFY(!store.verifyCompletedStop(owner, QStringLiteral("idle"), true, 100, 77, 1, stopVerifyError));
+    QVERIFY(stopVerifyError.contains(QStringLiteral("already_idle")));
 
     const QString cleanStopId = QStringLiteral("11111111111111111111111111111111");
     QVERIFY(store.reserveStop(owner, cleanStopId, false, true, false) == Reservation::Reserved);
     store.bindStop(cleanStopId, 200, false);
-    QVERIFY(!store.verifyCompletedStop(owner, cleanStopId, true, 200, 88, stopVerifyError));
+    QVERIFY(!store.verifyCompletedStop(owner, cleanStopId, true, 200, 88, 3, stopVerifyError));
     QVERIFY(stopVerifyError.contains(QStringLiteral("waiting for cleanup")));
-    store.observeStop(200, true, false, 88);
-    QVERIFY(store.verifyCompletedStop(owner, cleanStopId, true, 200, 88, stopVerifyError));
-    QVERIFY(!store.verifyCompletedStop(owner, cleanStopId, true, 201, 88, stopVerifyError));
+    store.observeStop(200, true, false, 88, 3);
+    QVERIFY(store.verifyCompletedStop(owner, cleanStopId, true, 200, 88, 3, stopVerifyError));
+    QVERIFY(!store.verifyCompletedStop(owner, cleanStopId, false, 200, 88, 3, stopVerifyError));
+    QVERIFY(!store.verifyCompletedStop(owner, cleanStopId, true, 201, 88, 3, stopVerifyError));
+    QVERIFY(!store.verifyCompletedStop(owner, cleanStopId, true, 200, 89, 3, stopVerifyError));
+    QVERIFY(!store.verifyCompletedStop(owner, cleanStopId, true, 200, 88, 4, stopVerifyError));
+    QVERIFY(!store.verifyCompletedStop({instance, QStringLiteral("other"), 1}, cleanStopId, true, 200, 88, 3, stopVerifyError));
+
+    // Preview binds afterStopOperationId and rejects apply if the stop receipt expires before commit,
+    // while already-applied operations remain readable for idempotent replay.
+    IgnoreRuleChangeArguments ignoreArgs;
+    const auto boundPreview = store.createIgnoreRule(owner, ignoreArgs, {{QStringLiteral("action"), QStringLiteral("ignore_rule.upsert")}}, {}, cleanStopId);
+    QVERIFY(boundPreview.has_value());
+    QCOMPARE(boundPreview->afterStopOperationId, cleanStopId);
+    const auto appliedPreview = store.createIgnoreRule(owner, ignoreArgs, {{QStringLiteral("action"), QStringLiteral("ignore_rule.upsert")}}, {}, cleanStopId);
+    QVERIFY(appliedPreview.has_value());
+    const auto begunApplied = store.begin(owner, appliedPreview->id);
+    QVERIFY(begunApplied.has_value());
+    QCOMPARE(begunApplied->afterStopOperationId, cleanStopId);
+    store.finish(owner, appliedPreview->id, QStringLiteral("applied"), {{QStringLiteral("modified"), true}});
+
+    const auto expiryPreview = store.createIgnoreRule(owner, ignoreArgs, {{QStringLiteral("action"), QStringLiteral("ignore_rule.upsert")}}, {}, cleanStopId);
+    QVERIFY(expiryPreview.has_value());
+    QCOMPARE(expiryPreview->afterStopOperationId, cleanStopId);
+    MappingChangeStoreTestAccess::expireResult(store, cleanStopId);
+    const auto begunAfterExpiry = store.begin(owner, expiryPreview->id);
+    QVERIFY(begunAfterExpiry.has_value());
+    QCOMPARE(begunAfterExpiry->afterStopOperationId, cleanStopId);
+    QVERIFY(!store.verifyCompletedStop(owner, begunAfterExpiry->afterStopOperationId, true, 200, 88, 3, stopVerifyError));
+    QCOMPARE(store.operation(owner, appliedPreview->id).value(status).toString(), QStringLiteral("applied"));
 
     const QString lateStopId = QStringLiteral("22222222222222222222222222222222");
     QVERIFY(store.reserveStop(owner, lateStopId, false, true, false) == Reservation::Reserved);
     store.bindStop(lateStopId, 201, false);
-    store.observeStop(201, false, true, 0);
-    store.observeStop(201, true, true, 89);
+    store.observeStop(201, false, true, 0, 0);
+    store.observeStop(201, true, true, 89, 5);
     const auto lateOp = store.operation(owner, lateStopId);
     QCOMPARE(lateOp.value(status).toString(), QStringLiteral("completed"));
     QVERIFY(lateOp.value(timedOut).toBool());
-    QVERIFY(!store.verifyCompletedStop(owner, lateStopId, true, 201, 89, stopVerifyError));
+    QVERIFY(!store.verifyCompletedStop(owner, lateStopId, true, 201, 89, 5, stopVerifyError));
     QVERIFY(stopVerifyError.contains(QStringLiteral("timed out")));
+
+    // A fresh already_idle receipt obtained right after a timed-out late completion MUST also be rejected.
+    const QString idleAfterLateId = QStringLiteral("55555555555555555555555555555555");
+    QVERIFY(store.reserveStop(owner, idleAfterLateId, true, false, true) == Reservation::Reserved);
+    QCOMPARE(store.operation(owner, idleAfterLateId).value(status).toString(), QStringLiteral("already_idle"));
+    QVERIFY(!store.verifyCompletedStop(owner, idleAfterLateId, true, 201, 89, 5, stopVerifyError));
+    QVERIFY(stopVerifyError.contains(QStringLiteral("already_idle")));
 
     const QString startOpId = QStringLiteral("33333333333333333333333333333333");
     QVERIFY(store.reserveStart(owner, startOpId, {}) == Reservation::Reserved);
-    QVERIFY(!store.verifyCompletedStop(owner, startOpId, true, 201, 89, stopVerifyError));
-    QVERIFY(!store.verifyCompletedStop(owner, QStringLiteral("44444444444444444444444444444444"), true, 201, 89, stopVerifyError));
+    QVERIFY(!store.verifyCompletedStop(owner, startOpId, true, 201, 89, 5, stopVerifyError));
+    QVERIFY(!store.verifyCompletedStop(owner, QStringLiteral("44444444444444444444444444444444"), true, 201, 89, 5, stopVerifyError));
 }
 
 void McpControlTest::configurationSaveLifecycle()
@@ -5487,6 +5520,14 @@ void McpControlTest::windowObservation()
         QCOMPARE(target.value(QStringLiteral("desktop")).toString(), qEnvironmentVariable("QKM_TEST_DESKTOP"));
     main.show();
     QVERIFY(QTest::qWaitForWindowExposed(&main));
+    const QPoint originPos = main.pos();
+    const quint64 genBeforeRoundTrip = access.mainWindowGeneration();
+    main.move(originPos + QPoint(35, 25));
+    QCoreApplication::processEvents();
+    main.move(originPos);
+    QCoreApplication::processEvents();
+    QCOMPARE(main.pos(), originPos);
+    QVERIFY(access.mainWindowGeneration() > genBeforeRoundTrip);
     const auto reference = [&](int index) {
         return query().page.value(QStringLiteral("items")).toArray().at(index).toObject().value(QStringLiteral("window_ref")).toString();
     };

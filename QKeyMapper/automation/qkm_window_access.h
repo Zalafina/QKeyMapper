@@ -57,6 +57,7 @@ public:
         const QString &role = QStringLiteral("item_setup"), const QString &connection = {});
     bool ownsEditor(const QString &sourceReference, const QString &role = QStringLiteral("item_setup"), const QString &connection = {}) const;
     bool editorDraftMatches(const QByteArray &draftFingerprint) const;
+    quint64 mainWindowGeneration() const { return m_generations.at(0); }
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
