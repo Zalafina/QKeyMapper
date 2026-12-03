@@ -780,7 +780,15 @@
               {
                 "enum": [
                   "mapping_advanced",
-                  "ibinput_settings"
+                  "ibinput_settings",
+                  "general_advanced",
+                  "macro_list",
+                  "ignore_rules",
+                  "table_setup",
+                  "tray_icon_select",
+                  "notification_setup",
+                  "vbutton_panel_setup",
+                  "gyro2mouse_options"
                 ],
                 "type": "string"
               },
@@ -6206,7 +6214,15 @@
               "main",
               "item_setup",
               "mapping_advanced",
-              "ibinput_settings"
+              "ibinput_settings",
+              "general_advanced",
+              "macro_list",
+              "ignore_rules",
+              "table_setup",
+              "tray_icon_select",
+              "notification_setup",
+              "vbutton_panel_setup",
+              "gyro2mouse_options"
             ],
             "title": "Role",
             "type": "string"
@@ -6317,7 +6333,15 @@
             "default": "mapping_advanced",
             "enum": [
               "mapping_advanced",
-              "ibinput_settings"
+              "ibinput_settings",
+              "general_advanced",
+              "macro_list",
+              "ignore_rules",
+              "table_setup",
+              "tray_icon_select",
+              "notification_setup",
+              "vbutton_panel_setup",
+              "gyro2mouse_options"
             ],
             "title": "Window Role",
             "type": "string"
@@ -6369,7 +6393,15 @@
             "default": "mapping_advanced",
             "enum": [
               "mapping_advanced",
-              "ibinput_settings"
+              "ibinput_settings",
+              "general_advanced",
+              "macro_list",
+              "ignore_rules",
+              "table_setup",
+              "tray_icon_select",
+              "notification_setup",
+              "vbutton_panel_setup",
+              "gyro2mouse_options"
             ],
             "title": "Window Role",
             "type": "string"

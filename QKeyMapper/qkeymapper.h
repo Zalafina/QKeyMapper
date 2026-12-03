@@ -2466,6 +2466,8 @@ private:
     void handleAutomationSourceQuery(const QkmAutomation::AutomationRequest &request);
     void handleAutomationDemoContextQuery(const QkmAutomation::AutomationRequest &request);
     void handleAutomationWindowCapture(const QkmAutomation::AutomationRequest &request);
+    QWidget *automationSettingsDialogForRole(const QString &role) const;
+    QByteArray automationSettingsFingerprintForRole(const QString &role) const;
     void handleAutomationMappingSettings(const QkmAutomation::AutomationRequest &request, bool closing);
     void handleAutomationMappingEditor(const QkmAutomation::AutomationRequest &request);
     void handleAutomationMappingEditorClose(const QkmAutomation::AutomationRequest &request);

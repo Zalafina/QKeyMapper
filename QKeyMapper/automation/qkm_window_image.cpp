@@ -1,4 +1,5 @@
 #include "qkm_window_image.h"
+#include "qkm_window_access.h"
 #include "qkm_auth_proof.h"
 #include "qkm_pair_store.h"
 #include <QApplication>
@@ -25,8 +26,7 @@ WindowCaptureArguments parseWindowCaptureArguments(const QJsonObject &arguments)
     const auto parts = tab.split(QLatin1Char(':'));
     bool validIndex = false;
     const int index = parts.size() == 3 ? parts.at(2).toInt(&validIndex) : -1;
-    if ((role != QStringLiteral("main") && role != QStringLiteral("item_setup") && role != QStringLiteral("mapping_advanced")
-            && role != QStringLiteral("ibinput_settings"))
+    if ((role != QStringLiteral("main") && role != QStringLiteral("item_setup") && !isSupportedSettingsWindowRole(role))
         || !isLowerHex(window, 64) || !isLowerHex(source, 64) || tab.size() > 128
         || parts.size() != 3 || !isLowerHex(parts.at(0), 64) || parts.at(1) != QStringLiteral("source")
         || !validIndex || index < 0 || QString::number(index) != parts.at(2)) return {};
@@ -37,6 +37,8 @@ QJsonObject windowCaptureCapability()
 {
     const QJsonObject revision{{QStringLiteral("type"), QStringLiteral("string")},
         {QStringLiteral("pattern"), QStringLiteral("^[0-9a-f]{64}$")}};
+    QJsonArray captureRoles{QStringLiteral("main"), QStringLiteral("item_setup")};
+    for (const auto &roleValue : supportedSettingsWindowRoles()) captureRoles.append(roleValue);
     return {{QStringLiteral("id"), QStringLiteral("windows.capture")},
         {QStringLiteral("method"), QStringLiteral("qkm_capture_window")},
         {QStringLiteral("required_scopes"), int(Read | CaptureWindows)}, {QStringLiteral("read_only"), true},
@@ -45,7 +47,7 @@ QJsonObject windowCaptureCapability()
             {QStringLiteral("required"), QJsonArray{QStringLiteral("role"), QStringLiteral("window_ref"), QStringLiteral("source_revision"), QStringLiteral("source_tab_ref")}},
             {QStringLiteral("properties"), QJsonObject{
                 {QStringLiteral("role"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
-                    {QStringLiteral("enum"), QJsonArray{QStringLiteral("main"), QStringLiteral("item_setup"), QStringLiteral("mapping_advanced"), QStringLiteral("ibinput_settings")}}}},
+                    {QStringLiteral("enum"), captureRoles}}},
                 {QStringLiteral("window_ref"), revision}, {QStringLiteral("source_revision"), revision},
                 {QStringLiteral("source_tab_ref"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
                     {QStringLiteral("maxLength"), 128},

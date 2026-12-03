@@ -31,6 +31,16 @@ enum SettingsRole {
     #[default]
     MappingAdvanced,
     IbinputSettings,
+    GeneralAdvanced,
+    MacroList,
+    IgnoreRules,
+    TableSetup,
+    TrayIconSelect,
+    NotificationSetup,
+    #[serde(rename = "vbutton_panel_setup")]
+    VbuttonPanelSetup,
+    #[serde(rename = "gyro2mouse_options")]
+    Gyro2mouseOptions,
 }
 
 impl SettingsRole {
@@ -46,6 +56,16 @@ enum CaptureRole {
     ItemSetup,
     MappingAdvanced,
     IbinputSettings,
+    GeneralAdvanced,
+    MacroList,
+    IgnoreRules,
+    TableSetup,
+    TrayIconSelect,
+    NotificationSetup,
+    #[serde(rename = "vbutton_panel_setup")]
+    VbuttonPanelSetup,
+    #[serde(rename = "gyro2mouse_options")]
+    Gyro2mouseOptions,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -3110,6 +3130,43 @@ mod tests {
             .unwrap(),
             *arguments.as_object().unwrap()
         );
+        for role in [
+            "general_advanced",
+            "macro_list",
+            "ignore_rules",
+            "table_setup",
+            "tray_icon_select",
+            "notification_setup",
+            "vbutton_panel_setup",
+            "gyro2mouse_options",
+        ] {
+            arguments["window_role"] = role.into();
+            assert_eq!(
+                parse(
+                    "qkm_open_mapping_settings",
+                    arguments.as_object().unwrap().clone()
+                )
+                .unwrap(),
+                *arguments.as_object().unwrap()
+            );
+            let q = json!({"entity": "windows", "window_role": role});
+            assert_eq!(
+                parse("qkm_query", q.as_object().unwrap().clone()).unwrap()["window_role"],
+                role
+            );
+            let cap = json!({
+                "role": role,
+                "window_ref": "b".repeat(64),
+                "source_revision": "a".repeat(64),
+                "source_tab_ref": format!("{}:source:0", "a".repeat(64)),
+            });
+            assert_eq!(
+                parse("qkm_capture_window", cap.as_object().unwrap().clone()).unwrap()["role"],
+                role
+            );
+        }
+        arguments["window_role"] = "mcp_control".into();
+        assert!(parse("qkm_open_mapping_settings", arguments.as_object().unwrap().clone()).is_err());
     }
 
     #[test]

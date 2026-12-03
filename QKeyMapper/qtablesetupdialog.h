@@ -26,6 +26,7 @@ public:
     void setUILanguage(int languageindex);
     void resetFontSize(void);
     void setTabIndex(int tabindex);
+    int getTabIndex() const { return m_TabIndex; }
     void setSettingSelectIndex(int index);
     void initSelectImageFileDialog(void);
     void clearTrayIconPixelComboBox(void);

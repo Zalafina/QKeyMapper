@@ -30,7 +30,7 @@ UI-73：新增MCP界面及4项主窗口提示已接英文tr／正式三语言QM�
 
 DEMO-P1-105：独立ShowWindows／CaptureWindows权限及新配对默认不授予、既有配对GUI追加批准已接；复用原updatePermissions保留密钥、递增权限代次并断开旧连接，取消／无新增不写存储，保存失败关闭接口。双Qt各51项组件／5项IPC、7项Python及12幅正式三语资源私有桌面截图见[同一C1证据](map67c1_validation.md#demo-p1-105独立窗口权限及追加授权2026-10-28pc-w11)。仅授权基础，仍12工具／10业务能力；正式显示／捕获、目标绑定、产物／预热及QQ未交付。
 
-DEMO-P1-107：windows.read／qkm_query(entity=windows)正式只读观察固定main／item_setup角色及真实身份，窗口引用绑定实例／配对权限代次和生命周期；不接任意原生目标，不创建或显示／捕获窗口。双Qt组件及正式SDK真实源码维护产品通过，见[同一C1证据](map67c1_validation.md#demo-p1-107正式窗口只读查询及引用2026-10-28pc-w11)。107当时十二工具／十一能力，旧105的10项保留其当时范围；后续正式捕获及源绑定见108，显示／完整场景仍待。
+DEMO-P1-107：windows.read／qkm_query(entity=windows)正式只读观察固定main／item_setup角色及真实身份，窗口引用绑定实例／配对权限代次和生命周期；不接任意原生目标，不创建或显示／捕获窗口。双Qt组件及正式SDK真实源码维护产品通过，见[同一C1证据](map67c1_validation.md#demo-p1-107正式窗口只读查询及引用2026-10-28pc-w11)。107当时十二工具／十一能力，旧105的10项保留其当时范围；后续正式捕获及源绑定见108，显示／完整场景仍待。`SAFE-CONTROLS-ROLES-285 [Gemini]` 在保持默认 `windows` 查询 2 项兼容前提下，将显式 `window_role` 观察、`qkm_open_mapping_settings`/`qkm_close_mapping_settings` 无激活私有桌面打开关闭与 `qkm_capture_window` 客户区截图扩展至 8 类新增安全模型对话窗（`general_advanced`/`macro_list`/`ignore_rules`/`table_setup`/`tray_icon_select`/`notification_setup`/`vbutton_panel_setup`/`gyro2mouse_options`，明确排除 `mcp_control` 与原生文件/颜色窗），补齐 `windowInputFingerprint` 控件覆盖、`hasOpenMappingEditor` 忙拦截与 Rust `capture.rs` 元数据校验；私有桌面 `run5` 全部 8 角色打开／忙拦截／截图／关闭／零写盘及双 Qt 组件测试通过（禁用 FakerInput 连接），待 Codex 复核。
 
 M0.2 必须把每个模块拆到实际设置和操作粒度，为每项能力维护稳定 ID、作用范围、类型／单位／约束、GUI 事件入口、允许状态、共用业务状态校验、实际有效状态／缓存／通知及副作用、持久化／生效时机、依赖与风险、阶段、用例及结果。模块行中列出的文件用于导航；未逐项追踪的处理链路明确标为待核对，不在状态限制未核实前声明支持。
 

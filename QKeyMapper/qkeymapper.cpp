@@ -3841,6 +3841,16 @@ QKeyMapper::QKeyMapper(QWidget *parent) :
     m_MacroListDialog = new QMacroListDialog(this);
     m_VButtonPanel = new QVButtonPanel(Q_NULLPTR);
     m_VButtonPanelSetupDialog = new QVButtonPanelSetupDialog(this);
+    if (m_AutomationWindows) {
+        m_AutomationWindows->trackSettingsWindow(QStringLiteral("general_advanced"), m_GeneralAdvancedDialog);
+        m_AutomationWindows->trackSettingsWindow(QStringLiteral("macro_list"), m_MacroListDialog);
+        m_AutomationWindows->trackSettingsWindow(QStringLiteral("ignore_rules"), m_IgnoreRulesListDialog);
+        m_AutomationWindows->trackSettingsWindow(QStringLiteral("table_setup"), m_TableSetupDialog);
+        m_AutomationWindows->trackSettingsWindow(QStringLiteral("tray_icon_select"), m_TrayIconSelectDialog);
+        m_AutomationWindows->trackSettingsWindow(QStringLiteral("notification_setup"), m_NotificationSetupDialog);
+        m_AutomationWindows->trackSettingsWindow(QStringLiteral("vbutton_panel_setup"), m_VButtonPanelSetupDialog);
+        m_AutomationWindows->trackSettingsWindow(QStringLiteral("gyro2mouse_options"), m_Gyro2MouseOptionDialog);
+    }
     QObject::connect(m_VButtonPanelSetupDialog, &QVButtonPanelSetupDialog::settingsApplied,
             this, &QKeyMapper::onVButtonPanelSettingsAccepted);
     QObject::connect(m_VButtonPanelSetupDialog, &QVButtonPanelSetupDialog::setupDialogClosed,
@@ -24614,12 +24624,18 @@ bool QKeyMapper::hasOpenMappingEditor(const QWidget *allowedEditor) const
             && m_ItemSetupDialog->m_FloatingButtonSetupDialog->isVisible())
         || (m_ItemSetupDialog && m_ItemSetupDialog->m_CrosshairSetupDialog
             && m_ItemSetupDialog->m_CrosshairSetupDialog->isVisible())
-        || (m_TableSetupDialog && m_TableSetupDialog->isVisible())
+        || (m_TableSetupDialog && m_TableSetupDialog != allowedEditor && m_TableSetupDialog->isVisible())
         || (m_TableSetupDialog && m_TableSetupDialog->isFloatingWindowSetupDialogVisible())
         || (m_TableSetupDialog && m_TableSetupDialog->isSelectImageFileDialogVisible())
-        || (m_MacroListDialog && m_MacroListDialog->isVisible())
+        || (m_MacroListDialog && m_MacroListDialog != allowedEditor && m_MacroListDialog->isVisible())
         || (m_MappingSequenceEdit && m_MappingSequenceEdit->isVisible())
-        || (m_MappingAdvancedDialog && m_MappingAdvancedDialog != allowedEditor && m_MappingAdvancedDialog->isVisible());
+        || (m_MappingAdvancedDialog && m_MappingAdvancedDialog != allowedEditor && m_MappingAdvancedDialog->isVisible())
+        || (m_GeneralAdvancedDialog && m_GeneralAdvancedDialog != allowedEditor && m_GeneralAdvancedDialog->isVisible())
+        || (m_IgnoreRulesListDialog && m_IgnoreRulesListDialog != allowedEditor && m_IgnoreRulesListDialog->isVisible())
+        || (m_TrayIconSelectDialog && m_TrayIconSelectDialog != allowedEditor && m_TrayIconSelectDialog->isVisible())
+        || (m_NotificationSetupDialog && m_NotificationSetupDialog != allowedEditor && m_NotificationSetupDialog->isVisible())
+        || (m_VButtonPanelSetupDialog && m_VButtonPanelSetupDialog != allowedEditor && m_VButtonPanelSetupDialog->isVisible())
+        || (m_Gyro2MouseOptionDialog && m_Gyro2MouseOptionDialog != allowedEditor && m_Gyro2MouseOptionDialog->isVisible());
 }
 
 QString QKeyMapper::settingSaveValuesFingerprint(const SettingSaveTarget &target, const SettingSaveValues &values,
@@ -46877,6 +46893,32 @@ void QKeyMapper::handleAutomationMappingEditorClose(const QkmAutomation::Automat
         {QStringLiteral("source_context"), source.page.value(QStringLiteral("source_snapshot"))}, {QStringLiteral("window"), closed}});
 }
 
+QWidget *QKeyMapper::automationSettingsDialogForRole(const QString &role) const
+{
+    if (role == QStringLiteral("mapping_advanced")) return m_MappingAdvancedDialog;
+    if (role == QStringLiteral("ibinput_settings")) return m_IbInputPopup;
+    if (role == QStringLiteral("general_advanced")) return m_GeneralAdvancedDialog;
+    if (role == QStringLiteral("macro_list")) return m_MacroListDialog;
+    if (role == QStringLiteral("ignore_rules")) return m_IgnoreRulesListDialog;
+    if (role == QStringLiteral("table_setup")) return m_TableSetupDialog;
+    if (role == QStringLiteral("tray_icon_select")) return m_TrayIconSelectDialog;
+    if (role == QStringLiteral("notification_setup")) return m_NotificationSetupDialog;
+    if (role == QStringLiteral("vbutton_panel_setup")) return m_VButtonPanelSetupDialog;
+    if (role == QStringLiteral("gyro2mouse_options")) return m_Gyro2MouseOptionDialog;
+    return nullptr;
+}
+
+QByteArray QKeyMapper::automationSettingsFingerprintForRole(const QString &role) const
+{
+    if (role == QStringLiteral("ibinput_settings")) {
+        return QCryptographicHash::hash(automationIbInputPreferencesRevision().toUtf8(), QCryptographicHash::Sha256);
+    }
+    if (role == QStringLiteral("mapping_advanced")) {
+        return m_MappingAdvancedDialog ? m_MappingAdvancedDialog->automationEditorFingerprint() : QByteArray();
+    }
+    return QkmAutomation::windowInputFingerprint(automationSettingsDialogForRole(role));
+}
+
 void QKeyMapper::handleAutomationMappingSettings(const QkmAutomation::AutomationRequest &request, bool closing)
 {
     using namespace QkmAutomation;
@@ -46906,9 +46948,16 @@ void QKeyMapper::handleAutomationMappingSettings(const QkmAutomation::Automation
     }
     const QString role = request.arguments.value(QStringLiteral("window_role")).toString(QStringLiteral("mapping_advanced"));
     const bool ibInput = role == QStringLiteral("ibinput_settings");
-    QWidget *editor = ibInput ? static_cast<QWidget *>(m_IbInputPopup) : m_MappingAdvancedDialog;
+    const bool bindsConnection = (role != QStringLiteral("mapping_advanced"));
+    const bool refreshesOnShow = (role == QStringLiteral("macro_list")
+        || role == QStringLiteral("ignore_rules")
+        || role == QStringLiteral("table_setup")
+        || role == QStringLiteral("tray_icon_select")
+        || role == QStringLiteral("vbutton_panel_setup"));
+    QWidget *editor = automationSettingsDialogForRole(role);
     QWidget *popup = QApplication::activePopupWidget();
-    if ((!ibInput && !m_MappingAdvancedDialog) || !m_AutomationWindows || !mappingAdditionAllowed(tab)
+    if ((!ibInput && !editor) || (role == QStringLiteral("vbutton_panel_setup") && !m_VButtonPanel)
+        || !m_AutomationWindows || !mappingAdditionAllowed(tab)
         || hasOpenMappingEditor(closing ? editor : nullptr)
         || (!closing && editor && editor->isVisible())
         || QApplication::activeModalWidget() || (popup && !(closing && ibInput && popup == editor))
@@ -46920,35 +46969,60 @@ void QKeyMapper::handleAutomationMappingSettings(const QkmAutomation::Automation
         QWidget *window = m_AutomationWindows->resolve(role, closeArguments.windowReference,
             server.instanceId(), request.pairId, request.permissionEpoch);
         if (!editor || window != editor) { reject(QStringLiteral("stale_window")); return; }
+        if (role == QStringLiteral("table_setup") && m_TableSetupDialog->getTabIndex() != tab) {
+            reject(QStringLiteral("stale_source")); return;
+        }
         if (!window->isVisible() || window->isMinimized()
             || !IsWindowVisible(reinterpret_cast<HWND>(window->internalWinId()))) { reject(QStringLiteral("window_unavailable")); return; }
-        if (!m_AutomationWindows->ownsEditor(arguments.sourceReference, role, ibInput ? request.connectionId : QString())) {
+        if (!m_AutomationWindows->ownsEditor(arguments.sourceReference, role, bindsConnection ? request.connectionId : QString())) {
             reject(QStringLiteral("editor_not_owned")); return;
         }
     } else if (!isVisible() || isMinimized() || !IsWindowVisible(reinterpret_cast<HWND>(internalWinId()))) {
         reject(QStringLiteral("window_unavailable")); return;
     }
-    const auto fingerprint = [this, ibInput]() {
-        return ibInput ? QCryptographicHash::hash(automationIbInputPreferencesRevision().toUtf8(), QCryptographicHash::Sha256)
-            : m_MappingAdvancedDialog->automationEditorFingerprint();
-    };
-    const QByteArray before = fingerprint();
-    if (before.size() != 32 || (closing && !m_AutomationWindows->editorDraftMatches(before))) {
-        reject(closing ? QStringLiteral("editor_draft_changed") : QStringLiteral("context_busy")); return;
+    const bool dirtyBefore = hasUnsavedSettingChanges();
+    const QByteArray before = automationSettingsFingerprintForRole(role);
+    if (closing) {
+        if (before.size() != 32 || !m_AutomationWindows->editorDraftMatches(before)) {
+            reject(QStringLiteral("editor_draft_changed")); return;
+        }
+    } else if (!refreshesOnShow && before.size() != 32) {
+        reject(QStringLiteral("context_busy")); return;
     }
     if (!server.isRequestCurrent(request)) return;
     if (closing) {
         if (ibInput) m_IbInputPopup->close();
-        else closeMappingAdvancedDialog();
-    } else if (ibInput) showIbInputSettings(ui->ibInputSettingsButton, true);
-    else {
-        const QPointer<QWidget> editor = m_MappingAdvancedDialog;
-        const bool previousNoActivate = editor->testAttribute(Qt::WA_ShowWithoutActivating);
-        const auto restoreAttribute = qScopeGuard([editor, previousNoActivate] {
-            if (editor) editor->setAttribute(Qt::WA_ShowWithoutActivating, previousNoActivate);
+        else if (role == QStringLiteral("mapping_advanced")) closeMappingAdvancedDialog();
+        else if (role == QStringLiteral("general_advanced")) closeGeneralAdvancedDialog();
+        else if (role == QStringLiteral("macro_list")) closeMacroListDialog();
+        else if (role == QStringLiteral("ignore_rules")) closeIgnoreRulesListDialog();
+        else if (role == QStringLiteral("table_setup")) closeTableSetupDialog();
+        else if (role == QStringLiteral("tray_icon_select")) closeTrayIconSelectDialog();
+        else if (role == QStringLiteral("notification_setup")) closeNotificationSetupDialog();
+        else if (role == QStringLiteral("vbutton_panel_setup")) closeVButtonPanelSetupDialog();
+        else if (role == QStringLiteral("gyro2mouse_options")) closeGyro2MouseAdvancedSettingDialog();
+    } else if (ibInput) {
+        showIbInputSettings(ui->ibInputSettingsButton, true);
+    } else {
+        const QPointer<QWidget> targetEditor = editor;
+        const bool previousNoActivate = targetEditor->testAttribute(Qt::WA_ShowWithoutActivating);
+        const auto restoreAttribute = qScopeGuard([targetEditor, previousNoActivate] {
+            if (targetEditor) targetEditor->setAttribute(Qt::WA_ShowWithoutActivating, previousNoActivate);
         });
-        editor->setAttribute(Qt::WA_ShowWithoutActivating, true);
-        showMappingAdvancedDialog();
+        targetEditor->setAttribute(Qt::WA_ShowWithoutActivating, true);
+        if (role == QStringLiteral("mapping_advanced")) showMappingAdvancedDialog();
+        else if (role == QStringLiteral("general_advanced")) showGeneralAdvancedDialog();
+        else if (role == QStringLiteral("macro_list")) showMacroListDialog();
+        else if (role == QStringLiteral("ignore_rules")) showIgnoreRulesListDialog();
+        else if (role == QStringLiteral("table_setup")) showTableSetupDialog(tab);
+        else if (role == QStringLiteral("tray_icon_select")) showTrayIconSelectDialog();
+        else if (role == QStringLiteral("notification_setup")) showNotificationSetupDialog();
+        else if (role == QStringLiteral("vbutton_panel_setup")) {
+            m_VButtonPanelSettings.offsetX = m_VButtonPanel->panelOffsets().x();
+            m_VButtonPanelSettings.offsetY = m_VButtonPanel->panelOffsets().y();
+            m_VButtonPanelSetupDialog->loadSettings(m_VButtonPanelSettings);
+            showVButtonPanelSetupDialog();
+        } else if (role == QStringLiteral("gyro2mouse_options")) showGyro2MouseAdvancedSettingWindow();
     }
     if (!server.isRequestCurrent(request)) return;
     const auto after = querySourceSnapshot(collectAutomationSourceSnapshot(sourceError), server.instanceId(),
@@ -46961,13 +47035,23 @@ void QKeyMapper::handleAutomationMappingSettings(const QkmAutomation::Automation
     const auto window = windows.page.value(QStringLiteral("items")).toArray().first().toObject();
     const bool visible = window.value(QStringLiteral("qt_visible")).toBool() && window.value(QStringLiteral("native_visible")).toBool();
     if ((!closing && (!visible || window.value(QStringLiteral("minimized")).toBool()
-            || !window.value(QStringLiteral("window_ref")).isString()))
+            || !window.value(QStringLiteral("window_ref")).isString()
+            || (role == QStringLiteral("table_setup") && m_TableSetupDialog->getTabIndex() != tab)))
         || (closing && (window.value(QStringLiteral("qt_visible")).toBool() || window.value(QStringLiteral("native_visible")).toBool()))) {
         reject(QStringLiteral("window_unavailable")); return;
     }
-    const QByteArray afterFingerprint = fingerprint();
-    if (afterFingerprint != before) { reject(QStringLiteral("editor_draft_changed")); return; }
-    if (!closing) m_AutomationWindows->rememberEditor(arguments.sourceReference, afterFingerprint, role, ibInput ? request.connectionId : QString());
+    const QByteArray afterFingerprint = automationSettingsFingerprintForRole(role);
+    if (closing) {
+        if (!refreshesOnShow && afterFingerprint != before) { reject(QStringLiteral("editor_draft_changed")); return; }
+        if (hasUnsavedSettingChanges() != dirtyBefore) { reject(QStringLiteral("editor_draft_changed")); return; }
+    } else if (refreshesOnShow) {
+        if (afterFingerprint.size() != 32 || hasUnsavedSettingChanges() != dirtyBefore) {
+            reject(QStringLiteral("editor_draft_changed")); return;
+        }
+    } else if (afterFingerprint != before || hasUnsavedSettingChanges() != dirtyBefore) {
+        reject(QStringLiteral("editor_draft_changed")); return;
+    }
+    if (!closing) m_AutomationWindows->rememberEditor(arguments.sourceReference, afterFingerprint, role, bindsConnection ? request.connectionId : QString());
     server.reply(request.connectionId, request.requestId, {{QStringLiteral("target"), windows.page.value(QStringLiteral("target"))},
         {QStringLiteral("role"), role}, {QStringLiteral("presentation"), QStringLiteral("private_background")},
         {QStringLiteral("activation_requested"), false}, {closing ? QStringLiteral("closed") : QStringLiteral("opened"), true},
@@ -47017,7 +47101,8 @@ void QKeyMapper::handleAutomationWindowCapture(const QkmAutomation::AutomationRe
         const int sourceTab = selected.value(QStringLiteral("ui_index")).toInt(-1);
         if (!selected.value(QStringLiteral("attached_to_ui")).toBool() || sourceTab < 0
             || (arguments.role != QStringLiteral("item_setup") && sourceTab != s_KeyMappingTabWidgetCurrentIndex)
-            || (arguments.role == QStringLiteral("item_setup") && sourceTab != m_ItemSetupDialog->getTabIndex()))
+            || (arguments.role == QStringLiteral("item_setup") && sourceTab != m_ItemSetupDialog->getTabIndex())
+            || (arguments.role == QStringLiteral("table_setup") && (!m_TableSetupDialog || sourceTab != m_TableSetupDialog->getTabIndex())))
             return QStringLiteral("stale_source");
         const auto windows = m_AutomationWindows->query(current.instanceId(), request.pairId, request.permissionEpoch,
             {{QStringLiteral("entity"), QStringLiteral("windows")}});
@@ -47028,19 +47113,19 @@ void QKeyMapper::handleAutomationWindowCapture(const QkmAutomation::AutomationRe
             {QStringLiteral("source_tab_ref"), arguments.sourceTabReference},
             {QStringLiteral("source_context"), source.page.value(QStringLiteral("source_snapshot"))},
             {QStringLiteral("presentation"), QStringLiteral("live_qt_client_ui_drafts_may_be_visible")}};
-        if (arguments.role == QStringLiteral("mapping_advanced")) {
-            metadata.insert(QStringLiteral("settings_scope"), QStringLiteral("live_loaded_settings_not_committed_by_source_revision"));
-            if (m_AutomationWindows->ownsEditor(arguments.sourceTabReference, QStringLiteral("mapping_advanced"))) {
-                metadata.insert(QStringLiteral("settings_editor_unchanged"),
-                    m_AutomationWindows->editorDraftMatches(m_MappingAdvancedDialog->automationEditorFingerprint()));
-            }
-        }
         if (arguments.role == QStringLiteral("ibinput_settings")) {
             metadata.insert(QStringLiteral("settings_scope"), QStringLiteral("live_ibinput_preferences_and_passive_status"));
             metadata.insert(QStringLiteral("preferences_revision"), automationIbInputPreferencesRevision());
             if (m_AutomationWindows->ownsEditor(arguments.sourceTabReference, arguments.role, request.connectionId))
                 metadata.insert(QStringLiteral("settings_editor_unchanged"), m_AutomationWindows->editorDraftMatches(
-                    QCryptographicHash::hash(automationIbInputPreferencesRevision().toUtf8(), QCryptographicHash::Sha256)));
+                    automationSettingsFingerprintForRole(arguments.role)));
+        } else if (isSupportedSettingsWindowRole(arguments.role)) {
+            metadata.insert(QStringLiteral("settings_scope"), QStringLiteral("live_loaded_settings_not_committed_by_source_revision"));
+            const QString ownerConn = arguments.role == QStringLiteral("mapping_advanced") ? QString() : request.connectionId;
+            if (m_AutomationWindows->ownsEditor(arguments.sourceTabReference, arguments.role, ownerConn)) {
+                metadata.insert(QStringLiteral("settings_editor_unchanged"),
+                    m_AutomationWindows->editorDraftMatches(automationSettingsFingerprintForRole(arguments.role)));
+            }
         }
         if (arguments.role == QStringLiteral("item_setup")) {
             const int tab = m_ItemSetupDialog->getTabIndex(), row = m_ItemSetupDialog->getItemRow();

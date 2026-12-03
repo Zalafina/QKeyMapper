@@ -1499,17 +1499,28 @@ async def check_contract(exe):
                 ("qkm_close_mapping_editor", {**editor, "window_ref": window}, (
                     editor, {**editor, "window_ref": 1}, {**editor, "window_ref": window, "discard": True})),
                 ("qkm_open_mapping_settings", settings, (
-                    {}, {**settings, "window_role": "main"}, {**settings, "window_role": None})),
+                    {}, {**settings, "window_role": "main"}, {**settings, "window_role": "mcp_control"},
+                    {**settings, "window_role": None})),
                 ("qkm_close_mapping_settings", {**settings, "window_role": "ibinput_settings", "window_ref": window}, (
-                    settings, {**settings, "window_ref": window, "window_role": "item_setup"})),
+                    settings, {**settings, "window_ref": window, "window_role": "item_setup"},
+                    {**settings, "window_ref": window, "window_role": "mcp_control"})),
                 ("qkm_capture_window", capture, (
-                    {}, {**capture, "role": "other"}, {**capture, "source_revision": "A" * 64},
+                    {}, {**capture, "role": "other"}, {**capture, "role": "mcp_control"},
+                    {**capture, "source_revision": "A" * 64},
                     {**capture, "window_ref": window[:63]}, {**capture, "path": "capture.png"})),
             ):
                 for arguments in invalids:
                     denied = await client.call_tool(name, arguments)
                     assert denied.is_error is True and denied.structured_content is None, (mode, name, arguments)
                 expect_not_connected(await client.call_tool(name, valid))
+            for role in (
+                "general_advanced", "macro_list", "ignore_rules", "table_setup",
+                "tray_icon_select", "notification_setup", "vbutton_panel_setup", "gyro2mouse_options",
+            ):
+                expect_not_connected(await client.call_tool("qkm_query", {"entity": "windows", "window_role": role}))
+                expect_not_connected(await client.call_tool("qkm_open_mapping_settings", {**settings, "window_role": role}))
+                expect_not_connected(await client.call_tool("qkm_close_mapping_settings", {**settings, "window_role": role, "window_ref": window}))
+                expect_not_connected(await client.call_tool("qkm_capture_window", {**capture, "role": role}))
             print("PASS", mode, len(TOOLS), "tool contracts and error layers")
         for flags in (("--demo-record", str(RECORD)), ("--product-demo-record",),
                       ("--product-demo-record", "--enable-demo-mapping")):

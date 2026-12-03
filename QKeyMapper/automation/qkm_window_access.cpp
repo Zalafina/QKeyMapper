@@ -15,13 +15,43 @@
 #include <QLineEdit>
 #include <QComboBox>
 #include <QAbstractButton>
+#include <QSpinBox>
+#include <QDoubleSpinBox>
+#include <QAbstractSlider>
+#include <QPlainTextEdit>
+#include <QTextEdit>
+#include <QTableWidget>
+#include <QListWidget>
 #include <QtMath>
 #include <limits>
 
 namespace QkmAutomation {
 namespace {
 
-const char *const Roles[] = {"main", "item_setup", "mapping_advanced", "ibinput_settings"};
+const char *const Roles[] = {
+    "main",
+    "item_setup",
+    "mapping_advanced",
+    "ibinput_settings",
+    "general_advanced",
+    "macro_list",
+    "ignore_rules",
+    "table_setup",
+    "tray_icon_select",
+    "notification_setup",
+    "vbutton_panel_setup",
+    "gyro2mouse_options",
+};
+constexpr int RoleCount = int(sizeof(Roles) / sizeof(Roles[0]));
+constexpr int FirstSettingsRoleIndex = 2;
+
+int settingsRoleIndex(const QString &role)
+{
+    for (int index = FirstSettingsRoleIndex; index < RoleCount; ++index) {
+        if (role == QLatin1String(Roles[index])) return index;
+    }
+    return -1;
+}
 
 bool guiThread()
 {
@@ -72,11 +102,24 @@ MappingEditorCloseArguments parseMappingEditorCloseArguments(const QJsonObject &
     return source.ok() ? MappingEditorCloseArguments{source, window} : MappingEditorCloseArguments{};
 }
 
+bool isSupportedSettingsWindowRole(const QString &role)
+{
+    return settingsRoleIndex(role) >= FirstSettingsRoleIndex;
+}
+
+QJsonArray supportedSettingsWindowRoles()
+{
+    QJsonArray roles;
+    for (int index = FirstSettingsRoleIndex; index < RoleCount; ++index) {
+        roles.append(QString::fromLatin1(Roles[index]));
+    }
+    return roles;
+}
+
 MappingEditorArguments parseMappingSettingsArguments(const QJsonObject &arguments)
 {
     const auto role = arguments.value(QStringLiteral("window_role"));
-    if ((!role.isUndefined() && role != QJsonValue(QStringLiteral("mapping_advanced"))
-            && role != QJsonValue(QStringLiteral("ibinput_settings")))
+    if ((!role.isUndefined() && (!role.isString() || !isSupportedSettingsWindowRole(role.toString())))
         || arguments.size() != (role.isUndefined() ? 2 : 3) || !arguments.value(QStringLiteral("source_tab_ref")).isString()
         || arguments.value(QStringLiteral("presentation")) != QJsonValue(QStringLiteral("private_background"))) return {};
     const QString reference = arguments.value(QStringLiteral("source_tab_ref")).toString();
@@ -117,7 +160,46 @@ QByteArray windowInputFingerprint(const QWidget *window)
     const auto buttons = window->findChildren<QAbstractButton *>();
     for (const auto *button : buttons)
         if (button->isCheckable()) values.insert(key("button", button), button->isChecked());
-    // shortcut: these cover the current item dialog; add guards when a new draft control type is introduced.
+    const auto spinBoxes = window->findChildren<QSpinBox *>();
+    for (const auto *spin : spinBoxes)
+        values.insert(key("spin", spin), QJsonArray{spin->value(), spin->text()});
+    const auto doubleSpinBoxes = window->findChildren<QDoubleSpinBox *>();
+    for (const auto *spin : doubleSpinBoxes)
+        values.insert(key("dspin", spin), QJsonArray{spin->value(), spin->text()});
+    const auto sliders = window->findChildren<QAbstractSlider *>();
+    for (const auto *slider : sliders)
+        values.insert(key("slider", slider), slider->value());
+    const auto plainTexts = window->findChildren<QPlainTextEdit *>();
+    for (const auto *edit : plainTexts)
+        values.insert(key("plain", edit), edit->toPlainText());
+    const auto richTexts = window->findChildren<QTextEdit *>();
+    for (const auto *edit : richTexts)
+        values.insert(key("text", edit), edit->toPlainText());
+    const auto tables = window->findChildren<QTableWidget *>();
+    for (const auto *table : tables) {
+        QJsonArray rows;
+        const int rowCount = table->rowCount();
+        const int colCount = table->columnCount();
+        for (int r = 0; r < rowCount; ++r) {
+            QJsonArray cols;
+            for (int c = 0; c < colCount; ++c) {
+                const auto *item = table->item(r, c);
+                cols.append(item ? QJsonValue(item->text()) : QJsonValue(QJsonValue::Null));
+            }
+            rows.append(cols);
+        }
+        values.insert(key("table", table), QJsonArray{rowCount, colCount, rows});
+    }
+    const auto lists = window->findChildren<QListWidget *>();
+    for (const auto *list : lists) {
+        QJsonArray items;
+        const int count = list->count();
+        for (int r = 0; r < count; ++r) {
+            const auto *item = list->item(r);
+            items.append(item ? QJsonArray{item->text(), int(item->checkState())} : QJsonArray{});
+        }
+        values.insert(key("list", list), QJsonArray{count, items});
+    }
     return QCryptographicHash::hash(QJsonDocument(values).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256);
 }
 
@@ -166,7 +248,7 @@ QJsonObject mappingSettingsCapability(bool closing)
 {
     QJsonObject properties{
         {QStringLiteral("window_role"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
-            {QStringLiteral("enum"), QJsonArray{QStringLiteral("mapping_advanced"), QStringLiteral("ibinput_settings")}},
+            {QStringLiteral("enum"), supportedSettingsWindowRoles()},
             {QStringLiteral("default"), QStringLiteral("mapping_advanced")}}},
         {QStringLiteral("source_tab_ref"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
             {QStringLiteral("maxLength"), 128},
@@ -192,20 +274,26 @@ QJsonObject mappingSettingsCapability(bool closing)
 }
 
 WindowAccess::WindowAccess(QWidget *main, QWidget *itemSetup, QWidget *mappingAdvanced)
-    : QObject(main), m_windows{{main, itemSetup, mappingAdvanced, nullptr}}
+    : QObject(main), m_windows{{main, itemSetup, mappingAdvanced}}
 {
     for (const auto &window : m_windows) if (window) window->installEventFilter(this);
 }
 
+void WindowAccess::trackSettingsWindow(const QString &role, QWidget *window)
+{
+    const int index = settingsRoleIndex(role);
+    if (!guiThread() || index < FirstSettingsRoleIndex || !window || window->thread() != qApp->thread()
+        || window->parentWidget() != parent() || m_windows[size_t(index)] == window) return;
+    if (m_windows[size_t(index)]) m_windows[size_t(index)]->removeEventFilter(this);
+    m_windows[size_t(index)] = window;
+    if (m_generations[size_t(index)] != (std::numeric_limits<quint64>::max)()) ++m_generations[size_t(index)];
+    if (m_editorIndex == index) { m_editorSourceReference.clear(); m_editorDraftFingerprint.clear(); m_editorConnection.clear(); }
+    window->installEventFilter(this);
+}
+
 void WindowAccess::trackIbInputSettings(QWidget *window)
 {
-    if (!guiThread() || !window || window->thread() != qApp->thread() || window->parentWidget() != parent()
-        || m_windows[3] == window) return;
-    if (m_windows[3]) m_windows[3]->removeEventFilter(this);
-    m_windows[3] = window;
-    if (m_generations[3] != (std::numeric_limits<quint64>::max)()) ++m_generations[3];
-    if (m_editorIndex == 3) { m_editorSourceReference.clear(); m_editorDraftFingerprint.clear(); m_editorConnection.clear(); }
-    window->installEventFilter(this);
+    trackSettingsWindow(QStringLiteral("ibinput_settings"), window);
 }
 
 bool WindowAccess::eventFilter(QObject *watched, QEvent *event)
@@ -287,8 +375,8 @@ WindowQueryResult WindowAccess::query(const QString &instance, const QString &pa
             return fail("invalid_arguments", "Only entity, offset, limit and an explicitly supported window_role are accepted for windows.");
     }
     const auto selectedRole = arguments.value(QStringLiteral("window_role"));
-    if (!selectedRole.isUndefined() && selectedRole != QJsonValue(QStringLiteral("mapping_advanced"))
-        && selectedRole != QJsonValue(QStringLiteral("ibinput_settings")))
+    const int selectedIndex = selectedRole.isString() ? settingsRoleIndex(selectedRole.toString()) : -1;
+    if (!selectedRole.isUndefined() && selectedIndex < FirstSettingsRoleIndex)
         return fail("invalid_arguments", "Use an explicitly supported settings window_role.");
     const bool advanced = !selectedRole.isUndefined();
     const int total = advanced ? 1 : 2;
@@ -310,7 +398,6 @@ WindowQueryResult WindowAccess::query(const QString &instance, const QString &pa
     GetWindowThreadProcessId(GetForegroundWindow(), &foregroundPid);
     QJsonArray items;
     int next = offset;
-    const int selectedIndex = selectedRole == QJsonValue(QStringLiteral("ibinput_settings")) ? 3 : 2;
     for (; next < total && items.size() < limit; ++next) items.append(describe(advanced ? selectedIndex : next, instance, pairId, permissionEpoch));
     return {{{QStringLiteral("schema_version"), 1}, {QStringLiteral("entity"), QStringLiteral("windows")},
         {QStringLiteral("sampled_at_utc"), QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},
@@ -339,9 +426,8 @@ QWidget *WindowAccess::resolve(const QString &role, const QString &reference, co
 
 void WindowAccess::rememberEditor(const QString &sourceReference, const QByteArray &draftFingerprint, const QString &role, const QString &connection)
 {
-    const int index = role == QStringLiteral("item_setup") ? 1 : role == QStringLiteral("mapping_advanced") ? 2
-        : role == QStringLiteral("ibinput_settings") ? 3 : -1;
-    if (!guiThread() || index < 0) return;
+    const int index = role == QStringLiteral("item_setup") ? 1 : settingsRoleIndex(role);
+    if (!guiThread() || index < 1) return;
     m_editorIndex = index;
     m_editorSourceReference = sourceReference;
     m_editorDraftFingerprint = draftFingerprint;
@@ -371,7 +457,7 @@ QJsonObject windowQueryCapability()
                 {QStringLiteral("entity"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
                     {QStringLiteral("const"), QStringLiteral("windows")}}},
                 {QStringLiteral("window_role"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
-                    {QStringLiteral("enum"), QJsonArray{QStringLiteral("mapping_advanced"), QStringLiteral("ibinput_settings")}}}},
+                    {QStringLiteral("enum"), supportedSettingsWindowRoles()}}},
                 {QStringLiteral("offset"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")},
                     {QStringLiteral("minimum"), 0}, {QStringLiteral("maximum"), 2}}},
                 {QStringLiteral("limit"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")},

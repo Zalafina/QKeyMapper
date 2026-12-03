@@ -24,6 +24,9 @@
 #include <QFileInfo>
 #include <QFile>
 #include <QImage>
+#include <QListWidget>
+#include <QSpinBox>
+#include <QTableWidget>
 #include <QSaveFile>
 #include <QScopeGuard>
 #include <QSemaphore>
@@ -5463,6 +5466,77 @@ void McpControlTest::windowObservation()
     std::thread worker([&]() { wrongThread = query(); });
     worker.join();
     QCOMPARE(wrongThread.errorCode, QStringLiteral("context_busy"));
+
+    // Verify all 8 newly added safe settings window roles + expanded windowInputFingerprint controls.
+    for (const char *roleName : {
+            "general_advanced", "macro_list", "ignore_rules", "table_setup",
+            "tray_icon_select", "notification_setup", "vbutton_panel_setup", "gyro2mouse_options"}) {
+        const QString role = QLatin1String(roleName);
+        QVERIFY(isSupportedSettingsWindowRole(role));
+        auto *dlg = new QDialog(&main);
+        auto *spin = new QSpinBox(dlg);
+        spin->setValue(10);
+        auto *table = new QTableWidget(1, 1, dlg);
+        table->setItem(0, 0, new QTableWidgetItem(QStringLiteral("row0")));
+        auto *list = new QListWidget(dlg);
+        list->addItem(QStringLiteral("item0"));
+        access.trackSettingsWindow(role, dlg);
+        const auto hiddenRes = access.query(instance, pair, 1,
+            {{QStringLiteral("entity"), QStringLiteral("windows")}, {QStringLiteral("window_role"), role}});
+        QVERIFY(hiddenRes.ok());
+        const auto hiddenItem = hiddenRes.page.value(QStringLiteral("items")).toArray().at(0).toObject();
+        QCOMPARE(hiddenItem.value(QStringLiteral("role")).toString(), role);
+        QVERIFY(hiddenItem.value(QStringLiteral("exists")).toBool());
+        QVERIFY(!hiddenItem.value(QStringLiteral("qt_visible")).toBool());
+
+        dlg->show();
+        QVERIFY(QTest::qWaitForWindowExposed(dlg));
+        const auto shownRes = access.query(instance, pair, 1,
+            {{QStringLiteral("entity"), QStringLiteral("windows")}, {QStringLiteral("window_role"), role}});
+        QVERIFY(shownRes.ok());
+        const QString ref = shownRes.page.value(QStringLiteral("items")).toArray().at(0).toObject()
+            .value(QStringLiteral("window_ref")).toString();
+        QCOMPARE(ref.size(), 64);
+        QCOMPARE(access.resolve(role, ref, instance, pair, 1), dlg);
+
+        const QByteArray fp1 = windowInputFingerprint(dlg);
+        QCOMPARE(fp1.size(), 32);
+        spin->setValue(11);
+        const QByteArray fp2 = windowInputFingerprint(dlg);
+        QVERIFY(fp2.size() == 32 && fp2 != fp1);
+        table->item(0, 0)->setText(QStringLiteral("row0_edited"));
+        const QByteArray fp3 = windowInputFingerprint(dlg);
+        QVERIFY(fp3.size() == 32 && fp3 != fp2);
+        list->item(0)->setText(QStringLiteral("item0_edited"));
+        const QByteArray fp4 = windowInputFingerprint(dlg);
+        QVERIFY(fp4.size() == 32 && fp4 != fp3);
+
+        const QString tabRef = QString(64, QLatin1Char('a')) + QStringLiteral(":source:0");
+        QVERIFY(parseMappingSettingsArguments({
+            {QStringLiteral("window_role"), role},
+            {QStringLiteral("source_tab_ref"), tabRef},
+            {QStringLiteral("presentation"), QStringLiteral("private_background")}}).ok());
+        QVERIFY(parseMappingSettingsCloseArguments({
+            {QStringLiteral("window_role"), role},
+            {QStringLiteral("source_tab_ref"), tabRef},
+            {QStringLiteral("window_ref"), ref},
+            {QStringLiteral("presentation"), QStringLiteral("private_background")}}).ok());
+
+        access.rememberEditor(tabRef, fp4, role, QStringLiteral("conn-1"));
+        QVERIFY(access.ownsEditor(tabRef, role, QStringLiteral("conn-1")));
+        QVERIFY(!access.ownsEditor(tabRef, role, QStringLiteral("conn-2")));
+        QVERIFY(access.editorDraftMatches(fp4));
+        QVERIFY(!access.editorDraftMatches(fp3));
+
+        QVERIFY(dlg->close());
+        QVERIFY(!access.resolve(role, ref, instance, pair, 1));
+        delete dlg;
+    }
+    QVERIFY(!isSupportedSettingsWindowRole(QStringLiteral("mcp_control")));
+    QCOMPARE(access.query(instance, pair, 1,
+        {{QStringLiteral("entity"), QStringLiteral("windows")},
+         {QStringLiteral("window_role"), QStringLiteral("mcp_control")}}).errorCode,
+        QStringLiteral("invalid_arguments"));
 }
 
 void McpControlTest::mappingEditorArguments()
@@ -6180,6 +6254,14 @@ void McpControlTest::windowCaptureBoundaries()
     QVERIFY(parseWindowCaptureArguments(item).ok());
     item[QStringLiteral("role")] = QStringLiteral("ibinput_settings");
     QVERIFY(parseWindowCaptureArguments(item).ok());
+    for (const char *roleName : {
+            "general_advanced", "macro_list", "ignore_rules", "table_setup",
+            "tray_icon_select", "notification_setup", "vbutton_panel_setup", "gyro2mouse_options"}) {
+        item[QStringLiteral("role")] = QLatin1String(roleName);
+        QVERIFY(parseWindowCaptureArguments(item).ok());
+    }
+    item[QStringLiteral("role")] = QStringLiteral("mcp_control");
+    QVERIFY(!parseWindowCaptureArguments(item).ok());
     for (const auto &extra : QList<QJsonObject>{
             {{QStringLiteral("role"), QStringLiteral("other")}}, {{QStringLiteral("role"), true}},
             {{QStringLiteral("window_ref"), QString(63, QLatin1Char('a'))}},

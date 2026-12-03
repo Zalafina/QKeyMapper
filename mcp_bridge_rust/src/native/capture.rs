@@ -44,7 +44,16 @@ fn validate(value: &Value, discovery: &Discovery, arguments: &Object) -> Option<
     match role {
         "main" => {}
         "item_setup" => names.push("edit_target"),
-        "mapping_advanced" | "ibinput_settings" => {
+        "mapping_advanced"
+        | "ibinput_settings"
+        | "general_advanced"
+        | "macro_list"
+        | "ignore_rules"
+        | "table_setup"
+        | "tray_icon_select"
+        | "notification_setup"
+        | "vbutton_panel_setup"
+        | "gyro2mouse_options" => {
             names.push("settings_scope");
             let expected = if role == "ibinput_settings" {
                 names.push("preferences_revision");
@@ -281,7 +290,19 @@ mod tests {
         assert!(validate(&bad, &target, arguments).is_none());
 
         let mut args = arguments.clone();
-        for role in ["item_setup", "mapping_advanced", "ibinput_settings"] {
+        for role in [
+            "item_setup",
+            "mapping_advanced",
+            "ibinput_settings",
+            "general_advanced",
+            "macro_list",
+            "ignore_rules",
+            "table_setup",
+            "tray_icon_select",
+            "notification_setup",
+            "vbutton_panel_setup",
+            "gyro2mouse_options",
+        ] {
             args.insert("role".into(), role.into());
             let mut changed = value.clone();
             changed["role"] = role.into();
@@ -291,17 +312,17 @@ mod tests {
                     changed["edit_target"] = json!({"source_row":0,
                     "source_ref":format!("{revision}:row:0:0"), "source_tab_ref":format!("{revision}:source:0")})
                 }
-                "mapping_advanced" => {
-                    changed["settings_scope"] =
-                        "live_loaded_settings_not_committed_by_source_revision".into()
-                }
                 "ibinput_settings" => {
                     changed["settings_scope"] =
                         "live_ibinput_preferences_and_passive_status".into();
                     changed["preferences_revision"] = "d".repeat(64).into();
                     changed["settings_editor_unchanged"] = true.into();
                 }
-                _ => unreachable!(),
+                _ => {
+                    changed["settings_scope"] =
+                        "live_loaded_settings_not_committed_by_source_revision".into();
+                    changed["settings_editor_unchanged"] = true.into();
+                }
             }
             assert!(validate(&changed, &target, &args).is_some(), "{role}");
         }
