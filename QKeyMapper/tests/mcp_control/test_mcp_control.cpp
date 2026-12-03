@@ -1875,6 +1875,8 @@ static void verifyCapabilityListContracts()
     const auto start = capabilities.at(12).toObject();
     QCOMPARE(start.value(QStringLiteral("id")).toString(), QStringLiteral("mapping.start"));
     QCOMPARE(start.value(QStringLiteral("required_scopes")).toInt(), int(Read | RunMapping));
+    QVERIFY(start.value(QStringLiteral("limitations")).toArray().contains(
+        QStringLiteral("extended_rows_run_sendon_and_fakerinput_blocked")));
     const auto operation = capabilities.last().toObject();
     QCOMPARE(operation.value(QStringLiteral("required_scopes")).toInt(), int(Read));
     QVERIFY(!operation.value(QStringLiteral("limitations")).toArray().contains(QStringLiteral("idle_after_cleanup")));

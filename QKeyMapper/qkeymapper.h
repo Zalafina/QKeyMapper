@@ -1580,8 +1580,13 @@ public:
         bool blocked() const { return containsDirectRun || containsTransitiveRun || unclassifiable; }
     };
     static bool isAutomationSendOnOriginalKey(const QString &originalKey);
+    static bool isAutomationSendOnStopOriginalKey(const QString &originalKey);
     static AutomationKeySyntaxAnalysis analyzeAutomationMappingSequence(
         const QStringList &segments,
+        const OrderedMap<QString, MappingMacroData> &configMacros,
+        const OrderedMap<QString, MappingMacroData> &universalMacros);
+    static bool isAutomationRowStartSafe(
+        const MAP_KEYDATA &row,
         const OrderedMap<QString, MappingMacroData> &configMacros,
         const OrderedMap<QString, MappingMacroData> &universalMacros);
     static void computeBurstAndLockEligibility(const MAP_KEYDATA &keymapdata, bool &burstEnabled, bool &lockEnabled);

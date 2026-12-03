@@ -6469,7 +6469,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "按用户明确意图使用当前已加载普通配置开启监视，需要Read+RunMapping。使用qkm_get_state的实例及qkm_query mapping_sources返回的当前源版本和Tab引用。save_policy必须为start_only，只使用当前内存配置。仅接纳普通单键映射及无自动配置切换、FilterKeys修改的配置。结果表示已开启监视；使用qkm_wait_state分别验证匹配和映射生效。request_id也是operation_id，同实例同配对权限代次重放同参数只返回已保留结果，断线先查询同一操作。",
+      "description": "按用户明确意图使用当前已加载普通配置开启监视，需要Read+RunMapping。使用qkm_get_state的实例及qkm_query mapping_sources返回的当前源版本和Tab引用。save_policy必须为start_only，只使用当前内存配置。接纳普通与安全扩展键映射行（支持组合键／序列／宏／SendText／连发／锁定／SendInput／SendMessage／IbInput，显式阻断直接或间接Run(...)、SendOnMapping*、FakerInput行及自动配置切换／FilterKeys修改）。结果表示已开启监视；使用qkm_wait_state分别验证匹配和映射生效。request_id也是operation_id，同实例同配对权限代次重放同参数只返回已保留结果，断线先查询同一操作。",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

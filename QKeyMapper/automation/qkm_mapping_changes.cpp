@@ -4859,7 +4859,7 @@ QJsonArray mappingChangeCapabilities(bool standardMode)
                 {QStringLiteral("instance"), QStringLiteral("request_id"), QStringLiteral("source_revision"),
                     QStringLiteral("source_tab_ref"), QStringLiteral("save_policy")}));
         start.insert(QStringLiteral("limitations"), QJsonArray{QStringLiteral("current_normal_source"),
-            QStringLiteral("simple_keyboard_rows_only"), QStringLiteral("automatic_profile_switching_disabled"),
+            QStringLiteral("extended_rows_run_sendon_and_fakerinput_blocked"), QStringLiteral("automatic_profile_switching_disabled"),
             QStringLiteral("monitoring_acceptance_not_mapping_active")});
         capabilities.append(start);
     }

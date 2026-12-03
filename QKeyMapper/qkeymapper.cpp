@@ -8992,6 +8992,54 @@ bool QKeyMapper::isAutomationSendOnOriginalKey(const QString &originalKey)
     return false;
 }
 
+bool QKeyMapper::isAutomationSendOnStopOriginalKey(const QString &originalKey)
+{
+    static const QRegularExpression fullKeyRegex(QStringLiteral(R"(^(.+?)(?:⏲(\d+)|✖(\d+))?$)"));
+    static const QRegularExpression removeIndexRegex(QStringLiteral("@\\d$"));
+    QString keyWithoutSuffix = originalKey.trimmed();
+    const auto match = fullKeyRegex.match(keyWithoutSuffix);
+    if (match.hasMatch()) {
+        keyWithoutSuffix = match.captured(1);
+    }
+    const QStringList parts = keyWithoutSuffix.split(SEPARATOR_PLUS);
+    for (QString part : parts) {
+        part.remove(removeIndexRegex);
+        if (part == QLatin1String(SENDON_MAPPINGSTOP_STR)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool QKeyMapper::isAutomationRowStartSafe(
+    const MAP_KEYDATA &row,
+    const OrderedMap<QString, MappingMacroData> &configMacros,
+    const OrderedMap<QString, MappingMacroData> &universalMacros)
+{
+    if (isAutomationSendOnOriginalKey(row.Original_Key)) {
+        return false;
+    }
+    if (row.Disabled) {
+        return true;
+    }
+    if (row.Original_Key.trimmed().isEmpty() || row.Mapping_Keys.isEmpty()) {
+        return false;
+    }
+    if (row.SendMappingKeyMethod != SENDMAPPINGKEY_METHOD_SENDINPUT
+        && row.SendMappingKeyMethod != SENDMAPPINGKEY_METHOD_SENDMESSAGE
+        && row.SendMappingKeyMethod != SENDMAPPINGKEY_METHOD_IBINPUT) {
+        return false;
+    }
+    if (analyzeAutomationMappingSequence(row.Mapping_Keys, configMacros, universalMacros).blocked()) {
+        return false;
+    }
+    if (!row.MappingKeys_KeyUp.isEmpty()
+        && analyzeAutomationMappingSequence(row.MappingKeys_KeyUp, configMacros, universalMacros).blocked()) {
+        return false;
+    }
+    return true;
+}
+
 QKeyMapper::AutomationKeySyntaxAnalysis QKeyMapper::analyzeAutomationMappingSequence(
     const QStringList &segments,
     const OrderedMap<QString, MappingMacroData> &configMacros,
@@ -42218,7 +42266,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             }
             const auto unsupported = [&] {
                 fail(QStringLiteral("unsupported_capability"),
-                    QStringLiteral("Start supports ordinary keyboard rows, with automatic profile switching and FilterKeys changes disabled."));
+                    QStringLiteral("Start supports ordinary and safe extended rows (blocking Run(...), SendOnMapping*, FakerInput, automatic profile switching, and FilterKeys changes)."));
             };
             QSettings saved(CONFIG_FILENAME, QSettings::IniFormat);
             QKeyMapperQtCompat::setIniCodecUtf8(saved);
@@ -42243,23 +42291,14 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                     fail(sourceError, QStringLiteral("A safe complete source snapshot is unavailable."));
                     return;
                 }
-                // shortcut: Classify simple rows until profile switches can preserve the authorized runtime source.
-                const auto simpleRows = [](const QList<MAP_KEYDATA> &rows) {
+                const auto safeRows = [](const QList<MAP_KEYDATA> &rows) {
                     return std::all_of(rows.cbegin(), rows.cend(), [](const MAP_KEYDATA &row) {
-                        if (row.Original_Key == QLatin1String(SENDON_MAPPINGSTOP_STR)) return false;
-                        if (row.Disabled) return true;
-                        return isBasicMappingKey(row.Original_Key)
-                            && row.Mapping_Keys.size() == 1 && isBasicMappingKey(row.Mapping_Keys.constFirst())
-                            && (row.MappingKeys_KeyUp.isEmpty() || row.MappingKeys_KeyUp == row.Mapping_Keys)
-                            && row.SendMappingKeyMethod == SENDMAPPINGKEY_METHOD_SENDINPUT
-                            && row.SendTiming == SENDTIMING_NORMAL && row.RepeatMode == REPEAT_MODE_NONE
-                            && row.FixedVKeyCode == FIXED_VIRTUAL_KEY_CODE_NONE && !row.Burst && !row.Lock
-                            && !row.KeySeqHoldDown && !row.FloatingButton_Enable;
+                        return isAutomationRowStartSafe(row, s_MappingMacroList, s_UniversalMappingMacroList);
                     });
                 };
-                if ((isCommonMappingFeatureEnabled() && !simpleRows(m_CommonMappingData))
+                if ((isCommonMappingFeatureEnabled() && !safeRows(m_CommonMappingData))
                     || std::any_of(s_KeyMappingTabInfoList.cbegin(), s_KeyMappingTabInfoList.cend(), [&](const auto &tab) {
-                        return !tab.KeyMappingData || !simpleRows(*tab.KeyMappingData);
+                        return !tab.KeyMappingData || !safeRows(*tab.KeyMappingData);
                     })) {
                     access.unlock();
                     unsupported();
@@ -42324,10 +42363,22 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                     return;
                 }
                 bool currentSourceFound = false;
+                const auto hasStopAction = [](const QList<MAP_KEYDATA> &rows) {
+                    return std::any_of(rows.cbegin(), rows.cend(), [](const MAP_KEYDATA &row) {
+                        return isAutomationSendOnStopOriginalKey(row.Original_Key);
+                    });
+                };
+                if (isCommonMappingFeatureEnabled() && hasStopAction(m_CommonMappingData)) {
+                    sourceAccess.unlock();
+                    fail(QStringLiteral("unsupported_capability"),
+                        QStringLiteral("This stop requires a separately reviewed stop action or source."));
+                    return;
+                }
                 for (const auto &tab : std::as_const(s_KeyMappingTabInfoList)) {
                     currentSourceFound = currentSourceFound || tab.KeyMappingData == KeyMappingDataList;
-                    if (!tab.KeyMappingData || findOriKeyInKeyMappingDataList(
-                        QLatin1String(SENDON_MAPPINGSTOP_STR), tab.KeyMappingData) >= 0) {
+                    if (!tab.KeyMappingData
+                        || findOriKeyInKeyMappingDataList(QLatin1String(SENDON_MAPPINGSTOP_STR), tab.KeyMappingData) >= 0
+                        || hasStopAction(*tab.KeyMappingData)) {
                         sourceAccess.unlock();
                         fail(QStringLiteral("unsupported_capability"),
                             QStringLiteral("This stop requires a separately reviewed stop action or source."));
