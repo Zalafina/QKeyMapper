@@ -1330,6 +1330,34 @@ struct StartupPosition {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+struct WindowBaseSize {
+    width: i32,
+    height: i32,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct WindowGeometryFields {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    base_size: Option<WindowBaseSize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    position: Option<StartupPoint>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    splitter_sizes: Option<Vec<i32>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reset_splitter: Option<bool>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct WindowGeometry {
+    action: String,
+    source_tab_ref: String,
+    window_geometry: WindowGeometryFields,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct Preview {
     #[serde(default)]
     action: Action,
@@ -2635,6 +2663,34 @@ pub fn parse(tool: &str, arguments: Object) -> Result<Object, InvalidMessage> {
                                     && (-50000..=50000).contains(&point.x)
                                     && (-50000..=50000).contains(&point.y)
                             })
+                    });
+                }
+                Some("general.set_window_geometry") => {
+                    if arguments
+                        .get("window_geometry")
+                        .and_then(Value::as_object)
+                        .is_some_and(|fields| fields.values().any(Value::is_null))
+                    {
+                        return Err(InvalidMessage);
+                    }
+                    return typed(arguments, |v: &WindowGeometry| {
+                        let fields = &v.window_geometry;
+                        tab_ref(&v.source_tab_ref)
+                            && (fields.base_size.is_some()
+                                || fields.position.is_some()
+                                || fields.splitter_sizes.is_some()
+                                || fields.reset_splitter.is_some())
+                            && !(fields.splitter_sizes.is_some() && fields.reset_splitter.is_some())
+                            && fields.base_size.as_ref().is_none_or(|s| {
+                                (1130..=8192).contains(&s.width) && (462..=8192).contains(&s.height)
+                            })
+                            && fields.position.as_ref().is_none_or(|p| {
+                                (-50000..=50000).contains(&p.x) && (-50000..=50000).contains(&p.y)
+                            })
+                            && fields.splitter_sizes.as_ref().is_none_or(|sizes| {
+                                sizes.len() == 2 && sizes.iter().all(|s| (1..=8192).contains(s))
+                            })
+                            && fields.reset_splitter.is_none_or(|r| r)
                     });
                 }
                 Some("table.import") => {
@@ -4772,6 +4828,40 @@ mod tests {
             json!({"source_revision": rev, "source_tab_ref": tab, "original_key": "A", "mapping_key": "A\u{0000}B"}),
             json!({"action": "mapping.update", "source_ref": row, "key_up_mapping_key": "   "}),
             json!({"action": "mapping.update", "source_ref": row, "key_up_mapping_key": "A\u{0000}B"}),
+        ] {
+            assert!(preview(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn general_window_geometry_validation() {
+        let rev = "a".repeat(64);
+        let tab = format!("{rev}:source:0");
+        let preview = |value: &Value| {
+            parse(
+                "qkm_preview_changes",
+                value.as_object().unwrap().clone(),
+            )
+        };
+        for ok in [
+            json!({"action": "general.set_window_geometry", "source_tab_ref": tab, "window_geometry": {"base_size": {"width": 1200, "height": 680}}}),
+            json!({"action": "general.set_window_geometry", "source_tab_ref": tab, "window_geometry": {"position": {"x": 120, "y": 80}}}),
+            json!({"action": "general.set_window_geometry", "source_tab_ref": tab, "window_geometry": {"splitter_sizes": [420, 680]}}),
+            json!({"action": "general.set_window_geometry", "source_tab_ref": tab, "window_geometry": {"reset_splitter": true}}),
+            json!({"action": "general.set_window_geometry", "source_tab_ref": tab, "window_geometry": {"base_size": {"width": 1130, "height": 462}, "position": {"x": -100, "y": 0}, "splitter_sizes": [500, 600]}}),
+        ] {
+            assert!(preview(&ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            json!({"action": "general.set_window_geometry", "source_tab_ref": tab, "window_geometry": {}}),
+            json!({"action": "general.set_window_geometry", "source_tab_ref": tab, "window_geometry": {"base_size": {"width": 1129, "height": 500}}}),
+            json!({"action": "general.set_window_geometry", "source_tab_ref": tab, "window_geometry": {"base_size": {"width": 1200, "height": 461}}}),
+            json!({"action": "general.set_window_geometry", "source_tab_ref": tab, "window_geometry": {"position": {"x": 50001, "y": 0}}}),
+            json!({"action": "general.set_window_geometry", "source_tab_ref": tab, "window_geometry": {"splitter_sizes": [0, 500]}}),
+            json!({"action": "general.set_window_geometry", "source_tab_ref": tab, "window_geometry": {"splitter_sizes": [500]}}),
+            json!({"action": "general.set_window_geometry", "source_tab_ref": tab, "window_geometry": {"reset_splitter": false}}),
+            json!({"action": "general.set_window_geometry", "source_tab_ref": tab, "window_geometry": {"splitter_sizes": [400, 500], "reset_splitter": true}}),
+            json!({"action": "general.set_window_geometry", "source_tab_ref": tab, "window_geometry": {"base_size": null}}),
         ] {
             assert!(preview(&bad).is_err(), "{bad}");
         }

@@ -2256,6 +2256,9 @@ private:
     void setKeyMappingTabWidgetWideMode(void);
     void setKeyMappingTabWidgetNarrowMode(void);
     void applyResizeLayout(int dw, int dh);
+    QJsonObject collectAutomationMainWindowGeometry(void) const;
+    QList<int> defaultMainTableSplitterSizes(void) const;
+    void applyMainWindowBaseSize(const QSize &baseSize);
     void resetMainTableSplitterToDefault(void);
     void updateSplitterHandleToolTip(void);
     void updateMinimumWindowSize(void);

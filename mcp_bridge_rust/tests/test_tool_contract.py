@@ -884,6 +884,37 @@ async def check_contract(exe):
             assert denied.is_error is True and denied.structured_content is None
             denied = await client.call_tool("qkm_preview_changes", {"action": "mapping.apply_mapping_code", "source_ref": tab, "mapping_code": "KMC1;KeyMapData_Note=a"})
             assert denied.is_error is True and denied.structured_content is None
+            geom_req = {"action": "general.set_window_geometry", "source_tab_ref": tab}
+            for good_geom in (
+                {"base_size": {"width": 1240, "height": 740}},
+                {"position": {"x": 140, "y": 96}},
+                {"splitter_sizes": [420, 780]},
+                {"reset_splitter": True},
+                {"base_size": {"width": 1130, "height": 462}, "position": {"x": -100, "y": 50}, "splitter_sizes": [1, 8192]},
+            ):
+                req = {**geom_req, "window_geometry": good_geom}
+                validator.validate(req)
+                expect_not_connected(await client.call_tool("qkm_preview_changes", req))
+            for bad_geom in (
+                {},
+                {"window_geometry": {}},
+                {"window_geometry": {"base_size": {"width": 1129, "height": 700}}},
+                {"window_geometry": {"base_size": {"width": 1200, "height": 461}}},
+                {"window_geometry": {"position": {"x": 50001, "y": 0}}},
+                {"window_geometry": {"splitter_sizes": [0, 600]}},
+                {"window_geometry": {"splitter_sizes": [400]}},
+                {"window_geometry": {"reset_splitter": False}},
+                {"window_geometry": {"splitter_sizes": [400, 600], "reset_splitter": True}},
+                {"window_geometry": {"base_size": None}},
+                {"window_geometry": {"extra": 1}},
+                {"window_geometry": {"reset_splitter": True}, "extra": 1},
+            ):
+                req = {**geom_req, **bad_geom}
+                assert not validator.is_valid(req), req
+                denied = await client.call_tool("qkm_preview_changes", req)
+                assert denied.is_error is True and denied.structured_content is None
+            denied = await client.call_tool("qkm_preview_changes", {"action": "general.set_window_geometry", "source_tab_ref": row, "window_geometry": {"reset_splitter": True}})
+            assert denied.is_error is True and denied.structured_content is None
             point_keys = {"action": "configuration.set_point_display_keys", "source_tab_ref": tab}
             for fields in ({"window_point_key": "None"}, {"screen_point_key": "F10"},
                            {"window_point_key": "None", "screen_point_key": "F10"},
@@ -1073,7 +1104,7 @@ async def check_contract(exe):
             legacy_preview_fields = set(previews["properties"]) - {
                 "copy_to", "macro", "ignore_rule", "table_insert_mode", "table_edit_trigger", "window_display_mode", "file_name",
                 "save_window_size", "save_splitter_position", "play_sound_effect", "timeout_ms",
-                "fullscreen_global_mapping", "key2mouse", "gyro2mouse_options", "gamepad_thresholds", "gamepad_touchpad", "accept_virtual_gamepad_input", "vbutton_panel", "notification_style", "tray_icons", "floating_window", "custom_image", "crosshair", "floating_button", "show_drag_coordinate", "sync_group_note", "sync_group_move", "general_ui_preferences", "general_behavior", "mapping_hotkeys", "description", "gyro2mouse_params", "vjoy_mouse_settings", "forza_settings", "system_filter_key_settings", "multi_input_filter_keys", "custom_icon_path", "key_comments", "mapping_code", "process_icon_as_tray_icon", "point_display_keys",
+                "fullscreen_global_mapping", "key2mouse", "gyro2mouse_options", "gamepad_thresholds", "gamepad_touchpad", "accept_virtual_gamepad_input", "vbutton_panel", "notification_style", "tray_icons", "floating_window", "custom_image", "crosshair", "floating_button", "show_drag_coordinate", "sync_group_note", "sync_group_move", "general_ui_preferences", "general_behavior", "mapping_hotkeys", "description", "gyro2mouse_params", "vjoy_mouse_settings", "forza_settings", "system_filter_key_settings", "multi_input_filter_keys", "custom_icon_path", "key_comments", "mapping_code", "window_geometry", "process_icon_as_tray_icon", "point_display_keys",
                 "custom_notification", "window_match_criteria", "auto_match_foreground", "send_to_same_windows", "startup_position",
                 "display_scale", "catalog_revision", "groups", "on_conflict", "import_draft_id", "group", "target_group"}
             move_rule, = (rule for rule in previews["oneOf"]

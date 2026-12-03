@@ -2023,6 +2023,7 @@ static bool parseTabAndSettingsPreviewUpdates(const QJsonValue &action, const QJ
     const bool autoMatchForegroundPreview = action == QLatin1String("configuration.set_auto_match_foreground");
     const bool sendToSameWindowsPreview = action == QLatin1String("configuration.set_send_to_same_windows");
     const bool startupPositionPreview = action == QLatin1String("general.set_startup_position");
+    const bool windowGeometryPreview = action == QLatin1String("general.set_window_geometry");
     const bool tabHotkeyPreview = action == QLatin1String("tab.set_hotkey");
     const bool tabNotificationPreview = action == QLatin1String("tab.set_notification_mode");
     const bool mappingDisplayPreview = action == QLatin1String("configuration.set_mapping_display");
@@ -2425,6 +2426,72 @@ static bool parseTabAndSettingsPreviewUpdates(const QJsonValue &action, const QJ
                 update.startupPositionPoint = QPoint(x, y);
             }
         }
+        if (windowGeometryPreview) {
+            using namespace QKeyMapperConstants;
+            const auto raw = arguments.value(QStringLiteral("window_geometry"));
+            if (!raw.isObject()) return failMsg("window_geometry must be an object.");
+            const auto fields = raw.toObject();
+            const auto baseSizeVal = fields.value(QStringLiteral("base_size"));
+            const auto posVal = fields.value(QStringLiteral("position"));
+            const auto splitterVal = fields.value(QStringLiteral("splitter_sizes"));
+            const auto resetVal = fields.value(QStringLiteral("reset_splitter"));
+            const int fieldCount = int(!baseSizeVal.isUndefined()) + int(!posVal.isUndefined())
+                + int(!splitterVal.isUndefined()) + int(!resetVal.isUndefined());
+            if (fields.isEmpty() || fields.size() != fieldCount) {
+                return failMsg("Provide at least one window_geometry field: base_size, position, splitter_sizes, or reset_splitter.");
+            }
+            if (!splitterVal.isUndefined() && !resetVal.isUndefined()) {
+                return failMsg("splitter_sizes and reset_splitter are mutually exclusive.");
+            }
+            const auto strictInt = [](const QJsonValue &v, int low, int high, int &out) -> bool {
+                if (!v.isDouble() || !qIsFinite(v.toDouble())) return false;
+                const double d = v.toDouble();
+                if (d < low || d > high) return false;
+                const int i = static_cast<int>(d);
+                if (double(i) != d) return false;
+                out = i;
+                return true;
+            };
+            WindowGeometryUpdate geom;
+            if (!baseSizeVal.isUndefined()) {
+                if (!baseSizeVal.isObject()) return failMsg("base_size must be an object with width and height.");
+                const auto obj = baseSizeVal.toObject();
+                int w = 0, h = 0;
+                if (obj.size() != 2
+                    || !strictInt(obj.value(QStringLiteral("width")), WINDOW_MIN_WIDTH, 8192, w)
+                    || !strictInt(obj.value(QStringLiteral("height")), WINDOW_MIN_HEIGHT, 8192, h)) {
+                    return failMsg("base_size requires integer width (1130..8192) and height (462..8192).");
+                }
+                geom.baseSize = QSize(w, h);
+            }
+            if (!posVal.isUndefined()) {
+                if (!posVal.isObject()) return failMsg("position must be an object with x and y.");
+                const auto obj = posVal.toObject();
+                int x = 0, y = 0;
+                if (obj.size() != 2
+                    || !strictInt(obj.value(QStringLiteral("x")), STARTUP_SPECIFY_POSITION_MIN_X, STARTUP_SPECIFY_POSITION_MAX_X, x)
+                    || !strictInt(obj.value(QStringLiteral("y")), STARTUP_SPECIFY_POSITION_MIN_Y, STARTUP_SPECIFY_POSITION_MAX_Y, y)) {
+                    return failMsg("position requires integer x and y within -50000 to 50000.");
+                }
+                geom.position = QPoint(x, y);
+            }
+            if (!splitterVal.isUndefined()) {
+                if (!splitterVal.isArray()) return failMsg("splitter_sizes must be an array of two positive integers.");
+                const auto arr = splitterVal.toArray();
+                int s0 = 0, s1 = 0;
+                if (arr.size() != 2 || !strictInt(arr.at(0), 1, 8192, s0) || !strictInt(arr.at(1), 1, 8192, s1)) {
+                    return failMsg("splitter_sizes requires exactly two integers within 1..8192.");
+                }
+                geom.splitterSizes = QList<int>{s0, s1};
+            }
+            if (!resetVal.isUndefined()) {
+                if (!resetVal.isBool() || !resetVal.toBool()) {
+                    return failMsg("reset_splitter must be true when specified.");
+                }
+                geom.resetSplitter = true;
+            }
+            update.windowGeometry = std::move(geom);
+        }
         if (tabHotkeyPreview) {
             const auto hotkey = arguments.value(QStringLiteral("tab_hotkey"));
             const QString value = hotkey.toString();
@@ -2822,6 +2889,7 @@ MappingChangeRequest validateMappingChangeRequest(const QString &method, const Q
     const bool restoreProcessPathPreview = preview && action == QLatin1String("configuration.restore_process_path");
     const bool displayScalePreview = preview && action == QLatin1String("general.set_display_scale");
     const bool startupPositionPreview = preview && action == QLatin1String("general.set_startup_position");
+    const bool windowGeometryPreview = preview && action == QLatin1String("general.set_window_geometry");
     const bool addBlankTabPreview = preview && action == QLatin1String("tab.add_blank");
     const bool copyTabPreview = preview && action == QLatin1String("tab.copy");
     const bool deleteTabPreview = preview && action == QLatin1String("tab.delete");
@@ -2839,7 +2907,7 @@ MappingChangeRequest validateMappingChangeRequest(const QString &method, const Q
         || globalSwitchTimeoutPreview || fullscreenGlobalMappingPreview || key2MousePreview || gyro2MouseOptionsPreview || gamepadThresholdsPreview || gamepadTouchpadPreview || acceptVirtualGamepadInputPreview || vbuttonPanelPreview
         || generalNotificationStylePreview || customNotificationStylePreview || trayIconsPreview || tabFloatingWindowPreview || tabCustomImagePreview
         || floatingButtonDragCoordPreview || floatingButtonSyncGroupNotePreview || floatingButtonSyncGroupMovePreview || generalUiPreferencesPreview || generalBehaviorPreview || mappingHotkeysPreview || profileDescriptionPreview || gyro2MouseParamsPreview || vJoyMouseSettingsPreview || forzaSettingsPreview || systemFilterKeySettingsPreview || multiInputFilterKeysPreview || profileCustomIconPreview || processIconTrayPreview
-        || pointDisplayKeysPreview || customNotificationPreview || windowMatchCriteriaPreview || autoMatchForegroundPreview || sendToSameWindowsPreview || restoreProcessPathPreview || displayScalePreview || startupPositionPreview;
+        || pointDisplayKeysPreview || customNotificationPreview || windowMatchCriteriaPreview || autoMatchForegroundPreview || sendToSameWindowsPreview || restoreProcessPathPreview || displayScalePreview || startupPositionPreview || windowGeometryPreview;
     const bool preferencesPreview = preview && action == QJsonValue(QStringLiteral("ibinput.preferences.update"));
     if (preview && !action.isUndefined() && (!action.isString()
         || (action.toString() != QStringLiteral("mapping.add") && !savePreview && !deletePreview && !updatePreview && !crosshairPreview && !floatingButtonPreview && !keyCommentsPreview && !mappingCodePreview && !movePreview && !duplicatePreview && !renamePreview && !tabActionPreview && !preferencesPreview))) return fail("Unsupported preview action.");
@@ -2887,6 +2955,7 @@ MappingChangeRequest validateMappingChangeRequest(const QString &method, const Q
         : autoMatchForegroundPreview ? "auto_match_foreground"
         : sendToSameWindowsPreview ? "send_to_same_windows"
         : startupPositionPreview ? "startup_position"
+        : windowGeometryPreview ? "window_geometry"
         : disabledVisibilityPreview ? "show_disabled_rows"
         : categoryFilterPreview ? "category_filter"
         : tabCommonPreview ? "include_common"
@@ -4279,6 +4348,54 @@ void appendMappingCodeCapabilities(QJsonArray &capabilities, const CapabilitySch
 #ifdef Q_CC_MSVC
 __declspec(noinline)
 #endif
+void appendWindowGeometryCapabilities(QJsonArray &capabilities, const CapabilitySchemaContext &ctx)
+{
+    using namespace QKeyMapperConstants;
+    const QJsonObject geomSchema{
+        {QStringLiteral("type"), QStringLiteral("object")},
+        {QStringLiteral("additionalProperties"), false},
+        {QStringLiteral("minProperties"), 1},
+        {QStringLiteral("properties"), QJsonObject{
+            {QStringLiteral("base_size"), QJsonObject{
+                {QStringLiteral("type"), QStringLiteral("object")},
+                {QStringLiteral("additionalProperties"), false},
+                {QStringLiteral("required"), QJsonArray{QStringLiteral("width"), QStringLiteral("height")}},
+                {QStringLiteral("properties"), QJsonObject{
+                    {QStringLiteral("width"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")}, {QStringLiteral("minimum"), WINDOW_MIN_WIDTH}, {QStringLiteral("maximum"), 8192}}},
+                    {QStringLiteral("height"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")}, {QStringLiteral("minimum"), WINDOW_MIN_HEIGHT}, {QStringLiteral("maximum"), 8192}}}}}}},
+            {QStringLiteral("position"), QJsonObject{
+                {QStringLiteral("type"), QStringLiteral("object")},
+                {QStringLiteral("additionalProperties"), false},
+                {QStringLiteral("required"), QJsonArray{QStringLiteral("x"), QStringLiteral("y")}},
+                {QStringLiteral("properties"), QJsonObject{
+                    {QStringLiteral("x"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")}, {QStringLiteral("minimum"), STARTUP_SPECIFY_POSITION_MIN_X}, {QStringLiteral("maximum"), STARTUP_SPECIFY_POSITION_MAX_X}}},
+                    {QStringLiteral("y"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")}, {QStringLiteral("minimum"), STARTUP_SPECIFY_POSITION_MIN_Y}, {QStringLiteral("maximum"), STARTUP_SPECIFY_POSITION_MAX_Y}}}}}}},
+            {QStringLiteral("splitter_sizes"), QJsonObject{
+                {QStringLiteral("type"), QStringLiteral("array")},
+                {QStringLiteral("minItems"), 2}, {QStringLiteral("maxItems"), 2},
+                {QStringLiteral("items"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")}, {QStringLiteral("minimum"), 1}, {QStringLiteral("maximum"), 8192}}}}},
+            {QStringLiteral("reset_splitter"), QJsonObject{{QStringLiteral("const"), true}}}}}};
+    auto previewCap = CapabilitySchemaContext::capability("general.set_window_geometry.preview", "qkm_preview_changes", Read | Configure, true,
+        CapabilitySchemaContext::schema({{QStringLiteral("action"), QJsonObject{{QStringLiteral("const"), QStringLiteral("general.set_window_geometry")}}},
+            {QStringLiteral("source_tab_ref"), ctx.reference},
+            {QStringLiteral("window_geometry"), geomSchema}},
+            {QStringLiteral("action"), QStringLiteral("source_tab_ref"), QStringLiteral("window_geometry")}));
+    auto applyCap = CapabilitySchemaContext::capability("general.set_window_geometry.apply", "qkm_apply_changes", Read | Configure, false, ctx.settingsApplySchema);
+    for (auto *item : {&previewCap, &applyCap}) {
+        item->insert(QStringLiteral("limitations"), QJsonArray{QStringLiteral("application_preferences"),
+            QStringLiteral("normal_non_maximized_non_minimized_for_size_or_position"),
+            QStringLiteral("splitter_requires_visible_process_list"),
+            QStringLiteral("does_not_activate_window"),
+            QStringLiteral("idle_after_completed_cleanup"),
+            QStringLiteral("memory_only_no_save_or_start")});
+        item->insert(QStringLiteral("validation_budget_ms"), MappingChangeBudgetMs);
+        capabilities.append(*item);
+    }
+}
+
+#ifdef Q_CC_MSVC
+__declspec(noinline)
+#endif
 void appendScaleGyroThresholdAndConfigLoadCapabilities(QJsonArray &capabilities, bool standardMode, const CapabilitySchemaContext &ctx)
 {
     auto restoreProcessPathPreviewCap = CapabilitySchemaContext::capability("configuration.restore_process_path.preview", "qkm_preview_changes", Read | Configure, true,
@@ -4428,6 +4545,7 @@ void appendScaleGyroThresholdAndConfigLoadCapabilities(QJsonArray &capabilities,
     appendMappingKeyCommentsCapabilities(capabilities, ctx);
     appendMacroOpsCapabilities(capabilities, ctx);
     appendMappingCodeCapabilities(capabilities, ctx);
+    appendWindowGeometryCapabilities(capabilities, ctx);
     if (standardMode) {
         auto load = CapabilitySchemaContext::capability("configuration.load.preview", "qkm_preview_changes", Read | Configure, true,
             CapabilitySchemaContext::schema({{QStringLiteral("action"), QJsonObject{{QStringLiteral("const"), QStringLiteral("configuration.load")}}},

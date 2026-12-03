@@ -1196,9 +1196,9 @@ __declspec(noinline)
 #endif
 static void verifyExtendedMappingChangeCapabilities(const QJsonArray &capabilities)
 {
-    QCOMPARE(capabilities.size(), 180);
+    QCOMPARE(capabilities.size(), 182);
     const auto demoCapabilities = mappingChangeCapabilities(false);
-    QCOMPARE(demoCapabilities.size(), 172);
+    QCOMPARE(demoCapabilities.size(), 174);
     QCOMPARE(capabilities.at(85).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("general.set_sound_effect.preview"));
     QCOMPARE(capabilities.at(86).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("general.set_sound_effect.apply"));
     QCOMPARE(capabilities.at(87).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("general.set_global_switch_timeout.preview"));
@@ -1359,8 +1359,14 @@ static void verifyExtendedMappingChangeCapabilities(const QJsonArray &capabiliti
     QCOMPARE(capabilities.at(172).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("mapping.apply_mapping_code.apply"));
     QCOMPARE(capabilities.at(172).toObject().value(QStringLiteral("required_scopes")).toInt(), int(Read | Configure));
     QVERIFY(!capabilities.at(172).toObject().value(QStringLiteral("read_only")).toBool());
-    QCOMPARE(capabilities.at(177).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_auto_match_foreground.preview"));
-    QCOMPARE(capabilities.at(178).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_auto_match_foreground.apply"));
+    QCOMPARE(capabilities.at(173).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("general.set_window_geometry.preview"));
+    QCOMPARE(capabilities.at(173).toObject().value(QStringLiteral("required_scopes")).toInt(), int(Read | Configure));
+    QVERIFY(capabilities.at(173).toObject().value(QStringLiteral("read_only")).toBool());
+    QCOMPARE(capabilities.at(174).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("general.set_window_geometry.apply"));
+    QCOMPARE(capabilities.at(174).toObject().value(QStringLiteral("required_scopes")).toInt(), int(Read | Configure));
+    QVERIFY(!capabilities.at(174).toObject().value(QStringLiteral("read_only")).toBool());
+    QCOMPARE(capabilities.at(179).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_auto_match_foreground.preview"));
+    QCOMPARE(capabilities.at(180).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("configuration.set_auto_match_foreground.apply"));
     for (const char *demoId : {
             "general.set_floating_button_drag_coordinate.apply",
             "configuration.set_floating_button_sync_group_note.apply",
@@ -1380,6 +1386,7 @@ static void verifyExtendedMappingChangeCapabilities(const QJsonArray &capabiliti
             "macro.duplicate.apply",
             "macro.rename.apply",
             "mapping.apply_mapping_code.apply",
+            "general.set_window_geometry.apply",
         }) {
         QVERIFY(std::any_of(demoCapabilities.begin(), demoCapabilities.end(), [demoId](const QJsonValue &item) {
             return item.toObject().value(QStringLiteral("id")).toString() == QLatin1String(demoId);
@@ -2886,6 +2893,82 @@ static void verifyMappingCodeValidation(const QString &previewMethod, const QStr
             {QStringLiteral("source_ref"), sourceRef},
             {QStringLiteral("mapping_code"), QStringLiteral("KMC1;KeyMapData_Note=a")},
             {QStringLiteral("extra"), true}},
+    }) {
+        QVERIFY(!previewRequestValid(previewMethod, badReq));
+    }
+
+    const QJsonObject validGeom{
+        {QStringLiteral("action"), QStringLiteral("general.set_window_geometry")},
+        {QStringLiteral("source_tab_ref"), tabRef},
+        {QStringLiteral("window_geometry"), QJsonObject{
+            {QStringLiteral("base_size"), QJsonObject{{QStringLiteral("width"), 1240}, {QStringLiteral("height"), 740}}},
+            {QStringLiteral("position"), QJsonObject{{QStringLiteral("x"), 140}, {QStringLiteral("y"), 96}}},
+            {QStringLiteral("splitter_sizes"), QJsonArray{420, 780}},
+        }},
+    };
+    const auto validGeomReq = validateMappingChangeRequest(previewMethod, validGeom);
+    QVERIFY(validGeomReq.ok() && validGeomReq.update.windowGeometry.has_value());
+    QCOMPARE(validGeomReq.update.windowGeometry->baseSize.value(), QSize(1240, 740));
+    QCOMPARE(validGeomReq.update.windowGeometry->position.value(), QPoint(140, 96));
+    QCOMPARE(validGeomReq.update.windowGeometry->splitterSizes.value(), (QList<int>{420, 780}));
+    QVERIFY(!validGeomReq.update.windowGeometry->resetSplitter);
+
+    const QJsonObject validResetGeom{
+        {QStringLiteral("action"), QStringLiteral("general.set_window_geometry")},
+        {QStringLiteral("source_tab_ref"), tabRef},
+        {QStringLiteral("window_geometry"), QJsonObject{{QStringLiteral("reset_splitter"), true}}},
+    };
+    const auto validResetReq = validateMappingChangeRequest(previewMethod, validResetGeom);
+    QVERIFY(validResetReq.ok() && validResetReq.update.windowGeometry.has_value());
+    QVERIFY(validResetReq.update.windowGeometry->resetSplitter);
+    QVERIFY(!validResetReq.update.windowGeometry->splitterSizes.has_value());
+
+    for (const QJsonObject &badReq : {
+        QJsonObject{{QStringLiteral("action"), QStringLiteral("general.set_window_geometry")},
+            {QStringLiteral("source_tab_ref"), tabRef}},
+        QJsonObject{{QStringLiteral("action"), QStringLiteral("general.set_window_geometry")},
+            {QStringLiteral("source_tab_ref"), sourceRef},
+            {QStringLiteral("window_geometry"), QJsonObject{{QStringLiteral("reset_splitter"), true}}}},
+        QJsonObject{{QStringLiteral("action"), QStringLiteral("general.set_window_geometry")},
+            {QStringLiteral("source_tab_ref"), tabRef},
+            {QStringLiteral("window_geometry"), QJsonObject{}}},
+        QJsonObject{{QStringLiteral("action"), QStringLiteral("general.set_window_geometry")},
+            {QStringLiteral("source_tab_ref"), tabRef},
+            {QStringLiteral("window_geometry"), QJsonObject{
+                {QStringLiteral("base_size"), QJsonObject{{QStringLiteral("width"), 1129}, {QStringLiteral("height"), 700}}}}}},
+        QJsonObject{{QStringLiteral("action"), QStringLiteral("general.set_window_geometry")},
+            {QStringLiteral("source_tab_ref"), tabRef},
+            {QStringLiteral("window_geometry"), QJsonObject{
+                {QStringLiteral("base_size"), QJsonObject{{QStringLiteral("width"), 1200}, {QStringLiteral("height"), 461}}}}}},
+        QJsonObject{{QStringLiteral("action"), QStringLiteral("general.set_window_geometry")},
+            {QStringLiteral("source_tab_ref"), tabRef},
+            {QStringLiteral("window_geometry"), QJsonObject{
+                {QStringLiteral("position"), QJsonObject{{QStringLiteral("x"), 50001}, {QStringLiteral("y"), 0}}}}}},
+        QJsonObject{{QStringLiteral("action"), QStringLiteral("general.set_window_geometry")},
+            {QStringLiteral("source_tab_ref"), tabRef},
+            {QStringLiteral("window_geometry"), QJsonObject{
+                {QStringLiteral("splitter_sizes"), QJsonArray{0, 600}}}}},
+        QJsonObject{{QStringLiteral("action"), QStringLiteral("general.set_window_geometry")},
+            {QStringLiteral("source_tab_ref"), tabRef},
+            {QStringLiteral("window_geometry"), QJsonObject{
+                {QStringLiteral("splitter_sizes"), QJsonArray{400}}}}},
+        QJsonObject{{QStringLiteral("action"), QStringLiteral("general.set_window_geometry")},
+            {QStringLiteral("source_tab_ref"), tabRef},
+            {QStringLiteral("window_geometry"), QJsonObject{
+                {QStringLiteral("reset_splitter"), false}}}},
+        QJsonObject{{QStringLiteral("action"), QStringLiteral("general.set_window_geometry")},
+            {QStringLiteral("source_tab_ref"), tabRef},
+            {QStringLiteral("window_geometry"), QJsonObject{
+                {QStringLiteral("splitter_sizes"), QJsonArray{400, 600}},
+                {QStringLiteral("reset_splitter"), true}}}},
+        QJsonObject{{QStringLiteral("action"), QStringLiteral("general.set_window_geometry")},
+            {QStringLiteral("source_tab_ref"), tabRef},
+            {QStringLiteral("window_geometry"), QJsonObject{
+                {QStringLiteral("base_size"), QJsonValue::Null}}}},
+        QJsonObject{{QStringLiteral("action"), QStringLiteral("general.set_window_geometry")},
+            {QStringLiteral("source_tab_ref"), tabRef},
+            {QStringLiteral("window_geometry"), QJsonObject{
+                {QStringLiteral("extra"), 1}}}},
     }) {
         QVERIFY(!previewRequestValid(previewMethod, badReq));
     }
@@ -5320,6 +5403,14 @@ void McpControlTest::windowObservation()
     QVERIFY(!access.resolve(QStringLiteral("main"), mainRef, instance, pair, 2));
     QVERIFY(!access.resolve(QStringLiteral("main"), QString(64, QLatin1Char('F')), instance, pair, 1));
     main.resize(main.width() + 10, main.height() + 10);
+    QVERIFY(!access.resolve(QStringLiteral("main"), mainRef, instance, pair, 1));
+    mainRef = reference(0);
+    const auto geomItem = query().page.value(QStringLiteral("items")).toArray().at(0).toObject();
+    QCOMPARE(geomItem.value(QStringLiteral("logical_x")).toInt(), main.x());
+    QCOMPARE(geomItem.value(QStringLiteral("logical_y")).toInt(), main.y());
+    QCOMPARE(geomItem.value(QStringLiteral("maximized")).toBool(), false);
+    main.move(main.x() + 15, main.y() + 12);
+    QTRY_VERIFY(query().page.value(QStringLiteral("items")).toArray().at(0).toObject().value(QStringLiteral("logical_x")).toInt() == main.x());
     QVERIFY(!access.resolve(QStringLiteral("main"), mainRef, instance, pair, 1));
     mainRef = reference(0);
     main.hide();

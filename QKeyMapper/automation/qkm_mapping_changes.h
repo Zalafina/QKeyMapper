@@ -9,6 +9,7 @@
 #include <QJsonArray>
 #include <QList>
 #include <QPoint>
+#include <QSize>
 #include <QStringList>
 #include <optional>
 
@@ -309,6 +310,13 @@ struct MappingKeyCommentsUpdate {
     }
 };
 
+struct WindowGeometryUpdate {
+    std::optional<QSize> baseSize;
+    std::optional<QPoint> position;
+    std::optional<QList<int>> splitterSizes;
+    bool resetSplitter = false;
+};
+
 struct MappingUpdateArguments {
     QString sourceReference;
     QString sourceRevision;
@@ -407,6 +415,7 @@ struct MappingUpdateArguments {
     std::optional<bool> sendToSameWindows;
     std::optional<int> startupPositionMode;
     std::optional<QPoint> startupPositionPoint;
+    std::optional<WindowGeometryUpdate> windowGeometry;
     QByteArray tableImportDocument;
     QString tabNotificationFontColor;
     QString tabNotificationBackgroundColor;

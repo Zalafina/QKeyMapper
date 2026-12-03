@@ -26027,16 +26027,12 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
             if (settingFile.contains(LAST_WINDOW_SIZE)) {
                 QSize savedSize = settingFile.value(LAST_WINDOW_SIZE).toSize();
                 if (savedSize.width() >= WINDOW_MIN_WIDTH && savedSize.height() >= WINDOW_MIN_HEIGHT) {
-                    m_normalWindowBaseSize = savedSize;
-                    QSize targetSize = QSize(qRound(savedSize.width() * m_runtimeScaleCompensation),
-                                             qRound(savedSize.height() * m_runtimeScaleCompensation));
-                    QScopedValueRollback<bool> sizeGuard(m_isApplyingLiveScale, true);
-                    resize(targetSize);
+                    applyMainWindowBaseSize(savedSize);
 #ifdef DEBUG_LOGOUT_ON
-                    qDebug() << "[loadKeyMapSetting]" << "Restore saved window size ->" << targetSize << ", base ->" << savedSize;
+                    qDebug() << "[loadKeyMapSetting]" << "Restore saved window size ->" << size() << ", base ->" << savedSize;
                     qDebug() << "[UI_SCALE] LOAD seq=" << m_uiScaleDiagnosticSequence
-                             << "savedBase=" << savedSize << "requested=" << targetSize
-                             << "actual=" << size() << "minimum=" << minimumSize()
+                             << "savedBase=" << savedSize << "actual=" << size()
+                             << "minimum=" << minimumSize()
                              << "R=" << m_runtimeScaleCompensation;
 #endif
                 }
@@ -35231,10 +35227,10 @@ void QKeyMapper::applyResizeLayout(int dw, int dh)
     });
 }
 
-void QKeyMapper::resetMainTableSplitterToDefault()
+QList<int> QKeyMapper::defaultMainTableSplitterSizes(void) const
 {
     if (!ui || !ui->mainTableSplitter) {
-        return;
+        return {};
     }
     int totalW = ui->mainTableSplitter->width() - ui->mainTableSplitter->handleWidth();
     if (totalW <= 0) {
@@ -35243,7 +35239,57 @@ void QKeyMapper::resetMainTableSplitterToDefault()
     int leftW = (ui->leftPanelWidget && ui->leftPanelWidget->width() > 0)
                     ? ui->leftPanelWidget->width()
                     : (totalW / 2);
-    ui->mainTableSplitter->setSizes({leftW, totalW - leftW});
+    return {leftW, totalW - leftW};
+}
+
+void QKeyMapper::applyMainWindowBaseSize(const QSize &baseSize)
+{
+    m_normalWindowBaseSize = baseSize;
+    const double r = (m_runtimeScaleCompensation > 0.0) ? m_runtimeScaleCompensation : 1.0;
+    const QSize targetSize(qMax(minimumWidth(), qRound(baseSize.width() * r)),
+                           qMax(minimumHeight(), qRound(baseSize.height() * r)));
+    QScopedValueRollback<bool> sizeGuard(m_isApplyingLiveScale, true);
+    resize(targetSize);
+}
+
+QJsonObject QKeyMapper::collectAutomationMainWindowGeometry(void) const
+{
+    const HWND hwnd = reinterpret_cast<HWND>(internalWinId());
+    const bool maximized = isMaximized() || (hwnd != nullptr && IsZoomed(hwnd));
+    const bool minimized = isMinimized() || (hwnd != nullptr && IsIconic(hwnd));
+    QJsonArray splitterSizes;
+    int handleWidth = 0;
+    if (ui && ui->mainTableSplitter) {
+        handleWidth = ui->mainTableSplitter->handleWidth();
+        const QList<int> sizes = ui->mainTableSplitter->sizes();
+        for (int s : sizes) {
+            splitterSizes.append(s);
+        }
+    }
+    const QPoint currentPos = pos();
+    return QJsonObject{
+        {QStringLiteral("position"), QJsonObject{{QStringLiteral("x"), currentPos.x()}, {QStringLiteral("y"), currentPos.y()}}},
+        {QStringLiteral("base_size"), QJsonObject{{QStringLiteral("width"), m_normalWindowBaseSize.width()}, {QStringLiteral("height"), m_normalWindowBaseSize.height()}}},
+        {QStringLiteral("logical_size"), QJsonObject{{QStringLiteral("width"), width()}, {QStringLiteral("height"), height()}}},
+        {QStringLiteral("min_base_size"), QJsonObject{{QStringLiteral("width"), WINDOW_MIN_WIDTH}, {QStringLiteral("height"), WINDOW_MIN_HEIGHT}}},
+        {QStringLiteral("runtime_scale_compensation"), m_runtimeScaleCompensation},
+        {QStringLiteral("maximized"), maximized},
+        {QStringLiteral("minimized"), minimized},
+        {QStringLiteral("process_list_visible"), m_ProcessListVisible},
+        {QStringLiteral("splitter"), QJsonObject{
+            {QStringLiteral("sizes"), splitterSizes},
+            {QStringLiteral("handle_width"), handleWidth},
+            {QStringLiteral("editable"), m_ProcessListVisible && ui && ui->mainTableSplitter != Q_NULLPTR && !minimized}}},
+        {QStringLiteral("save_window_size"), m_GeneralAdvancedDialog && m_GeneralAdvancedDialog->getSaveWindowSize()},
+        {QStringLiteral("save_splitter_position"), m_GeneralAdvancedDialog && m_GeneralAdvancedDialog->getSaveSplitterPosition()}};
+}
+
+void QKeyMapper::resetMainTableSplitterToDefault()
+{
+    const QList<int> sizes = defaultMainTableSplitterSizes();
+    if (sizes.size() == 2 && ui && ui->mainTableSplitter) {
+        ui->mainTableSplitter->setSizes(sizes);
+    }
 }
 
 void QKeyMapper::updateSplitterHandleToolTip()
@@ -40426,6 +40472,7 @@ QJsonObject QKeyMapper::collectAutomationState(bool includeAssetMetadata) const
         {QStringLiteral("blocked_by_global_setting"), GLOBALSETTING_INDEX == ui->settingselectComboBox->currentIndex()}});
     result.insert(QStringLiteral("save_window_size"), m_GeneralAdvancedDialog && m_GeneralAdvancedDialog->getSaveWindowSize());
     result.insert(QStringLiteral("save_splitter_position"), m_GeneralAdvancedDialog && m_GeneralAdvancedDialog->getSaveSplitterPosition());
+    result.insert(QStringLiteral("main_window_geometry"), collectAutomationMainWindowGeometry());
     result.insert(QStringLiteral("play_sound_effect"), isSoundEffectEnabled());
     result.insert(QStringLiteral("global_switch_timeout_ms"), int(getGeneralAdvancedSwitchTimeout()));
     {
@@ -43357,6 +43404,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         const bool changingSendToSameWindows = updating && update.sendToSameWindows.has_value();
         const bool restoringProcessPath = updating && update.restoreProcessPath;
         const bool changingDisplayScale = updating && update.displayScale.has_value();
+        const bool changingWindowGeometry = updating && update.windowGeometry.has_value();
         const bool changingTabNotificationColors = updating
             && (!update.tabNotificationFontColor.isEmpty() || !update.tabNotificationBackgroundColor.isEmpty());
         const bool changingTabFloatingWindow = updating && update.tabFloatingWindow.has_value();
@@ -43389,7 +43437,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             || filteringCategories || settingDisabledVisibility || changingMappingDisplay || changingGeneralPreference
             || changingWindowDisplayMode || changingKey2Mouse || changingGyro2MouseOptions || changingGamepadThresholds || changingGamepadTouchpad || changingAcceptVirtualGamepadInput || changingVButtonPanel
             || changingGeneralNotificationStyle || changingCustomNotificationStyle || changingTrayIcons || changingProcessIconAsTrayIcon || changingPointDisplayKeys
-            || changingCustomNotification || changingWindowMatchCriteria || changingAutoMatchForeground || changingSendToSameWindows || restoringProcessPath || changingDisplayScale;
+            || changingCustomNotification || changingWindowMatchCriteria || changingAutoMatchForeground || changingSendToSameWindows || restoringProcessPath || changingDisplayScale || changingWindowGeometry;
         const auto trigger = update.rowModes.value(QStringLiteral("original_trigger")).toObject();
         const bool triggerUpdate = updating && !trigger.isEmpty();
         const bool batchTrigger = triggerUpdate && !update.batchRows.isEmpty();
@@ -43490,7 +43538,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             && !changingWindowDisplayMode && !changingKey2Mouse && !changingGyro2MouseOptions && !changingGamepadThresholds && !changingGamepadTouchpad && !changingAcceptVirtualGamepadInput && !changingVButtonPanel
             && !changingGeneralNotificationStyle && !changingCustomNotificationStyle && !changingTrayIcons && !changingProcessIconAsTrayIcon
             && !changingPointDisplayKeys && !changingCustomNotification && !changingWindowMatchCriteria
-            && !changingAutoMatchForeground && !changingSendToSameWindows && !restoringProcessPath && !changingDisplayScale && !changingTabCustomImage
+            && !changingAutoMatchForeground && !changingSendToSameWindows && !restoringProcessPath && !changingDisplayScale && !changingWindowGeometry && !changingTabCustomImage
             && !changingFloatingButtonDragCoord && !changingSyncGroupNote && !movingFloatingButtonSyncGroup && !changingGeneralUiPreferences && !changingGeneralBehavior && !changingMappingHotkeys && !changingProfileDescription && !changingGyro2MouseParams && !changingVJoyMouseSettings && !changingForzaSettings && !changingSystemFilterKeySettings && !changingMultiInputFilterKeys && !changingProfileCustomIcon
             && isCommonMappingTabIndex(tab)) {
             reject(QStringLiteral("unsupported_capability"), QStringLiteral("This Tab action requires the current normal source."));
@@ -44407,6 +44455,50 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 change = {{QStringLiteral("kind"), QStringLiteral("set_startup_position")},
                     {QStringLiteral("before"), automationStartupPosition(beforeMode, beforePoint)},
                     {QStringLiteral("after"), automationStartupPosition(afterMode, afterPoint)}};
+            } else if (changingWindowGeometry) {
+                const auto &geom = *update.windowGeometry;
+                const HWND hwnd = reinterpret_cast<HWND>(internalWinId());
+                const bool maximized = isMaximized() || (hwnd != nullptr && IsZoomed(hwnd));
+                const bool minimized = isMinimized() || (hwnd != nullptr && IsIconic(hwnd));
+                if ((geom.baseSize || geom.position) && (maximized || minimized)) {
+                    reject(QStringLiteral("unsupported_capability"),
+                        QStringLiteral("Changing window base_size or position requires a non-maximized, non-minimized main window."));
+                    return;
+                }
+                if ((geom.splitterSizes || geom.resetSplitter) && (!m_ProcessListVisible || !ui || !ui->mainTableSplitter || minimized)) {
+                    reject(QStringLiteral("unsupported_capability"),
+                        QStringLiteral("Changing splitter sizes requires a visible process list and a non-minimized main window."));
+                    return;
+                }
+                const QJsonObject beforeGeom = collectAutomationMainWindowGeometry();
+                const QSize beforeBaseSize = m_normalWindowBaseSize;
+                const QPoint beforePos = pos();
+                const QList<int> beforeSplitter = (ui && ui->mainTableSplitter) ? ui->mainTableSplitter->sizes() : QList<int>{};
+                const QSize afterBaseSize = geom.baseSize.value_or(beforeBaseSize);
+                const QPoint afterPos = geom.position.value_or(beforePos);
+                QList<int> afterSplitter = beforeSplitter;
+                if (geom.resetSplitter) {
+                    afterSplitter = defaultMainTableSplitterSizes();
+                } else if (geom.splitterSizes) {
+                    afterSplitter = *geom.splitterSizes;
+                }
+                modified = (afterBaseSize != beforeBaseSize) || (afterPos != beforePos)
+                    || ((geom.splitterSizes || geom.resetSplitter) && afterSplitter != beforeSplitter);
+                QJsonObject requestedAfter{
+                    {QStringLiteral("base_size"), QJsonObject{{QStringLiteral("width"), afterBaseSize.width()}, {QStringLiteral("height"), afterBaseSize.height()}}},
+                    {QStringLiteral("position"), QJsonObject{{QStringLiteral("x"), afterPos.x()}, {QStringLiteral("y"), afterPos.y()}}},
+                    {QStringLiteral("save_window_size"), m_GeneralAdvancedDialog && m_GeneralAdvancedDialog->getSaveWindowSize()},
+                    {QStringLiteral("save_splitter_position"), m_GeneralAdvancedDialog && m_GeneralAdvancedDialog->getSaveSplitterPosition()}};
+                if (geom.splitterSizes || geom.resetSplitter) {
+                    QJsonArray splitArr;
+                    for (int s : afterSplitter) splitArr.append(s);
+                    requestedAfter.insert(QStringLiteral("splitter_sizes"), splitArr);
+                    if (geom.resetSplitter) requestedAfter.insert(QStringLiteral("reset_splitter"), true);
+                }
+                target.insert(QStringLiteral("scope"), QStringLiteral("application_preferences"));
+                change = {{QStringLiteral("kind"), QStringLiteral("set_window_geometry")},
+                    {QStringLiteral("before"), beforeGeom},
+                    {QStringLiteral("after"), requestedAfter}};
             } else if (changingMappingDisplay) {
                 const auto before = automationMappingDisplay();
                 mappingDisplayAfter = before;
@@ -45612,6 +45704,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             : changingGlobalSwitchTimeout ? QStringLiteral("general.set_global_switch_timeout")
             : changingFullscreenGlobalMapping ? QStringLiteral("general.set_fullscreen_global_mapping")
             : changingStartupPosition ? QStringLiteral("general.set_startup_position")
+            : changingWindowGeometry ? QStringLiteral("general.set_window_geometry")
             : changingWindowDisplayMode ? QStringLiteral("configuration.set_window_display_mode")
             : changingKey2Mouse ? QStringLiteral("configuration.set_key2mouse_settings")
             : changingGyro2MouseOptions ? QStringLiteral("configuration.set_gyro2mouse_options")
@@ -45730,6 +45823,12 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             } else if (changingStartupPosition) {
                 if (update.startupPositionMode) m_GeneralAdvancedDialog->setStartupPosition(*update.startupPositionMode);
                 if (update.startupPositionPoint) m_GeneralAdvancedDialog->setSpecifyStartupPosition(*update.startupPositionPoint);
+            } else if (changingWindowGeometry) {
+                const auto &geom = *update.windowGeometry;
+                if (geom.baseSize) applyMainWindowBaseSize(*geom.baseSize);
+                if (geom.position) move(*geom.position);
+                if (geom.resetSplitter) resetMainTableSplitterToDefault();
+                else if (geom.splitterSizes && ui && ui->mainTableSplitter) ui->mainTableSplitter->setSizes(*geom.splitterSizes);
             } else if (changingWindowDisplayMode) {
                 ui->checkDisplayModeComboBox->setCurrentIndex(*update.windowDisplayMode);
             } else if (changingKey2Mouse) {
@@ -46261,6 +46360,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         if (confirmationRequired) result.insert(QStringLiteral("disabled_other_rows"), int(conflictRows.size()));
         if (blockedByCommonPriority) result.insert(QStringLiteral("blocked_by_common_priority"), true);
         if (mappingCodeUpdate) result.insert(QStringLiteral("mapping_code_applied"), mappingCodeAppliedMeta);
+        if (changingWindowGeometry) result.insert(QStringLiteral("actual_geometry"), collectAutomationMainWindowGeometry());
         if (updating) {
             QString bindingError;
             const auto after = collectAutomationSourceSnapshotWithAccess(bindingError);

@@ -225,7 +225,7 @@ bool WindowAccess::eventFilter(QObject *watched, QEvent *event)
         Q_FALLTHROUGH();
     }
     case QEvent::Show: case QEvent::Hide: case QEvent::Destroy:
-    case QEvent::WinIdChange: case QEvent::Resize:
+    case QEvent::WinIdChange: case QEvent::Resize: case QEvent::Move:
         for (size_t index = 0; index < m_windows.size(); ++index) {
             if (m_windows[index].data() == watched && m_generations[index] != (std::numeric_limits<quint64>::max)())
                 ++m_generations[index];
@@ -253,7 +253,10 @@ QJsonObject WindowAccess::describe(int index, const QString &instance, const QSt
     result.insert(QStringLiteral("qt_visible"), window->isVisible());
     result.insert(QStringLiteral("native_visible"), native && IsWindowVisible(hwnd));
     result.insert(QStringLiteral("minimized"), window->isMinimized() || (native && IsIconic(hwnd)));
+    result.insert(QStringLiteral("maximized"), window->isMaximized() || (native && IsZoomed(hwnd)));
     result.insert(QStringLiteral("foreground_exact"), native && GetForegroundWindow() == hwnd);
+    result.insert(QStringLiteral("logical_x"), window->x());
+    result.insert(QStringLiteral("logical_y"), window->y());
     result.insert(QStringLiteral("logical_width"), window->width());
     result.insert(QStringLiteral("logical_height"), window->height());
     result.insert(QStringLiteral("device_pixel_ratio"), qIsFinite(ratio) && ratio > 0 ? QJsonValue(ratio) : QJsonValue(QJsonValue::Null));
