@@ -28,13 +28,15 @@ pub use credentials::{
 };
 pub use demo::{DemoOptions, DemoRecord};
 pub use discovery::{
-    Discovery, MAX_ENUMERATED_TARGETS, ResolvedTarget, TargetCandidate, classify_credential_mode,
-    discover, enumerate_default_targets, file_identity, inspect_imported_target,
-    inspect_resolved_target,
+    DirBinding, Discovery, MAX_ENUMERATED_TARGETS, ResolvedTarget, RootBinding, TargetCandidate,
+    classify_credential_mode, discover, discover_resolved, enumerate_default_targets,
+    file_identity, inspect_imported_target, inspect_resolved_target,
 };
 pub use identity::{Identity, identity, own_identity, require_pristine_thread};
 pub use macro_backup::{MacroBackupDirectory, valid_macro_backup_name};
 pub(crate) use macro_backup::{backup_bytes, configuration_backup_bytes, table_backup_bytes};
+#[cfg(test)]
+pub(crate) use pipe::MockPipeServer;
 pub use pipe::{Cancel, Pipe};
 pub use session::{Connection, Target};
 

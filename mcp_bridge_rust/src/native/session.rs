@@ -9,7 +9,9 @@ use zeroize::Zeroizing;
 
 use super::{
     Cancel, Credential, CredentialMode, CredentialStore, NativeError, Pipe, ResolvedTarget, Result,
-    credentials::persistent_discovery_path, discover, file_identity, own_identity,
+    RootBinding,
+    credentials::{default_targets_root, target_v2_hash},
+    discover_resolved, file_identity, own_identity,
 };
 use crate::{
     auth::{AuthBinding, ProcessStamp, ProofRole},
@@ -33,12 +35,30 @@ impl Target {
                 executable: self.executable.clone(),
                 discovery_path: path.clone(),
                 credential_mode: CredentialMode::LegacyV1,
+                root_binding: None,
+                parent_binding: None,
             }),
-            None => Ok(ResolvedTarget {
-                executable: self.executable.clone(),
-                discovery_path: persistent_discovery_path(&self.executable, session)?,
-                credential_mode: CredentialMode::PersistentV2,
-            }),
+            None => {
+                let root_path = default_targets_root()?;
+                let target_hash = target_v2_hash(&self.executable)?;
+                let discovery_path = root_path
+                    .join(&target_hash)
+                    .join("sessions")
+                    .join(session.to_string())
+                    .join("instance.json");
+                Ok(ResolvedTarget {
+                    executable: self.executable.clone(),
+                    discovery_path,
+                    credential_mode: CredentialMode::PersistentV2,
+                    root_binding: Some(RootBinding {
+                        root_path,
+                        root_identity: None,
+                        target_hash,
+                        session,
+                    }),
+                    parent_binding: None,
+                })
+            }
         }
     }
 }
@@ -103,6 +123,7 @@ impl Connection {
         cancel: &Cancel,
         awaiting_approval: impl FnOnce(),
     ) -> Result<Option<Self>> {
+        cancel.wait(0)?;
         let own = own_identity()?;
         let store = CredentialStore::for_target(
             &target.executable,
@@ -110,7 +131,7 @@ impl Connection {
             target.credential_mode,
             own.session,
         )?;
-        let discovery = discover(&target.discovery_path, &target.executable, &own)?;
+        let discovery = discover_resolved(target, &own)?;
         let file_id = file_identity(&discovery.server.executable)?;
         Self::handshake(
             target.clone(),
@@ -131,8 +152,9 @@ impl Connection {
         expected_file_id: (u64, [u8; 16]),
         cancel: &Cancel,
     ) -> Result<Self> {
+        cancel.wait(0)?;
         let own = own_identity()?;
-        let discovery = discover(&target.discovery_path, &target.executable, &own)?;
+        let discovery = discover_resolved(target, &own)?;
         let file_id = file_identity(&discovery.server.executable)?;
         if lower_hex(&discovery.instance) != expected_instance
             || discovery.server.stamp != expected_stamp
@@ -326,6 +348,28 @@ impl Connection {
 
     pub(crate) fn scopes(&self) -> u16 {
         self.credential.scopes
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_pipe_for_test(
+        pipe: Pipe,
+        target: ResolvedTarget,
+        file_id: (u64, [u8; 16]),
+        scopes: u16,
+    ) -> Self {
+        let discovery_path = target.discovery_path.clone();
+        Self {
+            pipe,
+            credential: Credential {
+                pair_id: [0x11; 16],
+                epoch: NonZeroU64::new(1).unwrap(),
+                scopes,
+                secret: Zeroizing::new([0x22; 32]),
+            },
+            discovery_path,
+            target,
+            file_id,
+        }
     }
 
     pub(crate) fn call(

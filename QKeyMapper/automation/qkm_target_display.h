@@ -4,6 +4,7 @@
 #include "qkm_pair_store.h"
 
 #include <QDateTime>
+#include <QDeadlineTimer>
 #include <QJsonObject>
 #include <QObject>
 #include <QPointer>
@@ -85,6 +86,7 @@ public:
     using WindowObserver = std::function<TargetWindowObservation(QWidget *)>;
     void setWindowObserverForTest(WindowObserver observer);
     void setTtlMsForTest(int ttlMs);
+    static TargetWindowObservation observeWindowWithForegroundForTest(QWidget *mainWindow, void *foregroundHwnd);
 #endif
 
 signals:
@@ -98,11 +100,12 @@ private:
         TargetDisplayOwner owner;
         QDateTime createdAtUtc;
         QDateTime expiresAtUtc;
+        QDeadlineTimer deadline;
         bool foregroundVerified = false;
     };
 
     TargetWindowObservation runObservation(QWidget *mainWindow) const;
-    void pruneIfExpired(const QDateTime &nowUtc);
+    void pruneIfExpired();
     void onExpiryTimeout();
     void resetActiveRecord(bool recordExpired);
 

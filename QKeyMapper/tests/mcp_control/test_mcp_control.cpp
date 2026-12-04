@@ -7885,11 +7885,17 @@ void McpControlTest::targetDisplayControllerLifecycle()
     QCOMPARE(showPayload.value(QStringLiteral("display_generation")).toInt(), 3);
     QVERIFY(!controller.isActiveForegroundVerified());
 
-    // Short TTL expiry & stale generation safety.
-    controller.setTtlMsForTest(80);
+    // Monotonic TTL: remains active before deadline, then expires and rejects consume_confirm after deadline.
+    simulatedForeground = true;
+    controller.setTtlMsForTest(220);
     QVERIFY(controller.startDisplay(ownerA, &fakeMain, nullptr, cfg, showPayload, errCode, errMsg));
     const QString shortId = showPayload.value(QStringLiteral("display_id")).toString();
-    QTest::qWait(140);
+    QTest::qWait(60);
+    QVERIFY(controller.isActive());
+    QVERIFY(controller.observeDisplay(ownerA, &fakeMain, shortId, cfg, obsPayload, errCode, errMsg));
+    QCOMPARE(obsPayload.value(QStringLiteral("display_active")).toBool(), true);
+    QCOMPARE(obsPayload.value(QStringLiteral("display_state")).toString(), QStringLiteral("active"));
+    QTest::qWait(220);
     QVERIFY(!controller.isActive());
     QVERIFY(controller.observeDisplay(ownerA, &fakeMain, shortId, cfg, obsPayload, errCode, errMsg));
     QCOMPARE(obsPayload.value(QStringLiteral("display_active")).toBool(), false);
@@ -7904,21 +7910,83 @@ void McpControlTest::targetDisplayControllerLifecycle()
     controller.clearForSessionClosed();
     QVERIFY(!controller.isActive());
 
-    // Real Win32 observeWindow on hidden / shown / minimized QWidget (no crash, honest state).
+    // Real Win32 HWND foreground & role discrimination:
+    // (1) main window, (2) same-process modeless owned dialog (show()), (3) active owned modal dialog (exec()).
     QWidget realWidget;
     const auto hiddenObs = TargetDisplayController::observeWindow(&realWidget);
     QVERIFY(!hiddenObs.windowVisible);
     QCOMPARE(hiddenObs.failureReason, QStringLiteral("hidden"));
-    realWidget.resize(160, 100);
+    realWidget.resize(180, 120);
     realWidget.show();
     QCoreApplication::processEvents();
-    const auto shownObs = TargetDisplayController::observeWindow(&realWidget);
-    QVERIFY(shownObs.windowVisible);
-    QVERIFY(!shownObs.windowMinimized);
+    void *mainHwnd = reinterpret_cast<void *>(realWidget.internalWinId());
+    QVERIFY(mainHwnd != nullptr);
+
+    const auto mainFgObs = TargetDisplayController::observeWindowWithForegroundForTest(&realWidget, mainHwnd);
+    QVERIFY(mainFgObs.windowVisible);
+    QVERIFY(!mainFgObs.windowMinimized);
+    QCOMPARE(mainFgObs.targetRole, QStringLiteral("main_window"));
+    QVERIFY(mainFgObs.foregroundBelongsToInstance);
+    QVERIFY(mainFgObs.foregroundVerified);
+    QVERIFY(mainFgObs.failureReason.isEmpty());
+
+    const auto noFgObs = TargetDisplayController::observeWindowWithForegroundForTest(&realWidget, nullptr);
+    QVERIFY(noFgObs.windowVisible);
+    QVERIFY(!noFgObs.foregroundBelongsToInstance);
+    QVERIFY(!noFgObs.foregroundVerified);
+    QCOMPARE(noFgObs.failureReason, QStringLiteral("not_foreground"));
+
+    // Modeless owned dialog opened with show() MUST NOT satisfy foreground confirmation or be labeled modal_dialog.
+    QDialog modelessOwned(&realWidget);
+    modelessOwned.resize(120, 80);
+    modelessOwned.show();
+    QCoreApplication::processEvents();
+    void *modelessHwnd = reinterpret_cast<void *>(modelessOwned.internalWinId());
+    QVERIFY(modelessHwnd != nullptr);
+    QVERIFY(modelessHwnd != mainHwnd);
+    const auto modelessFgObs = TargetDisplayController::observeWindowWithForegroundForTest(&realWidget, modelessHwnd);
+    QCOMPARE(modelessFgObs.targetRole, QStringLiteral("main_window"));
+    QVERIFY(modelessFgObs.foregroundBelongsToInstance);
+    QVERIFY(!modelessFgObs.foregroundVerified);
+    QCOMPARE(modelessFgObs.failureReason, QStringLiteral("not_foreground"));
+    const auto mainWithModelessObs = TargetDisplayController::observeWindowWithForegroundForTest(&realWidget, mainHwnd);
+    QCOMPARE(mainWithModelessObs.targetRole, QStringLiteral("main_window"));
+    QVERIFY(mainWithModelessObs.foregroundVerified);
+    modelessOwned.close();
+    QCoreApplication::processEvents();
+
+    // Active owned modal dialog (exec()) becomes the sole effective target with role=modal_dialog.
+    QDialog modalOwned(&realWidget);
+    modalOwned.resize(120, 80);
+    bool modalChecked = false;
+    QTimer::singleShot(30, &modalOwned, [&]() {
+        void *modalHwnd = reinterpret_cast<void *>(modalOwned.internalWinId());
+        if (modalHwnd != nullptr && modalHwnd != mainHwnd && QApplication::activeModalWidget() == &modalOwned) {
+            const auto modalFgObs = TargetDisplayController::observeWindowWithForegroundForTest(&realWidget, modalHwnd);
+            const auto mainBlockedObs = TargetDisplayController::observeWindowWithForegroundForTest(&realWidget, mainHwnd);
+            modalChecked = modalFgObs.windowVisible
+                && !modalFgObs.windowMinimized
+                && modalFgObs.targetRole == QLatin1String("modal_dialog")
+                && modalFgObs.targetWidget == &modalOwned
+                && modalFgObs.foregroundBelongsToInstance
+                && modalFgObs.foregroundVerified
+                && modalFgObs.failureReason.isEmpty()
+                && mainBlockedObs.targetRole == QLatin1String("modal_dialog")
+                && mainBlockedObs.foregroundBelongsToInstance
+                && !mainBlockedObs.foregroundVerified
+                && mainBlockedObs.failureReason == QLatin1String("not_foreground");
+        }
+        modalOwned.accept();
+    });
+    modalOwned.exec();
+    QVERIFY(modalChecked);
+
     realWidget.showMinimized();
     QCoreApplication::processEvents();
-    const auto minObs = TargetDisplayController::observeWindow(&realWidget);
+    const auto minObs = TargetDisplayController::observeWindowWithForegroundForTest(&realWidget, mainHwnd);
     QVERIFY(minObs.windowMinimized);
+    QVERIFY(!minObs.foregroundVerified);
+    QCOMPARE(minObs.failureReason, QStringLiteral("minimized"));
     realWidget.close();
 
     // Capabilities sanity check.

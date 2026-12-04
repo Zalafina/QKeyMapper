@@ -7,6 +7,7 @@
 #include <QJsonArray>
 #include <QRandomGenerator>
 #include <QWidget>
+#include <limits>
 #include <utility>
 
 namespace QkmAutomation {
@@ -16,7 +17,8 @@ QWidget *activeOwnedModal(QWidget *mainWindow)
 {
     if (!mainWindow) return nullptr;
     QWidget *modal = QApplication::activeModalWidget();
-    for (QWidget *parent = modal; parent; parent = parent->parentWidget()) {
+    if (!modal || modal == mainWindow) return nullptr;
+    for (QWidget *parent = modal->parentWidget(); parent; parent = parent->parentWidget()) {
         if (parent == mainWindow) return modal;
     }
     return nullptr;
@@ -147,6 +149,7 @@ TargetDisplayController::TargetDisplayController(QObject *parent, int ttlMs)
       m_ttlMs(ttlMs > 0 ? ttlMs : DefaultTtlMs)
 {
     m_expiryTimer.setSingleShot(true);
+    m_expiryTimer.setTimerType(Qt::PreciseTimer);
     connect(&m_expiryTimer, &QTimer::timeout, this, &TargetDisplayController::onExpiryTimeout);
 }
 
@@ -159,7 +162,7 @@ TargetDisplayController::~TargetDisplayController()
 bool TargetDisplayController::isActive() const
 {
     if (!m_active) return false;
-    return QDateTime::currentDateTimeUtc() < m_record.expiresAtUtc;
+    return !m_record.deadline.hasExpired();
 }
 
 quint64 TargetDisplayController::activeGeneration() const
@@ -177,7 +180,9 @@ bool TargetDisplayController::isActiveForegroundVerified() const
     return isActive() && m_record.foregroundVerified;
 }
 
-TargetWindowObservation TargetDisplayController::observeWindow(QWidget *mainWindow)
+namespace {
+
+TargetWindowObservation observeWindowInternal(QWidget *mainWindow, HWND foregroundHwnd)
 {
     TargetWindowObservation obs;
     obs.targetWidget = mainWindow;
@@ -186,15 +191,7 @@ TargetWindowObservation TargetDisplayController::observeWindow(QWidget *mainWind
         return obs;
     }
 
-    QWidget *modal = activeOwnedModal(mainWindow);
-    QWidget *effectiveWidget = modal ? modal : mainWindow;
-    obs.targetWidget = effectiveWidget;
-    obs.targetRole = modal ? QStringLiteral("modal_dialog") : QStringLiteral("main_window");
-
     const HWND mainHwnd = reinterpret_cast<HWND>(mainWindow->internalWinId());
-    HWND effectiveHwnd = reinterpret_cast<HWND>(effectiveWidget->internalWinId());
-    if (!effectiveHwnd) effectiveHwnd = mainHwnd;
-
     if (!mainHwnd || !IsWindow(mainHwnd)) {
         obs.windowVisible = false;
         obs.windowMinimized = mainWindow->isMinimized();
@@ -202,15 +199,33 @@ TargetWindowObservation TargetDisplayController::observeWindow(QWidget *mainWind
         return obs;
     }
 
+    QWidget *modal = activeOwnedModal(mainWindow);
+    HWND effectiveHwnd = mainHwnd;
+    if (modal) {
+        obs.targetWidget = modal;
+        obs.targetRole = QStringLiteral("modal_dialog");
+        effectiveHwnd = reinterpret_cast<HWND>(modal->internalWinId());
+    } else {
+        obs.targetWidget = mainWindow;
+        obs.targetRole = QStringLiteral("main_window");
+    }
+
     const DWORD currentPid = GetCurrentProcessId();
-    if (!modal && (!IsWindowVisible(effectiveHwnd) || !IsWindowEnabled(effectiveHwnd))) {
+    // Only treat an owned popup as a native modal when it actually disables mainHwnd.
+    // Modeless owned windows (e.g. show()-opened dialogs) leave mainHwnd enabled and must
+    // never satisfy foreground confirmation or be mislabeled as modal_dialog.
+    if (!modal && !IsWindowEnabled(mainHwnd)) {
         const HWND popup = GetLastActivePopup(mainHwnd);
-        if (popup && popup != mainHwnd && IsWindow(popup) && IsWindowVisible(popup)) {
+        if (popup && popup != mainHwnd && IsWindow(popup)
+            && IsWindowVisible(popup) && IsWindowEnabled(popup)) {
             DWORD popupPid = 0;
             GetWindowThreadProcessId(popup, &popupPid);
             if (popupPid == currentPid && isOwnedByMainWindow(popup, mainHwnd)) {
                 effectiveHwnd = popup;
                 obs.targetRole = QStringLiteral("modal_dialog");
+                if (QWidget *popupWidget = QWidget::find(reinterpret_cast<WId>(popup))) {
+                    obs.targetWidget = popupWidget;
+                }
             }
         }
     }
@@ -219,17 +234,12 @@ TargetWindowObservation TargetDisplayController::observeWindow(QWidget *mainWind
     obs.windowMinimized = IsIconic(mainHwnd) != FALSE
         || (effectiveHwnd != nullptr && effectiveHwnd != mainHwnd && IsIconic(effectiveHwnd) != FALSE);
 
-    const HWND fg = GetForegroundWindow();
-    if (fg != nullptr && IsWindow(fg)) {
+    if (foregroundHwnd != nullptr && IsWindow(foregroundHwnd)) {
         DWORD fgPid = 0;
-        GetWindowThreadProcessId(fg, &fgPid);
+        GetWindowThreadProcessId(foregroundHwnd, &fgPid);
         if (fgPid == currentPid) {
             obs.foregroundBelongsToInstance = true;
-            if (fg != mainHwnd && isOwnedByMainWindow(fg, mainHwnd)) {
-                obs.targetRole = QStringLiteral("modal_dialog");
-            }
-            if (obs.windowVisible && !obs.windowMinimized
-                && (fg == effectiveHwnd || fg == mainHwnd || isOwnedByMainWindow(fg, mainHwnd))) {
+            if (obs.windowVisible && !obs.windowMinimized && foregroundHwnd == effectiveHwnd) {
                 obs.foregroundVerified = true;
             }
         }
@@ -243,6 +253,13 @@ TargetWindowObservation TargetDisplayController::observeWindow(QWidget *mainWind
     return obs;
 }
 
+} // namespace
+
+TargetWindowObservation TargetDisplayController::observeWindow(QWidget *mainWindow)
+{
+    return observeWindowInternal(mainWindow, GetForegroundWindow());
+}
+
 TargetWindowObservation TargetDisplayController::runObservation(QWidget *mainWindow) const
 {
 #ifdef QKM_AUTOMATION_TESTING
@@ -251,9 +268,9 @@ TargetWindowObservation TargetDisplayController::runObservation(QWidget *mainWin
     return observeWindow(mainWindow);
 }
 
-void TargetDisplayController::pruneIfExpired(const QDateTime &nowUtc)
+void TargetDisplayController::pruneIfExpired()
 {
-    if (m_active && nowUtc >= m_record.expiresAtUtc) {
+    if (m_active && m_record.deadline.hasExpired()) {
         resetActiveRecord(true);
     }
 }
@@ -261,6 +278,11 @@ void TargetDisplayController::pruneIfExpired(const QDateTime &nowUtc)
 void TargetDisplayController::onExpiryTimeout()
 {
     if (!m_active || m_timerGeneration != m_record.displayGeneration) return;
+    const qint64 remainingMs = m_record.deadline.remainingTime();
+    if (remainingMs > 0) {
+        m_expiryTimer.start(static_cast<int>(qMin<qint64>(remainingMs, (std::numeric_limits<int>::max)())));
+        return;
+    }
     resetActiveRecord(true);
 }
 
@@ -292,8 +314,7 @@ bool TargetDisplayController::startDisplay(const TargetDisplayOwner &owner,
         messageOut = QStringLiteral("Target display requires an authenticated session owner.");
         return false;
     }
-    const QDateTime beforeNow = QDateTime::currentDateTimeUtc();
-    pruneIfExpired(beforeNow);
+    pruneIfExpired();
 
     if (m_active && !m_record.owner.matches(owner)) {
         errorCodeOut = QStringLiteral("context_busy");
@@ -318,6 +339,7 @@ bool TargetDisplayController::startDisplay(const TargetDisplayOwner &owner,
     record.owner = owner;
     record.createdAtUtc = nowUtc;
     record.expiresAtUtc = nowUtc.addMSecs(m_ttlMs);
+    record.deadline = QDeadlineTimer(m_ttlMs, Qt::PreciseTimer);
     record.foregroundVerified = obs.foregroundVerified;
 
     m_record = std::move(record);
@@ -373,7 +395,7 @@ bool TargetDisplayController::observeDisplay(const TargetDisplayOwner &owner,
     }
 
     const QDateTime nowUtc = QDateTime::currentDateTimeUtc();
-    pruneIfExpired(nowUtc);
+    pruneIfExpired();
 
     // Pure read-only observation: never activates the window or extends the active TTL.
     const TargetWindowObservation obs = runObservation(mainWindow);
@@ -447,8 +469,7 @@ bool TargetDisplayController::clearDisplay(const TargetDisplayOwner &owner,
         return false;
     }
 
-    const QDateTime nowUtc = QDateTime::currentDateTimeUtc();
-    pruneIfExpired(nowUtc);
+    pruneIfExpired();
 
     if (mode == QLatin1String("consume_confirm")) {
         if (!isValidTargetDisplayId(optionalDisplayId)) {
@@ -542,6 +563,12 @@ void TargetDisplayController::setWindowObserverForTest(WindowObserver observer)
 void TargetDisplayController::setTtlMsForTest(int ttlMs)
 {
     m_ttlMs = ttlMs > 0 ? ttlMs : DefaultTtlMs;
+}
+
+TargetWindowObservation TargetDisplayController::observeWindowWithForegroundForTest(
+    QWidget *mainWindow, void *foregroundHwnd)
+{
+    return observeWindowInternal(mainWindow, reinterpret_cast<HWND>(foregroundHwnd));
 }
 #endif
 

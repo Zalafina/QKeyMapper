@@ -16,7 +16,10 @@ use windows_sys::Win32::{
     },
     System::{
         IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
-        Pipes::{GetNamedPipeServerProcessId, GetNamedPipeServerSessionId, WaitNamedPipeW},
+        Pipes::{
+            GetNamedPipeServerProcessId, GetNamedPipeServerSessionId, PeekNamedPipe,
+            WaitNamedPipeW,
+        },
         Threading::{CreateEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject},
     },
 };
@@ -144,6 +147,20 @@ impl Pipe {
         {
             return Err(NativeError::new(code));
         }
+        let mut available = 0u32;
+        if unsafe {
+            PeekNamedPipe(
+                raw,
+                null_mut(),
+                0,
+                null_mut(),
+                &mut available,
+                null_mut(),
+            )
+        } == 0
+        {
+            return Err(NativeError::last(CLOSED));
+        }
         Ok(())
     }
 
@@ -269,6 +286,229 @@ fn cancel_and_drain(handle: HANDLE, ov: &OVERLAPPED) -> Option<u32> {
 }
 
 #[cfg(test)]
+pub(crate) struct MockPipeServer {
+    stop: Cancel,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(test)]
+impl MockPipeServer {
+    pub(crate) fn spawn(
+        instance: [u8; 16],
+        mut handler: impl FnMut(&str, &Object) -> serde_json::Value + Send + 'static,
+    ) -> (Pipe, Self) {
+        use std::time::Duration;
+        use windows_sys::Win32::{
+            Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX},
+            System::Pipes::{
+                ConnectNamedPipe, CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+            },
+        };
+
+        let instance_hex = crate::wire::lower_hex(&instance);
+        let name = format!("{}{}", super::discovery::PIPE_PREFIX, instance_hex);
+        let wide_name = wide(OsStr::new(&name), "fixture_pipe_failed").unwrap();
+        let server = unsafe {
+            take_handle(
+                CreateNamedPipeW(
+                    wide_name.as_ptr(),
+                    PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
+                    PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS,
+                    1,
+                    65536,
+                    65536,
+                    0,
+                    null(),
+                ),
+                "fixture_pipe_failed",
+            )
+        }
+        .unwrap();
+
+        let stop = Cancel::new().unwrap();
+        let stop_thread = stop.clone();
+        let thread = std::thread::spawn(move || {
+            let handle = server.as_raw_handle();
+            // Wait for the client to connect (or stop).
+            let ready = event().unwrap();
+            let mut ov = OVERLAPPED {
+                hEvent: ready.as_raw_handle(),
+                ..Default::default()
+            };
+            if unsafe { ConnectNamedPipe(handle, &mut ov) } == 0 {
+                let err = NativeError::last(CLOSED).win32;
+                if err == Some(ERROR_IO_PENDING) {
+                    let handles = [ready.as_raw_handle(), stop_thread.0.as_raw_handle()];
+                    if unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, 5000) }
+                        != WAIT_OBJECT_0
+                    {
+                        cancel_and_drain(handle, &ov);
+                        return;
+                    }
+                } else if err != Some(535) {
+                    // 535 == ERROR_PIPE_CONNECTED
+                    return;
+                }
+            }
+
+            let read_chunk = |buf: &mut [u8]| -> bool {
+                let mut offset = 0;
+                while offset < buf.len() {
+                    let ev = event().unwrap();
+                    let mut ov = OVERLAPPED {
+                        hEvent: ev.as_raw_handle(),
+                        ..Default::default()
+                    };
+                    let ok = unsafe {
+                        ReadFile(
+                            handle,
+                            buf[offset..].as_mut_ptr(),
+                            (buf.len() - offset) as u32,
+                            null_mut(),
+                            &mut ov,
+                        )
+                    };
+                    if ok == 0 {
+                        let err = NativeError::last(CLOSED).win32;
+                        if err != Some(ERROR_IO_PENDING) {
+                            return false;
+                        }
+                        let handles = [ev.as_raw_handle(), stop_thread.0.as_raw_handle()];
+                        if unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, 10_000) }
+                            != WAIT_OBJECT_0
+                        {
+                            cancel_and_drain(handle, &ov);
+                            return false;
+                        }
+                    }
+                    let mut got = 0u32;
+                    if unsafe { GetOverlappedResult(handle, &ov, &mut got, 0) } == 0 || got == 0 {
+                        return false;
+                    }
+                    offset += got as usize;
+                }
+                true
+            };
+
+            let write_all = |data: &[u8]| -> bool {
+                let mut offset = 0;
+                while offset < data.len() {
+                    let ev = event().unwrap();
+                    let mut ov = OVERLAPPED {
+                        hEvent: ev.as_raw_handle(),
+                        ..Default::default()
+                    };
+                    let ok = unsafe {
+                        WriteFile(
+                            handle,
+                            data[offset..].as_ptr(),
+                            (data.len() - offset) as u32,
+                            null_mut(),
+                            &mut ov,
+                        )
+                    };
+                    if ok == 0 {
+                        let err = NativeError::last(CLOSED).win32;
+                        if err != Some(ERROR_IO_PENDING) {
+                            return false;
+                        }
+                        let handles = [ev.as_raw_handle(), stop_thread.0.as_raw_handle()];
+                        if unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, 5000) }
+                            != WAIT_OBJECT_0
+                        {
+                            cancel_and_drain(handle, &ov);
+                            return false;
+                        }
+                    }
+                    let mut sent = 0u32;
+                    if unsafe { GetOverlappedResult(handle, &ov, &mut sent, 0) } == 0 || sent == 0 {
+                        return false;
+                    }
+                    offset += sent as usize;
+                }
+                true
+            };
+
+            loop {
+                let mut prefix = [0u8; 4];
+                if !read_chunk(&mut prefix) {
+                    break;
+                }
+                let Ok(len) = frame_length(prefix, crate::wire::MAX_FRAME) else {
+                    break;
+                };
+                let mut body = vec![0u8; len];
+                if !read_chunk(&mut body) {
+                    break;
+                }
+                let Ok(req) = decode(&body, crate::wire::MAX_FRAME) else {
+                    break;
+                };
+                let id = req.get("id").and_then(|v| v.as_str()).unwrap_or("").to_owned();
+                let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                let args = req
+                    .get("arguments")
+                    .and_then(|v| v.as_object())
+                    .cloned()
+                    .unwrap_or_default();
+                let mut reply = handler(method, &args);
+                if let Some(obj) = reply.as_object_mut() {
+                    obj.insert("id".to_owned(), serde_json::Value::String(id));
+                    let Ok(frame) = encode(obj, crate::wire::MAX_FRAME) else {
+                        break;
+                    };
+                    if !write_all(&frame) {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+            drop(server);
+        });
+
+        let own = super::own_identity().unwrap();
+        let discovery = Discovery {
+            instance,
+            pipe: name,
+            server: super::own_identity().unwrap(),
+        };
+        let cancel = Cancel::new().unwrap();
+        let client = Pipe::open(
+            discovery,
+            own,
+            &cancel,
+            Instant::now() + Duration::from_secs(2),
+        )
+        .unwrap();
+        (
+            client,
+            Self {
+                stop,
+                thread: Some(thread),
+            },
+        )
+    }
+
+    pub(crate) fn close(mut self) {
+        let _ = self.stop.signal();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for MockPipeServer {
+    fn drop(&mut self) {
+        let _ = self.stop.signal();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::{thread, time::Duration};
     use windows_sys::Win32::{
@@ -375,7 +615,9 @@ mod tests {
         worker.join().unwrap();
         assert_eq!(cancelled.code, "cancelled");
         assert_eq!(cancelled.win32, Some(ERROR_OPERATION_ABORTED));
-        drop(client);
+        // Closing the server end must immediately fail Pipe::verify().
         drop(server);
+        assert_eq!(client.verify().unwrap_err().code, CLOSED);
+        drop(client);
     }
 }

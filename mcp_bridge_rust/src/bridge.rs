@@ -15,7 +15,7 @@ use crate::auth::ProcessStamp;
 use crate::demo_scene::DemoSession;
 use crate::native::{
     Cancel, Connection, DemoOptions, MacroBackupDirectory, NativeError, ResolvedTarget, Result,
-    Target, TargetCandidate, backup_bytes, configuration_backup_bytes, discover,
+    Target, TargetCandidate, backup_bytes, configuration_backup_bytes, discover_resolved,
     enumerate_default_targets, file_identity, inspect_imported_target, inspect_resolved_target,
     own_identity, require_pristine_thread, table_backup_bytes,
 };
@@ -163,6 +163,8 @@ struct SessionContext {
     imported: Vec<ResolvedTarget>,
     known_candidates: Vec<ResolvedTarget>,
     op_history: VecDeque<RecordedOperation>,
+    op_history_evicted: bool,
+    has_switched_targets: bool,
     last_error: Option<String>,
 }
 
@@ -176,6 +178,8 @@ impl SessionContext {
             imported: Vec::new(),
             known_candidates: Vec::new(),
             op_history: VecDeque::new(),
+            op_history_evicted: false,
+            has_switched_targets: false,
             last_error: None,
         }
     }
@@ -236,6 +240,7 @@ impl SessionContext {
         }
         if self.op_history.len() >= MAX_OPERATION_HISTORY {
             self.op_history.pop_front();
+            self.op_history_evicted = true;
         }
         self.op_history.push_back(RecordedOperation {
             operation_id,
@@ -657,6 +662,15 @@ fn run(
     state: Arc<Mutex<State>>,
 ) {
     let mut ctx = SessionContext::new(mode);
+    run_command_loop(&mut ctx, demo, queue, state);
+}
+
+fn run_command_loop(
+    ctx: &mut SessionContext,
+    demo: Option<DemoOptions>,
+    queue: mpsc::Receiver<Command>,
+    state: Arc<Mutex<State>>,
+) {
     let mut scene = demo
         .as_ref()
         .filter(|options| options.enable_mapping)
@@ -664,58 +678,106 @@ fn run(
     while let Ok(command) = queue.recv() {
         match command {
             Command::Run(operation, cancel, reply) => {
-                let touches_bound = matches!(
-                    operation,
-                    Operation::Request(..)
-                        | Operation::ExportBackup { .. }
-                        | Operation::PreviewBackupImport { .. }
-                );
+                let mut touched_bound = false;
                 let result = require_pristine_thread().and_then(|()| {
-                    perform(operation, &mut ctx, demo.as_ref(), &cancel, &state, scene.as_mut())
+                    perform(
+                        operation,
+                        ctx,
+                        demo.as_ref(),
+                        &cancel,
+                        &state,
+                        scene.as_mut(),
+                        &mut touched_bound,
+                    )
                 });
-                if let Err(error) = &result {
-                    if touches_bound {
-                        drop(ctx.bound.take());
-                        let status = if error.code == "cancelled" {
-                            "disconnected"
-                        } else {
-                            "failed"
-                        };
-                        ctx.last_error = Some(error.code.to_owned());
-                        let mut st = json!({
-                            "status": status,
-                            "mode": ctx.mode_str(),
-                            "bound": false,
-                            "error": error.code,
-                        });
-                        if let Some(p) = &ctx.pending {
-                            st["pending_target_id"] = p.identity.target_id.clone().into();
-                        }
-                        state.lock().unwrap().status = st;
-                    } else {
-                        // Candidate/target operations never destroy a healthy existing bound session.
-                        ctx.last_error = Some(error.code.to_owned());
-                        let mut st = ctx.status_json();
-                        if ctx.bound.is_none() && ctx.pending.is_none() {
-                            st["status"] = if error.code == "cancelled" {
+                let reply_result = match result {
+                    Ok(value) => Ok(value),
+                    Err(error) => {
+                        if touched_bound {
+                            drop(ctx.bound.take());
+                            let status = if error.code == "cancelled" {
                                 "disconnected"
                             } else {
                                 "failed"
+                            };
+                            ctx.last_error = Some(error.code.to_owned());
+                            let mut st = json!({
+                                "status": status,
+                                "mode": ctx.mode_str(),
+                                "bound": false,
+                                "error": error.code,
+                            });
+                            if let Some(p) = &ctx.pending {
+                                st["pending_target_id"] = p.identity.target_id.clone().into();
                             }
-                            .into();
+                            state.lock().unwrap().status = st;
+                            Err(error)
+                        } else {
+                            // Candidate/historical operations never destroy a healthy bound session,
+                            // but must actively re-verify any prior bound pipe before publishing status.
+                            let (preserved, lost) = verify_prior_bound(ctx);
+                            if lost {
+                                ctx.last_error = Some("prior_binding_lost".to_owned());
+                                let mut st = ctx.status_json();
+                                if ctx.bound.is_none() && ctx.pending.is_none() {
+                                    st["status"] = "disconnected".into();
+                                }
+                                st["error"] = "prior_binding_lost".into();
+                                st["candidate_error"] = error.code.into();
+                                st["prior_binding_preserved"] = false.into();
+                                st["prior_binding_lost"] = true.into();
+                                state.lock().unwrap().status = st;
+                                Ok(json!({
+                                    "ok": false,
+                                    "error": "prior_binding_lost",
+                                    "candidate_error": error.code,
+                                    "prior_binding_preserved": false,
+                                    "prior_binding_lost": true,
+                                }))
+                            } else {
+                                ctx.last_error = Some(error.code.to_owned());
+                                let mut st = ctx.status_json();
+                                if ctx.bound.is_none() && ctx.pending.is_none() {
+                                    st["status"] = if error.code == "cancelled" {
+                                        "disconnected"
+                                    } else {
+                                        "failed"
+                                    }
+                                    .into();
+                                }
+                                st["error"] = error.code.into();
+                                st["candidate_error"] = error.code.into();
+                                if preserved {
+                                    st["prior_binding_preserved"] = true.into();
+                                    st["prior_binding_lost"] = false.into();
+                                }
+                                state.lock().unwrap().status = st;
+                                if preserved {
+                                    Ok(json!({
+                                        "ok": false,
+                                        "error": error.code,
+                                        "candidate_error": error.code,
+                                        "prior_binding_preserved": true,
+                                        "prior_binding_lost": false,
+                                    }))
+                                } else {
+                                    Err(error)
+                                }
+                            }
                         }
-                        st["error"] = error.code.into();
-                        state.lock().unwrap().status = st;
                     }
-                }
+                };
                 // Native work and its buffers are finished before the next job can enter.
                 state.lock().unwrap().active = None;
-                let _ = reply.send(result);
+                let _ = reply.send(reply_result);
             }
             Command::Disconnect | Command::Stop => {
                 drop(ctx.pending.take());
                 drop(ctx.bound.take());
                 ctx.last_bound_identity = None;
+                ctx.op_history.clear();
+                ctx.op_history_evicted = false;
+                ctx.has_switched_targets = false;
                 ctx.last_error = None;
                 let mut inner = state.lock().unwrap();
                 inner.status = ctx.status_json();
@@ -832,9 +894,11 @@ fn perform(
     cancel: &Cancel,
     state: &Mutex<State>,
     scene: Option<&mut DemoSession>,
+    touched_bound: &mut bool,
 ) -> Result<Value> {
     match operation {
         Operation::ListTargets => {
+            verify_prior_bound(ctx);
             ctx.last_error = None;
             let value = ctx.list_targets()?;
             state.lock().unwrap().status = ctx.status_json();
@@ -844,6 +908,7 @@ fn perform(
             discovery_file,
             executable,
         } => {
+            verify_prior_bound(ctx);
             let own = own_identity()?;
             match inspect_imported_target(&discovery_file, executable.as_deref(), &own) {
                 Ok(cand) => {
@@ -898,16 +963,26 @@ fn perform(
             })?;
 
             let Some(connection) = connected else {
+                let (preserved, lost) = verify_prior_bound(ctx);
                 let mut st = ctx.status_json();
                 st["pending_status"] = "pairing_required".into();
                 st["pending_target_id"] = resolved_id.clone().into();
                 st["pending_credential_mode"] = resolved.credential_mode.as_str().into();
-                if ctx.bound.is_none() {
+                if lost {
+                    ctx.last_error = Some("prior_binding_lost".to_owned());
+                    st["status"] = "disconnected".into();
+                    st["error"] = "prior_binding_lost".into();
+                    st["candidate_error"] = "pairing_required".into();
+                    st["prior_binding_preserved"] = false.into();
+                    st["prior_binding_lost"] = true.into();
+                } else if ctx.bound.is_none() {
                     st["status"] = "pairing_required".into();
                     st["target_id"] = resolved_id.into();
                     st["credential_mode"] = resolved.credential_mode.as_str().into();
                 } else {
                     st["switching"] = true.into();
+                    st["prior_binding_preserved"] = preserved.into();
+                    st["prior_binding_lost"] = false.into();
                 }
                 state.lock().unwrap().status = st.clone();
                 return Ok(st);
@@ -941,6 +1016,9 @@ fn perform(
                     bound_at_unix: now_unix(),
                     display: None,
                 });
+                let st = ctx.status_json();
+                state.lock().unwrap().status = st.clone();
+                Ok(st)
             } else {
                 // If the previously bound process restarted (same target_id, changed identity),
                 // invalidate last_bound_identity so visual re-confirmation is mandatory.
@@ -957,34 +1035,83 @@ fn perform(
                     resolved,
                     display: None,
                 });
+                let (preserved, lost) = verify_prior_bound(ctx);
+                let mut st = ctx.status_json();
+                if lost {
+                    st["prior_binding_preserved"] = false.into();
+                    st["prior_binding_lost"] = true.into();
+                } else if preserved {
+                    st["prior_binding_preserved"] = true.into();
+                    st["prior_binding_lost"] = false.into();
+                }
+                state.lock().unwrap().status = st.clone();
+                Ok(st)
             }
-            let st = ctx.status_json();
-            state.lock().unwrap().status = st.clone();
-            Ok(st)
         }
         Operation::ShowTargetWindow { target_id } => {
             let use_pending = select_display_slot(ctx, target_id.as_deref())?;
             let response = if use_pending {
+                let resp = match ctx
+                    .pending
+                    .as_mut()
+                    .unwrap()
+                    .connection
+                    .call("qkm_show_target_window", Object::new(), cancel)
+                {
+                    Ok(resp) => resp,
+                    Err(err) => {
+                        drop(ctx.pending.take());
+                        return Err(err);
+                    }
+                };
                 let p = ctx.pending.as_mut().unwrap();
-                let resp = p.connection.call("qkm_show_target_window", Object::new(), cancel)?;
                 decorate_and_update_display(
                     resp,
                     &p.identity,
                     &p.resolved,
                     &mut p.display,
                     true,
+                    None,
                 )
             } else {
+                if let Err(err) = ctx.bound.as_ref().unwrap().connection.verify_pipe() {
+                    drop(ctx.bound.take());
+                    return Err(err);
+                }
+                *touched_bound = true;
                 let b = ctx.bound.as_mut().unwrap();
-                let resp = b.connection.call("qkm_show_target_window", Object::new(), cancel)?;
+                let resp = b
+                    .connection
+                    .call("qkm_show_target_window", Object::new(), cancel)?;
                 decorate_and_update_display(
                     resp,
                     &b.identity,
                     &b.resolved,
                     &mut b.display,
                     true,
+                    None,
                 )
             };
+            if use_pending {
+                let (_, lost) = verify_prior_bound(ctx);
+                if lost {
+                    ctx.last_error = Some("prior_binding_lost".to_owned());
+                    state.lock().unwrap().status = ctx.status_json();
+                    if response["ok"].as_bool() != Some(true) {
+                        let candidate_error = response["error"]
+                            .as_str()
+                            .unwrap_or("display_failed")
+                            .to_owned();
+                        return Ok(json!({
+                            "ok": false,
+                            "error": "prior_binding_lost",
+                            "candidate_error": candidate_error,
+                            "prior_binding_preserved": false,
+                            "prior_binding_lost": true,
+                        }));
+                    }
+                }
+            }
             ctx.last_error = None;
             state.lock().unwrap().status = ctx.status_json();
             Ok(response)
@@ -995,25 +1122,41 @@ fn perform(
         } => {
             let use_pending = select_display_slot(ctx, target_id.as_deref())?;
             let response = if use_pending {
-                let p = ctx.pending.as_mut().unwrap();
                 let mut args = Object::new();
                 if let Some(id) = display_id
                     .as_deref()
-                    .or_else(|| p.display.as_ref().map(|d| d.display_id.as_str()))
+                    .or_else(|| ctx.pending.as_ref().unwrap().display.as_ref().map(|d| d.display_id.as_str()))
                 {
                     args.insert("display_id".to_owned(), id.into());
                 }
-                let resp = p
+                let resp = match ctx
+                    .pending
+                    .as_mut()
+                    .unwrap()
                     .connection
-                    .call("qkm_observe_target_window", args, cancel)?;
+                    .call("qkm_observe_target_window", args, cancel)
+                {
+                    Ok(resp) => resp,
+                    Err(err) => {
+                        drop(ctx.pending.take());
+                        return Err(err);
+                    }
+                };
+                let p = ctx.pending.as_mut().unwrap();
                 decorate_and_update_display(
                     resp,
                     &p.identity,
                     &p.resolved,
                     &mut p.display,
                     false,
+                    display_id.as_deref(),
                 )
             } else {
+                if let Err(err) = ctx.bound.as_ref().unwrap().connection.verify_pipe() {
+                    drop(ctx.bound.take());
+                    return Err(err);
+                }
+                *touched_bound = true;
                 let b = ctx.bound.as_mut().unwrap();
                 let mut args = Object::new();
                 if let Some(id) = display_id
@@ -1031,8 +1174,29 @@ fn perform(
                     &b.resolved,
                     &mut b.display,
                     false,
+                    display_id.as_deref(),
                 )
             };
+            if use_pending {
+                let (_, lost) = verify_prior_bound(ctx);
+                if lost {
+                    ctx.last_error = Some("prior_binding_lost".to_owned());
+                    state.lock().unwrap().status = ctx.status_json();
+                    if response["ok"].as_bool() != Some(true) {
+                        let candidate_error = response["error"]
+                            .as_str()
+                            .unwrap_or("observe_failed")
+                            .to_owned();
+                        return Ok(json!({
+                            "ok": false,
+                            "error": "prior_binding_lost",
+                            "candidate_error": candidate_error,
+                            "prior_binding_preserved": false,
+                            "prior_binding_lost": true,
+                        }));
+                    }
+                }
+            }
             ctx.last_error = None;
             state.lock().unwrap().status = ctx.status_json();
             Ok(response)
@@ -1042,7 +1206,14 @@ fn perform(
             target_id,
             display_id,
         } => {
-            let value = handle_confirm_binding(ctx, &action, target_id.as_deref(), display_id.as_deref(), cancel)?;
+            let value = handle_confirm_binding(
+                ctx,
+                &action,
+                target_id.as_deref(),
+                display_id.as_deref(),
+                cancel,
+                touched_bound,
+            )?;
             state.lock().unwrap().status = ctx.status_json();
             Ok(value)
         }
@@ -1061,6 +1232,7 @@ fn perform(
                 }
             };
             let expected = Value::Object(arguments.clone());
+            *touched_bound = true;
             let mut response = bound.connection.call(method, arguments, cancel)?;
             let instance = bound.connection.instance();
             state.lock().unwrap().status = ctx.status_json();
@@ -1129,6 +1301,7 @@ fn perform(
                 return Ok(json!({"ok":false, "error":"invalid_arguments"}));
             };
             fields.insert("document_base64".to_owned(), STANDARD.encode(bytes).into());
+            *touched_bound = true;
             let response = bound
                 .connection
                 .call("qkm_preview_changes", arguments, cancel)?;
@@ -1139,39 +1312,17 @@ fn perform(
             Ok(response)
         }
         Operation::Request(method, arguments) => {
-            // Read-only historical operation query for previously bound targets (never routed to B).
-            if method == "qkm_get_operation"
-                && let Some(op_id) = arguments.get("operation_id").and_then(Value::as_str)
-                && let Some(recorded) = ctx.find_operation(op_id)
-            {
-                let active_instance = ctx
-                    .bound
-                    .as_ref()
-                    .map(|b| b.identity.instance.clone());
-                if active_instance.as_deref() != Some(recorded.instance.as_str()) {
-                    let value = query_previous_operation(
-                        &recorded,
-                        arguments,
-                        active_instance.as_deref(),
-                        cancel,
-                    )?;
-                    state.lock().unwrap().status = ctx.status_json();
-                    return Ok(value);
-                }
+            // Always enforce mode and bound-session gate first (preserves SingleTarget
+            // not_connected and MultiTarget target_not_bound after disconnect or unbind).
+            if let Err(err_val) = require_bound(ctx) {
+                state.lock().unwrap().status = ctx.status_json();
+                return Ok(err_val);
             }
 
-            let bound = match require_bound(ctx) {
-                Ok(b) => b,
-                Err(err_val) => {
-                    state.lock().unwrap().status = ctx.status_json();
-                    return Ok(err_val);
-                }
-            };
-
+            let bound_instance = ctx.bound.as_ref().unwrap().identity.instance.clone();
             if let Some(requested_instance) = arguments.get("instance").and_then(Value::as_str)
-                && requested_instance != bound.identity.instance
+                && requested_instance != bound_instance
             {
-                let bound_instance = bound.identity.instance.clone();
                 state.lock().unwrap().status = ctx.status_json();
                 return Ok(json!({
                     "ok": false,
@@ -1181,14 +1332,74 @@ fn perform(
                 }));
             }
 
+            // Route qkm_get_operation strictly by proven ownership.
+            if method == "qkm_get_operation"
+                && let Some(op_id) = arguments.get("operation_id").and_then(Value::as_str)
+            {
+                match ctx.find_operation(op_id) {
+                    Some(recorded) if recorded.instance == bound_instance => {
+                        // Proven to belong to the active bound instance; fall through below.
+                    }
+                    Some(recorded) => {
+                        // Proven to belong to a previously bound instance; query on a temporary
+                        // read-only pipe without marking touched_bound so cancellation preserves B.
+                        let value = query_previous_operation(
+                            &recorded,
+                            arguments,
+                            Some(&bound_instance),
+                            cancel,
+                        )?;
+                        let (_, lost) = verify_prior_bound(ctx);
+                        state.lock().unwrap().status = ctx.status_json();
+                        if lost {
+                            return Ok(json!({
+                                "ok": false,
+                                "error": "prior_binding_lost",
+                                "prior_binding_preserved": false,
+                                "prior_binding_lost": true,
+                            }));
+                        }
+                        return Ok(value);
+                    }
+                    None if ctx.is_multi_target() => {
+                        // In multi-target mode, never guess ownership of an unrecorded or evicted
+                        // operation_id by sending it to the active bound instance.
+                        let reason = if ctx.op_history_evicted {
+                            "operation_history_evicted"
+                        } else {
+                            "operation_provenance_unknown"
+                        };
+                        state.lock().unwrap().status = ctx.status_json();
+                        return Ok(json!({
+                            "ok": true,
+                            "result": {
+                                "operation_id": op_id,
+                                "status": "unknown",
+                                "result_known": false,
+                                "operation_target_scope": "unknown_provenance",
+                                "reason": reason,
+                                "active_bound_instance": bound_instance,
+                            }
+                        }));
+                    }
+                    None => {
+                        // Single-target mode forwards unrecorded operation IDs to its sole target.
+                    }
+                }
+            }
+
+            let bound = ctx.bound.as_mut().unwrap();
             let bound_executable = bound.connection.executable().to_path_buf();
+            *touched_bound = true;
             let value = match method {
                 "qkm_wait_state" => {
                     let Ok(wait) = serde_json::from_value::<StateWait>(Value::Object(arguments))
                     else {
+                        *touched_bound = false;
                         return Ok(json!({"ok": false, "error": "invalid_arguments"}));
                     };
                     if !wait.valid() {
+                        *touched_bound = false;
                         return Ok(json!({"ok": false, "error": "invalid_arguments"}));
                     }
                     let inst = bound.connection.instance();
@@ -1203,7 +1414,10 @@ fn perform(
                     )?
                 }
                 "qkm_get_demo_state" => {
-                    let options = demo.ok_or_else(|| NativeError::new("demo_not_configured"))?;
+                    let options = demo.ok_or_else(|| {
+                        *touched_bound = false;
+                        NativeError::new("demo_not_configured")
+                    })?;
                     let mut value =
                         bound
                             .connection
@@ -1215,6 +1429,7 @@ fn perform(
                 }
                 "qkm_demo_mapping" => {
                     let (Some(options), Some(scene)) = (demo, scene) else {
+                        *touched_bound = false;
                         return Ok(json!({"ok":false, "error":"demo_not_enabled"}));
                     };
                     let binding = bound
@@ -1287,6 +1502,7 @@ fn decorate_and_update_display(
     resolved: &ResolvedTarget,
     slot: &mut Option<DisplayState>,
     is_show: bool,
+    requested_display_id: Option<&str>,
 ) -> Value {
     if response["ok"].as_bool() != Some(true) {
         return response;
@@ -1330,22 +1546,28 @@ fn decorate_and_update_display(
                 });
             }
         } else if let Some(current) = slot.as_mut() {
-            let active = result
-                .get("display_active")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let resp_id = result.get("display_id").and_then(Value::as_str);
-            if active && resp_id == Some(current.display_id.as_str()) {
-                if result
-                    .get("display_foreground_verified")
+            // A stale observe targeting an older display_id must never overwrite or clear
+            // the newer active display generation or its latched foreground proof.
+            let matches_requested =
+                requested_display_id.is_none_or(|req| req == current.display_id.as_str());
+            if matches_requested {
+                let active = result
+                    .get("display_active")
                     .and_then(Value::as_bool)
-                    .unwrap_or(false)
-                {
-                    current.foreground_verified = true;
+                    .unwrap_or(false);
+                let resp_id = result.get("display_id").and_then(Value::as_str);
+                if active && resp_id == Some(current.display_id.as_str()) {
+                    if result
+                        .get("display_foreground_verified")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                    {
+                        current.foreground_verified = true;
+                    }
+                    current.last_observation = Some(Value::Object(result.clone()));
+                } else if !active {
+                    *slot = None;
                 }
-                current.last_observation = Some(Value::Object(result.clone()));
-            } else if !active {
-                *slot = None;
             }
         }
     }
@@ -1370,6 +1592,7 @@ fn handle_confirm_binding(
     target_id: Option<&str>,
     display_id: Option<&str>,
     cancel: &Cancel,
+    touched_bound: &mut bool,
 ) -> Result<Value> {
     if action == "confirm" {
         let Some(target_id) = target_id else {
@@ -1394,28 +1617,52 @@ fn handle_confirm_binding(
             return Ok(json!({"ok": false, "error": "display_not_active"}));
         };
 
-        // Re-verify live OS identity and active display before calling consume_confirm.
+        // Re-verify live OS identity, handle-bound discovery root, and active display before consume_confirm.
         let own = own_identity()?;
         if confirming_pending {
             let p = ctx.pending.as_mut().unwrap();
             let Some(disp) = &p.display else {
-                return Ok(json!({"ok": false, "error": "display_not_active"}));
+                let (preserved, lost) = verify_prior_bound(ctx);
+                if lost {
+                    ctx.last_error = Some("prior_binding_lost".to_owned());
+                }
+                return Ok(json!({
+                    "ok": false,
+                    "error": if lost { "prior_binding_lost" } else { "display_not_active" },
+                    "candidate_error": "display_not_active",
+                    "prior_binding_preserved": preserved,
+                    "prior_binding_lost": lost,
+                }));
             };
             if disp.display_id != display_id {
-                return Ok(json!({"ok": false, "error": "display_not_active"}));
+                let (preserved, lost) = verify_prior_bound(ctx);
+                if lost {
+                    ctx.last_error = Some("prior_binding_lost".to_owned());
+                }
+                return Ok(json!({
+                    "ok": false,
+                    "error": if lost { "prior_binding_lost" } else { "display_not_active" },
+                    "candidate_error": "display_not_active",
+                    "prior_binding_preserved": preserved,
+                    "prior_binding_lost": lost,
+                }));
             }
             if Instant::now() >= disp.expires_at {
                 p.display = None;
                 let (preserved, lost) = verify_prior_bound(ctx);
+                if lost {
+                    ctx.last_error = Some("prior_binding_lost".to_owned());
+                }
                 return Ok(json!({
                     "ok": false,
                     "error": if lost { "prior_binding_lost" } else { "display_expired" },
+                    "candidate_error": "display_expired",
                     "prior_binding_preserved": preserved,
                     "prior_binding_lost": lost,
                 }));
             }
             let live_ok = p.connection.verify_pipe().is_ok()
-                && discover(&p.resolved.discovery_path, &p.resolved.executable, &own)
+                && discover_resolved(&p.resolved, &own)
                     .ok()
                     .and_then(|d| {
                         let fid = file_identity(&d.server.executable).ok()?;
@@ -1429,9 +1676,13 @@ fn handle_confirm_binding(
             if !live_ok {
                 drop(ctx.pending.take());
                 let (preserved, lost) = verify_prior_bound(ctx);
+                if lost {
+                    ctx.last_error = Some("prior_binding_lost".to_owned());
+                }
                 return Ok(json!({
                     "ok": false,
                     "error": if lost { "prior_binding_lost" } else { "identity_rejected" },
+                    "candidate_error": "identity_rejected",
                     "prior_binding_preserved": preserved,
                     "prior_binding_lost": lost,
                 }));
@@ -1440,9 +1691,16 @@ fn handle_confirm_binding(
             let mut clear_args = Object::new();
             clear_args.insert("mode".to_owned(), "consume_confirm".into());
             clear_args.insert("display_id".to_owned(), display_id.into());
-            let clear_resp = p
+            let clear_resp = match p
                 .connection
-                .call("qkm_clear_target_display", clear_args, cancel)?;
+                .call("qkm_clear_target_display", clear_args, cancel)
+            {
+                Ok(resp) => resp,
+                Err(err) => {
+                    drop(ctx.pending.take());
+                    return Err(err);
+                }
+            };
             if clear_resp["ok"].as_bool() != Some(true) {
                 let code = clear_resp["error"]
                     .as_str()
@@ -1451,9 +1709,13 @@ fn handle_confirm_binding(
                     p.display = None;
                 }
                 let (preserved, lost) = verify_prior_bound(ctx);
+                if lost {
+                    ctx.last_error = Some("prior_binding_lost".to_owned());
+                }
                 return Ok(json!({
                     "ok": false,
-                    "error": code,
+                    "error": if lost { "prior_binding_lost" } else { code },
+                    "candidate_error": code,
                     "message": clear_resp.get("message").cloned().unwrap_or(Value::Null),
                     "prior_binding_preserved": preserved,
                     "prior_binding_lost": lost,
@@ -1465,6 +1727,20 @@ fn handle_confirm_binding(
             promoted.display = None;
             let previous_instance = ctx.bound.as_ref().map(|b| b.identity.instance.clone());
             let previous_target_id = ctx.bound.as_ref().map(|b| b.identity.target_id.clone());
+            let switched_from_prior = previous_instance
+                .as_deref()
+                .is_some_and(|prev| prev != promoted.identity.instance.as_str())
+                || ctx
+                    .last_bound_identity
+                    .as_ref()
+                    .is_some_and(|prev| prev.instance != promoted.identity.instance)
+                || ctx
+                    .op_history
+                    .iter()
+                    .any(|entry| entry.instance != promoted.identity.instance);
+            if switched_from_prior {
+                ctx.has_switched_targets = true;
+            }
             drop(ctx.bound.take());
 
             let confirmation_message = format_binding_confirmation(&promoted.resolved);
@@ -1503,9 +1779,41 @@ fn handle_confirm_binding(
             if disp.display_id != display_id {
                 return Ok(json!({"ok": false, "error": "display_not_active"}));
             }
+            if Instant::now() >= disp.expires_at {
+                b.display = None;
+                return Ok(json!({
+                    "ok": false,
+                    "error": "display_expired",
+                    "prior_binding_preserved": true,
+                    "prior_binding_lost": false,
+                }));
+            }
+            let live_ok = b.connection.verify_pipe().is_ok()
+                && discover_resolved(&b.resolved, &own)
+                    .ok()
+                    .and_then(|d| {
+                        let fid = file_identity(&d.server.executable).ok()?;
+                        Some(
+                            lower_hex(&d.instance) == b.identity.instance
+                                && d.server.stamp == b.identity.stamp
+                                && fid == b.identity.file_id,
+                        )
+                    })
+                    .unwrap_or(false);
+            if !live_ok {
+                drop(ctx.bound.take());
+                ctx.last_error = Some("identity_rejected".to_owned());
+                return Ok(json!({
+                    "ok": false,
+                    "error": "identity_rejected",
+                    "prior_binding_preserved": false,
+                    "prior_binding_lost": true,
+                }));
+            }
             let mut clear_args = Object::new();
             clear_args.insert("mode".to_owned(), "consume_confirm".into());
             clear_args.insert("display_id".to_owned(), display_id.into());
+            *touched_bound = true;
             let clear_resp = b
                 .connection
                 .call("qkm_clear_target_display", clear_args, cancel)?;
@@ -1544,41 +1852,149 @@ fn handle_confirm_binding(
             }))
         }
     } else if action == "deny" || action == "cancel" {
-        if let Some(mut p) = ctx.pending.take() {
-            if target_id.is_none_or(|id| id == p.identity.target_id) {
-                let mut clear_args = Object::new();
-                clear_args.insert("mode".to_owned(), "cancel".into());
-                if let Some(id) = display_id
-                    .or_else(|| p.display.as_ref().map(|d| d.display_id.as_str()))
-                {
-                    clear_args.insert("display_id".to_owned(), id.into());
-                }
-                let _ = p
-                    .connection
-                    .call("qkm_clear_target_display", clear_args, cancel);
-            } else {
-                // Put it back if caller named a different target_id.
-                ctx.pending = Some(p);
+        if let Some(p) = ctx.pending.as_mut() {
+            if target_id.is_some_and(|id| id != p.identity.target_id) {
                 return Ok(json!({"ok": false, "error": "target_mismatch"}));
             }
-        } else if let Some(b) = ctx.bound.as_mut()
-            && target_id.is_none_or(|id| id == b.identity.target_id)
-            && b.display.is_some()
-        {
-            let mut clear_args = Object::new();
-            clear_args.insert("mode".to_owned(), "cancel".into());
-            if let Some(id) = display_id
-                .or_else(|| b.display.as_ref().map(|d| d.display_id.as_str()))
-            {
-                clear_args.insert("display_id".to_owned(), id.into());
+            if let Some(req_id) = display_id {
+                // Verify explicit display_id against the active display BEFORE clearing or
+                // dropping ctx.pending so a stale cancel/deny never tears down a newer generation.
+                if !p.display.as_ref().is_some_and(|d| d.display_id == req_id) {
+                    let (preserved, lost) = verify_prior_bound(ctx);
+                    if lost {
+                        ctx.last_error = Some("prior_binding_lost".to_owned());
+                    }
+                    return Ok(json!({
+                        "ok": false,
+                        "error": if lost { "prior_binding_lost" } else { "display_not_active" },
+                        "candidate_error": "display_not_active",
+                        "prior_binding_preserved": preserved,
+                        "prior_binding_lost": lost,
+                    }));
+                }
+                let mut clear_args = Object::new();
+                clear_args.insert("mode".to_owned(), "cancel".into());
+                clear_args.insert("display_id".to_owned(), req_id.into());
+                match p
+                    .connection
+                    .call("qkm_clear_target_display", clear_args, cancel)
+                {
+                    Ok(resp)
+                        if resp["ok"].as_bool() == Some(true)
+                            && resp["result"]["cleared"].as_bool() == Some(true) =>
+                    {
+                        drop(ctx.pending.take());
+                    }
+                    Ok(_) => {
+                        let (preserved, lost) = verify_prior_bound(ctx);
+                        if lost {
+                            ctx.last_error = Some("prior_binding_lost".to_owned());
+                        }
+                        return Ok(json!({
+                            "ok": false,
+                            "error": if lost { "prior_binding_lost" } else { "display_not_active" },
+                            "candidate_error": "display_not_active",
+                            "cleared": false,
+                            "prior_binding_preserved": preserved,
+                            "prior_binding_lost": lost,
+                        }));
+                    }
+                    Err(err) if err.code == "cancelled" => {
+                        drop(ctx.pending.take());
+                        return Err(err);
+                    }
+                    Err(_) => {
+                        drop(ctx.pending.take());
+                    }
+                }
+            } else {
+                if let Some(id) = p.display.as_ref().map(|d| d.display_id.clone()) {
+                    let mut clear_args = Object::new();
+                    clear_args.insert("mode".to_owned(), "cancel".into());
+                    clear_args.insert("display_id".to_owned(), id.into());
+                    if let Err(err) = p
+                        .connection
+                        .call("qkm_clear_target_display", clear_args, cancel)
+                        && err.code == "cancelled"
+                    {
+                        drop(ctx.pending.take());
+                        return Err(err);
+                    }
+                }
+                drop(ctx.pending.take());
             }
-            let _ = b
-                .connection
-                .call("qkm_clear_target_display", clear_args, cancel);
-            b.display = None;
+        } else if let Some(b) = ctx.bound.as_mut() {
+            if target_id.is_some_and(|id| id != b.identity.target_id) {
+                return Ok(json!({"ok": false, "error": "target_mismatch"}));
+            }
+            if let Some(req_id) = display_id {
+                if !b.display.as_ref().is_some_and(|d| d.display_id == req_id) {
+                    let (preserved, lost) = verify_prior_bound(ctx);
+                    if lost {
+                        ctx.last_error = Some("prior_binding_lost".to_owned());
+                    }
+                    return Ok(json!({
+                        "ok": false,
+                        "error": if lost { "prior_binding_lost" } else { "display_not_active" },
+                        "candidate_error": "display_not_active",
+                        "prior_binding_preserved": preserved,
+                        "prior_binding_lost": lost,
+                    }));
+                }
+                let mut clear_args = Object::new();
+                clear_args.insert("mode".to_owned(), "cancel".into());
+                clear_args.insert("display_id".to_owned(), req_id.into());
+                if let Err(err) = b.connection.verify_pipe() {
+                    drop(ctx.bound.take());
+                    ctx.last_error = Some("prior_binding_lost".to_owned());
+                    return Ok(json!({
+                        "ok": false,
+                        "error": "prior_binding_lost",
+                        "candidate_error": err.code,
+                        "prior_binding_preserved": false,
+                        "prior_binding_lost": true,
+                    }));
+                }
+                *touched_bound = true;
+                let resp = b
+                    .connection
+                    .call("qkm_clear_target_display", clear_args, cancel)?;
+                if resp["ok"].as_bool() == Some(true)
+                    && resp["result"]["cleared"].as_bool() == Some(true)
+                {
+                    b.display = None;
+                } else {
+                    return Ok(json!({
+                        "ok": false,
+                        "error": "display_not_active",
+                        "cleared": false,
+                        "prior_binding_preserved": true,
+                        "prior_binding_lost": false,
+                    }));
+                }
+            } else if let Some(id) = b.display.as_ref().map(|d| d.display_id.clone()) {
+                let mut clear_args = Object::new();
+                clear_args.insert("mode".to_owned(), "cancel".into());
+                clear_args.insert("display_id".to_owned(), id.into());
+                if b.connection.verify_pipe().is_ok() {
+                    *touched_bound = true;
+                    let resp = b
+                        .connection
+                        .call("qkm_clear_target_display", clear_args, cancel)?;
+                    if resp["ok"].as_bool() == Some(true)
+                        && resp["result"]["cleared"].as_bool() == Some(true)
+                    {
+                        b.display = None;
+                    }
+                }
+            }
+        } else if display_id.is_some() {
+            return Ok(json!({"ok": false, "error": "display_not_active"}));
         }
+
         let (preserved, lost) = verify_prior_bound(ctx);
         if lost {
+            ctx.last_error = Some("prior_binding_lost".to_owned());
             return Ok(json!({
                 "ok": false,
                 "error": "prior_binding_lost",
@@ -1684,6 +2100,8 @@ mod tests {
                 .join("qkm-nonexistent-previous-target-dir")
                 .join("instance.json"),
             credential_mode: CredentialMode::LegacyV1,
+            root_binding: None,
+            parent_binding: None,
         };
         let identity = SessionIdentity {
             target_id: resolved.target_id(),
@@ -1712,6 +2130,7 @@ mod tests {
             &resolved,
             &mut slot,
             true,
+            None,
         );
         assert_eq!(show_resp["result"]["target_id"], identity.target_id);
         assert!(!slot.as_ref().unwrap().foreground_verified);
@@ -1730,9 +2149,31 @@ mod tests {
             &resolved,
             &mut slot,
             false,
+            Some(&disp_id),
         );
         assert!(slot.as_ref().unwrap().foreground_verified);
         assert_eq!(slot.as_ref().unwrap().expires_at, initial_exp);
+
+        // Stale display_id observe returning display_active=false / mismatch MUST NOT clear newer generation or latch.
+        let old_id = "0".repeat(32);
+        decorate_and_update_display(
+            json!({
+                "ok": true,
+                "result": {
+                    "display_active": false,
+                    "display_state": "mismatch",
+                    "display_id": null,
+                    "display_foreground_verified": false
+                }
+            }),
+            &identity,
+            &resolved,
+            &mut slot,
+            false,
+            Some(&old_id),
+        );
+        assert_eq!(slot.as_ref().unwrap().display_id, disp_id);
+        assert!(slot.as_ref().unwrap().foreground_verified);
 
         // Previous-target read-only operation query against exited/missing A reports unknown honestly.
         let recorded = RecordedOperation {
@@ -1768,8 +2209,810 @@ mod tests {
                 executable: exe.clone(),
                 discovery_path: PathBuf::from(format!(r"C:\tmp\t{i}\instance.json")),
                 credential_mode: CredentialMode::LegacyV1,
+                root_binding: None,
+                parent_binding: None,
             });
         }
         assert_eq!(ctx.imported.len(), MAX_IMPORTED_TARGETS);
+    }
+
+    fn make_mock_bound(
+        instance: [u8; 16],
+        discovery_path: PathBuf,
+        handler: impl FnMut(&str, &Object) -> Value + Send + 'static,
+    ) -> (BoundSession, crate::native::MockPipeServer) {
+        let own = own_identity().unwrap();
+        let fid = file_identity(&own.executable).unwrap();
+        let resolved = ResolvedTarget {
+            executable: own.executable.clone(),
+            discovery_path,
+            credential_mode: CredentialMode::LegacyV1,
+            root_binding: None,
+            parent_binding: None,
+        };
+        let (pipe, server) = crate::native::MockPipeServer::spawn(instance, handler);
+        let connection = Connection::from_pipe_for_test(pipe, resolved.clone(), fid, 1 | 2 | 128);
+        let identity = SessionIdentity {
+            target_id: resolved.target_id(),
+            instance: lower_hex(&instance),
+            stamp: own.stamp,
+            file_id: fid,
+        };
+        (
+            BoundSession {
+                connection,
+                identity,
+                resolved,
+                bound_at_unix: now_unix(),
+                display: None,
+            },
+            server,
+        )
+    }
+
+    fn make_mock_pending(
+        instance: [u8; 16],
+        discovery_path: PathBuf,
+        handler: impl FnMut(&str, &Object) -> Value + Send + 'static,
+    ) -> (PendingSession, crate::native::MockPipeServer) {
+        let (bound, server) = make_mock_bound(instance, discovery_path, handler);
+        (
+            PendingSession {
+                connection: bound.connection,
+                identity: bound.identity,
+                resolved: bound.resolved,
+                display: None,
+            },
+            server,
+        )
+    }
+
+    fn write_test_private_discovery(dir: &std::path::Path, instance_hex: &str) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let own = own_identity().unwrap();
+        let path = dir.join("instance.json");
+        let payload = json!({
+            "version": 1,
+            "instance": instance_hex,
+            "pipe": format!(r"\\.\pipe\QKeyMapper.Automation.{instance_hex}"),
+            "pid": own.stamp.pid.get().to_string(),
+            "created": own.stamp.created.get().to_string(),
+            "session": own.session.to_string(),
+            "executable": own.executable.to_string_lossy(),
+        });
+        std::fs::write(&path, serde_json::to_vec(&payload).unwrap()).unwrap();
+        // Set private 1-ACE protected ACL on dir and file via PowerShell/icacls using current user.
+        let whoami = std::process::Command::new("whoami")
+            .arg("/user")
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&whoami.stdout);
+        let sid = out
+            .split_whitespace()
+            .find(|tok| tok.starts_with("S-1-"))
+            .unwrap()
+            .to_owned();
+        let grant_dir = format!("*{sid}:(OI)(CI)F");
+        assert!(
+            std::process::Command::new("icacls")
+                .arg(dir)
+                .args(["/inheritance:r", "/grant:r", &grant_dir, "/Q"])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        let grant_file = format!("*{sid}:F");
+        assert!(
+            std::process::Command::new("icacls")
+                .arg(&path)
+                .args(["/inheritance:r", "/grant:r", &grant_file, "/Q"])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        path
+    }
+
+    #[test]
+    fn stale_display_generation_observe_cancel_and_deny_preserve_newer_display_and_bound() {
+        let mut nonce = [0u8; 8];
+        getrandom::fill(&mut nonce).unwrap();
+        let base = std::env::temp_dir().join(format!("qkm-bridge-gen-{}", lower_hex(&nonce)));
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(base.clone());
+
+        let mut inst_a = [0u8; 16];
+        let mut inst_p = [0u8; 16];
+        getrandom::fill(&mut inst_a).unwrap();
+        getrandom::fill(&mut inst_p).unwrap();
+        let disc_a = write_test_private_discovery(&base.join("a"), &lower_hex(&inst_a));
+        let disc_p = write_test_private_discovery(&base.join("p"), &lower_hex(&inst_p));
+
+        let (bound_a, _srv_a) = make_mock_bound(inst_a, disc_a, |method, _| {
+            json!({"ok": true, "result": {"method": method}})
+        });
+
+        let id1 = "1".repeat(32);
+        let id2 = "2".repeat(32);
+        let id1_srv = id1.clone();
+        let id2_srv = id2.clone();
+        let mut show_count = 0u64;
+        let (pending_p, _srv_p) = make_mock_pending(inst_p, disc_p, move |method, args| {
+            match method {
+                "qkm_show_target_window" => {
+                    show_count += 1;
+                    let id = if show_count == 1 { &id1_srv } else { &id2_srv };
+                    json!({
+                        "ok": true,
+                        "result": {
+                            "display_active": true,
+                            "display_state": "active",
+                            "display_id": id,
+                            "display_generation": show_count as f64,
+                            "ttl_ms": 300000,
+                            "display_foreground_verified": false
+                        }
+                    })
+                }
+                "qkm_observe_target_window" => {
+                    let req = args.get("display_id").and_then(Value::as_str);
+                    if req == Some(id2_srv.as_str()) {
+                        json!({
+                            "ok": true,
+                            "result": {
+                                "display_active": true,
+                                "display_state": "active",
+                                "display_id": id2_srv,
+                                "display_generation": 2.0,
+                                "display_foreground_verified": true
+                            }
+                        })
+                    } else {
+                        json!({
+                            "ok": true,
+                            "result": {
+                                "display_active": false,
+                                "display_state": "mismatch",
+                                "display_id": null,
+                                "display_foreground_verified": false
+                            }
+                        })
+                    }
+                }
+                "qkm_clear_target_display" => {
+                    let mode = args.get("mode").and_then(Value::as_str).unwrap_or("");
+                    let req = args.get("display_id").and_then(Value::as_str);
+                    if req == Some(id2_srv.as_str()) {
+                        json!({
+                            "ok": true,
+                            "result": {
+                                "cleared": true,
+                                "consumed": mode == "consume_confirm",
+                                "mode": mode,
+                                "display_id": id2_srv,
+                                "display_generation": 2.0
+                            }
+                        })
+                    } else {
+                        json!({
+                            "ok": true,
+                            "result": {
+                                "cleared": false,
+                                "consumed": false,
+                                "mode": mode,
+                                "display_id": req
+                            }
+                        })
+                    }
+                }
+                _ => json!({"ok": false, "error": {"code": "unsupported", "message": "x"}}),
+            }
+        });
+
+        let target_p_id = pending_p.identity.target_id.clone();
+        let target_a_id = bound_a.identity.target_id.clone();
+        let mut ctx = SessionContext::new(LaunchMode::MultiTarget {
+            discovery_root: None,
+        });
+        ctx.bound = Some(bound_a);
+        ctx.pending = Some(pending_p);
+
+        let state = Mutex::new(State {
+            status: ctx.status_json(),
+            active: None,
+            closing: false,
+            stopped: false,
+        });
+        let cancel = Cancel::new().unwrap();
+        let mut touched = false;
+
+        // Show gen 1, then re-show gen 2, then observe gen 2 -> foreground latch becomes true.
+        perform(
+            Operation::ShowTargetWindow {
+                target_id: Some(target_p_id.clone()),
+            },
+            &mut ctx,
+            None,
+            &cancel,
+            &state,
+            None,
+            &mut touched,
+        )
+        .unwrap();
+        assert_eq!(ctx.pending.as_ref().unwrap().display.as_ref().unwrap().display_id, id1);
+
+        perform(
+            Operation::ShowTargetWindow {
+                target_id: Some(target_p_id.clone()),
+            },
+            &mut ctx,
+            None,
+            &cancel,
+            &state,
+            None,
+            &mut touched,
+        )
+        .unwrap();
+        assert_eq!(ctx.pending.as_ref().unwrap().display.as_ref().unwrap().display_id, id2);
+
+        perform(
+            Operation::ObserveTargetWindow {
+                target_id: Some(target_p_id.clone()),
+                display_id: Some(id2.clone()),
+            },
+            &mut ctx,
+            None,
+            &cancel,
+            &state,
+            None,
+            &mut touched,
+        )
+        .unwrap();
+        assert!(ctx.pending.as_ref().unwrap().display.as_ref().unwrap().foreground_verified);
+
+        // Stale observe for id1 must NOT clear id2 or its latch.
+        let stale_obs = perform(
+            Operation::ObserveTargetWindow {
+                target_id: Some(target_p_id.clone()),
+                display_id: Some(id1.clone()),
+            },
+            &mut ctx,
+            None,
+            &cancel,
+            &state,
+            None,
+            &mut touched,
+        )
+        .unwrap();
+        assert_eq!(stale_obs["result"]["display_state"], "mismatch");
+        assert_eq!(ctx.pending.as_ref().unwrap().display.as_ref().unwrap().display_id, id2);
+        assert!(ctx.pending.as_ref().unwrap().display.as_ref().unwrap().foreground_verified);
+
+        // Stale cancel and deny for id1 must reject without dropping pending, id2, latch, or bound A.
+        for action in ["cancel", "deny"] {
+            let resp = perform(
+                Operation::ConfirmTargetBinding {
+                    action: action.to_owned(),
+                    target_id: Some(target_p_id.clone()),
+                    display_id: Some(id1.clone()),
+                },
+                &mut ctx,
+                None,
+                &cancel,
+                &state,
+                None,
+                &mut touched,
+            )
+            .unwrap();
+            assert_eq!(resp["ok"], false);
+            assert_eq!(resp["error"], "display_not_active");
+            assert_eq!(resp["prior_binding_preserved"], true);
+            assert!(ctx.pending.is_some());
+            assert_eq!(ctx.pending.as_ref().unwrap().display.as_ref().unwrap().display_id, id2);
+            assert!(ctx.pending.as_ref().unwrap().display.as_ref().unwrap().foreground_verified);
+            assert_eq!(ctx.bound.as_ref().unwrap().identity.target_id, target_a_id);
+        }
+
+        // Confirming with the live id2 succeeds and promotes P to bound!
+        let confirmed = perform(
+            Operation::ConfirmTargetBinding {
+                action: "confirm".to_owned(),
+                target_id: Some(target_p_id.clone()),
+                display_id: Some(id2.clone()),
+            },
+            &mut ctx,
+            None,
+            &cancel,
+            &state,
+            None,
+            &mut touched,
+        )
+        .unwrap();
+        assert_eq!(confirmed["ok"], true);
+        assert_eq!(confirmed["result"]["target_id"], target_p_id);
+        assert!(ctx.pending.is_none());
+        assert_eq!(ctx.bound.as_ref().unwrap().identity.target_id, target_p_id);
+        assert!(ctx.has_switched_targets);
+
+        // Bound-slot regression: showing gen 3 (reusing id2 on mock server) on bound P,
+        // latching foreground, then sending stale observe/cancel/deny for id1 preserves bound display!
+        perform(
+            Operation::ShowTargetWindow {
+                target_id: Some(target_p_id.clone()),
+            },
+            &mut ctx,
+            None,
+            &cancel,
+            &state,
+            None,
+            &mut touched,
+        )
+        .unwrap();
+        perform(
+            Operation::ObserveTargetWindow {
+                target_id: Some(target_p_id.clone()),
+                display_id: Some(id2.clone()),
+            },
+            &mut ctx,
+            None,
+            &cancel,
+            &state,
+            None,
+            &mut touched,
+        )
+        .unwrap();
+        assert!(ctx.bound.as_ref().unwrap().display.as_ref().unwrap().foreground_verified);
+
+        let bound_stale_obs = perform(
+            Operation::ObserveTargetWindow {
+                target_id: Some(target_p_id.clone()),
+                display_id: Some(id1.clone()),
+            },
+            &mut ctx,
+            None,
+            &cancel,
+            &state,
+            None,
+            &mut touched,
+        )
+        .unwrap();
+        assert_eq!(bound_stale_obs["result"]["display_state"], "mismatch");
+        assert_eq!(ctx.bound.as_ref().unwrap().display.as_ref().unwrap().display_id, id2);
+        assert!(ctx.bound.as_ref().unwrap().display.as_ref().unwrap().foreground_verified);
+
+        for action in ["cancel", "deny"] {
+            let resp = perform(
+                Operation::ConfirmTargetBinding {
+                    action: action.to_owned(),
+                    target_id: Some(target_p_id.clone()),
+                    display_id: Some(id1.clone()),
+                },
+                &mut ctx,
+                None,
+                &cancel,
+                &state,
+                None,
+                &mut touched,
+            )
+            .unwrap();
+            assert_eq!(resp["ok"], false);
+            assert_eq!(resp["error"], "display_not_active");
+            assert_eq!(ctx.bound.as_ref().unwrap().display.as_ref().unwrap().display_id, id2);
+            assert!(ctx.bound.as_ref().unwrap().display.as_ref().unwrap().foreground_verified);
+        }
+    }
+
+    #[test]
+    fn operation_routing_enforces_disconnect_gate_and_unknown_after_eviction() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let mut inst_a = [0u8; 16];
+        let mut inst_b = [0u8; 16];
+        getrandom::fill(&mut inst_a).unwrap();
+        getrandom::fill(&mut inst_b).unwrap();
+
+        let b_get_op_calls = Arc::new(AtomicUsize::new(0));
+        let b_calls_clone = b_get_op_calls.clone();
+
+        let (bound_b, _srv_b) = make_mock_bound(
+            inst_b,
+            PathBuf::from(r"C:\tmp\qkm-op-route-b\instance.json"),
+            move |method, args| {
+                if method == "qkm_get_operation" {
+                    b_calls_clone.fetch_add(1, Ordering::SeqCst);
+                    json!({
+                        "ok": true,
+                        "result": {
+                            "operation_id": args.get("operation_id").cloned().unwrap_or(Value::Null),
+                            "status": "completed",
+                            "from": "B"
+                        }
+                    })
+                } else {
+                    json!({"ok": true, "result": {"method": method}})
+                }
+            },
+        );
+
+        let own = own_identity().unwrap();
+        let target_a = ResolvedTarget {
+            executable: own.executable.clone(),
+            discovery_path: PathBuf::from(r"C:\tmp\qkm-op-route-a\instance.json"),
+            credential_mode: CredentialMode::LegacyV1,
+            root_binding: None,
+            parent_binding: None,
+        };
+        let op_a_evicted = "a".repeat(32);
+        let op_b_live = "b".repeat(32);
+
+        // 1. MultiTarget: record opA for A, then evict it by recording 256 operations on B.
+        let mut ctx = SessionContext::new(LaunchMode::MultiTarget {
+            discovery_root: None,
+        });
+        ctx.op_history.push_back(RecordedOperation {
+            operation_id: op_a_evicted.clone(),
+            target: target_a.clone(),
+            target_id: target_a.target_id(),
+            instance: lower_hex(&inst_a),
+            stamp: own.stamp,
+            file_id: file_identity(&own.executable).unwrap(),
+        });
+        ctx.bound = Some(bound_b);
+        ctx.has_switched_targets = true;
+        for i in 0..MAX_OPERATION_HISTORY {
+            ctx.record_operation(format!("{i:032x}"));
+        }
+        assert!(ctx.op_history_evicted);
+        ctx.record_operation(op_b_live.clone());
+
+        let state = Mutex::new(State {
+            status: ctx.status_json(),
+            active: None,
+            closing: false,
+            stopped: false,
+        });
+        let cancel = Cancel::new().unwrap();
+        let mut touched = false;
+
+        // Evicted opA must NOT be routed to B; returns unknown_provenance with operation_history_evicted.
+        let mut args_evicted = Object::new();
+        args_evicted.insert("operation_id".to_owned(), op_a_evicted.clone().into());
+        let resp_evicted = perform(
+            Operation::Request("qkm_get_operation", args_evicted),
+            &mut ctx,
+            None,
+            &cancel,
+            &state,
+            None,
+            &mut touched,
+        )
+        .unwrap();
+        assert_eq!(resp_evicted["ok"], true);
+        assert_eq!(resp_evicted["result"]["status"], "unknown");
+        assert_eq!(resp_evicted["result"]["result_known"], false);
+        assert_eq!(resp_evicted["result"]["operation_target_scope"], "unknown_provenance");
+        assert_eq!(resp_evicted["result"]["reason"], "operation_history_evicted");
+        assert_eq!(b_get_op_calls.load(Ordering::SeqCst), 0);
+        assert!(!touched);
+
+        // Proven opB IS routed to B.
+        let mut args_b = Object::new();
+        args_b.insert("operation_id".to_owned(), op_b_live.clone().into());
+        let resp_b = perform(
+            Operation::Request("qkm_get_operation", args_b),
+            &mut ctx,
+            None,
+            &cancel,
+            &state,
+            None,
+            &mut touched,
+        )
+        .unwrap();
+        assert_eq!(resp_b["ok"], true);
+        assert_eq!(resp_b["result"]["from"], "B");
+        assert_eq!(b_get_op_calls.load(Ordering::SeqCst), 1);
+        assert!(touched);
+
+        // 2. Unbound MultiTarget (after disconnect/drop) rejects qkm_get_operation with target_not_bound
+        //    even if an old op_id were supplied.
+        drop(ctx.bound.take());
+        let mut args_unbound = Object::new();
+        args_unbound.insert("operation_id".to_owned(), op_b_live.clone().into());
+        let resp_unbound = perform(
+            Operation::Request("qkm_get_operation", args_unbound),
+            &mut ctx,
+            None,
+            &cancel,
+            &state,
+            None,
+            &mut touched,
+        )
+        .unwrap();
+        assert_eq!(resp_unbound["ok"], false);
+        assert_eq!(resp_unbound["error"], "target_not_bound");
+
+        // 3. Explicit Disconnect in SingleTarget clears op_history and returns not_connected
+        //    (never silently reconnects to the old target).
+        for (is_multi, expected_err) in [(false, "not_connected"), (true, "target_not_bound")] {
+            let mut inst = [0u8; 16];
+            getrandom::fill(&mut inst).unwrap();
+            let op_live = "e".repeat(32);
+            let op_live_srv = op_live.clone();
+            let (bound_disc, _srv_disc) = make_mock_bound(
+                inst,
+                PathBuf::from(r"C:\tmp\qkm-disc-test\instance.json"),
+                move |method, _| {
+                    if method == "qkm_start_mapping" {
+                        json!({"ok": true, "result": {"operation_id": op_live_srv}})
+                    } else {
+                        json!({"ok": true, "result": {"method": method}})
+                    }
+                },
+            );
+            let mode = if is_multi {
+                LaunchMode::MultiTarget {
+                    discovery_root: None,
+                }
+            } else {
+                LaunchMode::SingleTarget(Target {
+                    executable: own.executable.clone(),
+                    discovery: Some(target_a.discovery_path.clone()),
+                })
+            };
+            let (sender, queue) = mpsc::channel();
+            let st_arc = Arc::new(Mutex::new(State {
+                status: json!({"status": "disconnected", "bound": false}),
+                active: None,
+                closing: false,
+                stopped: false,
+            }));
+            let st_w = st_arc.clone();
+            let th = thread::spawn(move || {
+                let mut c = SessionContext::new(mode);
+                c.bound = Some(bound_disc);
+                st_w.lock().unwrap().status = c.status_json();
+                run_command_loop(&mut c, None, queue, st_w);
+            });
+            let br = Bridge {
+                state: st_arc,
+                sender,
+            };
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                // Issue op while connected so it enters op_history.
+                let start = br
+                    .request("qkm_start_mapping", Object::new())
+                    .unwrap()
+                    .reply
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(start["ok"], true);
+                assert_eq!(start["result"]["operation_id"], op_live);
+
+                // Explicit disconnect must clear bound AND op_history.
+                br.disconnect();
+                // Wait briefly for Disconnect command to finish clearing closing=false.
+                for _ in 0..100 {
+                    if br.state()["busy"] == false && br.state()["bound"] == false {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(5));
+                }
+                let mut args_after = Object::new();
+                args_after.insert("operation_id".to_owned(), op_live.clone().into());
+                let after = br
+                    .request("qkm_get_operation", args_after)
+                    .unwrap()
+                    .reply
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(after["ok"], false);
+                assert_eq!(after["error"], expected_err);
+            });
+            br.stop();
+            th.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn cancelling_previous_target_query_preserves_healthy_bound_session() {
+        let mut inst_a = [0u8; 16];
+        let mut inst_b = [0u8; 16];
+        getrandom::fill(&mut inst_a).unwrap();
+        getrandom::fill(&mut inst_b).unwrap();
+
+        let (bound_b, _srv_b) = make_mock_bound(
+            inst_b,
+            PathBuf::from(r"C:\tmp\qkm-cancel-b\instance.json"),
+            |method, _| json!({"ok": true, "result": {"method": method, "alive": true}}),
+        );
+        let own = own_identity().unwrap();
+        let target_a = ResolvedTarget {
+            executable: own.executable.clone(),
+            discovery_path: PathBuf::from(r"C:\tmp\qkm-cancel-a\instance.json"),
+            credential_mode: CredentialMode::LegacyV1,
+            root_binding: None,
+            parent_binding: None,
+        };
+        let op_a = "d".repeat(32);
+
+        let (sender, queue) = mpsc::channel();
+        let state = Arc::new(Mutex::new(State {
+            status: json!({"status": "disconnected", "mode": "multi_target", "bound": false}),
+            active: None,
+            closing: false,
+            stopped: false,
+        }));
+        let state_worker = state.clone();
+        let op_a_init = op_a.clone();
+        let worker_thread = thread::spawn(move || {
+            let mut ctx = SessionContext::new(LaunchMode::MultiTarget {
+                discovery_root: None,
+            });
+            ctx.op_history.push_back(RecordedOperation {
+                operation_id: op_a_init,
+                target: target_a.clone(),
+                target_id: target_a.target_id(),
+                instance: lower_hex(&inst_a),
+                stamp: own.stamp,
+                file_id: file_identity(&own.executable).unwrap(),
+            });
+            ctx.bound = Some(bound_b);
+            ctx.has_switched_targets = true;
+            state_worker.lock().unwrap().status = ctx.status_json();
+            run_command_loop(&mut ctx, None, queue, state_worker);
+        });
+        let bridge = Bridge {
+            state: state.clone(),
+            sender: sender.clone(),
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            // Submit a pre-cancelled qkm_get_operation(opA) through the real run_command_loop.
+            let cancelled = Cancel::new().unwrap();
+            cancelled.signal().unwrap();
+            let (reply_tx, reply_rx) = oneshot::channel();
+            let mut args = Object::new();
+            args.insert("operation_id".to_owned(), op_a.into());
+            {
+                let mut inner = state.lock().unwrap();
+                inner.active = Some(cancelled.clone());
+            }
+            sender
+                .send(Command::Run(
+                    Operation::Request("qkm_get_operation", args),
+                    cancelled,
+                    reply_tx,
+                ))
+                .unwrap();
+            let resp = reply_rx.await.unwrap().unwrap();
+            assert_eq!(resp["ok"], false);
+            assert_eq!(resp["error"], "cancelled");
+            assert_eq!(resp["prior_binding_preserved"], true);
+            assert_eq!(resp["prior_binding_lost"], false);
+
+            // Healthy bound B MUST stay connected and readable without re-confirming.
+            let st = bridge.state();
+            assert_eq!(st["status"], "connected");
+            assert_eq!(st["bound"], true);
+            let ok = bridge
+                .request("qkm_get_state", Object::new())
+                .unwrap()
+                .reply
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(ok["ok"], true);
+            assert_eq!(ok["result"]["alive"], true);
+        });
+        bridge.stop();
+        worker_thread.join().unwrap();
+    }
+
+    #[test]
+    fn candidate_failure_reports_prior_binding_lost_when_original_target_exited() {
+        let mut inst_a = [0u8; 16];
+        let mut inst_b = [0u8; 16];
+        getrandom::fill(&mut inst_a).unwrap();
+        getrandom::fill(&mut inst_b).unwrap();
+
+        let (bound_a, srv_a) = make_mock_bound(
+            inst_a,
+            PathBuf::from(r"C:\tmp\qkm-prior-a\instance.json"),
+            |method, _| json!({"ok": true, "result": {"method": method}}),
+        );
+        let own = own_identity().unwrap();
+        let missing_b = ResolvedTarget {
+            executable: own.executable.clone(),
+            discovery_path: PathBuf::from(r"C:\tmp\qkm-prior-b-missing\instance.json"),
+            credential_mode: CredentialMode::LegacyV1,
+            root_binding: None,
+            parent_binding: None,
+        };
+        let b_id = missing_b.target_id();
+
+        let (sender, queue) = mpsc::channel();
+        let state = Arc::new(Mutex::new(State {
+            status: json!({"status": "disconnected", "mode": "multi_target", "bound": false}),
+            active: None,
+            closing: false,
+            stopped: false,
+        }));
+        let state_worker = state.clone();
+        let worker_thread = thread::spawn(move || {
+            let mut ctx = SessionContext::new(LaunchMode::MultiTarget {
+                discovery_root: None,
+            });
+            ctx.cache_candidate(missing_b);
+            ctx.bound = Some(bound_a);
+            state_worker.lock().unwrap().status = ctx.status_json();
+            run_command_loop(&mut ctx, None, queue, state_worker);
+        });
+        let bridge = Bridge {
+            state: state.clone(),
+            sender,
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        rt.block_on(async {
+            // Case 1: While A is alive, failing Connect to missing B preserves A as connected.
+            let pending1 = bridge
+                .submit(Operation::Connect {
+                    pair: false,
+                    target_id: Some(b_id.clone()),
+                })
+                .unwrap();
+            let resp1 = pending1.reply.await.unwrap().unwrap();
+            assert_eq!(resp1["ok"], false);
+            assert_eq!(resp1["error"], "application_unavailable");
+            assert_eq!(resp1["candidate_error"], "application_unavailable");
+            assert_eq!(resp1["prior_binding_preserved"], true);
+            assert_eq!(resp1["prior_binding_lost"], false);
+            let st1 = bridge.state();
+            assert_eq!(st1["status"], "connected");
+            assert_eq!(st1["bound"], true);
+
+            // Case 2: Server A exits (drops pipe), then Connect to missing B fails -> MUST
+            // report prior_binding_lost (never status="connected" for dead A) + preserve B's candidate_error!
+            srv_a.close();
+            let pending2 = bridge
+                .submit(Operation::Connect {
+                    pair: false,
+                    target_id: Some(b_id.clone()),
+                })
+                .unwrap();
+            let resp2 = pending2.reply.await.unwrap().unwrap();
+            assert_eq!(resp2["ok"], false);
+            assert_eq!(resp2["error"], "prior_binding_lost");
+            assert_eq!(resp2["candidate_error"], "application_unavailable");
+            assert_eq!(resp2["prior_binding_preserved"], false);
+            assert_eq!(resp2["prior_binding_lost"], true);
+            let st2 = bridge.state();
+            assert_eq!(st2["status"], "disconnected");
+            assert_eq!(st2["bound"], false);
+            assert_eq!(st2["error"], "prior_binding_lost");
+            assert_eq!(st2["candidate_error"], "application_unavailable");
+            assert_eq!(st2["prior_binding_lost"], true);
+        });
+        bridge.stop();
+        worker_thread.join().unwrap();
     }
 }
