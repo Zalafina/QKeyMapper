@@ -22,7 +22,8 @@ quint32 minimumScopes(const QString &method)
     if (method == QStringLiteral("qkm_preview_changes") || method == QStringLiteral("qkm_apply_changes")
         || method == QStringLiteral("qkm_cancel_changes"))
         return Read | Configure;
-    if (method == QStringLiteral("qkm_start_mapping") || method == QStringLiteral("qkm_stop_mapping"))
+    if (method == QStringLiteral("qkm_start_mapping") || method == QStringLiteral("qkm_stop_mapping")
+        || method == QStringLiteral("qkm_probe_ibinput"))
         return Read | RunMapping;
     for (const char *name : {"qkm_get_capabilities", "qkm_get_state", "qkm_query", "qkm_get_help",
                             "qkm_get_operation", "qkm_wait_state", "qkm_export_macros", "qkm_export_mapping_table",
@@ -285,6 +286,7 @@ int AutomationSessionServer::findPair(const QString &pairId) const
 
 void AutomationSessionServer::clearSession()
 {
+    const bool hadSession = m_stage == Stage::Ready || !m_connection.isEmpty();
     const QString request = std::exchange(m_pairingRequest, {});
     m_stage = Stage::Idle;
     m_connection.clear();
@@ -293,6 +295,7 @@ void AutomationSessionServer::clearSession()
     eraseSecret(m_pair.secret);
     m_pair = {};
     m_binding = {};
+    if (hadSession) emit sessionClosed();
     if (!request.isEmpty()) {
         QTimer::singleShot(0, this, [this, request]() {
             emit pairingFinished(request, false, QStringLiteral("connection_closed"));
@@ -429,6 +432,7 @@ void AutomationSessionServer::onMessage(const QString &connectionId, const QJson
         return;
     }
     if ((m_pair.scopes & required) != required) {
+        emit permissionDenied(method.toString(), m_pair.pairId, m_pair.permissionEpoch);
         replyError(connectionId, requestId, QStringLiteral("permission_denied"), QStringLiteral("Required permission was not granted."));
         return;
     }

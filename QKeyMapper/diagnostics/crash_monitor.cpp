@@ -55,6 +55,7 @@ void QkmCrashMonitor::announce()
     }
     if (error && !unavailableReported) {
         unavailableReported = true;
+        emit diagnosticUnavailable(static_cast<quint32>(error));
         emit diagnosticMessage(tr("Crash diagnostics unavailable (error %1).").arg(error));
     }
     if (pendingResult) { pendingResult = false; receiveResult(); }
@@ -64,6 +65,7 @@ void QkmCrashMonitor::receiveResult()
     if (!uiReady) { pendingResult = true; return; }
     Result result = {};
     if (!readResult(result)) return;
+    emit diagnosticResultObserved(result);
     if (result.kind == Cleanup) {
         if (result.error) emit diagnosticMessage(tr("Diagnostic file cleanup failed (error %1).").arg(result.error));
     } else if (result.status == Complete) {

@@ -25,6 +25,7 @@
 #include <QPointer>
 #include <QJsonObject>
 #include <QDeadlineTimer>
+#include <atomic>
 #include <memory>
 #include <optional>
 #include <functional>
@@ -105,8 +106,9 @@ class QkmIbInputPopup;
 #include "qmappingsequenceedit.h"
 #include "qpointpickerdialog.h"
 
-namespace QkmAutomation { class ControlDialog; class MappingChangeStore; class WindowAccess; struct AutomationRequest;
-struct ConfigurationSaveBinding; struct MappingChangeOwner; struct MappingChangePreview; struct MappingChangeRequest; }
+namespace QkmAutomation { class ControlDialog; class DiagnosticEventLog; class MappingChangeStore; class WindowAccess; struct AutomationRequest;
+struct ConfigurationSaveBinding; struct DiagnosticEventOwner; struct MappingChangeOwner; struct MappingChangePreview; struct MappingChangeRequest; }
+namespace QkmDiagnostics { struct Result; }
 
 namespace Ui {
 class QKeyMapper;
@@ -1429,6 +1431,8 @@ public:
     explicit QKeyMapper(QWidget *parent = Q_NULLPTR);
     ~QKeyMapper();
     bool showMcpControlDialog();
+    void recordExternalDiagnosticUnavailable(quint32 error);
+    void recordExternalDiagnosticResult(const QkmDiagnostics::Result &result);
 
     static QKeyMapper *getInstance()
     {
@@ -2489,6 +2493,14 @@ private:
         const QkmAutomation::MappingChangePreview *applying);
     void handleAutomationRequest(const QkmAutomation::AutomationRequest &request);
     void handleAutomationCatalogQuery(const QkmAutomation::AutomationRequest &request);
+    void handleAutomationDiagnosticEventsQuery(const QkmAutomation::AutomationRequest &request);
+    void handleAutomationDiagnosticsQuery(const QkmAutomation::AutomationRequest &request);
+    void handleAutomationIbInputProbe(const QkmAutomation::AutomationRequest &request);
+    void cancelPendingAutomationIbInputProbe();
+    void recordAutomationDiagnosticEvent(const QString &category, const QString &event, const QString &severity,
+        const QString &status = QString(), const QString &errorCode = QString(),
+        const QJsonObject &details = QJsonObject(), const QString &operationId = QString(),
+        const QkmAutomation::DiagnosticEventOwner *owner = nullptr);
     void handleAutomationMacroExport(const QkmAutomation::AutomationRequest &request);
     void handleAutomationMappingTableExport(const QkmAutomation::AutomationRequest &request);
     void handleAutomationConfigurationExport(const QkmAutomation::AutomationRequest &request);
@@ -3098,6 +3110,10 @@ private:
     int m_Current_UIPalette = QKeyMapperConstants::UI_PALETTE_INITIAL;
     QkmIbInputPopup *m_IbInputPopup = Q_NULLPTR;
     bool m_IbInputStopPending = false;
+    bool m_IbInputProbePending = false;
+    bool m_IbInputProbeTimedOut = false;
+    std::shared_ptr<std::atomic<int>> m_IbInputProbeGate;
+    QTimer *m_IbInputProbeTimer = Q_NULLPTR;
     ActionPopup *m_SettingBackupActionPopup = Q_NULLPTR;
     QFileDialog *m_SelectSettingCustomIconFileDialog = Q_NULLPTR;
     QStringList m_FavoriteOriginalKeys;
@@ -3114,6 +3130,7 @@ private:
     QkmAutomation::ControlDialog *m_McpControlDialog = Q_NULLPTR;
     QkmAutomation::WindowAccess *m_AutomationWindows = Q_NULLPTR;
     std::unique_ptr<QkmAutomation::MappingChangeStore> m_AutomationMappingChanges;
+    std::unique_ptr<QkmAutomation::DiagnosticEventLog> m_AutomationDiagnosticEvents;
     std::unique_ptr<const QSettings> m_AutomationSettingsReader;
     quint64 m_MappingLoadGeneration = 0;
     quint64 m_AutomationSourceEpoch = 0;

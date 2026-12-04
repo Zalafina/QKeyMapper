@@ -8,6 +8,8 @@
 #include "automation/qkm_demo_mode.h"
 #include "automation/qkm_window_image.h"
 #include "automation/qkm_safe_image_asset.h"
+#include "automation/qkm_diagnostic_events.h"
+#include "diagnostics/crash_client.h"
 #include <QtMath>
 #include "qkeymapper.h"
 #include "qkm_ibinput_client.h"
@@ -3821,21 +3823,50 @@ QKeyMapper::QKeyMapper(QWidget *parent) :
     m_CustomNotificationSetupDialog = new QNotificationSetupDialog(this);
     m_GeneralAdvancedDialog = new QGeneralAdvancedDialog(this);
     m_McpControlDialog = new QkmAutomation::ControlDialog(this);
+    m_AutomationDiagnosticEvents = std::make_unique<QkmAutomation::DiagnosticEventLog>();
     m_McpControlDialog->server().setRequestHandler([this](QkmAutomation::AutomationRequest request) {
         handleAutomationRequest(request);
     });
     connect(&m_McpControlDialog->server(), &QkmAutomation::AutomationSessionServer::enabledChanged,
         this, [this](bool enabled) {
-            if (!enabled && isInitialized() && m_AutomationMappingChanges) m_AutomationMappingChanges->clear();
+            if (!enabled) {
+                cancelPendingAutomationIbInputProbe();
+                if (isInitialized() && m_AutomationMappingChanges) m_AutomationMappingChanges->clear();
+            }
+        });
+    connect(&m_McpControlDialog->server(), &QkmAutomation::AutomationSessionServer::authenticated,
+        this, [this](const QString &pairId) {
+            Q_UNUSED(pairId);
+            recordAutomationDiagnosticEvent(QStringLiteral("mcp_session"), QStringLiteral("authenticated"),
+                QStringLiteral("info"), QStringLiteral("authenticated"));
+        });
+    connect(&m_McpControlDialog->server(), &QkmAutomation::AutomationSessionServer::permissionDenied,
+        this, [this](const QString &method, const QString &pairId, quint64 permissionEpoch) {
+            const QkmAutomation::DiagnosticEventOwner owner{
+                m_McpControlDialog ? m_McpControlDialog->server().instanceId() : QString(), pairId, permissionEpoch};
+            recordAutomationDiagnosticEvent(QStringLiteral("mcp_session"), QStringLiteral("permission_denied"),
+                QStringLiteral("warning"), QStringLiteral("rejected"), QStringLiteral("permission_denied"),
+                QJsonObject{{QStringLiteral("action"), method}}, QString(), &owner);
+        });
+    connect(&m_McpControlDialog->server(), &QkmAutomation::AutomationSessionServer::sessionClosed,
+        this, [this]() {
+            cancelPendingAutomationIbInputProbe();
         });
     connect(this, &QKeyMapper::mappingCleanupTimedOut_Signal, this, [this](quint64 generation) {
         if (m_AutomationMappingChanges) m_AutomationMappingChanges->observeStop(generation, false, true);
+        recordAutomationDiagnosticEvent(QStringLiteral("mapping_run"), QStringLiteral("stop_timed_out"),
+            QStringLiteral("warning"), QStringLiteral("timed_out"), QStringLiteral("stop_timeout"),
+            QJsonObject{{QStringLiteral("cleanup_generation"), double(generation)}, {QStringLiteral("timed_out"), true}});
     });
     connect(this, &QKeyMapper::mappingCleanupCompleted_Signal, this, [this](quint64 generation, bool timedOut) {
         if (m_AutomationMappingChanges) {
             m_AutomationMappingChanges->observeStop(generation, true, timedOut,
                 m_AutomationSourceCleanupRevision, m_AutomationRunStateEpoch);
         }
+        recordAutomationDiagnosticEvent(QStringLiteral("mapping_run"), QStringLiteral("stop_completed"),
+            timedOut ? QStringLiteral("warning") : QStringLiteral("info"), QStringLiteral("completed"),
+            timedOut ? QStringLiteral("stop_timeout") : QString(),
+            QJsonObject{{QStringLiteral("cleanup_generation"), double(generation)}, {QStringLiteral("timed_out"), timedOut}});
     });
     connect(m_GeneralAdvancedDialog, &QGeneralAdvancedDialog::mcpControlRequested, this, &QKeyMapper::showMcpControlDialog);
     m_IgnoreRulesListDialog = new QIgnoreWindowInfoListDialog(this);
@@ -4256,6 +4287,7 @@ void QKeyMapper::registerEditorUiScale(QWidget *root)
 
 QKeyMapper::~QKeyMapper()
 {
+    cancelPendingAutomationIbInputProbe();
     if (m_McpControlDialog) m_McpControlDialog->server().disable();
 #ifdef DEBUG_LOGOUT_ON
     qDebug() << "~QKeyMapper() called.";
@@ -17481,7 +17513,8 @@ void QKeyMapper::MappingSwitch(QKeyMapper::MappingStartMode startmode)
     if (m_KeyMapStatus==KEYMAP_IDLE && QkmIbInputClient::instance().statusSnapshot().releaseIncomplete) {
         showFailurePopup(QkmIbInputClient::instance().statusSnapshot().detail); return;
     }
-    if (m_KeyMapStatus==KEYMAP_IDLE && m_IbInputPopup && m_IbInputPopup->connectionPending()) {
+    if (m_KeyMapStatus==KEYMAP_IDLE && (m_IbInputProbePending || QkmIbInputClient::instance().busy()
+        || (m_IbInputPopup && m_IbInputPopup->connectionPending()))) {
         showFailurePopup(tr("Wait for the IbInput connection check to finish.")); return;
     }
 
@@ -42481,6 +42514,15 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 {{QStringLiteral("monitoring_enabled"), monitoring}, {QStringLiteral("saved"), false}},
                 monitoring ? QString() : QStringLiteral("start_blocked"),
                 monitoring ? QString() : QStringLiteral("The product did not enter monitoring."));
+            const QkmAutomation::DiagnosticEventOwner eventOwner{owner.instance, owner.pairId, owner.permissionEpoch};
+            recordAutomationDiagnosticEvent(QStringLiteral("mapping_run"),
+                monitoring ? QStringLiteral("start_completed") : QStringLiteral("start_rejected"),
+                monitoring ? QStringLiteral("info") : QStringLiteral("warning"),
+                monitoring ? QStringLiteral("completed") : QStringLiteral("rejected"),
+                monitoring ? QString() : QStringLiteral("start_blocked"),
+                QJsonObject{{QStringLiteral("action"), QStringLiteral("mapping.start")},
+                    {QStringLiteral("gui_state"), automationRunGuiState()}},
+                validation.id, &eventOwner);
             server.reply(request.connectionId, request.requestId, store.operation(owner, validation.id));
             return;
         }
@@ -42548,6 +42590,15 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         if (!reserved(reservation)) return;
         if (initiated) beginMappingStop();
         if (!idle) store.bindStop(validation.id, m_mappingStopOperation, m_mappingStopTimedOut);
+        const QkmAutomation::DiagnosticEventOwner eventOwner{owner.instance, owner.pairId, owner.permissionEpoch};
+        recordAutomationDiagnosticEvent(QStringLiteral("mapping_run"),
+            idle ? QStringLiteral("stop_already_idle") : QStringLiteral("stop_requested"),
+            QStringLiteral("info"),
+            idle ? QStringLiteral("completed") : QStringLiteral("stopping"),
+            QString(),
+            QJsonObject{{QStringLiteral("action"), QStringLiteral("mapping.stop")},
+                {QStringLiteral("gui_state"), automationRunGuiState()}},
+            validation.id, &eventOwner);
         server.reply(request.connectionId, request.requestId, store.operation(owner, validation.id));
         return;
     }
@@ -46818,6 +46869,12 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         }
         store.finish(owner, validation.id, QStringLiteral("applied"), result);
         access.unlock();
+        const QkmAutomation::DiagnosticEventOwner eventOwner{owner.instance, owner.pairId, owner.permissionEpoch};
+        recordAutomationDiagnosticEvent(QStringLiteral("mapping_change"), QStringLiteral("apply_completed"),
+            QStringLiteral("info"), QStringLiteral("applied"), QString(),
+            QJsonObject{{QStringLiteral("action"), action}, {QStringLiteral("modified"), modified},
+                {QStringLiteral("saved"), false}},
+            validation.id, &eventOwner);
         if (deferredTabDisplayTab >= 0) {
             updateKeyMappingTabWidgetTabDisplay(
                 deferredTabDisplayTab,
@@ -46925,9 +46982,21 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 ? QStringLiteral("Disk saving failed. In-memory preparation may have changed; only this save's pending values were restored. Query this operation and current state before deciding on any fresh save.")
                 : QStringLiteral("The configuration was written to disk but reload failed; it was not rolled back. Query this operation and current state before recovery; do not blindly repeat the save.");
             store.finish(owner, validation.id, QStringLiteral("failed"), result, code, message);
+            const QkmAutomation::DiagnosticEventOwner eventOwner{owner.instance, owner.pairId, owner.permissionEpoch};
+            recordAutomationDiagnosticEvent(QStringLiteral("mapping_change"), QStringLiteral("save_failed"),
+                QStringLiteral("error"), QStringLiteral("failed"), code,
+                QJsonObject{{QStringLiteral("action"), QStringLiteral("configuration.save")},
+                    {QStringLiteral("saved"), outcome.diskSaved}},
+                validation.id, &eventOwner);
             fail(code, message);
         } else {
             store.finish(owner, validation.id, QStringLiteral("applied"), result);
+            const QkmAutomation::DiagnosticEventOwner eventOwner{owner.instance, owner.pairId, owner.permissionEpoch};
+            recordAutomationDiagnosticEvent(QStringLiteral("mapping_change"), QStringLiteral("save_completed"),
+                QStringLiteral("info"), QStringLiteral("applied"), QString(),
+                QJsonObject{{QStringLiteral("action"), QStringLiteral("configuration.save")},
+                    {QStringLiteral("saved"), outcome.diskSaved}},
+                validation.id, &eventOwner);
             server.reply(request.connectionId, request.requestId, store.operation(owner, validation.id));
         }
         return;
@@ -47655,9 +47724,451 @@ void QKeyMapper::handleAutomationWindowCapture(const QkmAutomation::AutomationRe
     });
 }
 
+void QKeyMapper::recordAutomationDiagnosticEvent(const QString &category, const QString &event, const QString &severity,
+    const QString &status, const QString &errorCode, const QJsonObject &details, const QString &operationId,
+    const QkmAutomation::DiagnosticEventOwner *owner)
+{
+    if (!m_AutomationDiagnosticEvents) return;
+    m_AutomationDiagnosticEvents->record(category, event, severity, status, errorCode, details,
+        operationId, owner ? *owner : QkmAutomation::DiagnosticEventOwner{});
+}
+
+void QKeyMapper::recordExternalDiagnosticUnavailable(quint32 error)
+{
+    recordAutomationDiagnosticEvent(QStringLiteral("diagnostics"), QStringLiteral("reporter_unavailable"),
+        QStringLiteral("warning"), QStringLiteral("unavailable"), QStringLiteral("reporter_unavailable"),
+        QJsonObject{{QStringLiteral("win32_error"), double(error)}});
+}
+
+namespace {
+
+QString externalDiagnosticPhaseName(QkmDiagnostics::Phase phase)
+{
+    switch (phase) {
+    case QkmDiagnostics::Starting: return QStringLiteral("starting");
+    case QkmDiagnostics::Running: return QStringLiteral("running");
+    case QkmDiagnostics::Stopping: return QStringLiteral("stopping");
+    }
+    return QStringLiteral("unknown");
+}
+
+QString externalDiagnosticSlotName(unsigned slot)
+{
+    switch (slot) {
+    case QkmDiagnostics::Ui: return QStringLiteral("ui");
+    case QkmDiagnostics::Hook: return QStringLiteral("hook");
+    case QkmDiagnostics::Worker: return QStringLiteral("worker");
+    case QkmDiagnostics::Interception: return QStringLiteral("interception");
+    default: return QStringLiteral("unknown");
+    }
+}
+
+QString externalDiagnosticKindName(QkmDiagnostics::Kind kind)
+{
+    switch (kind) {
+    case QkmDiagnostics::Crash: return QStringLiteral("crash");
+    case QkmDiagnostics::Hang: return QStringLiteral("hang");
+    case QkmDiagnostics::Cleanup: return QStringLiteral("cleanup");
+    }
+    return QStringLiteral("unknown");
+}
+
+QString externalDiagnosticStatusName(QkmDiagnostics::Status status)
+{
+    switch (status) {
+    case QkmDiagnostics::Complete: return QStringLiteral("complete");
+    case QkmDiagnostics::Failed: return QStringLiteral("failed");
+    case QkmDiagnostics::TimedOut: return QStringLiteral("timed_out");
+    case QkmDiagnostics::Unavailable: return QStringLiteral("unavailable");
+    }
+    return QStringLiteral("unknown");
+}
+
+QString externalDiagnosticFailureStageName(QkmDiagnostics::FailureStage stage)
+{
+    switch (stage) {
+    case QkmDiagnostics::NoFailure: return QStringLiteral("none");
+    case QkmDiagnostics::DirectorySelection: return QStringLiteral("directory_selection");
+    case QkmDiagnostics::PathValidation: return QStringLiteral("path_validation");
+    case QkmDiagnostics::FileCreation: return QStringLiteral("file_creation");
+    case QkmDiagnostics::ExceptionValidation: return QStringLiteral("exception_validation");
+    case QkmDiagnostics::DumpWriting: return QStringLiteral("dump_writing");
+    case QkmDiagnostics::DumpFlush: return QStringLiteral("dump_flush");
+    case QkmDiagnostics::DumpClose: return QStringLiteral("dump_close");
+    case QkmDiagnostics::DumpRename: return QStringLiteral("dump_rename");
+    case QkmDiagnostics::MetadataWriting: return QStringLiteral("metadata_writing");
+    case QkmDiagnostics::CaptureCancellation: return QStringLiteral("capture_cancellation");
+    case QkmDiagnostics::ReporterFailure: return QStringLiteral("reporter_failure");
+    }
+    return QStringLiteral("unknown");
+}
+
+QJsonObject serializeExternalDiagnosticResult(const QkmDiagnostics::Result &result)
+{
+    const QString rawPath = QString::fromWCharArray(result.path);
+    const QString fileName = rawPath.isEmpty() ? QString() : QFileInfo(rawPath).fileName();
+    return QJsonObject{
+        {QStringLiteral("kind"), externalDiagnosticKindName(result.kind)},
+        {QStringLiteral("status"), externalDiagnosticStatusName(result.status)},
+        {QStringLiteral("failure_stage"), externalDiagnosticFailureStageName(result.failureStage)},
+        {QStringLiteral("win32_error"), double(result.error)},
+        {QStringLiteral("directory_error"), double(result.directoryError)},
+        {QStringLiteral("metadata_error"), double(result.metadataError)},
+        {QStringLiteral("fallback"), result.fallback != FALSE},
+        {QStringLiteral("file_name"), fileName.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(fileName)},
+    };
+}
+
+QJsonArray ibInputCapabilityNames(unsigned mask)
+{
+    QJsonArray names;
+    if (mask & QkmIbInputClient::RelativeMove) names.append(QStringLiteral("relative_move"));
+    if (mask & QkmIbInputClient::Keyboard) names.append(QStringLiteral("keyboard"));
+    if (mask & QkmIbInputClient::Buttons) names.append(QStringLiteral("buttons"));
+    if (mask & QkmIbInputClient::VerticalWheel) names.append(QStringLiteral("vertical_wheel"));
+    if (mask & QkmIbInputClient::HorizontalWheel) names.append(QStringLiteral("horizontal_wheel"));
+    if (mask & QkmIbInputClient::AbsoluteMove) names.append(QStringLiteral("absolute_move"));
+    return names;
+}
+
+} // namespace
+
+void QKeyMapper::recordExternalDiagnosticResult(const QkmDiagnostics::Result &result)
+{
+    const QString statusName = externalDiagnosticStatusName(result.status);
+    const QString rawPath = QString::fromWCharArray(result.path);
+    const QString fileName = rawPath.isEmpty() ? QString() : QFileInfo(rawPath).fileName();
+    QJsonObject details{
+        {QStringLiteral("kind"), externalDiagnosticKindName(result.kind)},
+        {QStringLiteral("failure_stage"), externalDiagnosticFailureStageName(result.failureStage)},
+        {QStringLiteral("win32_error"), double(result.error)},
+        {QStringLiteral("directory_error"), double(result.directoryError)},
+        {QStringLiteral("metadata_error"), double(result.metadataError)},
+        {QStringLiteral("fallback"), result.fallback != FALSE},
+    };
+    if (!fileName.isEmpty()) details.insert(QStringLiteral("file_name"), fileName);
+    recordAutomationDiagnosticEvent(QStringLiteral("diagnostics"), QStringLiteral("external_result_observed"),
+        result.status == QkmDiagnostics::Complete ? QStringLiteral("info") : QStringLiteral("warning"),
+        statusName, result.error != 0 ? QStringLiteral("external_diagnostic_error") : QString(), details);
+}
+
+void QKeyMapper::cancelPendingAutomationIbInputProbe()
+{
+    if (m_IbInputProbeTimer && m_IbInputProbeTimer->isActive()) {
+        m_IbInputProbeTimer->stop();
+    }
+    if (m_IbInputProbeGate) {
+        int expected = int(QkmIbInputClient::ProbeGateState::Pending);
+        m_IbInputProbeGate->compare_exchange_strong(expected,
+            int(QkmIbInputClient::ProbeGateState::Cancelled), std::memory_order_acq_rel);
+    }
+}
+
+void QKeyMapper::handleAutomationDiagnosticEventsQuery(const QkmAutomation::AutomationRequest &request)
+{
+    auto &server = m_McpControlDialog->server();
+    if (!m_AutomationDiagnosticEvents || !server.isRequestCurrent(request)) return;
+    const auto result = m_AutomationDiagnosticEvents->query(server.instanceId(), request.pairId,
+        request.permissionEpoch, request.arguments);
+    if (result.ok()) server.reply(request.connectionId, request.requestId, result.page);
+    else server.replyError(request.connectionId, request.requestId, result.errorCode, result.message);
+}
+
+void QKeyMapper::handleAutomationDiagnosticsQuery(const QkmAutomation::AutomationRequest &request)
+{
+    auto &server = m_McpControlDialog->server();
+    if (!server.isRequestCurrent(request)) return;
+    int artifactLimit = QkmAutomation::DiagnosticArtifactScanResult::DefaultLimit;
+    QString errorCode;
+    QString errorMessage;
+    if (!QkmAutomation::validateDiagnosticsSnapshotArguments(request.arguments, artifactLimit, errorCode, errorMessage)) {
+        server.replyError(request.connectionId, request.requestId, errorCode, errorMessage);
+        return;
+    }
+
+    QkmDiagnostics::StatusSnapshot diagStatus;
+    QkmDiagnostics::readStatusSnapshot(diagStatus);
+    QJsonArray slotsJson;
+    for (unsigned i = 0; i < QkmDiagnostics::SlotCount; ++i) {
+        slotsJson.append(QJsonObject{
+            {QStringLiteral("slot"), externalDiagnosticSlotName(i)},
+            {QStringLiteral("expected"), diagStatus.pulses[i].expected},
+            {QStringLiteral("thread_id"), double(diagStatus.pulses[i].threadId)},
+            {QStringLiteral("heartbeat_count"), double(diagStatus.pulses[i].count)},
+        });
+    }
+    const QJsonObject externalMonitor{
+        {QStringLiteral("available"), diagStatus.available},
+        {QStringLiteral("reporter_running"), diagStatus.reporterRunning},
+        {QStringLiteral("startup_error"), double(diagStatus.startupError)},
+        {QStringLiteral("hang_enabled"), diagStatus.hangEnabled},
+        {QStringLiteral("hang_timeout_seconds"), double(diagStatus.hangSeconds)},
+        {QStringLiteral("phase"), externalDiagnosticPhaseName(diagStatus.phase)},
+        {QStringLiteral("progress"), double(diagStatus.progress)},
+        {QStringLiteral("expected_threads_mask"), double(diagStatus.expectedThreadsMask)},
+        {QStringLiteral("slots"), slotsJson},
+        {QStringLiteral("last_result"), diagStatus.hasResult
+            ? QJsonValue(serializeExternalDiagnosticResult(diagStatus.lastResult))
+            : QJsonValue(QJsonValue::Null)},
+    };
+
+    const QString appDir = QCoreApplication::applicationDirPath();
+    const auto scanned = QkmAutomation::scanDiagnosticArtifacts(appDir, artifactLimit);
+    const QJsonObject artifactsJson{
+        {QStringLiteral("app_dir_accessible"), scanned.appDirAccessible},
+        {QStringLiteral("log_dir_present"), scanned.logDirPresent},
+        {QStringLiteral("log_dir_accessible"), scanned.logDirAccessible},
+        {QStringLiteral("scan_truncated"), scanned.scanTruncated},
+        {QStringLiteral("items"), scanned.items},
+    };
+
+    const auto &ibClient = QkmIbInputClient::instance();
+    const auto ibPrefs = ibClient.preferences();
+    const auto ibStatus = ibClient.statusSnapshot();
+    const auto driverObs = observeIbInputDrivers();
+    const QString ghubReg = driverObs.ghubRegistration == QkmIbInputDriverObservation::GHubRegistration::Registered
+        ? QStringLiteral("registered")
+        : (driverObs.ghubRegistration == QkmIbInputDriverObservation::GHubRegistration::Missing
+            ? QStringLiteral("missing") : QStringLiteral("query_failed"));
+    QJsonArray razerServicesJson;
+    for (const auto &svc : std::as_const(driverObs.razerServices)) {
+        razerServicesJson.append(QJsonObject{
+            {QStringLiteral("name"), svc.first},
+            {QStringLiteral("running"), svc.second},
+        });
+    }
+    const QJsonObject ibInputJson{
+        {QStringLiteral("preferences"), QJsonObject{
+            {QStringLiteral("backend"), ibPrefs.backend},
+            {QStringLiteral("unavailable_policy"), ibPrefs.unavailablePolicy},
+        }},
+        {QStringLiteral("status"), QJsonObject{
+            {QStringLiteral("connected"), ibStatus.connected},
+            {QStringLiteral("stopping"), ibStatus.stopping},
+            {QStringLiteral("fallback"), ibStatus.fallback},
+            {QStringLiteral("failed"), ibStatus.failed},
+            {QStringLiteral("release_incomplete"), ibStatus.releaseIncomplete},
+            {QStringLiteral("backend"), ibStatus.backend.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(ibStatus.backend)},
+            {QStringLiteral("probe_active"), m_IbInputProbePending || ibClient.busy()},
+            {QStringLiteral("sampled_at_utc"), ibStatus.sampledAt.isValid()
+                ? QJsonValue(ibStatus.sampledAt.toUTC().toString(Qt::ISODateWithMs))
+                : QJsonValue(QJsonValue::Null)},
+        }},
+        {QStringLiteral("drivers"), QJsonObject{
+            {QStringLiteral("logitech_ghub"), QJsonObject{
+                {QStringLiteral("registration"), ghubReg},
+                {QStringLiteral("version"), driverObs.ghubVersion.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(driverObs.ghubVersion)},
+                {QStringLiteral("processes_known"), driverObs.ghubProcessesKnown},
+                {QStringLiteral("running_processes"), QJsonArray::fromStringList(driverObs.ghubProcesses)},
+            }},
+            {QStringLiteral("razer"), QJsonObject{
+                {QStringLiteral("services_known"), driverObs.razerServicesKnown},
+                {QStringLiteral("services"), razerServicesJson},
+                {QStringLiteral("interface_known"), driverObs.razerInterfaceKnown},
+                {QStringLiteral("interface_observed"), driverObs.razerInterfaceObserved},
+            }},
+        }},
+    };
+
+    const QJsonObject eventLogJson{
+        {QStringLiteral("capacity"), m_AutomationDiagnosticEvents ? m_AutomationDiagnosticEvents->capacity() : 0},
+        {QStringLiteral("total_recorded"), double(m_AutomationDiagnosticEvents ? m_AutomationDiagnosticEvents->totalRecorded() : 0)},
+        {QStringLiteral("dropped_count"), double(m_AutomationDiagnosticEvents ? m_AutomationDiagnosticEvents->droppedCount() : 0)},
+        {QStringLiteral("oldest_seq"), double(m_AutomationDiagnosticEvents ? m_AutomationDiagnosticEvents->oldestSeq() : 0)},
+        {QStringLiteral("latest_seq"), double(m_AutomationDiagnosticEvents ? m_AutomationDiagnosticEvents->latestSeq() : 0)},
+    };
+
+    const QJsonObject payload{
+        {QStringLiteral("entity"), QStringLiteral("diagnostics")},
+        {QStringLiteral("sampled_at_utc"), QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},
+        {QStringLiteral("runtime"), QJsonObject{
+            {QStringLiteral("gui_state"), automationRunGuiState()},
+            {QStringLiteral("demo_mode"), QkmAutomation::configurationOnlyDemo()},
+            {QStringLiteral("ibinput_stop_pending"), m_IbInputStopPending},
+            {QStringLiteral("ibinput_probe_pending"), m_IbInputProbePending},
+        }},
+        {QStringLiteral("external_monitor"), externalMonitor},
+        {QStringLiteral("artifacts"), artifactsJson},
+        {QStringLiteral("ibinput"), ibInputJson},
+        {QStringLiteral("event_log"), eventLogJson},
+        {QStringLiteral("limitations"), QJsonArray{
+            QStringLiteral("diagnostic_summary_redacted"),
+            QStringLiteral("no_host_absolute_paths"),
+            QStringLiteral("external_reporter_disk_artifacts_authoritative_on_crash_or_hang"),
+        }},
+    };
+    if (QJsonDocument(payload).toJson(QJsonDocument::Compact).size() > QkmAutomation::MaxFramePayload - 256) {
+        server.replyError(request.connectionId, request.requestId, QStringLiteral("result_too_large"),
+            QStringLiteral("Diagnostic snapshot exceeds the response limit."));
+        return;
+    }
+    server.reply(request.connectionId, request.requestId, payload);
+}
+
+void QKeyMapper::handleAutomationIbInputProbe(const QkmAutomation::AutomationRequest &request)
+{
+    auto &server = m_McpControlDialog->server();
+    if (!server.isRequestCurrent(request)) return;
+    QkmAutomation::IbInputProbeArguments parsed;
+    QString errorCode;
+    QString errorMessage;
+    if (!QkmAutomation::validateIbInputProbeArguments(request.arguments, parsed, errorCode, errorMessage)) {
+        server.replyError(request.connectionId, request.requestId, errorCode, errorMessage);
+        return;
+    }
+    if (QkmAutomation::configurationOnlyDemo()) {
+        server.replyError(request.connectionId, request.requestId, QStringLiteral("unsupported_mode"),
+            QStringLiteral("IbInput probing is unavailable in configuration-only demo mode."));
+        return;
+    }
+    const bool sendZeroMove = parsed.mode == QLatin1String("probe_send");
+    if (sendZeroMove && parsed.backend != QLatin1String("preferred")
+        && (QkmIbInputClient::capabilities(parsed.backend) & QkmIbInputClient::RelativeMove) == 0) {
+        server.replyError(request.connectionId, request.requestId, QStringLiteral("unsupported_capability"),
+            QStringLiteral("The selected IbInput backend does not support verified relative mouse probing."));
+        return;
+    }
+    if (m_KeyMapStatus != KEYMAP_IDLE || m_mappingStopPhase != MappingStopPhase::None
+        || m_IbInputStopPending || m_IbInputProbePending
+        || (m_IbInputPopup && m_IbInputPopup->connectionPending())
+        || QkmIbInputClient::instance().statusSnapshot().releaseIncomplete
+        || !QkmIbInputClient::instance().beginProbe()) {
+        server.replyError(request.connectionId, request.requestId, QStringLiteral("context_busy"),
+            automationIdleContextBusyMessage(QStringLiteral("IbInput probing requires an idle product with no other IbInput operation or incomplete cleanup in progress.")));
+        return;
+    }
+
+    m_IbInputProbePending = true;
+    m_IbInputProbeTimedOut = false;
+    auto gate = std::make_shared<std::atomic<int>>(int(QkmIbInputClient::ProbeGateState::Pending));
+    m_IbInputProbeGate = gate;
+
+    if (!m_IbInputProbeTimer) {
+        m_IbInputProbeTimer = new QTimer(this);
+        m_IbInputProbeTimer->setSingleShot(true);
+    }
+    m_IbInputProbeTimer->disconnect(this);
+    connect(m_IbInputProbeTimer, &QTimer::timeout, this, [this, request, parsed, gate]() {
+        if (m_IbInputProbeGate != gate) return;
+        int expected = int(QkmIbInputClient::ProbeGateState::Pending);
+        gate->compare_exchange_strong(expected, int(QkmIbInputClient::ProbeGateState::Cancelled), std::memory_order_acq_rel);
+        m_IbInputProbeTimedOut = true;
+        const QkmAutomation::DiagnosticEventOwner eventOwner{
+            m_McpControlDialog ? m_McpControlDialog->server().instanceId() : QString(),
+            request.pairId, request.permissionEpoch};
+        recordAutomationDiagnosticEvent(QStringLiteral("ibinput"), QStringLiteral("probe_timed_out"),
+            QStringLiteral("warning"), QStringLiteral("timed_out"), QStringLiteral("probe_timeout"),
+            QJsonObject{{QStringLiteral("mode"), parsed.mode},
+                {QStringLiteral("requested_backend"), parsed.backend},
+                {QStringLiteral("timed_out"), true}},
+            QString(), &eventOwner);
+        if (m_McpControlDialog && m_McpControlDialog->server().isRequestCurrent(request)) {
+            m_McpControlDialog->server().replyError(request.connectionId, request.requestId,
+                QStringLiteral("probe_timeout"),
+                QStringLiteral("IbInput probe timed out; cleanup will complete on the worker thread before new probes or starts are admitted."));
+        }
+    });
+    m_IbInputProbeTimer->start(10000);
+
+    QPointer<QKeyMapper> self(this);
+    QMetaObject::invokeMethod(QKeyMapper_Worker::getInstance(), [self, request, parsed, sendZeroMove, gate]() {
+        const auto probe = QkmIbInputClient::instance().probeBackend(parsed.backend, sendZeroMove, gate, true);
+        emit QKeyMapper_Worker::getInstance()->ibInputStatusChanged_Signal();
+        QMetaObject::invokeMethod(qApp, [self, request, parsed, sendZeroMove, gate, probe]() {
+            if (!self) return;
+            if (self->m_IbInputProbeTimer && self->m_IbInputProbeGate == gate) {
+                self->m_IbInputProbeTimer->stop();
+            }
+            if (self->m_IbInputProbeGate == gate) {
+                self->m_IbInputProbeGate.reset();
+            }
+            const bool timedOut = self->m_IbInputProbeTimedOut;
+            self->m_IbInputProbeTimedOut = false;
+            self->m_IbInputProbePending = false;
+            self->refreshIbInputUi();
+
+            const QString instanceId = self->m_McpControlDialog ? self->m_McpControlDialog->server().instanceId() : QString();
+            const QkmAutomation::DiagnosticEventOwner eventOwner{instanceId, request.pairId, request.permissionEpoch};
+            const QString eventName = sendZeroMove ? QStringLiteral("probe_sent") : QStringLiteral("connection_checked");
+            const QString statusStr = probe.rejected ? QStringLiteral("rejected")
+                : (probe.cancelled ? QStringLiteral("cancelled")
+                    : (probe.connected ? (sendZeroMove && !probe.sendCallAccepted ? QStringLiteral("send_failed") : QStringLiteral("connected"))
+                        : QStringLiteral("failed")));
+            const QString severityStr = (probe.connected && (!sendZeroMove || probe.sendCallAccepted) && !probe.cancelled && !probe.rejected)
+                ? QStringLiteral("info") : QStringLiteral("warning");
+            const QString errStr = probe.rejected ? probe.rejectCode
+                : (probe.cancelled ? QStringLiteral("probe_cancelled")
+                    : (!probe.connected ? QStringLiteral("driver_unavailable")
+                        : (sendZeroMove && !probe.sendCallAccepted ? QStringLiteral("probe_send_failed") : QString())));
+            self->recordAutomationDiagnosticEvent(QStringLiteral("ibinput"), eventName, severityStr, statusStr, errStr,
+                QJsonObject{
+                    {QStringLiteral("mode"), parsed.mode},
+                    {QStringLiteral("requested_backend"), probe.requestedBackend},
+                    {QStringLiteral("backend"), probe.selectedBackend},
+                    {QStringLiteral("connected"), probe.connected},
+                    {QStringLiteral("probe_send_supported"), probe.probeSendSupported},
+                    {QStringLiteral("send_attempted"), probe.sendAttempted},
+                    {QStringLiteral("send_call_accepted"), probe.sendCallAccepted},
+                    {QStringLiteral("cancelled"), probe.cancelled},
+                    {QStringLiteral("cleanup_completed"), probe.cleanupCompleted},
+                    {QStringLiteral("timed_out"), timedOut},
+                }, QString(), &eventOwner);
+
+            if (timedOut || !self->m_McpControlDialog || !self->m_McpControlDialog->server().isRequestCurrent(request)) {
+                return;
+            }
+            auto &srv = self->m_McpControlDialog->server();
+            if (probe.rejected) {
+                srv.replyError(request.connectionId, request.requestId, probe.rejectCode, probe.rejectMessage);
+                return;
+            }
+            if (probe.cancelled) {
+                srv.replyError(request.connectionId, request.requestId, QStringLiteral("probe_cancelled"),
+                    QStringLiteral("The IbInput probe was cancelled before completion."));
+                return;
+            }
+            QJsonArray attemptsJson;
+            for (const auto &attempt : std::as_const(probe.attempts)) {
+                attemptsJson.append(QJsonObject{
+                    {QStringLiteral("backend"), attempt.backend},
+                    {QStringLiteral("error_code"), double(attempt.errorCode)},
+                    {QStringLiteral("error_name"), attempt.errorName},
+                    {QStringLiteral("probe_send_supported"), attempt.probeSendSupported},
+                });
+            }
+            const QJsonObject replyPayload{
+                {QStringLiteral("mode"), parsed.mode},
+                {QStringLiteral("requested_backend"), probe.requestedBackend},
+                {QStringLiteral("effective_candidates"), QJsonArray::fromStringList(probe.effectiveCandidates)},
+                {QStringLiteral("connected"), probe.connected},
+                {QStringLiteral("selected_backend"), probe.selectedBackend.isEmpty()
+                    ? QJsonValue(QJsonValue::Null) : QJsonValue(probe.selectedBackend)},
+                {QStringLiteral("capabilities"), ibInputCapabilityNames(probe.capabilities)},
+                {QStringLiteral("probe_send_supported"), probe.probeSendSupported},
+                {QStringLiteral("payload"), sendZeroMove ? QJsonValue(parsed.payload) : QJsonValue(QJsonValue::Null)},
+                {QStringLiteral("send_attempted"), probe.sendAttempted},
+                {QStringLiteral("send_call_accepted"), probe.sendCallAccepted},
+                {QStringLiteral("reception_verified"), false},
+                {QStringLiteral("cleanup_completed"), probe.cleanupCompleted},
+                {QStringLiteral("attempts"), attemptsJson},
+                {QStringLiteral("sampled_at_utc"), probe.sampledAt.toUTC().toString(Qt::ISODateWithMs)},
+                {QStringLiteral("limitations"), QJsonArray{
+                    QStringLiteral("temporary_connection_closed_after_probe"),
+                    QStringLiteral("reception_verified_is_always_false"),
+                }},
+            };
+            srv.reply(request.connectionId, request.requestId, replyPayload);
+        }, Qt::QueuedConnection);
+    }, Qt::QueuedConnection);
+}
+
 void QKeyMapper::handleAutomationRequest(const QkmAutomation::AutomationRequest &request)
 {
     Q_ASSERT(QThread::currentThread() == thread());
+    if (request.method == QStringLiteral("qkm_probe_ibinput")) {
+        handleAutomationIbInputProbe(request);
+        return;
+    }
     if (request.method == QStringLiteral("qkm_open_mapping_settings") || request.method == QStringLiteral("qkm_close_mapping_settings")) {
         handleAutomationMappingSettings(request, request.method == QStringLiteral("qkm_close_mapping_settings"));
         return;
@@ -47709,6 +48220,10 @@ void QKeyMapper::handleAutomationRequest(const QkmAutomation::AutomationRequest 
             else server.replyError(request.connectionId, request.requestId, result.errorCode, result.message);
         } else if (entity == QStringLiteral("demo_context"))
             handleAutomationDemoContextQuery(request);
+        else if (entity == QStringLiteral("diagnostic_events"))
+            handleAutomationDiagnosticEventsQuery(request);
+        else if (entity == QStringLiteral("diagnostics"))
+            handleAutomationDiagnosticsQuery(request);
         else if (entity == QStringLiteral("mapping_sources") || entity == QStringLiteral("mappings"))
             handleAutomationSourceQuery(request);
         else
@@ -47819,6 +48334,11 @@ void QKeyMapper::handleAutomationRequest(const QkmAutomation::AutomationRequest 
                     QStringLiteral("not_write_permission_or_a_scene_lease")}}}};
         const QJsonArray mappingCapabilities = QkmAutomation::mappingChangeCapabilities(!QkmAutomation::configurationOnlyDemo());
         for (const auto &capability : mappingCapabilities) businessCapabilities.append(capability);
+        businessCapabilities.append(QkmAutomation::diagnosticEventsCapability());
+        businessCapabilities.append(QkmAutomation::diagnosticsSnapshotCapability());
+        if (!QkmAutomation::configurationOnlyDemo()) {
+            businessCapabilities.append(QkmAutomation::ibInputProbeCapability());
+        }
         server.replyCapabilities(request.connectionId, request.requestId, businessCapabilities);
         return;
     }
@@ -50313,7 +50833,7 @@ bool QKeyMapper::mappingAdditionAllowed(int tabIndex) const
 {
     Q_ASSERT(QThread::currentThread() == thread());
     return ui && isInitialized() && !loadSetting_flag && !m_MappingSourceLoading
-        && !m_IbInputStopPending && !QkmIbInputClient::instance().busy()
+        && !m_IbInputStopPending && !m_IbInputProbePending && !QkmIbInputClient::instance().busy()
         && (!m_IbInputPopup || !m_IbInputPopup->connectionPending())
         && m_KeyMapStatus == KEYMAP_IDLE && m_mappingStopPhase == MappingStopPhase::None
         && QKeyMapper_Worker::s_AtomicHookProcState.loadAcquire() == HOOKPROC_STATE_STOPPED
@@ -50380,6 +50900,10 @@ QString QKeyMapper::automationIdleContextBusyMessage(const QString &fallback) co
     }
     if (m_KeyMapStatus != KEYMAP_IDLE) {
         return QStringLiteral("Mapping is currently running or monitoring. Idle-only edits require explicit user confirmation to stop mapping and complete cleanup first.");
+    }
+    if (m_IbInputProbePending || QkmIbInputClient::instance().busy()
+        || (m_IbInputPopup && m_IbInputPopup->connectionPending())) {
+        return QStringLiteral("An IbInput connection check or probe is currently in progress. Wait for cleanup to complete before starting or editing.");
     }
     return fallback;
 }
@@ -61606,12 +62130,39 @@ void QKeyMapper::showIbInputSettings(QWidget *anchor, bool background)
         connect(m_IbInputPopup,&QkmIbInputPopup::preferencesChanged,this,[this] { requestSaveSettingDirty(); refreshIbInputUi(); });
         connect(m_IbInputPopup,&QkmIbInputPopup::connectionCheckRequested,this,[this] {
             QPointer<QkmIbInputPopup> popup(m_IbInputPopup);
-            if (m_KeyMapStatus!=KEYMAP_IDLE || m_IbInputStopPending) { popup->connectionChecked(); return; }
-            QMetaObject::invokeMethod(QKeyMapper_Worker::getInstance(),[popup] {
-                const bool success=QkmIbInputClient::instance().checkConnection();
-                const QString backend=success ? QkmIbInputClient::instance().statusSnapshot().backend : QString();
+            if (m_KeyMapStatus!=KEYMAP_IDLE || m_IbInputStopPending || m_IbInputProbePending
+                || QkmIbInputClient::instance().statusSnapshot().releaseIncomplete
+                || !QkmIbInputClient::instance().beginProbe()) {
+                if (popup) popup->connectionChecked();
+                return;
+            }
+            m_IbInputProbePending = true;
+            QPointer<QKeyMapper> self(this);
+            QMetaObject::invokeMethod(QKeyMapper_Worker::getInstance(),[self, popup] {
+                const auto probe = QkmIbInputClient::instance().probeBackend(
+                    QStringLiteral("preferred"), false, nullptr, true);
+                const bool success = probe.connected;
+                const QString backend = success ? probe.selectedBackend : QString();
                 emit QKeyMapper_Worker::getInstance()->ibInputStatusChanged_Signal();
-                QMetaObject::invokeMethod(qApp,[popup,success,backend] { if (popup) popup->connectionChecked(success,backend); },Qt::QueuedConnection);
+                QMetaObject::invokeMethod(qApp,[self, popup, success, backend, probe] {
+                    if (self) {
+                        self->m_IbInputProbePending = false;
+                        self->recordAutomationDiagnosticEvent(
+                            QStringLiteral("ibinput"),
+                            QStringLiteral("connection_checked"),
+                            success ? QStringLiteral("info") : QStringLiteral("warning"),
+                            success ? QStringLiteral("connected") : QStringLiteral("failed"),
+                            success ? QString() : QStringLiteral("driver_unavailable"),
+                            QJsonObject{
+                                {QStringLiteral("mode"), QStringLiteral("connection_check")},
+                                {QStringLiteral("requested_backend"), probe.requestedBackend},
+                                {QStringLiteral("backend"), backend},
+                                {QStringLiteral("connected"), success},
+                                {QStringLiteral("cleanup_completed"), probe.cleanupCompleted},
+                            });
+                    }
+                    if (popup) popup->connectionChecked(success, backend);
+                },Qt::QueuedConnection);
             },Qt::QueuedConnection);
         });
     }

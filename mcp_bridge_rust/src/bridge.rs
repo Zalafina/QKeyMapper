@@ -177,6 +177,7 @@ impl Bridge {
                 | "qkm_open_mapping_settings"
                 | "qkm_close_mapping_settings"
                 | "qkm_capture_window"
+                | "qkm_probe_ibinput"
                 | "qkm_get_demo_state"
                 | "qkm_demo_mapping"
         ) {

@@ -23,6 +23,34 @@ enum Entity {
     DemoContext,
     Macros,
     IgnoreRules,
+    DiagnosticEvents,
+    Diagnostics,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum DiagnosticCategory {
+    MappingRun,
+    MappingChange,
+    Diagnostics,
+    Ibinput,
+    McpSession,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum IbInputProbeMode {
+    ConnectionCheck,
+    ProbeSend,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum IbInputProbeBackend {
+    Preferred,
+    LogitechGhub,
+    LogitechLegacy,
+    Razer,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -104,10 +132,27 @@ struct Query {
     source_tab_ref: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     window_role: Option<SettingsRole>,
-    #[serde(default)]
-    offset: u32,
-    #[serde(default = "default_limit")]
-    limit: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    since_seq: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    category: Option<DiagnosticCategory>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    offset: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limit: Option<u8>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ProbeIbInput {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mode: Option<IbInputProbeMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    backend: Option<IbInputProbeBackend>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    confirm_probe_send: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    payload: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -1688,12 +1733,103 @@ fn typed<T: DeserializeOwned + Serialize>(
 pub fn parse(tool: &str, arguments: Object) -> Result<Object, InvalidMessage> {
     match tool {
         "qkm_get_help" => typed(arguments, |v: &Help| page(v.offset, v.limit)),
-        "qkm_query" => typed(arguments, |v: &Query| {
-            page(v.offset, v.limit)
-                && v.catalog_revision.as_deref().is_none_or(revision)
-                && v.source_revision.as_deref().is_none_or(revision)
-                && v.source_tab_ref.as_deref().is_none_or(tab_ref)
-        }),
+        "qkm_query" => {
+            let value: Query =
+                serde_json::from_value(Value::Object(arguments)).map_err(|_| InvalidMessage)?;
+            let mut out = Object::new();
+            out.insert(
+                "entity".into(),
+                serde_json::to_value(&value.entity).map_err(|_| InvalidMessage)?,
+            );
+            match value.entity {
+                Entity::DiagnosticEvents => {
+                    if value.catalog_revision.is_some()
+                        || value.source_revision.is_some()
+                        || value.source_tab_ref.is_some()
+                        || value.window_role.is_some()
+                        || value.offset.is_some()
+                        || value.since_seq.is_some_and(|s| s > 9_007_199_254_740_991)
+                        || value.limit.is_some_and(|l| !(1..=100).contains(&l))
+                    {
+                        return Err(InvalidMessage);
+                    }
+                    if let Some(seq) = value.since_seq {
+                        out.insert("since_seq".into(), seq.into());
+                    }
+                    if let Some(limit) = value.limit {
+                        out.insert("limit".into(), limit.into());
+                    }
+                    if let Some(category) = value.category {
+                        out.insert(
+                            "category".into(),
+                            serde_json::to_value(category).map_err(|_| InvalidMessage)?,
+                        );
+                    }
+                    Ok(out)
+                }
+                Entity::Diagnostics => {
+                    if value.catalog_revision.is_some()
+                        || value.source_revision.is_some()
+                        || value.source_tab_ref.is_some()
+                        || value.window_role.is_some()
+                        || value.offset.is_some()
+                        || value.since_seq.is_some()
+                        || value.category.is_some()
+                        || value.limit.is_some_and(|l| !(1..=20).contains(&l))
+                    {
+                        return Err(InvalidMessage);
+                    }
+                    if let Some(limit) = value.limit {
+                        out.insert("limit".into(), limit.into());
+                    }
+                    Ok(out)
+                }
+                _ => {
+                    let offset = value.offset.unwrap_or(0);
+                    let limit = value.limit.unwrap_or(default_limit());
+                    if value.since_seq.is_some()
+                        || value.category.is_some()
+                        || !page(offset, limit)
+                        || !value.catalog_revision.as_deref().is_none_or(revision)
+                        || !value.source_revision.as_deref().is_none_or(revision)
+                        || !value.source_tab_ref.as_deref().is_none_or(tab_ref)
+                    {
+                        return Err(InvalidMessage);
+                    }
+                    if let Some(rev) = value.catalog_revision {
+                        out.insert("catalog_revision".into(), rev.into());
+                    }
+                    if let Some(rev) = value.source_revision {
+                        out.insert("source_revision".into(), rev.into());
+                    }
+                    if let Some(tab) = value.source_tab_ref {
+                        out.insert("source_tab_ref".into(), tab.into());
+                    }
+                    if let Some(role) = value.window_role {
+                        out.insert(
+                            "window_role".into(),
+                            serde_json::to_value(role).map_err(|_| InvalidMessage)?,
+                        );
+                    }
+                    out.insert("offset".into(), offset.into());
+                    out.insert("limit".into(), limit.into());
+                    Ok(out)
+                }
+            }
+        }
+        "qkm_probe_ibinput" => {
+            if arguments.values().any(Value::is_null) {
+                return Err(InvalidMessage);
+            }
+            typed(arguments, |v: &ProbeIbInput| match v.mode {
+                None | Some(IbInputProbeMode::ConnectionCheck) => {
+                    v.confirm_probe_send.is_none() && v.payload.is_none()
+                }
+                Some(IbInputProbeMode::ProbeSend) => {
+                    v.payload.as_deref() == Some("mouse_move_zero")
+                }
+            })
+        }
         "qkm_export_macros" => {
             if arguments.get("names").is_some_and(Value::is_null) {
                 return Err(InvalidMessage);
@@ -4985,5 +5121,76 @@ mod tests {
         assert!(tab_ref(&format!("{}:source:9999999999", "a".repeat(64))));
         assert!(!tab_ref(&format!("{}:source:01", "a".repeat(64))));
         assert!(!tab_ref(&format!("{}:source:3:row:4", "a".repeat(64))));
+    }
+
+    #[test]
+    fn diagnostic_queries_and_ibinput_probe_arguments_match_contract() {
+        for (tool, input, expected) in [
+            (
+                "qkm_query",
+                json!({"entity": "diagnostic_events"}),
+                json!({"entity": "diagnostic_events"}),
+            ),
+            (
+                "qkm_query",
+                json!({"entity": "diagnostic_events", "since_seq": 12, "limit": 25, "category": "ibinput", "catalog_revision": null}),
+                json!({"entity": "diagnostic_events", "since_seq": 12, "limit": 25, "category": "ibinput"}),
+            ),
+            (
+                "qkm_query",
+                json!({"entity": "diagnostics"}),
+                json!({"entity": "diagnostics"}),
+            ),
+            (
+                "qkm_query",
+                json!({"entity": "diagnostics", "limit": 20}),
+                json!({"entity": "diagnostics", "limit": 20}),
+            ),
+            ("qkm_probe_ibinput", json!({}), json!({})),
+            (
+                "qkm_probe_ibinput",
+                json!({"mode": "connection_check", "backend": "preferred"}),
+                json!({"mode": "connection_check", "backend": "preferred"}),
+            ),
+            (
+                "qkm_probe_ibinput",
+                json!({"mode": "probe_send", "backend": "logitech_ghub", "payload": "mouse_move_zero", "confirm_probe_send": true}),
+                json!({"mode": "probe_send", "backend": "logitech_ghub", "payload": "mouse_move_zero", "confirm_probe_send": true}),
+            ),
+            (
+                "qkm_probe_ibinput",
+                json!({"mode": "probe_send", "backend": "razer", "payload": "mouse_move_zero"}),
+                json!({"mode": "probe_send", "backend": "razer", "payload": "mouse_move_zero"}),
+            ),
+        ] {
+            assert_eq!(
+                parse(tool, input.as_object().unwrap().clone()).unwrap(),
+                *expected.as_object().unwrap(),
+                "{tool} {input}"
+            );
+        }
+        for (tool, bad) in [
+            ("qkm_query", json!({"entity": "diagnostic_events", "offset": 0})),
+            ("qkm_query", json!({"entity": "diagnostic_events", "limit": 0})),
+            ("qkm_query", json!({"entity": "diagnostic_events", "limit": 101})),
+            ("qkm_query", json!({"entity": "diagnostic_events", "category": "unknown"})),
+            ("qkm_query", json!({"entity": "diagnostics", "offset": 0})),
+            ("qkm_query", json!({"entity": "diagnostics", "limit": 21})),
+            ("qkm_query", json!({"entity": "diagnostics", "since_seq": 0})),
+            ("qkm_query", json!({"entity": "windows", "since_seq": 0})),
+            ("qkm_query", json!({"entity": "windows", "category": "ibinput"})),
+            ("qkm_probe_ibinput", json!({"backend": "auto"})),
+            ("qkm_probe_ibinput", json!({"mode": "connection_check", "payload": "mouse_move_zero"})),
+            ("qkm_probe_ibinput", json!({"mode": "connection_check", "confirm_probe_send": true})),
+            ("qkm_probe_ibinput", json!({"mode": "probe_send", "confirm_probe_send": true})),
+            ("qkm_probe_ibinput", json!({"mode": "probe_send", "payload": "key_a", "confirm_probe_send": true})),
+            ("qkm_probe_ibinput", json!({"mode": null})),
+            ("qkm_probe_ibinput", json!({"unknown": 1})),
+        ] {
+            assert!(
+                parse(tool, bad.as_object().unwrap().clone()).is_err(),
+                "{tool} {bad}"
+            );
+        }
     }
 }

@@ -70,6 +70,7 @@ void pause() {
 namespace {
 std::vector<Send::SendType> attempts;
 std::vector<INPUT> events;
+int destroyCalls=0;
 bool initFails=false, sendFails=false;
 int failSendAt=0;
 std::function<void()> duringInit;
@@ -88,7 +89,7 @@ INPUT mouse(DWORD flags,LONG x=0,LONG y=0,DWORD data=0) {
     INPUT value{}; value.type=INPUT_MOUSE; value.mi.dwFlags=flags;
     value.mi.dx=x; value.mi.dy=y; value.mi.mouseData=data; return value;
 }
-void reset() { QkmIbInputSystem::reset(); attempts.clear(); events.clear(); initFails=false; sendFails=false; failSendAt=0; duringInit={}; duringSend={}; }
+void reset() { QkmIbInputSystem::reset(); attempts.clear(); events.clear(); destroyCalls=0; initFails=false; sendFails=false; failSendAt=0; duringInit={}; duringSend={}; }
 void preferencesRevisionCase() {
     QkmIbInputClient client;
     const auto original=client.preferences();
@@ -664,13 +665,105 @@ void concurrentCase() {
     check(observed && status.connected && sent && closed,"close did not drain the accepted call");
     check(events.size()==2 && (events.back().ki.dwFlags & KEYEVENTF_KEYUP),"accepted key was not released");
 }
+void probeBackendCase() {
+    QkmIbInputClient client;
+    // 1. Legacy backend does not support relative mouse probe_send: zero DLL calls.
+    {
+        reset();
+        const auto res = client.probeBackend(QStringLiteral("logitech_legacy"), true);
+        check(res.rejected && res.rejectCode == QStringLiteral("unsupported_capability"), "legacy probe_send not rejected");
+        check(attempts.empty() && events.empty() && destroyCalls == 0 && !client.busy(), "rejected legacy probe called DLL");
+    }
+    // 2. Invalid backend selector: zero DLL calls.
+    {
+        reset();
+        const auto res = client.probeBackend(QStringLiteral("auto"), false);
+        check(res.rejected && res.rejectCode == QStringLiteral("invalid_arguments"), "invalid probe backend not rejected");
+        check(attempts.empty() && events.empty() && destroyCalls == 0 && !client.busy(), "invalid backend called DLL");
+    }
+    // 3. Pre-init cancellation: zero DLL calls.
+    {
+        reset();
+        auto gate = std::make_shared<std::atomic<int>>(int(QkmIbInputClient::ProbeGateState::Cancelled));
+        const auto res = client.probeBackend(QStringLiteral("logitech_ghub"), true, gate);
+        check(res.cancelled && !res.connected && !res.sendAttempted, "pre-init cancel did not short-circuit");
+        check(attempts.empty() && events.empty() && destroyCalls == 0 && !client.busy(), "pre-init cancel called DLL");
+    }
+    // 4. Cancel during IbSendInit wins before send gate: init=1, send=0, destroy=1.
+    {
+        reset();
+        auto gate = std::make_shared<std::atomic<int>>(int(QkmIbInputClient::ProbeGateState::Pending));
+        duringInit = [&] {
+            int expected = int(QkmIbInputClient::ProbeGateState::Pending);
+            gate->compare_exchange_strong(expected, int(QkmIbInputClient::ProbeGateState::Cancelled));
+        };
+        const auto res = client.probeBackend(QStringLiteral("logitech_ghub"), true, gate);
+        check(res.cancelled && !res.sendAttempted && res.cleanupCompleted, "cancel during init did not stop send");
+        check(attempts == std::vector<Send::SendType>{Send::SendType::LogitechGHubNew}, "unexpected init target");
+        check(events.empty() && destroyCalls == 1 && !client.busy(), "cancel during init sent input or skipped destroy");
+    }
+    // 5. Admitted probe_send sends exactly one (0,0) relative mouse report; concurrent cancel loses CAS.
+    {
+        reset();
+        auto gate = std::make_shared<std::atomic<int>>(int(QkmIbInputClient::ProbeGateState::Pending));
+        bool cancelAttemptWon = true;
+        duringSend = [&] {
+            int expected = int(QkmIbInputClient::ProbeGateState::Pending);
+            cancelAttemptWon = gate->compare_exchange_strong(expected, int(QkmIbInputClient::ProbeGateState::Cancelled));
+        };
+        const auto res = client.probeBackend(QStringLiteral("logitech_ghub"), true, gate);
+        check(!res.rejected && !res.cancelled && res.connected && res.selectedBackend == QStringLiteral("logitech_ghub"),
+            "ghub probe_send failed");
+        check(res.probeSendSupported && res.sendAttempted && res.sendCallAccepted && res.cleanupCompleted,
+            "ghub probe_send did not report acceptance and cleanup");
+        check(!cancelAttemptWon && gate->load() == int(QkmIbInputClient::ProbeGateState::SendAdmitted),
+            "late cancel overrode SendAdmitted");
+        check(attempts == std::vector<Send::SendType>{Send::SendType::LogitechGHubNew}, "unexpected probe_send backend");
+        check(events.size() == 1 && events[0].type == INPUT_MOUSE && events[0].mi.dwFlags == MOUSEEVENTF_MOVE
+            && events[0].mi.dx == 0 && events[0].mi.dy == 0, "probe_send payload was not fixed (0,0) mouse move");
+        check(destroyCalls == 1 && !client.busy(), "probe_send did not clean up");
+    }
+    // 6. connection_check on legacy succeeds with probeSendSupported=false and zero send calls.
+    {
+        reset();
+        const auto res = client.probeBackend(QStringLiteral("logitech_legacy"), false);
+        check(!res.rejected && !res.cancelled && res.connected && res.selectedBackend == QStringLiteral("logitech_legacy"),
+            "legacy connection_check failed");
+        check(!res.probeSendSupported && !res.sendAttempted && !res.sendCallAccepted && res.cleanupCompleted,
+            "legacy connection_check misreported probe_send capability");
+        check(attempts == std::vector<Send::SendType>{Send::SendType::Logitech} && events.empty() && destroyCalls == 1,
+            "legacy connection_check call counts wrong");
+    }
+    // 7. Send failure reports sendCallAccepted=false while still completing destroy cleanup.
+    {
+        reset();
+        sendFails = true;
+        const auto res = client.probeBackend(QStringLiteral("razer"), true);
+        check(res.connected && res.sendAttempted && !res.sendCallAccepted && res.cleanupCompleted,
+            "probe_send failure did not preserve cleanup semantics");
+        check(attempts == std::vector<Send::SendType>{Send::SendType::Razer} && events.size() == 1 && destroyCalls == 1,
+            "probe_send failure call counts wrong");
+    }
+    // 8. Mutual-exclusion reservation blocks concurrent probe and preference updates until released.
+    {
+        reset();
+        check(client.beginProbe() && client.busy(), "beginProbe did not mark client busy");
+        check(!client.setPreferences({QStringLiteral("razer"), QStringLiteral("block")}),
+            "setPreferences succeeded during active probe");
+        const auto busyRes = client.probeBackend(QStringLiteral("razer"), false, nullptr, false);
+        check(busyRes.rejected && busyRes.rejectCode == QStringLiteral("context_busy"), "overlapping probe not rejected");
+        check(attempts.empty() && events.empty() && destroyCalls == 0, "overlapping probe called DLL");
+        client.releaseProbeReservation();
+        check(!client.busy(), "releaseProbeReservation did not clear busy");
+    }
+}
 }
 DLLAPI Send::Error __stdcall IbSendInit(Send::SendType type,Send::InitFlags flags,void *argument) {
     check(flags==0 && argument==nullptr,"reserved init arguments changed"); attempts.push_back(type);
     if (duringInit) duringInit();
     return initFails ? Send::Error::DeviceNotFound : Send::Error::Success;
 }
-DLLAPI void __stdcall IbSendDestroy() {}
+DLLAPI void __stdcall IbSendDestroy() { ++destroyCalls; }
 DLLAPI UINT WINAPI IbSendInput(UINT count,LPINPUT inputs,int size) {
     check(count==1 && size==sizeof(INPUT),"batched or ABI-incompatible input");
     events.push_back(*inputs); if (duringSend) duringSend();
@@ -690,7 +783,7 @@ int demoGuardCase(int argc,char **argv) {
         check(QkmAutomation::initializeStartupPurpose(QkmAutomation::StartupPurpose::ConfigurationOnly),"private demo policy initialization failed");
         QCoreApplication app(argc,argv);
         QkmIbInputClient client;
-        for (int scenario=0;scenario<6;++scenario) {
+        for (int scenario=0;scenario<7;++scenario) {
             reset();
             if (scenario==0) check(!client.prepareRun(1,needs(QkmIbInputClient::Keyboard)),"demo initialized a backend");
             if (scenario==1) check(!client.sendEvent(key('A'),1),"demo admitted keyboard");
@@ -698,8 +791,12 @@ int demoGuardCase(int argc,char **argv) {
             if (scenario==3) check(!client.sendEvent(mouse(MOUSEEVENTF_MOVE|MOUSEEVENTF_ABSOLUTE,32767,32767),1),"demo admitted normalized absolute");
             if (scenario==4) check(!client.sendEvent(mouse(MOUSEEVENTF_MOVE,1,1),1),"demo admitted relative stepping");
             if (scenario==5) check(!client.checkConnection() && !client.releaseOwnedInputs(1) && !client.closeAfterDrain(1),"demo admitted check/release");
-            check(attempts.empty() && events.empty(),"demo reached a substituted native input API");
-            std::cout<<"PASS private demo client scenario="<<scenario<<" IbSendInit="<<attempts.size()<<" IbSendInput="<<events.size()<<'\n';
+            if (scenario==6) {
+                const auto probed = client.probeBackend(QStringLiteral("logitech_ghub"), true);
+                check(probed.rejected && probed.rejectCode == QStringLiteral("unsupported_mode"), "demo admitted probeBackend");
+            }
+            check(attempts.empty() && events.empty() && destroyCalls==0,"demo reached a substituted native input API");
+            std::cout<<"PASS private demo client scenario="<<scenario<<" IbSendInit="<<attempts.size()<<" IbSendInput="<<events.size()<<" IbSendDestroy="<<destroyCalls<<'\n';
         }
         check(client.requestRun()==0,"demo reserved an input run");
     } catch (const std::exception &error) { std::cerr<<error.what()<<'\n'; result=2; }
@@ -755,11 +852,11 @@ int main(int argc,char **argv) {
             for (quint16 vk=0;vk<256;++vk) check(QkmIbInputClient::isSupportedButton(vk)==supportedButtons.contains(vk),"mouse button set differs");
             reset(); razerCase(); reset(); admissionCase(); reset(); restartCase(); reset(); stopActionCase(); reset(); failureCase(); reset(); supersededSendCase(); reset(); reportCase(); reset(); modifiersCase();
             reset(); absoluteCase(); reset(); ghubPositionCase(); reset(); ghubPositionBoundaryCase(); reset(); horizontalCase(); reset(); buttonsCase(); reset(); mouseFailureCase(); reset(); mouseBoundsCase();
-            reset(); concurrentCase();
-            std::cout<<"PASS simulated production gate: 115 keys, five buttons, wheel units, rejected representations, movement, cancellation, failures, slots and concurrent cleanup; no real input.\n"; return 0;
+            reset(); concurrentCase(); reset(); probeBackendCase();
+            std::cout<<"PASS simulated production gate: 115 keys, five buttons, wheel units, rejected representations, movement, cancellation, failures, slots, probeBackend and concurrent cleanup; no real input.\n"; return 0;
         }
 #endif
-        const std::pair<const char *,void(*)()> cases[]={{"settings",settingsCase},{"razer",razerCase},{"admission",admissionCase},{"restart",restartCase},{"stop_action",stopActionCase},{"fallback",fallbackCase},{"failure",failureCase},{"superseded_send",supersededSendCase},{"report",reportCase},{"modifiers",modifiersCase},{"mouse",mouseCase},{"capability",capabilityCase},{"absolute",absoluteCase},{"ghub_position",ghubPositionCase},{"ghub_position_boundaries",ghubPositionBoundaryCase},{"horizontal",horizontalCase},{"buttons",buttonsCase},{"mouse_failure",mouseFailureCase},{"mouse_bounds",mouseBoundsCase},{"concurrent",concurrentCase}};
+        const std::pair<const char *,void(*)()> cases[]={{"settings",settingsCase},{"razer",razerCase},{"admission",admissionCase},{"restart",restartCase},{"stop_action",stopActionCase},{"fallback",fallbackCase},{"failure",failureCase},{"superseded_send",supersededSendCase},{"report",reportCase},{"modifiers",modifiersCase},{"mouse",mouseCase},{"capability",capabilityCase},{"absolute",absoluteCase},{"ghub_position",ghubPositionCase},{"ghub_position_boundaries",ghubPositionBoundaryCase},{"horizontal",horizontalCase},{"buttons",buttonsCase},{"mouse_failure",mouseFailureCase},{"mouse_bounds",mouseBoundsCase},{"concurrent",concurrentCase},{"probe_backend",probeBackendCase}};
         for (const auto &test:cases) { reset(); test.second(); std::cout<<"PASS simulated client "<<test.first<<'\n'; }
         std::cout<<"No driver initialization, hooks or actual input; formal C API substituted.\n"; return 0;
     } catch (const std::exception &error) { std::cerr<<error.what()<<'\n'; return 2; }

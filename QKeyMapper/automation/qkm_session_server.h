@@ -71,6 +71,8 @@ signals:
     void pairingRequested(const QkmAutomation::PairingRequest &request);
     void pairingFinished(const QString &requestId, bool success, const QString &reason);
     void authenticated(const QString &connectionId, const QkmAutomation::PairingInfo &pair);
+    void sessionClosed();
+    void permissionDenied(const QString &method, const QString &pairId, quint64 permissionEpoch);
     void failed(const QString &code);
 
 private:

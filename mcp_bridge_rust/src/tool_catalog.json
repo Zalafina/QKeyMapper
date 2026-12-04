@@ -176,6 +176,14 @@
       "较新的预览已替换原预览。",
       "核对当前预览内容及其 ID，勿提交旧预览。"
     ],
+    "probe_cancelled": [
+      "本次 IbInput 探测在完成前已取消。",
+      "核对当前连接与授权状态；如需探测请重新发起。"
+    ],
+    "probe_timeout": [
+      "IbInput 探测超出时限，工作线程正在完成清理。",
+      "等待清理完成后查询诊断事件或产品状态，再决定是否重新探测。"
+    ],
     "request_id_conflict": [
       "请求 ID 已用于其他操作。",
       "查询该 ID 的原操作；新的明确意图使用新的 ID。"
@@ -224,6 +232,10 @@
       "此实例不支持该方法。",
       "查询实际能力，使用声明的工具和参数。"
     ],
+    "unsupported_mode": [
+      "当前运行模式不支持此操作。",
+      "仅配置演示模式不执行硬件驱动探测或运行控制；请连接标准实例。"
+    ],
     "unsupported_query": [
       "此实例不支持该查询。",
       "核对可查询对象及参数说明。"
@@ -255,6 +267,8 @@
     "preview_expired",
     "preview_limit",
     "preview_superseded",
+    "probe_cancelled",
+    "probe_timeout",
     "request_id_conflict",
     "result_too_large",
     "save_reload_failed",
@@ -266,6 +280,7 @@
     "unsupported_capability",
     "unsupported_desktop",
     "unsupported_method",
+    "unsupported_mode",
     "unsupported_query",
     "window_unavailable",
     "wrong_instance"
@@ -699,7 +714,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "只读查询，目录／源分页，demo_context为单条观察。configurations、tabs、macros、ignore_rules 使用各自查询返回的 catalog_revision，catalog_ref 不能作为编辑目标。macros 和 ignore_rules 需要已加载且静止的当前配置，分别依序返回普通宏／通用宏与全局忽略窗口规则（含诊断信息及受控文本截断摘要）；不读取未加载配置。mapping_sources 返回当前实际普通/共通源表的不透明引用；mappings 必须同时传该 source_revision 和 source_tab_ref，返回源行及完整字段。源查询要求加载成功、GUI 空闲且 Worker 停止，并且是初始静止或已有仍有效的完整清理读取许可；新运行活动使许可失效，运行中和停止清理中拒绝，不主动停止。completed_cleanup 及清理代次仅证明只读上下文，不授予编辑权限或替代异步操作结果。来源只证明当前内存源，不证明磁盘保存或共通备份加载自哪组。源修订不是完整业务修订，引用不授予写入权限；变化后重新查询。windows 仅需 Read，观察本实例 main/item_setup 的身份、可见／最小化／前台采样和不透明窗口生命周期引用；不创建、显示或截取窗口，不证明映射源／场景未变。默认返回main／item_setup；显式window_role=mapping_advanced或ibinput_settings只观察对应固定窗口，不创建、显示或激活。windows仅接收entity/offset/limit及此可选角色，目录／源参数须省略；其他实体不接受window_role。demo_context另须Read+Configure及实际后台私有桌面，观察当前普通配置的非行保存足迹签名和GUI保存名；仅排除74项源行存储键，须另用完整源修订核验行，不能作写入许可、场景租约或完整重置证明。只接受entity/offset/limit，offset须0；不创建保存预览、不写配置或重载。未加载配置内容尚未接入。",
+      "description": "只读查询，目录／源分页，demo_context、diagnostic_events 与 diagnostics 分别用于只读观察。configurations、tabs、macros、ignore_rules 使用各自查询返回的 catalog_revision，catalog_ref 不能作为编辑目标。macros 和 ignore_rules 需要已加载且静止的当前配置，分别依序返回普通宏／通用宏与全局忽略窗口规则（含诊断信息及受控文本截断摘要）；不读取未加载配置。mapping_sources 返回当前实际普通/共通源表的不透明引用；mappings 必须同时传该 source_revision 和 source_tab_ref，返回源行及完整字段。源查询要求加载成功、GUI 空闲且 Worker 停止，并且是初始静止或已有仍有效的完整清理读取许可；新运行活动使许可失效，运行中和停止清理中拒绝，不主动停止。completed_cleanup 及清理代次仅证明只读上下文，不授予编辑权限或替代异步操作结果。来源只证明当前内存源，不证明磁盘保存或共通备份加载自哪组。源修订不是完整业务修订，引用不授予写入权限；变化后重新查询。windows 仅需 Read，观察本实例 main/item_setup 的身份、可见／最小化／前台采样和不透明窗口生命周期引用；不创建、显示或截取窗口，不证明映射源／场景未变。默认返回main／item_setup；显式window_role=mapping_advanced或ibinput_settings只观察对应固定窗口，不创建、显示或激活。windows仅接收entity/offset/limit及此可选角色，目录／源参数须省略；其他实体不接受window_role。demo_context另须Read+Configure及实际后台私有桌面，观察当前普通配置的非行保存足迹签名和GUI保存名；仅排除74项源行存储键，须另用完整源修订核验行，不能作写入许可、场景租约或完整重置证明。只接受entity/offset/limit，offset须0；不创建保存预览、不写配置或重载。diagnostic_events 仅需 Read（标准与演示模式均可用），按单调 seq 从有界256条环形事件缓冲读取按需离散运行时诊断事件，支持可选 since_seq、limit（1..100）及 category（mapping_run/mapping_change/diagnostics/ibinput/mcp_session），不接受 offset 或目录／源参数；operation_id 仅向归属实例＋配对＋权限代次的会话返回。diagnostics 仅需 Read（标准与演示模式均可用），只读汇总外部崩溃／卡死监视器心跳与最后结果、应用目录与 log/ 下的有限诊断文件元数据（无主机绝对路径，单目录上限256项／最多64次头校验，支持可选 limit 1..20，默认10）及 IbInput 驱动被动观察状态。崩溃或 GUI 卡死时仍以外部报告器落盘文件为准。未加载配置内容尚未接入。",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -718,6 +733,25 @@
             "default": null,
             "title": "Catalog Revision"
           },
+          "category": {
+            "anyOf": [
+              {
+                "enum": [
+                  "mapping_run",
+                  "mapping_change",
+                  "diagnostics",
+                  "ibinput",
+                  "mcp_session"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Category"
+          },
           "entity": {
             "enum": [
               "configurations",
@@ -727,7 +761,9 @@
               "windows",
               "demo_context",
               "macros",
-              "ignore_rules"
+              "ignore_rules",
+              "diagnostic_events",
+              "diagnostics"
             ],
             "title": "Entity",
             "type": "string"
@@ -745,6 +781,20 @@
             "minimum": 0,
             "title": "Offset",
             "type": "integer"
+          },
+          "since_seq": {
+            "anyOf": [
+              {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Since Seq"
           },
           "source_revision": {
             "anyOf": [
@@ -6586,6 +6636,57 @@
       "outputSchema": {
         "additionalProperties": true,
         "title": "qkm_get_operationDictOutput",
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "在标准实例空闲且无其他 IbInput 活动时执行有界、受限的 IbInput 主动探测（需要 Read | RunMapping，仅配置演示模式不可用）。默认 mode=connection_check 仅临时连接并在完成后断开清理，不发送输入；mode=probe_send 需显式传 payload=\"mouse_move_zero\" 与 confirm_probe_send=true，仅向支持相对移动的后端（logitech_ghub 或 razer；旧版 logitech_legacy 将返回 unsupported_capability 且零 DLL 调用）发送单次零位移鼠标报告并立即断开清理。与 GUI 连接检查及映射启动共用互斥准入，不修改偏好、不置 dirty、不启动映射或 SendInput 回退；结果仅报告 DLL 受理状态且始终保持 reception_verified=false。",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "backend": {
+            "default": "preferred",
+            "enum": [
+              "preferred",
+              "logitech_ghub",
+              "logitech_legacy",
+              "razer"
+            ],
+            "title": "Backend",
+            "type": "string"
+          },
+          "confirm_probe_send": {
+            "title": "Confirm Probe Send",
+            "type": "boolean"
+          },
+          "mode": {
+            "default": "connection_check",
+            "enum": [
+              "connection_check",
+              "probe_send"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "payload": {
+            "const": "mouse_move_zero",
+            "title": "Payload",
+            "type": "string"
+          }
+        },
+        "title": "qkm_probe_ibinputArguments",
+        "type": "object"
+      },
+      "name": "qkm_probe_ibinput",
+      "outputSchema": {
+        "additionalProperties": true,
+        "title": "qkm_probe_ibinputDictOutput",
         "type": "object"
       }
     }

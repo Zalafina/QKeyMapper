@@ -210,6 +210,26 @@ bool readResult(Result &result)
     MemoryBarrier();
     return before == readAtomic(state->resultSequence);
 }
+void readStatusSnapshot(StatusSnapshot &snapshot)
+{
+    snapshot = StatusSnapshot{};
+    snapshot.startupError = initializationError;
+    if (!state) return;
+    snapshot.available = true;
+    snapshot.reporterRunning = reporter != nullptr && WaitForSingleObject(reporter, 0) == WAIT_TIMEOUT;
+    snapshot.hangEnabled = readAtomic(state->hangEnabled) != 0;
+    snapshot.hangSeconds = static_cast<DWORD>(readAtomic(state->hangSeconds));
+    const LONG rawPhase = readAtomic(state->phase);
+    snapshot.phase = (rawPhase == Running) ? Running : (rawPhase == Stopping ? Stopping : Starting);
+    snapshot.progress = readAtomic(state->progress);
+    snapshot.expectedThreadsMask = readAtomic(state->expectedThreads);
+    for (unsigned i = 0; i < SlotCount; ++i) {
+        snapshot.pulses[i].expected = (snapshot.expectedThreadsMask & (1L << i)) != 0;
+        snapshot.pulses[i].threadId = static_cast<DWORD>(readAtomic(state->pulses[i].threadId));
+        snapshot.pulses[i].count = readAtomic(state->pulses[i].count);
+    }
+    snapshot.hasResult = readResult(snapshot.lastResult);
+}
 void configureHang(bool enabled, DWORD seconds)
 {
     if (!state) return;

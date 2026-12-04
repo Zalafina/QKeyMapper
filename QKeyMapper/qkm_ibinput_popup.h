@@ -2,12 +2,29 @@
 #define QKM_IBINPUT_POPUP_H
 #include <QFrame>
 #include <QDateTime>
+#include <QList>
+#include <QPair>
+#include <QStringList>
 #include <QTimer>
 class QComboBox;
 class QLabel;
 class QTextEdit;
 class QPushButton;
 class QkmUiScale;
+
+struct QkmIbInputDriverObservation {
+    enum class GHubRegistration { Registered, Missing, QueryFailed };
+    GHubRegistration ghubRegistration = GHubRegistration::QueryFailed;
+    QString ghubVersion;
+    bool ghubProcessesKnown = false;
+    QStringList ghubProcesses;
+    bool razerServicesKnown = false;
+    QList<QPair<QString, bool>> razerServices;
+    bool razerInterfaceKnown = false;
+    bool razerInterfaceObserved = false;
+};
+
+QkmIbInputDriverObservation observeIbInputDrivers();
 
 class QkmIbInputPopup final : public QFrame
 {

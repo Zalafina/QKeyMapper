@@ -603,6 +603,10 @@ int main(int argc, char *argv[])
         // Diagnostic availability must remain visible when mapping notifications are disabled.
         w.showNotificationPopup(message, PopupNotificationOptions{});
     });
+    QObject::connect(&crashMonitor, &QkmCrashMonitor::diagnosticUnavailable, &w,
+                     &QKeyMapper::recordExternalDiagnosticUnavailable);
+    QObject::connect(&crashMonitor, &QkmCrashMonitor::diagnosticResultObserved, &w,
+                     &QKeyMapper::recordExternalDiagnosticResult);
     QTimer::singleShot(0, &w, [&crashMonitor]() {
         QkmDiagnostics::markPhase(QkmDiagnostics::Running);
         crashMonitor.announce();

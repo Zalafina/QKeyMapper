@@ -119,6 +119,22 @@ QStringList processes(bool &known) {
     CloseHandle(snapshot); observed.removeDuplicates(); observed.sort(Qt::CaseInsensitive); return observed;
 }
 }
+QkmIbInputDriverObservation observeIbInputDrivers() {
+    QkmIbInputDriverObservation obs;
+    const QString base = qEnvironmentVariable("ProgramW6432", qEnvironmentVariable("ProgramFiles"));
+    obs.ghubVersion = version(base + QStringLiteral("/LGHUB/lghub_agent.exe"));
+    const auto reg = ghubRegistration();
+    obs.ghubRegistration = (reg == DriverRegistration::Registered) ? QkmIbInputDriverObservation::GHubRegistration::Registered
+        : (reg == DriverRegistration::Missing ? QkmIbInputDriverObservation::GHubRegistration::Missing
+            : QkmIbInputDriverObservation::GHubRegistration::QueryFailed);
+    obs.ghubProcesses = processes(obs.ghubProcessesKnown);
+    const auto razer = observeRazer();
+    obs.razerServicesKnown = razer.servicesKnown;
+    obs.razerServices = razer.services;
+    obs.razerInterfaceKnown = razer.interfaceKnown;
+    obs.razerInterfaceObserved = razer.interfaceObserved;
+    return obs;
+}
 QkmIbInputPopup::QkmIbInputPopup(QWidget *parent):QFrame(parent,Qt::Popup) {
     setObjectName(QStringLiteral("ibInputPopup")); setFrameStyle(QFrame::Box|QFrame::Raised);
     setFont(parent->font());
@@ -243,48 +259,49 @@ void QkmIbInputPopup::refresh() {
     const bool fallback=status.fallback && m_running;
     QString backend=status.connected ? backendName(status.backend) : (fallback ? QStringLiteral("SendInput") : tr("Not connected"));
     if (status.connected && preferences.backend==QStringLiteral("auto")) backend=tr("%1 (automatic selection)").arg(backend);
-    const QString base=qEnvironmentVariable("ProgramW6432",qEnvironmentVariable("ProgramFiles"));
-    const QString installed=version(base+QStringLiteral("/LGHUB/lghub_agent.exe"));
-    const auto registration=ghubRegistration();
-    bool processesKnown=false; const auto observedProcesses=processes(processesKnown);
-    const auto razer=observeRazer();
+    const auto obs = observeIbInputDrivers();
+    const QString &installed = obs.ghubVersion;
+    const bool processesKnown = obs.ghubProcessesKnown;
+    const QStringList &observedProcesses = obs.ghubProcesses;
     QStringList services;
-    for (const auto &service:razer.services)
-        services.append(QStringLiteral("%1 (%2)").arg(service.first,service.second ? tr("Running") : tr("Not running")));
-    const QString missing=tr("Not detected"),queryFailed=tr("Query failed");
-    const QString ghubState=registration==DriverRegistration::Registered ? tr("Driver registered")
-        : registration==DriverRegistration::Missing ? tr("Driver not registered") : queryFailed;
-    const QString razerState=!razer.interfaceKnown ? queryFailed : razer.interfaceObserved ? tr("Detected") : missing;
-    const auto group=[&](const QString &title,const QString &state,bool detected,bool known,const QStringList &details) {
+    for (const auto &service : obs.razerServices)
+        services.append(QStringLiteral("%1 (%2)").arg(service.first, service.second ? tr("Running") : tr("Not running")));
+    const QString missing = tr("Not detected"), queryFailed = tr("Query failed");
+    const bool ghubRegistered = obs.ghubRegistration == QkmIbInputDriverObservation::GHubRegistration::Registered;
+    const bool ghubKnown = obs.ghubRegistration != QkmIbInputDriverObservation::GHubRegistration::QueryFailed;
+    const QString ghubState = ghubRegistered ? tr("Driver registered")
+        : (obs.ghubRegistration == QkmIbInputDriverObservation::GHubRegistration::Missing ? tr("Driver not registered") : queryFailed);
+    const QString razerState = !obs.razerInterfaceKnown ? queryFailed : obs.razerInterfaceObserved ? tr("Detected") : missing;
+    const auto group = [&](const QString &title, const QString &state, bool detected, bool known, const QStringList &details) {
         QStringList escaped;
-        for (const auto &line:details) escaped.append(line.toHtmlEscaped());
-        const QString color=!known ? negative : detected ? positive : secondary;
+        for (const auto &line : details) escaped.append(line.toHtmlEscaped());
+        const QString color = !known ? negative : detected ? positive : secondary;
         return QStringLiteral("<p style='margin-top:8px;margin-bottom:2px;'><b>%1: <span style='color:%2;'>%3 %4</span></b></p>"
             "<p style='margin-top:0px;margin-bottom:0px;margin-left:12px;color:%5;'>%6</p>")
-            .arg(title.toHtmlEscaped(),color,detected ? QStringLiteral("●") : QStringLiteral("○"),state.toHtmlEscaped(),secondary,escaped.join(QStringLiteral("<br>")));
+            .arg(title.toHtmlEscaped(), color, detected ? QStringLiteral("●") : QStringLiteral("○"), state.toHtmlEscaped(), secondary, escaped.join(QStringLiteral("<br>")));
     };
-    QString html=QStringLiteral("<table width='100%' cellspacing='0' cellpadding='0'><tr><td>%1</td>"
+    QString html = QStringLiteral("<table width='100%' cellspacing='0' cellpadding='0'><tr><td>%1</td>"
         "<td align='right' style='font-size:small;color:%2;'>%3</td></tr></table>")
-        .arg(tr("Current backend: %1 (fallback: %2)").arg(backend,fallback ? tr("Yes") : tr("No")).toHtmlEscaped(),secondary,
+        .arg(tr("Current backend: %1 (fallback: %2)").arg(backend, fallback ? tr("Yes") : tr("No")).toHtmlEscaped(), secondary,
             tr("Updated at %1").arg(QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss"))).toHtmlEscaped());
-    html+=group(tr("Logitech G HUB"),ghubState,registration==DriverRegistration::Registered,registration!=DriverRegistration::QueryFailed,
+    html += group(tr("Logitech G HUB"), ghubState, ghubRegistered, ghubKnown,
         {tr("Version: %1").arg(installed.isEmpty() ? tr("Unknown") : installed),
          tr("Processes: %1").arg(!processesKnown ? queryFailed : observedProcesses.isEmpty() ? missing : observedProcesses.join(QStringLiteral(", ")))});
-    html+=group(tr("Razer driver"),razerState,razer.interfaceKnown && razer.interfaceObserved,razer.interfaceKnown,
-        {tr("Services: %1").arg(!razer.servicesKnown ? queryFailed : services.isEmpty() ? missing : services.join(QStringLiteral(", ")))});
+    html += group(tr("Razer driver"), razerState, obs.razerInterfaceKnown && obs.razerInterfaceObserved, obs.razerInterfaceKnown,
+        {tr("Services: %1").arg(!obs.razerServicesKnown ? queryFailed : services.isEmpty() ? missing : services.join(QStringLiteral(", ")))});
     // Preserve selection and scroll position while the visible timer updates the sample time.
-    const QTextCursor previous=m_details->textCursor();
-    const int scroll=m_details->verticalScrollBar()->value();
+    const QTextCursor previous = m_details->textCursor();
+    const int scroll = m_details->verticalScrollBar()->value();
     m_details->document()->setDefaultFont(m_details->font()); m_details->setHtml(html);
-    QTextCursor restored=m_details->textCursor(); const int end=m_details->document()->characterCount()-1;
-    restored.setPosition(qMin(previous.anchor(),end)); restored.setPosition(qMin(previous.position(),end),QTextCursor::KeepAnchor);
+    QTextCursor restored = m_details->textCursor(); const int end = m_details->document()->characterCount() - 1;
+    restored.setPosition(qMin(previous.anchor(), end)); restored.setPosition(qMin(previous.position(), end), QTextCursor::KeepAnchor);
     m_details->setTextCursor(restored); m_details->verticalScrollBar()->setValue(scroll);
     QString guidance;
-    if (preferences.backend==QStringLiteral("razer")) {
-        if (!razer.interfaceKnown)
-            guidance=tr("QKeyMapper could not check the Razer driver status. Click Refresh status or Check connection.");
-        else if (!razer.interfaceObserved)
-            guidance=tr("QKeyMapper did not detect a Razer driver that IbInput can use. See the installation requirements in the Razer driver guide.");
+    if (preferences.backend == QStringLiteral("razer")) {
+        if (!obs.razerInterfaceKnown)
+            guidance = tr("QKeyMapper could not check the Razer driver status. Click Refresh status or Check connection.");
+        else if (!obs.razerInterfaceObserved)
+            guidance = tr("QKeyMapper did not detect a Razer driver that IbInput can use. See the installation requirements in the Razer driver guide.");
     }
     const QColor link=dark ? QColor(114,178,255) : palette().color(QPalette::Link);
     m_help->setText(QStringLiteral("<style>a { color: %1; }</style>").arg(link.name())

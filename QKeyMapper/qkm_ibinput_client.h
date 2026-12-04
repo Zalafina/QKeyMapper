@@ -3,10 +3,12 @@
 
 #include <Windows.h>
 #include <QDateTime>
+#include <QList>
 #include <QMutex>
 #include <QSet>
 #include <QStringList>
 #include <atomic>
+#include <memory>
 
 class QSettings;
 
@@ -49,7 +51,36 @@ public:
     bool stopActionAllowed(quint64 generation) const { return generation && generation==m_requested.load() && generation==m_stopGeneration.load(); }
     bool releaseOwnedInputs(quint64 generation);
     bool closeAfterDrain(quint64 generation);
+    enum class ProbeGateState : int { Pending = 0, SendAdmitted = 1, Cancelled = 2 };
+    struct ProbeAttempt {
+        QString backend;
+        quint32 errorCode = 0;
+        QString errorName;
+        bool probeSendSupported = false;
+        QString detail;
+    };
+    struct ProbeResult {
+        bool rejected = false;
+        QString rejectCode;
+        QString rejectMessage;
+        bool cancelled = false;
+        bool connected = false;
+        QString requestedBackend;
+        QStringList effectiveCandidates;
+        QString selectedBackend;
+        unsigned capabilities = 0;
+        bool probeSendSupported = false;
+        QList<ProbeAttempt> attempts;
+        bool sendAttempted = false;
+        bool sendCallAccepted = false;
+        bool cleanupCompleted = true;
+        QDateTime sampledAt;
+    };
     bool checkConnection();
+    bool beginProbe();
+    void releaseProbeReservation();
+    ProbeResult probeBackend(const QString &requestedBackend, bool sendZeroMoveProbe,
+        std::shared_ptr<std::atomic<int>> gate = nullptr, bool alreadyReserved = false);
     bool busy() const;
 
 private:
@@ -79,6 +110,7 @@ private:
     std::atomic<quint64> m_requested{0};
     std::atomic<quint64> m_acceptingGeneration{0};
     std::atomic<quint64> m_stopGeneration{0};
+    std::atomic<bool> m_probeActive{false};
 };
 
 #endif

@@ -4,7 +4,7 @@
 
 ## 当前状态与填写规则
 
-> **最新基线（`REVIEW-FIX-287-R1 [Gemini]`，基于父基线 `84fb413b` → 首提 `b727550a`，`2026-12-03`）**：当前源码已实现 **`25` 个 Rust MCP 工具、`182` 项标准 / `174` 项演示映射变更能力（`qkm_get_capabilities` 总 `business_capabilities` `188`/`180`）**；`162～286` 与 `REVIEW-FIX-282-286-R1`（`84fb413b`）已完成 Codex 复审收口并推远端（其中 `20261201_ui_fix_and_273` 复审结论为 `PASS_WITH_P2_P3`，其余批次含 `20261203_mcp_282_286` 均为 `PASS`），当前待 Codex r1 复审切片为 `EQ-OPSTATE-287`＋`REVIEW-FIX-287-R1 [Gemini]`。下方早期 `2026-10` 段落保留为历史演进记录；当前已交付能力与验收状态以[唯一主计划顶部卡片](qkeymapper_mcp_automation_plan_codex.md)及下表逐项标注为准。
+> **最新基线（`OBS-IBINPUT-288 [Gemini]`，基于远端已审基线 `774c7b88`，`2026-12-04`）**：当前源码已实现 **`26` 个 Rust MCP 工具、`182` 项标准 / `174` 项演示映射变更能力（`qkm_get_capabilities` 总 `business_capabilities` `191`/`182`，较 `774c7b88` 新增 `diagnostics.events.read`、`diagnostics.external.read` 与标准模式专属 `ibinput.probe`）**；`162～287` 及 `REVIEW-FIX-287-R1`（`774c7b88`）已完成 Codex 复审收口并推远端（其中 `20261201_ui_fix_and_273` 复审结论为 `PASS_WITH_P2_P3`，其余批次含 `20261203_mcp_282_286` 与 `20261203_mcp_eq_opstate_287` 均为 `PASS`），当前待 Codex 只读评审切片为 `OBS-IBINPUT-288 [Gemini]`。下方早期 `2026-10` 段落保留为历史演进记录；当前已交付能力与验收状态以[唯一主计划顶部卡片](qkeymapper_mcp_automation_plan_codex.md)及下表逐项标注为准。
 
 EDIT-COMMON-155 补充 Common 同表原键冲突：现有启用冲突行保持，当前行禁用或保持禁用，预览只列本行且没有连带确认。需要禁用其他表仍走 154 确认；独立 disabled 开关保持原守卫。[选定验收](mapping_edit_validation.md#edit-common-155common-同表原键冲突)。
 
@@ -270,7 +270,7 @@ ENV-38 保留为 PC-W10 的版本／漂移检查历史。ENV-39 已在 PC-W11 �
 | DEV-003 | 物理手柄、陀螺仪、触摸板及直连参数 | [陀螺仪选项](../../QKeyMapper/qgyro2mouseoptiondialog.cpp)、[Worker](../../QKeyMapper/qkeymapper_worker.cpp) | 来源、玩家、方向、阈值、有效参数与实际设备能力 | M3-A／EQ-GAMEPAD-001 |
 | GAME-001 | 极限竞速遥测及自动映射 | [qkeymapper.cpp](../../QKeyMapper/qkeymapper.cpp)、[Worker](../../QKeyMapper/qkeymapper_worker.cpp) | 地址／端口、阈值、映射内参数与页面参数、遥测前提和实际目标输出 | M3-A／EQ-FORZA-001 |
 | SYS-001 | 启动项、更新、驱动安装／卸载及其他系统动作 | [qkeymapper.cpp](../../QKeyMapper/qkeymapper.cpp)、[更新模块](../../QKeyMapper/QSimpleUpdater/src/QSimpleUpdater.cpp) | 具体对象、系统副作用、重启及结果未知；本轮不执行 | M3-A／M3-B／AUTH-SYSTEM-001 |
-| OBS-001 | 操作完成、运行观测与崩溃／卡死证据 | [现有诊断](../../QKeyMapper/diagnostics/README.md)、[维护测试](../../QKeyMapper/tests/README.md) | 相关操作及事件顺序、有界留存、事件丢失、外部诊断可用性 | M1／M3-A／OBS-001 |
+| OBS-001 | 操作完成、运行观测、崩溃／卡死证据与 IbInput 主动探测 | [现有诊断](../../QKeyMapper/diagnostics/README.md)、[诊断事件模块](../../QKeyMapper/automation/qkm_diagnostic_events.h)、[IbInput 客户端](../../QKeyMapper/qkm_ibinput_client.cpp) | 按需 256 槽位事件缓冲（`diagnostic_events`、三元组 `permission_epoch` 归属隔离）、无锁外部监视器心跳与有限落盘元数据扫描（`diagnostics`、无绝对路径）、受限 `qkm_probe_ibinput`（默认 `connection_check`、`probe_send` 仅允许显式确认单次固定 `(0,0)`、`reception_verified=false`、共享互斥准入）；真实崩溃触发与 10s 超时阻塞实测待另行覆盖 | M1／M3-A／OBS-001（`OBS-IBINPUT-288 [Gemini]` 已选验） |
 
 盘点参考：[产品手册](../../readme/QKeyMapper使用手册.html)、[手册功能覆盖表](../../readme/manual/coverage.md)、[主窗口 UI](../../QKeyMapper/qkeymapper.ui)、[常量](../../QKeyMapper/qkeymapper_constants.h)。手册旧验证及截图不是本任务当前运行证据。
 

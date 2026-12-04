@@ -25,7 +25,7 @@ TOOLS = {
     "qkm_get_capabilities", "qkm_get_state", "qkm_wait_state", "qkm_get_help", "qkm_query", "qkm_get_operation",
     "qkm_preview_changes", "qkm_apply_changes", "qkm_cancel_changes", "qkm_stop_mapping", "qkm_start_mapping",
     "qkm_open_mapping_editor", "qkm_close_mapping_editor", "qkm_open_mapping_settings",
-    "qkm_close_mapping_settings", "qkm_capture_window",
+    "qkm_close_mapping_settings", "qkm_capture_window", "qkm_probe_ibinput",
 }
 
 
@@ -115,11 +115,48 @@ async def check_contract(exe):
             assert start_tool.input_schema["properties"]["save_policy"]["const"] == "start_only"
             query = next(tool.input_schema for tool in tools if tool.name == "qkm_query")
             assert set(query["properties"]["entity"]["enum"]) == {
-                "configurations", "tabs", "mapping_sources", "mappings", "windows", "demo_context", "macros", "ignore_rules"}
+                "configurations", "tabs", "mapping_sources", "mappings", "windows", "demo_context", "macros", "ignore_rules",
+                "diagnostic_events", "diagnostics"}
             expect_not_connected(await client.call_tool(
                 "qkm_query", {"entity": "macros", "offset": 1, "catalog_revision": "a" * 64}))
             expect_not_connected(await client.call_tool(
                 "qkm_query", {"entity": "ignore_rules", "offset": 1, "catalog_revision": "a" * 64}))
+            expect_not_connected(await client.call_tool(
+                "qkm_query", {"entity": "diagnostic_events", "since_seq": 0, "limit": 25, "category": "ibinput"}))
+            expect_not_connected(await client.call_tool(
+                "qkm_query", {"entity": "diagnostics", "limit": 10}))
+            for bad_query in (
+                {"entity": "diagnostic_events", "offset": 0},
+                {"entity": "diagnostic_events", "limit": 101},
+                {"entity": "diagnostics", "limit": 21},
+                {"entity": "diagnostics", "since_seq": 0},
+                {"entity": "windows", "category": "ibinput"},
+            ):
+                denied = await client.call_tool("qkm_query", bad_query)
+                assert denied.is_error is True and denied.structured_content is None, bad_query
+            probe_tool = next(tool for tool in tools if tool.name == "qkm_probe_ibinput")
+            assert probe_tool.annotations.read_only_hint is False
+            assert probe_tool.input_schema["additionalProperties"] is False
+            assert set(probe_tool.input_schema["properties"]["mode"]["enum"]) == {"connection_check", "probe_send"}
+            assert set(probe_tool.input_schema["properties"]["backend"]["enum"]) == {
+                "preferred", "logitech_ghub", "logitech_legacy", "razer"}
+            assert probe_tool.input_schema["properties"]["payload"]["const"] == "mouse_move_zero"
+            expect_not_connected(await client.call_tool("qkm_probe_ibinput", {}))
+            expect_not_connected(await client.call_tool(
+                "qkm_probe_ibinput", {"mode": "connection_check", "backend": "logitech_ghub"}))
+            expect_not_connected(await client.call_tool(
+                "qkm_probe_ibinput", {"mode": "probe_send", "backend": "razer",
+                                      "payload": "mouse_move_zero", "confirm_probe_send": True}))
+            for bad_probe in (
+                {"backend": "auto"},
+                {"mode": "connection_check", "payload": "mouse_move_zero"},
+                {"mode": "connection_check", "confirm_probe_send": True},
+                {"mode": "probe_send", "confirm_probe_send": True},
+                {"mode": "probe_send", "payload": "key_a", "confirm_probe_send": True},
+                {"extra": 1},
+            ):
+                denied = await client.call_tool("qkm_probe_ibinput", bad_probe)
+                assert denied.is_error is True and denied.structured_content is None, bad_probe
             previews = next(tool.input_schema for tool in tools if tool.name == "qkm_preview_changes")
             macro_rule, = (rule for rule in previews["oneOf"]
                            if rule["properties"]["action"].get("const") == "macro.upsert")

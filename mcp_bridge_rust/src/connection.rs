@@ -170,6 +170,7 @@ impl ServerHandler for Handler {
                     .await
             }
             "qkm_capture_window" => self.request("qkm_capture_window", arguments, context).await,
+            "qkm_probe_ibinput" => self.request("qkm_probe_ibinput", arguments, context).await,
             "qkm_get_demo_state" if self.demo_configured => {
                 self.request("qkm_get_demo_state", arguments, context).await
             }

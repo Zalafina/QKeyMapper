@@ -9,6 +9,7 @@
 #include "../../automation/qkm_demo_host.h"
 #include "../../automation/qkm_window_image.h"
 #include "../../automation/qkm_safe_image_asset.h"
+#include "../../automation/qkm_diagnostic_events.h"
 #include "../../qkm_mapping_source_access.h"
 #include "../../qkeymapper_qt_compat.h"
 #include "../../qkeymapper_constants.h"
@@ -231,6 +232,7 @@ private slots:
     void configurationSaveExpiry();
     void configurationSaveLimits();
     void safeImageAssetAndTrayScanSecurity();
+    void diagnosticEventLogAndArtifacts();
 };
 
 void McpControlTest::ibInputChangeArguments()
@@ -7265,6 +7267,215 @@ void McpControlTest::safeImageAssetAndTrayScanSecurity()
         appRoot + QStringLiteral("/icons/../../") + QFileInfo(cleanAppRoot).fileName() + QStringLiteral("-assets/ext.png"),
         appRoot);
     QCOMPARE(traversalSibling, siblingAssetsDir + QStringLiteral("/ext.png"));
+}
+
+void McpControlTest::diagnosticEventLogAndArtifacts()
+{
+    // 1. Bounded ring buffer overflow, truncation metadata, and cursor pagination.
+    DiagnosticEventLog log(256);
+    const QString instA(32, QLatin1Char('a'));
+    const QString instB(32, QLatin1Char('b'));
+    const QString pair1 = QStringLiteral("pair-1");
+    const QString pair2 = QStringLiteral("pair-2");
+    const QString opId(32, QLatin1Char('c'));
+
+    for (int i = 0; i < 300; ++i) {
+        DiagnosticEventOwner owner;
+        QString maybeOp;
+        if (i == 299) {
+            owner = DiagnosticEventOwner{instA, pair1, 7};
+            maybeOp = opId;
+        }
+        log.record(
+            (i % 2 == 0) ? QStringLiteral("ibinput") : QStringLiteral("mapping_run"),
+            QStringLiteral("evt_%1").arg(i),
+            (i == 299) ? QStringLiteral("warning") : QStringLiteral("info"),
+            QStringLiteral("ok"),
+            (i == 299) ? QStringLiteral("driver_unavailable") : QString(),
+            QJsonObject{
+                {QStringLiteral("backend"), QStringLiteral("logitech_ghub\r\n") + QString(200, QLatin1Char('x'))},
+                {QStringLiteral("full_path"), QStringLiteral("C:\\secret\\should_be_stripped.dmp")},
+                {QStringLiteral("connected"), true},
+            },
+            maybeOp,
+            owner);
+    }
+    QCOMPARE(log.totalRecorded(), quint64(300));
+    QCOMPARE(log.droppedCount(), quint64(44));
+    QCOMPARE(log.oldestSeq(), quint64(45));
+    QCOMPARE(log.latestSeq(), quint64(300));
+
+    // Query with old since_seq reports truncated_by_capacity=true and paginates forward.
+    const auto page1 = log.query(instA, pair1, 7, QJsonObject{
+        {QStringLiteral("entity"), QStringLiteral("diagnostic_events")},
+        {QStringLiteral("since_seq"), 10},
+        {QStringLiteral("limit"), 20},
+    });
+    QVERIFY(page1.ok());
+    QCOMPARE(page1.page.value(QStringLiteral("truncated_by_capacity")).toBool(), true);
+    QCOMPARE(page1.page.value(QStringLiteral("has_more")).toBool(), true);
+    const auto items1 = page1.page.value(QStringLiteral("items")).toArray();
+    QCOMPARE(items1.size(), 20);
+    QCOMPARE(items1.first().toObject().value(QStringLiteral("seq")).toDouble(), 45.0);
+    QCOMPARE(page1.page.value(QStringLiteral("next_since_seq")).toDouble(), 64.0);
+    // Detail allowlist strips disallowed keys and sanitizes control chars / length <= 128.
+    const auto firstDetails = items1.first().toObject().value(QStringLiteral("details")).toObject();
+    QVERIFY(!firstDetails.contains(QStringLiteral("full_path")));
+    QCOMPARE(firstDetails.value(QStringLiteral("connected")).toBool(), true);
+    const QString sanitizedBackend = firstDetails.value(QStringLiteral("backend")).toString();
+    QCOMPARE(sanitizedBackend.size(), 128);
+    QVERIFY(!sanitizedBackend.contains(QLatin1Char('\r')) && !sanitizedBackend.contains(QLatin1Char('\n')));
+
+    // 2. Full 3-tuple ownership (instance + pair_id + permission_epoch) for operation_id visibility.
+    const QJsonObject tailQuery{
+        {QStringLiteral("entity"), QStringLiteral("diagnostic_events")},
+        {QStringLiteral("since_seq"), 299},
+        {QStringLiteral("limit"), 10},
+    };
+    const auto sameOwner = log.query(instA, pair1, 7, tailQuery);
+    QVERIFY(sameOwner.ok());
+    QCOMPARE(sameOwner.page.value(QStringLiteral("items")).toArray().size(), 1);
+    QCOMPARE(sameOwner.page.value(QStringLiteral("items")).toArray().first().toObject()
+        .value(QStringLiteral("operation_id")).toString(), opId);
+
+    // Same pair after permission downgrade/change (epoch 8 != 7) MUST NOT see epoch-7 operation_id.
+    const auto bumpedEpoch = log.query(instA, pair1, 8, tailQuery);
+    QVERIFY(bumpedEpoch.ok());
+    QVERIFY(!bumpedEpoch.page.value(QStringLiteral("items")).toArray().first().toObject()
+        .contains(QStringLiteral("operation_id")));
+    // Different pair or different instance MUST NOT see operation_id.
+    const auto diffPair = log.query(instA, pair2, 7, tailQuery);
+    QVERIFY(diffPair.ok());
+    QVERIFY(!diffPair.page.value(QStringLiteral("items")).toArray().first().toObject()
+        .contains(QStringLiteral("operation_id")));
+    const auto diffInst = log.query(instB, pair1, 7, tailQuery);
+    QVERIFY(diffInst.ok());
+    QVERIFY(!diffInst.page.value(QStringLiteral("items")).toArray().first().toObject()
+        .contains(QStringLiteral("operation_id")));
+
+    // Category filter & invalid query rejection.
+    const auto catRes = log.query(instA, pair1, 7, QJsonObject{
+        {QStringLiteral("entity"), QStringLiteral("diagnostic_events")},
+        {QStringLiteral("category"), QStringLiteral("ibinput")},
+        {QStringLiteral("limit"), 50},
+    });
+    QVERIFY(catRes.ok());
+    for (const auto &v : catRes.page.value(QStringLiteral("items")).toArray()) {
+        QCOMPARE(v.toObject().value(QStringLiteral("category")).toString(), QStringLiteral("ibinput"));
+    }
+    for (const QJsonObject &bad : {
+        QJsonObject{{QStringLiteral("entity"), QStringLiteral("diagnostic_events")}, {QStringLiteral("offset"), 0}},
+        QJsonObject{{QStringLiteral("entity"), QStringLiteral("diagnostic_events")}, {QStringLiteral("limit"), 0}},
+        QJsonObject{{QStringLiteral("entity"), QStringLiteral("diagnostic_events")}, {QStringLiteral("limit"), 101}},
+        QJsonObject{{QStringLiteral("entity"), QStringLiteral("diagnostic_events")}, {QStringLiteral("category"), QStringLiteral("bogus")}},
+        QJsonObject{{QStringLiteral("entity"), QStringLiteral("diagnostic_events")}, {QStringLiteral("since_seq"), -1}},
+    }) {
+        QVERIFY(!log.query(instA, pair1, 7, bad).ok());
+    }
+
+    // 3. Bounded read-only diagnostic artifact scan (complete, partial, unmarked, app_dir fallback, truncation).
+    QTemporaryDir tempRoot;
+    QVERIFY(tempRoot.isValid());
+    const QString appDir = tempRoot.path();
+    const QString logDir = appDir + QStringLiteral("/log");
+    QVERIFY(QDir().mkpath(logDir));
+
+    const auto writeFile = [](const QString &path, const QByteArray &data) {
+        QFile f(path);
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+        return f.write(data) == data.size();
+    };
+    const QString stem1 = QStringLiteral("QKM_Diag_v1_20261204_100001_001_1234_0123456789ABCDEF_1_Crash");
+    const QString stem2 = QStringLiteral("QKM_Diag_v1_20261204_100002_002_1234_0123456789ABCDEF_2_Hang");
+    const QString stem3 = QStringLiteral("QKM_Diag_v1_20261204_100003_003_1234_0123456789ABCDEF_3_Crash");
+    const QString stem4 = QStringLiteral("QKM_Diag_v1_20261204_100004_004_1234_0123456789ABCDEF_4_Hang");
+    QVERIFY(writeFile(logDir + QLatin1Char('/') + stem1 + QStringLiteral(".dmp"), QByteArrayLiteral("MDMP")));
+    QVERIFY(writeFile(logDir + QLatin1Char('/') + stem1 + QStringLiteral(".txt"),
+        QByteArrayLiteral("QKM-DIAGNOSTICS-V1\ngroup=") + stem1.toUtf8() + QByteArrayLiteral("\nstatus=complete\n")));
+    QVERIFY(writeFile(logDir + QLatin1Char('/') + stem2 + QStringLiteral(".partial"), QByteArrayLiteral("part")));
+    QVERIFY(writeFile(logDir + QLatin1Char('/') + stem3 + QStringLiteral(".dmp"), QByteArrayLiteral("MDMP")));
+    QVERIFY(writeFile(logDir + QLatin1Char('/') + stem3 + QStringLiteral(".txt"), QByteArrayLiteral("UNMARKED\n")));
+    QVERIFY(writeFile(appDir + QLatin1Char('/') + stem4 + QStringLiteral(".dmp"), QByteArrayLiteral("MDMP")));
+    QVERIFY(writeFile(appDir + QLatin1Char('/') + stem4 + QStringLiteral(".txt"),
+        QByteArrayLiteral("QKM-DIAGNOSTICS-V1\ngroup=") + stem4.toUtf8() + QByteArrayLiteral("\n")));
+
+    const auto scan = scanDiagnosticArtifacts(appDir, 10);
+    QVERIFY(scan.appDirAccessible && scan.logDirPresent && scan.logDirAccessible && !scan.scanTruncated);
+    QCOMPARE(scan.items.size(), 4);
+    // Newest stem first (stem4, stem3, stem2, stem1).
+    QCOMPARE(scan.items.at(0).toObject().value(QStringLiteral("stem")).toString(), stem4);
+    QCOMPARE(scan.items.at(0).toObject().value(QStringLiteral("location")).toString(), QStringLiteral("app_dir"));
+    QCOMPARE(scan.items.at(0).toObject().value(QStringLiteral("complete")).toBool(), true);
+    QCOMPARE(scan.items.at(1).toObject().value(QStringLiteral("stem")).toString(), stem3);
+    QCOMPARE(scan.items.at(1).toObject().value(QStringLiteral("metadata_header_valid")).toBool(), false);
+    QCOMPARE(scan.items.at(1).toObject().value(QStringLiteral("complete")).toBool(), false);
+    QCOMPARE(scan.items.at(2).toObject().value(QStringLiteral("stem")).toString(), stem2);
+    QCOMPARE(scan.items.at(2).toObject().value(QStringLiteral("has_partial")).toBool(), true);
+    QCOMPARE(scan.items.at(2).toObject().value(QStringLiteral("complete")).toBool(), false);
+    QCOMPARE(scan.items.at(3).toObject().value(QStringLiteral("stem")).toString(), stem1);
+    QCOMPARE(scan.items.at(3).toObject().value(QStringLiteral("location")).toString(), QStringLiteral("log"));
+    QCOMPARE(scan.items.at(3).toObject().value(QStringLiteral("complete")).toBool(), true);
+    // No host path leaked in serialized items.
+    const QByteArray serializedItems = QJsonDocument(scan.items).toJson(QJsonDocument::Compact);
+    QVERIFY(!serializedItems.contains(appDir.toUtf8()));
+
+    // Bounded entry cap truncation (>256 entries in a folder sets scanTruncated=true).
+    QTemporaryDir floodRoot;
+    QVERIFY(floodRoot.isValid());
+    const QString floodLog = floodRoot.path() + QStringLiteral("/log");
+    QVERIFY(QDir().mkpath(floodLog));
+    for (int i = 0; i < 260; ++i) {
+        const QString stem = QStringLiteral("QKM_Diag_v1_20261204_100100_%1_1234_0123456789ABCDEF_%2_Hang")
+            .arg(i, 3, 10, QLatin1Char('0')).arg(i + 1);
+        QVERIFY(writeFile(floodLog + QLatin1Char('/') + stem + QStringLiteral(".partial"), QByteArrayLiteral("p")));
+    }
+    const auto floodScan = scanDiagnosticArtifacts(floodRoot.path(), 10);
+    QVERIFY(floodScan.scanTruncated);
+    QCOMPARE(floodScan.items.size(), 10);
+
+    // 4. Diagnostics snapshot and IbInput probe argument validators + capabilities payload check.
+    int limitOut = 0;
+    QString errCode, errMsg;
+    QVERIFY(validateDiagnosticsSnapshotArguments(QJsonObject{{QStringLiteral("entity"), QStringLiteral("diagnostics")}}, limitOut, errCode, errMsg));
+    QCOMPARE(limitOut, 10);
+    QVERIFY(validateDiagnosticsSnapshotArguments(QJsonObject{{QStringLiteral("entity"), QStringLiteral("diagnostics")}, {QStringLiteral("limit"), 20}}, limitOut, errCode, errMsg));
+    QCOMPARE(limitOut, 20);
+    QVERIFY(!validateDiagnosticsSnapshotArguments(QJsonObject{{QStringLiteral("entity"), QStringLiteral("diagnostics")}, {QStringLiteral("limit"), 21}}, limitOut, errCode, errMsg));
+    QVERIFY(!validateDiagnosticsSnapshotArguments(QJsonObject{{QStringLiteral("entity"), QStringLiteral("diagnostics")}, {QStringLiteral("offset"), 0}}, limitOut, errCode, errMsg));
+
+    IbInputProbeArguments probeArgs;
+    QVERIFY(validateIbInputProbeArguments(QJsonObject{}, probeArgs, errCode, errMsg));
+    QCOMPARE(probeArgs.mode, QStringLiteral("connection_check"));
+    QCOMPARE(probeArgs.backend, QStringLiteral("preferred"));
+    QVERIFY(validateIbInputProbeArguments(QJsonObject{
+        {QStringLiteral("mode"), QStringLiteral("probe_send")},
+        {QStringLiteral("backend"), QStringLiteral("razer")},
+        {QStringLiteral("payload"), QStringLiteral("mouse_move_zero")},
+        {QStringLiteral("confirm_probe_send"), true},
+    }, probeArgs, errCode, errMsg));
+    QVERIFY(!validateIbInputProbeArguments(QJsonObject{
+        {QStringLiteral("mode"), QStringLiteral("probe_send")},
+        {QStringLiteral("backend"), QStringLiteral("razer")},
+        {QStringLiteral("payload"), QStringLiteral("mouse_move_zero")},
+    }, probeArgs, errCode, errMsg));
+    QCOMPARE(errCode, QStringLiteral("confirmation_required"));
+    QVERIFY(!validateIbInputProbeArguments(QJsonObject{
+        {QStringLiteral("mode"), QStringLiteral("connection_check")},
+        {QStringLiteral("payload"), QStringLiteral("mouse_move_zero")},
+    }, probeArgs, errCode, errMsg));
+    QCOMPARE(errCode, QStringLiteral("invalid_arguments"));
+    QVERIFY(!validateIbInputProbeArguments(QJsonObject{{QStringLiteral("backend"), QStringLiteral("auto")}}, probeArgs, errCode, errMsg));
+    QCOMPARE(errCode, QStringLiteral("invalid_arguments"));
+
+    // Verify new capability descriptors are compact and well-formed.
+    QJsonArray combinedCaps = mappingChangeCapabilities(true);
+    combinedCaps.append(diagnosticEventsCapability());
+    combinedCaps.append(diagnosticsSnapshotCapability());
+    combinedCaps.append(ibInputProbeCapability());
+    QCOMPARE(diagnosticEventsCapability().value(QStringLiteral("id")).toString(), QStringLiteral("diagnostics.events.read"));
+    QCOMPARE(diagnosticsSnapshotCapability().value(QStringLiteral("id")).toString(), QStringLiteral("diagnostics.external.read"));
+    QCOMPARE(ibInputProbeCapability().value(QStringLiteral("id")).toString(), QStringLiteral("ibinput.probe"));
+    QVERIFY(QJsonDocument(combinedCaps).toJson(QJsonDocument::Compact).size() < MaxFramePayload - 4096);
 }
 
 #include "test_mcp_control.moc"
