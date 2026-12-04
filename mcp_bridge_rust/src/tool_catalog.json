@@ -244,6 +244,42 @@
       "目标窗口未显示或仍最小化。",
       "通过获准的显示流程恢复目标，再重新查询窗口；截图不会自动激活。"
     ],
+    "display_expired": [
+      "目标确认展示的 5 分钟期限已过。",
+      "重新调用 qkm_show_target_window 展示目标窗口并由用户确认后再绑定。"
+    ],
+    "display_not_active": [
+      "当前会话没有对应的有效目标确认展示记录。",
+      "先调用 qkm_show_target_window 展示目标窗口，确认后使用返回的 display_id 完成绑定。"
+    ],
+    "foreground_not_verified": [
+      "本次展示代次尚未核实目标窗口位于系统前台，不能确认绑定。",
+      "请引导用户手动切换到要操作的 QKeyMapper 窗口，调用纯只读 qkm_observe_target_window 核实前台归属后再确认。"
+    ],
+    "hash_mismatch": [
+      "发现目录名称与可执行文件规范路径的哈希不一致，已拒绝。",
+      "检查目标实例所在路径，或从 MCP 控制窗口复制正式发现文件路径显式导入。"
+    ],
+    "previous_target_unavailable": [
+      "原目标实例当前不可达、已退出、身份已变化或授权失效，无法核实旧任务最终结果。",
+      "当前状态为 unknown，请勿将该旧任务转交或重发到当前已绑定的新实例。"
+    ],
+    "prior_binding_lost": [
+      "本次切换未生效，且先前绑定的实例已断开或不可达。",
+      "请重新调用 qkm_list_targets 选择目标并完成显示确认。"
+    ],
+    "target_mismatch": [
+      "请求的实例或目标标识与当前会话绑定目标不一致。",
+      "核对当前已绑定目标；如需操作另一个实例，请执行完整的显示确认切换流程。"
+    ],
+    "target_not_bound": [
+      "当前多实例会话尚未绑定已确认的目标 QKeyMapper 实例。",
+      "先调用 qkm_list_targets 或 qkm_import_target，连接目标并经 qkm_show_target_window 与 qkm_confirm_target_binding 完成绑定。"
+    ],
+    "target_not_found": [
+      "未找到指定的目标标识。",
+      "先调用 qkm_list_targets 刷新候选列表，或使用 qkm_import_target 导入发现文件路径。"
+    ],
     "wrong_instance": [
       "请求所用的实例 ID 与连接目标不同。",
       "读取当前实例身份并与用户指定目标核对。待判定的旧操作仍须查询原实例。"
@@ -254,8 +290,11 @@
     "capture_timeout",
     "confirmation_required",
     "context_busy",
+    "display_expired",
+    "display_not_active",
     "editor_draft_changed",
     "editor_not_owned",
+    "foreground_not_verified",
     "image_too_large",
     "invalid_arguments",
     "invalid_mapping",
@@ -527,10 +566,18 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "使用已有本机配对连接。立即返回，随后查询连接状态；不会自动重新配对或提升权限。",
+      "description": "使用已有本机配对连接（单目标模式可省略 target_id；多实例模式需传 target_id，连接后进入待确认槽位，同进程重连自动恢复绑定）。立即返回，随后查询连接状态；不会自动重新配对或提升权限。",
       "inputSchema": {
         "additionalProperties": false,
-        "properties": {},
+        "properties": {
+          "target_id": {
+            "maxLength": 32,
+            "minLength": 32,
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Target Id",
+            "type": "string"
+          }
+        },
         "title": "qkm_connectArguments",
         "type": "object"
       },
@@ -547,10 +594,18 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "申请新的配对。须用户在 QKeyMapper 内核对真实 EXE 并批准；本工具不能自行批准。",
+      "description": "申请新的配对（单目标模式可省略 target_id；多实例模式需传 target_id）。须用户在 QKeyMapper 内核对真实 EXE 并批准；本工具不能自行批准。",
       "inputSchema": {
         "additionalProperties": false,
-        "properties": {},
+        "properties": {
+          "target_id": {
+            "maxLength": 32,
+            "minLength": 32,
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Target Id",
+            "type": "string"
+          }
+        },
         "title": "qkm_request_pairingArguments",
         "type": "object"
       },
@@ -6766,6 +6821,206 @@
       "outputSchema": {
         "additionalProperties": true,
         "title": "qkm_probe_ibinputDictOutput",
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "有界枚举当前登录用户在当前 Windows 会话默认私有目录中已发布的可核验 QKeyMapper 实例候选，并合并已显式导入的目标。仅校验证据文件私有 ACL、目录哈希与 OS 进程身份，绝不枚举进程、不删除过期文件、不泄露凭据。",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "title": "qkm_list_targetsArguments",
+        "type": "object"
+      },
+      "name": "qkm_list_targets",
+      "outputSchema": {
+        "additionalProperties": true,
+        "title": "qkm_list_targetsDictOutput",
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "按用户提供的正式发现文件路径（instance.json）显式导入一个目标候选并完成私有 ACL 与 OS 进程身份核验，自动判定凭据模式（默认 targets-v2 路径使用 persistent_v2，非默认路径使用 legacy_v1）。不会自动连接或绑定目标。",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "discovery_file": {
+            "maxLength": 32768,
+            "minLength": 1,
+            "pattern": "^[^\\r\\n\\u0000]+$",
+            "title": "Discovery File",
+            "type": "string"
+          },
+          "executable": {
+            "maxLength": 32768,
+            "minLength": 1,
+            "pattern": "^[^\\r\\n\\u0000]+$",
+            "title": "Executable",
+            "type": "string"
+          }
+        },
+        "required": [
+          "discovery_file"
+        ],
+        "title": "qkm_import_targetArguments",
+        "type": "object"
+      },
+      "name": "qkm_import_target",
+      "outputSchema": {
+        "additionalProperties": true,
+        "title": "qkm_import_targetDictOutput",
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "在具备 Read | ShowWindows 权限时受限置顶显示目标 QKeyMapper 窗口并启动 5 分钟绝对期限的待确认展示记录，返回独立 OS 可见性与前台归属核验结果、系统核实路径及当前配置摘要。不启停映射、不改配置或 dirty；未核实前台不会伪报成功。",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "target_id": {
+            "maxLength": 32,
+            "minLength": 32,
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Target Id",
+            "type": "string"
+          }
+        },
+        "title": "qkm_show_target_windowArguments",
+        "type": "object"
+      },
+      "name": "qkm_show_target_window",
+      "outputSchema": {
+        "additionalProperties": true,
+        "title": "qkm_show_target_windowDictOutput",
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "纯只读观测目标 QKeyMapper 窗口当前的 OS 可见性、最小化与前台归属状态（需要 Read | ShowWindows）。绝不激活窗口、绝不延长 5 分钟展示期限、不返回任何外部应用窗口信息；若实测前台归属当前实例，会在本展示代次记录中锁存前台核验状态以供用户切回后确认绑定。",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "display_id": {
+            "maxLength": 32,
+            "minLength": 32,
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Display Id",
+            "type": "string"
+          },
+          "target_id": {
+            "maxLength": 32,
+            "minLength": 32,
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Target Id",
+            "type": "string"
+          }
+        },
+        "title": "qkm_observe_target_windowArguments",
+        "type": "object"
+      },
+      "name": "qkm_observe_target_window",
+      "outputSchema": {
+        "additionalProperties": true,
+        "title": "qkm_observe_target_windowDictOutput",
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "提交用户对目标窗口显示的确认、否认或取消决策。action=confirm 须提供 target_id 与 display_id，复核实例存活、OS 身份一致、5 分钟期限未过且本展示代次曾核实过前台后一次性消费记录并建立／切换绑定；action=deny 或 cancel 清除待确认展示并保留既有绑定不变。",
+      "inputSchema": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "properties": {
+              "action": {
+                "const": "confirm"
+              }
+            },
+            "required": [
+              "action",
+              "target_id",
+              "display_id"
+            ]
+          },
+          {
+            "properties": {
+              "action": {
+                "enum": [
+                  "deny",
+                  "cancel"
+                ]
+              }
+            },
+            "required": [
+              "action"
+            ]
+          }
+        ],
+        "properties": {
+          "action": {
+            "enum": [
+              "confirm",
+              "deny",
+              "cancel"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "display_id": {
+            "maxLength": 32,
+            "minLength": 32,
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Display Id",
+            "type": "string"
+          },
+          "target_id": {
+            "maxLength": 32,
+            "minLength": 32,
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Target Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "qkm_confirm_target_bindingArguments",
+        "type": "object"
+      },
+      "name": "qkm_confirm_target_binding",
+      "outputSchema": {
+        "additionalProperties": true,
+        "title": "qkm_confirm_target_bindingDictOutput",
         "type": "object"
       }
     }

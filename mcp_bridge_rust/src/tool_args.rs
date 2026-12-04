@@ -53,6 +53,54 @@ enum IbInputProbeBackend {
     Razer,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ConfirmBindingAction {
+    Confirm,
+    Deny,
+    Cancel,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct OptionalTargetId {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_id: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ImportTargetArgs {
+    discovery_file: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    executable: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ObserveTargetWindowArgs {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    display_id: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ConfirmTargetBindingArgs {
+    action: ConfirmBindingAction,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    display_id: Option<String>,
+}
+
+fn single_line_path(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 32_768
+        && !value.chars().any(|c| matches!(c, '\0' | '\r' | '\n'))
+}
+
 #[derive(Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum SettingsRole {
@@ -3247,6 +3295,46 @@ pub fn parse(tool: &str, arguments: Object) -> Result<Object, InvalidMessage> {
         "qkm_capture_window" => typed(arguments, |v: &Capture| {
             revision(&v.window_ref) && revision(&v.source_revision) && tab_ref(&v.source_tab_ref)
         }),
+        "qkm_connect" | "qkm_request_pairing" | "qkm_show_target_window" => {
+            if arguments.values().any(Value::is_null) {
+                return Err(InvalidMessage);
+            }
+            typed(arguments, |v: &OptionalTargetId| {
+                v.target_id.as_deref().is_none_or(id)
+            })
+        }
+        "qkm_import_target" => {
+            if arguments.values().any(Value::is_null) {
+                return Err(InvalidMessage);
+            }
+            typed(arguments, |v: &ImportTargetArgs| {
+                single_line_path(&v.discovery_file)
+                    && v.executable.as_deref().is_none_or(single_line_path)
+            })
+        }
+        "qkm_observe_target_window" => {
+            if arguments.values().any(Value::is_null) {
+                return Err(InvalidMessage);
+            }
+            typed(arguments, |v: &ObserveTargetWindowArgs| {
+                v.target_id.as_deref().is_none_or(id) && v.display_id.as_deref().is_none_or(id)
+            })
+        }
+        "qkm_confirm_target_binding" => {
+            if arguments.values().any(Value::is_null) {
+                return Err(InvalidMessage);
+            }
+            typed(arguments, |v: &ConfirmTargetBindingArgs| match v.action {
+                ConfirmBindingAction::Confirm => {
+                    v.target_id.as_deref().is_some_and(id)
+                        && v.display_id.as_deref().is_some_and(id)
+                }
+                ConfirmBindingAction::Deny | ConfirmBindingAction::Cancel => {
+                    v.target_id.as_deref().is_none_or(id)
+                        && v.display_id.as_deref().is_none_or(id)
+                }
+            })
+        }
         "qkm_demo_mapping" => typed(arguments, |v: &DemoMapping| {
             basic_key(&v.original_key) && basic_key(&v.mapping_key)
         }),
@@ -5202,6 +5290,57 @@ mod tests {
             ("qkm_probe_ibinput", json!({"mode": "probe_send", "payload": "key_a", "confirm_probe_send": true})),
             ("qkm_probe_ibinput", json!({"mode": null})),
             ("qkm_probe_ibinput", json!({"unknown": 1})),
+        ] {
+            assert!(
+                parse(tool, bad.as_object().unwrap().clone()).is_err(),
+                "{tool} {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn target_discovery_display_and_binding_arguments_match_contract() {
+        let tid = "a".repeat(32);
+        let did = "b".repeat(32);
+        for (tool, input) in [
+            ("qkm_list_targets", json!({})),
+            ("qkm_connect", json!({})),
+            ("qkm_connect", json!({"target_id": tid})),
+            ("qkm_request_pairing", json!({})),
+            ("qkm_request_pairing", json!({"target_id": tid})),
+            ("qkm_import_target", json!({"discovery_file": r"C:\QKM\instance.json"})),
+            ("qkm_import_target", json!({"discovery_file": r"C:\QKM\instance.json", "executable": r"C:\QKM\QKeyMapper.exe"})),
+            ("qkm_show_target_window", json!({})),
+            ("qkm_show_target_window", json!({"target_id": tid})),
+            ("qkm_observe_target_window", json!({})),
+            ("qkm_observe_target_window", json!({"target_id": tid, "display_id": did})),
+            ("qkm_confirm_target_binding", json!({"action": "confirm", "target_id": tid, "display_id": did})),
+            ("qkm_confirm_target_binding", json!({"action": "deny"})),
+            ("qkm_confirm_target_binding", json!({"action": "cancel", "target_id": tid})),
+        ] {
+            assert!(
+                parse(tool, input.as_object().unwrap().clone()).is_ok(),
+                "{tool} {input}"
+            );
+        }
+        for (tool, bad) in [
+            ("qkm_list_targets", json!({"extra": 1})),
+            ("qkm_connect", json!({"target_id": null})),
+            ("qkm_connect", json!({"target_id": "short"})),
+            ("qkm_connect", json!({"target_id": "A".repeat(32)})),
+            ("qkm_request_pairing", json!({"target_id": null})),
+            ("qkm_import_target", json!({})),
+            ("qkm_import_target", json!({"discovery_file": ""})),
+            ("qkm_import_target", json!({"discovery_file": "a\nb"})),
+            ("qkm_import_target", json!({"discovery_file": r"C:\QKM\instance.json", "executable": null})),
+            ("qkm_show_target_window", json!({"pid": 123})),
+            ("qkm_show_target_window", json!({"target_id": null})),
+            ("qkm_observe_target_window", json!({"display_id": "bad"})),
+            ("qkm_observe_target_window", json!({"target_id": null})),
+            ("qkm_confirm_target_binding", json!({"action": "confirm", "target_id": tid})),
+            ("qkm_confirm_target_binding", json!({"action": "confirm", "display_id": did})),
+            ("qkm_confirm_target_binding", json!({"action": "confirm", "target_id": null, "display_id": did})),
+            ("qkm_confirm_target_binding", json!({"action": "approve"})),
         ] {
             assert!(
                 parse(tool, bad.as_object().unwrap().clone()).is_err(),

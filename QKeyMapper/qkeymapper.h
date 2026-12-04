@@ -106,7 +106,7 @@ class QkmIbInputPopup;
 #include "qmappingsequenceedit.h"
 #include "qpointpickerdialog.h"
 
-namespace QkmAutomation { class ControlDialog; class DiagnosticEventLog; class MappingChangeStore; class WindowAccess; struct AutomationRequest;
+namespace QkmAutomation { class ControlDialog; class DiagnosticEventLog; class MappingChangeStore; class TargetDisplayController; class WindowAccess; struct AutomationRequest;
 struct ConfigurationSaveBinding; struct DiagnosticEventOwner; struct MappingChangeOwner; struct MappingChangePreview; struct MappingChangeRequest; }
 namespace QkmDiagnostics { struct Result; }
 
@@ -2497,6 +2497,10 @@ private:
     void handleAutomationDiagnosticsQuery(const QkmAutomation::AutomationRequest &request);
     void handleAutomationIbInputProbe(const QkmAutomation::AutomationRequest &request);
     void cancelPendingAutomationIbInputProbe();
+    QJsonObject collectAutomationCurrentConfigurationSummary() const;
+    void handleAutomationShowTargetWindow(const QkmAutomation::AutomationRequest &request);
+    void handleAutomationObserveTargetWindow(const QkmAutomation::AutomationRequest &request);
+    void handleAutomationClearTargetDisplay(const QkmAutomation::AutomationRequest &request);
     void recordAutomationDiagnosticEvent(const QString &category, const QString &event, const QString &severity,
         const QString &status = QString(), const QString &errorCode = QString(),
         const QJsonObject &details = QJsonObject(), const QString &operationId = QString(),
@@ -3131,6 +3135,7 @@ private:
     QkmAutomation::WindowAccess *m_AutomationWindows = Q_NULLPTR;
     std::unique_ptr<QkmAutomation::MappingChangeStore> m_AutomationMappingChanges;
     std::unique_ptr<QkmAutomation::DiagnosticEventLog> m_AutomationDiagnosticEvents;
+    std::unique_ptr<QkmAutomation::TargetDisplayController> m_AutomationTargetDisplay;
     std::unique_ptr<const QSettings> m_AutomationSettingsReader;
     quint64 m_MappingLoadGeneration = 0;
     quint64 m_AutomationSourceEpoch = 0;

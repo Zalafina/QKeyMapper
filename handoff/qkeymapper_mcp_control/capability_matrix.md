@@ -4,7 +4,7 @@
 
 ## 当前状态与填写规则
 
-> **最新基线（`OBS-IBINPUT-288`＋`REVIEW-FIX-288-R1/R2 [Gemini]`，基于远端已审基线 `774c7b88`，`2026-12-04`）**：当前源码已实现 **`26` 个 Rust MCP 工具、`182` 项标准 / `174` 项演示映射变更能力（`qkm_get_capabilities` 总 `business_capabilities` `191`/`182`，较 `774c7b88` 新增 `diagnostics.events.read`、`diagnostics.external.read` 与标准模式专属 `ibinput.probe`）**；`162～287` 及 `REVIEW-FIX-287-R1`（`774c7b88`）已完成 Codex 复审收口并推远端（其中 `20261201_ui_fix_and_273` 复审结论为 `PASS_WITH_P2_P3`，其余批次含 `20261203_mcp_282_286` 与 `20261203_mcp_eq_opstate_287` 均为 `PASS`），当前批次 `20261204_mcp_obs_ibinput_288`（r1 已关闭 7/8）已完成 r2 余项 P0 `OBS-288-DIAG-PATH` 修复并待 Codex r2 复审。下方早期 `2026-10` 段落保留为历史演进记录；当前已交付能力与验收状态以[唯一主计划顶部卡片](qkeymapper_mcp_automation_plan_codex.md)及下表逐项标注为准。
+> **最新基线（`TARGET-47-A [Gemini]`，基于已过 Codex r2 `PASS` 的 `0348f431`，`2026-12-04`）**：当前源码已实现 **`31` 个 Rust MCP 工具（无 demo/backup 时 `26` 个，较 `0348f431` 新增 `qkm_list_targets`、`qkm_import_target`、`qkm_show_target_window`、`qkm_observe_target_window`、`qkm_confirm_target_binding`）、`182` 项标准 / `174` 项演示映射变更能力（`qkm_get_capabilities` 总 `business_capabilities` `193`/`184`，较 `0348f431` 新增 `target.window.show` 与 `target.window.observe`，均复用 `Read | ShowWindows`）**；`162～287` 及 `REVIEW-FIX-287-R1`（`774c7b88`）已推远端（`20261201_ui_fix_and_273` 为 `PASS_WITH_P2_P3`，其余批次均为 `PASS`），批次 `20261204_mcp_obs_ibinput_288`（`774c7b88..0348f431`）已经 Codex r2 复审 `PASS`（本地未推）；当前 `TARGET-47-A` 已完成 PC-W11 双 Qt 组件与双实例私有桌面选验（`DESIGN-58-B` 整窗黄色外框与集中 `Default` 桌面实屏验收单列待实施）。下方早期 `2026-10` 段落保留为历史演进记录；当前已交付能力与验收状态以[唯一主计划顶部卡片](qkeymapper_mcp_automation_plan_codex.md)及下表逐项标注为准。
 
 EDIT-COMMON-155 补充 Common 同表原键冲突：现有启用冲突行保持，当前行禁用或保持禁用，预览只列本行且没有连带确认。需要禁用其他表仍走 154 确认；独立 disabled 开关保持原守卫。[选定验收](mapping_edit_validation.md#edit-common-155common-同表原键冲突)。
 

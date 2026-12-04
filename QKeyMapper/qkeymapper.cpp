@@ -9,6 +9,7 @@
 #include "automation/qkm_window_image.h"
 #include "automation/qkm_safe_image_asset.h"
 #include "automation/qkm_diagnostic_events.h"
+#include "automation/qkm_target_display.h"
 #include "diagnostics/crash_client.h"
 #include <QtMath>
 #include "qkeymapper.h"
@@ -3824,6 +3825,7 @@ QKeyMapper::QKeyMapper(QWidget *parent) :
     m_GeneralAdvancedDialog = new QGeneralAdvancedDialog(this);
     m_McpControlDialog = new QkmAutomation::ControlDialog(this);
     m_AutomationDiagnosticEvents = std::make_unique<QkmAutomation::DiagnosticEventLog>();
+    m_AutomationTargetDisplay = std::make_unique<QkmAutomation::TargetDisplayController>(nullptr);
     m_McpControlDialog->server().setRequestHandler([this](QkmAutomation::AutomationRequest request) {
         handleAutomationRequest(request);
     });
@@ -3831,6 +3833,7 @@ QKeyMapper::QKeyMapper(QWidget *parent) :
         this, [this](bool enabled) {
             if (!enabled) {
                 cancelPendingAutomationIbInputProbe();
+                if (m_AutomationTargetDisplay) m_AutomationTargetDisplay->clearAll();
                 if (isInitialized() && m_AutomationMappingChanges) m_AutomationMappingChanges->clear();
             }
         });
@@ -3851,6 +3854,7 @@ QKeyMapper::QKeyMapper(QWidget *parent) :
     connect(&m_McpControlDialog->server(), &QkmAutomation::AutomationSessionServer::sessionClosed,
         this, [this]() {
             cancelPendingAutomationIbInputProbe();
+            if (m_AutomationTargetDisplay) m_AutomationTargetDisplay->clearForSessionClosed();
         });
     connect(this, &QKeyMapper::mappingCleanupTimedOut_Signal, this, [this](quint64 generation) {
         QList<QkmAutomation::MappingChangeStore::StopObservation> observed;
@@ -48205,9 +48209,134 @@ void QKeyMapper::handleAutomationIbInputProbe(const QkmAutomation::AutomationReq
     }, Qt::QueuedConnection);
 }
 
+QJsonObject QKeyMapper::collectAutomationCurrentConfigurationSummary() const
+{
+    if (!isInitialized() || ui == Q_NULLPTR || ui->settingselectComboBox->currentIndex() < 0
+        || ui->settingselectComboBox->currentIndex() >= m_SettingSelectListWithoutDescription.size()) {
+        return {};
+    }
+    const QString group = currentSettingSelectGroupName();
+    return {
+        {QStringLiteral("group"), group},
+        {QStringLiteral("kind"), group.isEmpty() ? QStringLiteral("draft")
+            : group == QLatin1String(GROUPNAME_GLOBALSETTING) ? QStringLiteral("global")
+                                                              : QStringLiteral("saved_profile")},
+        {QStringLiteral("has_unsaved_changes"), hasUnsavedSettingChanges()},
+    };
+}
+
+void QKeyMapper::handleAutomationShowTargetWindow(const QkmAutomation::AutomationRequest &request)
+{
+    auto &server = m_McpControlDialog->server();
+    if (!m_AutomationTargetDisplay || !server.isRequestCurrent(request)) return;
+    QString errorCode;
+    QString errorMessage;
+    if (!QkmAutomation::validateShowTargetWindowArguments(request.arguments, errorCode, errorMessage)) {
+        server.replyError(request.connectionId, request.requestId, errorCode, errorMessage);
+        return;
+    }
+    const QkmAutomation::TargetDisplayOwner owner{request.connectionId, request.pairId, request.permissionEpoch};
+    QJsonObject payload;
+    const QJsonObject currentConfig = collectAutomationCurrentConfigurationSummary();
+    if (!m_AutomationTargetDisplay->startDisplay(
+            owner,
+            this,
+            [this]() { showQKeyMapperWindowToTop(); },
+            currentConfig,
+            payload,
+            errorCode,
+            errorMessage)) {
+        server.replyError(request.connectionId, request.requestId, errorCode, errorMessage);
+        return;
+    }
+    payload.insert(QStringLiteral("instance"), server.instanceId());
+    const QkmAutomation::DiagnosticEventOwner diagOwner{server.instanceId(), request.pairId, request.permissionEpoch};
+    recordAutomationDiagnosticEvent(
+        QStringLiteral("mcp_session"),
+        QStringLiteral("target_window_shown"),
+        QStringLiteral("info"),
+        payload.value(QStringLiteral("foreground_verified")).toBool()
+            ? QStringLiteral("foreground_verified")
+            : QStringLiteral("shown_not_foreground"),
+        payload.value(QStringLiteral("failure_reason")).toString(),
+        QJsonObject{
+            {QStringLiteral("display_generation"), payload.value(QStringLiteral("display_generation"))},
+            {QStringLiteral("window_visible"), payload.value(QStringLiteral("window_visible"))},
+            {QStringLiteral("window_minimized"), payload.value(QStringLiteral("window_minimized"))},
+            {QStringLiteral("foreground_verified"), payload.value(QStringLiteral("foreground_verified"))},
+            {QStringLiteral("target_role"), payload.value(QStringLiteral("target_role"))},
+        },
+        QString(),
+        &diagOwner);
+    server.reply(request.connectionId, request.requestId, payload);
+}
+
+void QKeyMapper::handleAutomationObserveTargetWindow(const QkmAutomation::AutomationRequest &request)
+{
+    auto &server = m_McpControlDialog->server();
+    if (!m_AutomationTargetDisplay || !server.isRequestCurrent(request)) return;
+    QString displayId;
+    QString errorCode;
+    QString errorMessage;
+    if (!QkmAutomation::validateObserveTargetWindowArguments(request.arguments, displayId, errorCode, errorMessage)) {
+        server.replyError(request.connectionId, request.requestId, errorCode, errorMessage);
+        return;
+    }
+    const QkmAutomation::TargetDisplayOwner owner{request.connectionId, request.pairId, request.permissionEpoch};
+    QJsonObject payload;
+    const QJsonObject currentConfig = collectAutomationCurrentConfigurationSummary();
+    if (!m_AutomationTargetDisplay->observeDisplay(
+            owner,
+            this,
+            displayId,
+            currentConfig,
+            payload,
+            errorCode,
+            errorMessage)) {
+        server.replyError(request.connectionId, request.requestId, errorCode, errorMessage);
+        return;
+    }
+    payload.insert(QStringLiteral("instance"), server.instanceId());
+    server.reply(request.connectionId, request.requestId, payload);
+}
+
+void QKeyMapper::handleAutomationClearTargetDisplay(const QkmAutomation::AutomationRequest &request)
+{
+    auto &server = m_McpControlDialog->server();
+    if (!m_AutomationTargetDisplay || !server.isRequestCurrent(request)) return;
+    QString mode;
+    QString displayId;
+    QString errorCode;
+    QString errorMessage;
+    if (!QkmAutomation::validateClearTargetDisplayArguments(request.arguments, mode, displayId, errorCode, errorMessage)) {
+        server.replyError(request.connectionId, request.requestId, errorCode, errorMessage);
+        return;
+    }
+    const QkmAutomation::TargetDisplayOwner owner{request.connectionId, request.pairId, request.permissionEpoch};
+    QJsonObject payload;
+    if (!m_AutomationTargetDisplay->clearDisplay(owner, mode, displayId, payload, errorCode, errorMessage)) {
+        server.replyError(request.connectionId, request.requestId, errorCode, errorMessage);
+        return;
+    }
+    payload.insert(QStringLiteral("instance"), server.instanceId());
+    server.reply(request.connectionId, request.requestId, payload);
+}
+
 void QKeyMapper::handleAutomationRequest(const QkmAutomation::AutomationRequest &request)
 {
     Q_ASSERT(QThread::currentThread() == thread());
+    if (request.method == QStringLiteral("qkm_show_target_window")) {
+        handleAutomationShowTargetWindow(request);
+        return;
+    }
+    if (request.method == QStringLiteral("qkm_observe_target_window")) {
+        handleAutomationObserveTargetWindow(request);
+        return;
+    }
+    if (request.method == QStringLiteral("qkm_clear_target_display")) {
+        handleAutomationClearTargetDisplay(request);
+        return;
+    }
     if (request.method == QStringLiteral("qkm_probe_ibinput")) {
         handleAutomationIbInputProbe(request);
         return;
@@ -48379,6 +48508,8 @@ void QKeyMapper::handleAutomationRequest(const QkmAutomation::AutomationRequest 
         for (const auto &capability : mappingCapabilities) businessCapabilities.append(capability);
         businessCapabilities.append(QkmAutomation::diagnosticEventsCapability());
         businessCapabilities.append(QkmAutomation::diagnosticsSnapshotCapability());
+        businessCapabilities.append(QkmAutomation::targetWindowShowCapability());
+        businessCapabilities.append(QkmAutomation::targetWindowObserveCapability());
         if (!QkmAutomation::configurationOnlyDemo()) {
             businessCapabilities.append(QkmAutomation::ibInputProbeCapability());
         }

@@ -59,9 +59,11 @@ bool isAllowedDetailKey(const QString &key)
         QStringLiteral("cleanup_generation"),
         QStringLiteral("connected"),
         QStringLiteral("directory_error"),
+        QStringLiteral("display_generation"),
         QStringLiteral("failure_stage"),
         QStringLiteral("fallback"),
         QStringLiteral("file_name"),
+        QStringLiteral("foreground_verified"),
         QStringLiteral("gui_state"),
         QStringLiteral("kind"),
         QStringLiteral("metadata_error"),
@@ -72,8 +74,11 @@ bool isAllowedDetailKey(const QString &key)
         QStringLiteral("saved"),
         QStringLiteral("send_attempted"),
         QStringLiteral("send_call_accepted"),
+        QStringLiteral("target_role"),
         QStringLiteral("timed_out"),
         QStringLiteral("win32_error"),
+        QStringLiteral("window_minimized"),
+        QStringLiteral("window_visible"),
     };
     return allowed.contains(key);
 }

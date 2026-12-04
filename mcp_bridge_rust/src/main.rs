@@ -139,10 +139,11 @@ fn main() -> ExitCode {
         return finish(stdio::run(Fixture::default(), MAX_LINE_BYTES, || {}));
     }
     #[cfg(windows)]
-    if let Some((target, demo, backup_dir)) = connection::parse_target(&mut args.into_iter()) {
-        return finish(connection::run(target, demo, backup_dir));
+    if let Some((mode, demo, backup_dir)) = connection::parse_launch(&mut args.into_iter()) {
+        return finish(connection::run(mode, demo, backup_dir));
     }
-    eprintln!("Usage: qkeymapper-mcp-rust --protocol-fixture");
+    eprintln!("Usage: qkeymapper-mcp-rust [--multi-target [--discovery-root PATH]] [--macro-backup-directory PATH]");
+    eprintln!("   or: qkeymapper-mcp-rust --protocol-fixture");
     eprintln!(
         "   or: qkeymapper-mcp-rust --executable PATH (--discovery-file PATH | --persistent-target)"
     );

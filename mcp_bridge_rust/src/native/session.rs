@@ -1,6 +1,6 @@
 use std::{
     num::NonZeroU64,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 use super::{
-    Cancel, Credential, CredentialStore, NativeError, Pipe, Result, discover, own_identity,
+    Cancel, Credential, CredentialMode, CredentialStore, NativeError, Pipe, ResolvedTarget, Result,
+    credentials::persistent_discovery_path, discover, file_identity, own_identity,
 };
 use crate::{
     auth::{AuthBinding, ProcessStamp, ProofRole},
@@ -19,15 +20,35 @@ const SHORT: Duration = Duration::from_secs(3);
 const PAIR_WAIT: Duration = Duration::from_secs(62);
 const CALL_WAIT: Duration = Duration::from_secs(10);
 
+#[derive(Clone, Debug)]
 pub struct Target {
     pub executable: PathBuf,
     pub discovery: Option<PathBuf>,
+}
+
+impl Target {
+    pub fn resolve(&self, session: u32) -> Result<ResolvedTarget> {
+        match &self.discovery {
+            Some(path) => Ok(ResolvedTarget {
+                executable: self.executable.clone(),
+                discovery_path: path.clone(),
+                credential_mode: CredentialMode::LegacyV1,
+            }),
+            None => Ok(ResolvedTarget {
+                executable: self.executable.clone(),
+                discovery_path: persistent_discovery_path(&self.executable, session)?,
+                credential_mode: CredentialMode::PersistentV2,
+            }),
+        }
+    }
 }
 
 pub struct Connection {
     pub(super) pipe: Pipe,
     credential: Credential,
     pub(super) discovery_path: PathBuf,
+    target: ResolvedTarget,
+    file_id: (u64, [u8; 16]),
 }
 
 fn invalid() -> NativeError {
@@ -72,14 +93,90 @@ impl Connection {
         awaiting_approval: impl FnOnce(),
     ) -> Result<Option<Self>> {
         let own = own_identity()?;
-        let (store, discovery_path) = match &target.discovery {
-            Some(path) => (
-                CredentialStore::legacy(path, &target.executable, own.session)?,
-                path.clone(),
-            ),
-            None => CredentialStore::persistent(&target.executable, own.session)?,
+        let resolved = target.resolve(own.session)?;
+        Self::connect_resolved(&resolved, pair, cancel, awaiting_approval)
+    }
+
+    pub fn connect_resolved(
+        target: &ResolvedTarget,
+        pair: bool,
+        cancel: &Cancel,
+        awaiting_approval: impl FnOnce(),
+    ) -> Result<Option<Self>> {
+        let own = own_identity()?;
+        let store = CredentialStore::for_target(
+            &target.executable,
+            &target.discovery_path,
+            target.credential_mode,
+            own.session,
+        )?;
+        let discovery = discover(&target.discovery_path, &target.executable, &own)?;
+        let file_id = file_identity(&discovery.server.executable)?;
+        Self::handshake(
+            target.clone(),
+            discovery,
+            file_id,
+            own,
+            store,
+            pair,
+            cancel,
+            awaiting_approval,
+        )
+    }
+
+    pub fn connect_exact_readonly(
+        target: &ResolvedTarget,
+        expected_instance: &str,
+        expected_stamp: ProcessStamp,
+        expected_file_id: (u64, [u8; 16]),
+        cancel: &Cancel,
+    ) -> Result<Self> {
+        let own = own_identity()?;
+        let discovery = discover(&target.discovery_path, &target.executable, &own)?;
+        let file_id = file_identity(&discovery.server.executable)?;
+        if lower_hex(&discovery.instance) != expected_instance
+            || discovery.server.stamp != expected_stamp
+            || file_id != expected_file_id
+        {
+            return Err(NativeError::new("identity_changed"));
+        }
+        let store = CredentialStore::for_target(
+            &target.executable,
+            &target.discovery_path,
+            target.credential_mode,
+            own.session,
+        )?;
+        let Some(conn) = Self::handshake(
+            target.clone(),
+            discovery,
+            file_id,
+            own,
+            store,
+            false,
+            cancel,
+            || {},
+        )?
+        else {
+            return Err(NativeError::new("auth_failed"));
         };
-        let discovery = discover(&discovery_path, &target.executable, &own)?;
+        if conn.scopes() & 1 == 0 {
+            return Err(NativeError::new("permission_denied"));
+        }
+        Ok(conn)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn handshake(
+        target: ResolvedTarget,
+        discovery: super::Discovery,
+        file_id: (u64, [u8; 16]),
+        own: super::Identity,
+        store: CredentialStore,
+        pair: bool,
+        cancel: &Cancel,
+        awaiting_approval: impl FnOnce(),
+    ) -> Result<Option<Self>> {
+        let discovery_path = target.discovery_path.clone();
         let mut loaded = if pair { None } else { store.load()? };
         if !pair && loaded.is_none() {
             return Ok(None);
@@ -190,11 +287,29 @@ impl Connection {
             pipe,
             credential,
             discovery_path,
+            target,
+            file_id,
         }))
     }
 
     pub(crate) fn instance(&self) -> String {
         lower_hex(&self.pipe.target().instance)
+    }
+
+    pub(crate) fn server_stamp(&self) -> ProcessStamp {
+        self.pipe.target().server.stamp
+    }
+
+    pub(crate) fn executable(&self) -> &Path {
+        &self.target.executable
+    }
+
+    pub(crate) fn file_id(&self) -> (u64, [u8; 16]) {
+        self.file_id
+    }
+
+    pub(crate) fn verify_pipe(&self) -> Result<()> {
+        self.pipe.verify()
     }
 
     pub fn info(&self) -> Value {

@@ -4,7 +4,8 @@ param(
         'ReadMapping','ReadTab1','ReadTab2','ReadCommon','ReadRenamedTab168','ReadAddedTab169','ReadCopiedTab170','MoveSecondUp','MoveFirstDown','MoveLastToTop','MoveFirstToBottom','RestoreFirstRows',
         'SelectSaved','SelectSecond','SelectInvalid','SelectBlank','ReloadCurrent',
         'AddBasicMapping','ClearBasicMapping','ShowForCapture','OpenFloatingSetup','CloseFloatingSetup',
-        'SyncGroupOne','SyncGroupZero','StartMapping','StopMapping','StartPrivateMonitoring','StopPrivateMonitoring')][string]$Action,
+        'SyncGroupOne','SyncGroupZero','StartMapping','StopMapping','StartPrivateMonitoring','StopPrivateMonitoring',
+        'ApproveShowWindows','MinimizeMainWindow')][string]$Action,
     [Parameter(Mandatory)][int]$TargetProcessId,
     [Parameter(Mandatory)][string]$ExecutablePath,
     [Parameter(Mandatory)][long]$StartTicks,
@@ -32,7 +33,10 @@ $privateRowOrder = $DesktopName -cmatch '^QkmProduct_[a-f0-9]{32}$' -and
     [IO.Path]::GetFileName($expected) -ceq 'QKeyMapperMcpAcceptance_RowOrder.exe'
 $privateTabName = $DesktopName -cmatch '^QkmProduct_[a-f0-9]{32}$' -and
     [IO.Path]::GetFileName($expected) -ceq 'QKeyMapperMcpAcceptance_TabName.exe'
+$privateTarget47a = $DesktopName -cmatch '^QkmProduct_[a-f0-9]{32}$' -and
+    [IO.Path]::GetFileName($expected) -cmatch '^QKeyMapperMcpAcceptance_Target[AB]\.exe$'
 if (($Action -in 'StartPrivateMonitoring','StopPrivateMonitoring','ApproveRunMapping','ApproveConfigureRunMapping' -and -not $privateMonitoring) -or
+    ($Action -in 'ApproveShowWindows','MinimizeMainWindow' -and -not $privateTarget47a) -or
     ($Action -in 'MoveFirstDown','MoveLastToTop','MoveFirstToBottom' -and -not $privateRowOrder) -or
     ($Action -eq 'ReadRenamedTab168' -and -not $privateTabName) -or
     ($Action -eq 'ReadAddedTab169' -and ($DesktopName -cnotmatch '^QkmProduct_[a-f0-9]{32}$' -or
@@ -637,6 +641,18 @@ if ($Action -eq 'AddBasicMapping') {
         $mappingActionObservation.minimized_for_receiver = $windowPattern.Current.WindowVisualState -eq [Windows.Automation.WindowVisualState]::Minimized
         if (-not $mappingActionObservation.minimized_for_receiver) { throw 'Owned product did not minimize for ordinary receiver focus.' }
     }
+} elseif ($Action -eq 'MinimizeMainWindow') {
+    $windowPattern = $mainRoot.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern)
+    $windowPattern.SetWindowVisualState([Windows.Automation.WindowVisualState]::Minimized)
+    $deadline = [DateTime]::UtcNow.AddSeconds(3)
+    do {
+        if ($windowPattern.Current.WindowVisualState -eq [Windows.Automation.WindowVisualState]::Minimized) { break }
+        Start-Sleep -Milliseconds 50
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if ($windowPattern.Current.WindowVisualState -ne [Windows.Automation.WindowVisualState]::Minimized) {
+        throw 'Owned product main window did not minimize on private desktop.'
+    }
+    $mappingActionObservation = @{ minimized = $true }
 } elseif ($Action -eq 'OpenAdvanced') {
     $mappingTab = Find-Control $mainRoot ([Windows.Automation.ControlType]::TabItem) '' @('映射设定','Mapping','マッピング設定')
     Select-Control $mappingTab
@@ -717,6 +733,31 @@ if ($Action -eq 'AddBasicMapping') {
             }
             Invoke-Button $dialog 'mcpApprove' @('批准选定权限','Approve selected permissions','選択した権限で承認')
         }
+        'ApproveShowWindows' {
+            $list = Find-Control $dialog ([Windows.Automation.ControlType]::List) 'mcpPairings' @('已配对客户端及权限','Paired clients and permissions','ペアリング済みクライアントと権限')
+            $items = $list.FindAll([Windows.Automation.TreeScope]::Children,
+                [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::ListItem))
+            if ($items.Count -ne 1) { throw 'Expected exactly one test pairing; refusing incremental ShowWindows grant.' }
+            Select-Control $items[0]
+            Invoke-Button $dialog 'mcpWindowPermissions' @('授权窗口权限','Approve window permissions','ウィンドウ権限を承認')
+            $winDlg = Find-OwnedWindow @('授权窗口权限','Approve window permissions','ウィンドウ権限を承認')
+            $showBox = Find-Control $winDlg ([Windows.Automation.ControlType]::CheckBox) 'mcpWindowShow' @('显示窗口','Show windows','ウィンドウを表示')
+            if ($showBox.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -ne [Windows.Automation.ToggleState]::On) {
+                $showBox.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
+            }
+            if ((Check-State $winDlg 'mcpWindowCapture' @('截取窗口图像','Capture windows','ウィンドウ画像をキャプチャ')) -ne [Windows.Automation.ToggleState]::Off) {
+                throw 'Expected CaptureWindows to remain unchecked during ShowWindows-only grant.'
+            }
+            Invoke-Button $winDlg 'mcpWindowApprove' @('批准选定权限','Approve selected permissions','選択した権限で承認')
+            $deadline = [DateTime]::UtcNow.AddSeconds(3)
+            do {
+                if (([QkmProductUiDesktop]::NamedWindows($TargetProcessId, @('授权窗口权限','Approve window permissions','ウィンドウ権限を承認'))).Count -eq 0) { break }
+                Start-Sleep -Milliseconds 50
+            } while ([DateTime]::UtcNow -lt $deadline)
+            if (([QkmProductUiDesktop]::NamedWindows($TargetProcessId, @('授权窗口权限','Approve window permissions','ウィンドウ権限を承認'))).Count -ne 0) {
+                throw 'Window permissions approval dialog did not close.'
+            }
+        }
         'Revoke' {
             $list = Find-Control $dialog ([Windows.Automation.ControlType]::List) 'mcpPairings' @('已配对客户端及权限','Paired clients and permissions','ペアリング済みクライアントと権限')
             $items = $list.FindAll([Windows.Automation.TreeScope]::Children,
@@ -748,7 +789,7 @@ if ($Action -eq 'OpenAdvanced') {
     $result.configuration_display = $configurationDisplay
     $result.configuration_read_method = 'ValuePattern'
 }
-if ($Action -in 'OpenMcp','Enable','SaveStartup','ApproveRead','ApproveConfigure','ApproveRunMapping','ApproveConfigureRunMapping','Revoke','Disable') {
+if ($Action -in 'OpenMcp','Enable','SaveStartup','ApproveRead','ApproveConfigure','ApproveRunMapping','ApproveConfigureRunMapping','ApproveShowWindows','Revoke','Disable') {
     $dialog = Find-OwnedWindow $mcpNames
     $result.dialog_window = $dialog.Current.NativeWindowHandle
     $field = Find-Control $dialog ([Windows.Automation.ControlType]::Edit) 'mcpConnection' @('连接信息文件路径','Connection information file','接続情報ファイルのパス')

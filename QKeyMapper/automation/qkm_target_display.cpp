@@ -1,0 +1,595 @@
+#include "qkm_target_display.h"
+
+#include <windows.h>
+
+#include <QApplication>
+#include <QByteArray>
+#include <QJsonArray>
+#include <QRandomGenerator>
+#include <QWidget>
+#include <utility>
+
+namespace QkmAutomation {
+namespace {
+
+QWidget *activeOwnedModal(QWidget *mainWindow)
+{
+    if (!mainWindow) return nullptr;
+    QWidget *modal = QApplication::activeModalWidget();
+    for (QWidget *parent = modal; parent; parent = parent->parentWidget()) {
+        if (parent == mainWindow) return modal;
+    }
+    return nullptr;
+}
+
+bool isOwnedByMainWindow(HWND candidate, HWND mainHwnd)
+{
+    if (!candidate || !mainHwnd) return false;
+    if (candidate == mainHwnd) return true;
+    HWND current = candidate;
+    for (int depth = 0; depth < 16 && current; ++depth) {
+        HWND owner = GetWindow(current, GW_OWNER);
+        if (!owner) owner = GetParent(current);
+        if (owner == mainHwnd) return true;
+        if (owner == current) break;
+        current = owner;
+    }
+    return false;
+}
+
+QString generateDisplayId()
+{
+    QByteArray raw(16, Qt::Uninitialized);
+    auto *rng = QRandomGenerator::system();
+    for (int offset = 0; offset < 16; offset += 4) {
+        const quint32 value = rng->generate();
+        raw[offset + 0] = static_cast<char>((value >> 24) & 0xFFu);
+        raw[offset + 1] = static_cast<char>((value >> 16) & 0xFFu);
+        raw[offset + 2] = static_cast<char>((value >> 8) & 0xFFu);
+        raw[offset + 3] = static_cast<char>(value & 0xFFu);
+    }
+    return QString::fromLatin1(raw.toHex());
+}
+
+QJsonObject promptFramePlaceholder()
+{
+    return {
+        {QStringLiteral("supported"), false},
+        {QStringLiteral("active"), false},
+        {QStringLiteral("reason"), QStringLiteral("design_58_pending")},
+    };
+}
+
+} // namespace
+
+bool isValidTargetDisplayId(const QString &displayId)
+{
+    if (displayId.size() != 32) return false;
+    for (const QChar ch : displayId) {
+        const ushort code = ch.unicode();
+        const bool isHexDigit = (code >= u'0' && code <= u'9') || (code >= u'a' && code <= u'f');
+        if (!isHexDigit) return false;
+    }
+    return true;
+}
+
+bool validateShowTargetWindowArguments(const QJsonObject &arguments, QString &errorCodeOut, QString &messageOut)
+{
+    if (!arguments.isEmpty()) {
+        errorCodeOut = QStringLiteral("invalid_arguments");
+        messageOut = QStringLiteral("qkm_show_target_window does not accept arguments.");
+        return false;
+    }
+    return true;
+}
+
+bool validateObserveTargetWindowArguments(const QJsonObject &arguments, QString &displayIdOut,
+                                          QString &errorCodeOut, QString &messageOut)
+{
+    displayIdOut.clear();
+    for (auto it = arguments.begin(); it != arguments.end(); ++it) {
+        if (it.key() != QLatin1String("display_id")) {
+            errorCodeOut = QStringLiteral("invalid_arguments");
+            messageOut = QStringLiteral("Unsupported argument for qkm_observe_target_window.");
+            return false;
+        }
+        if (!it.value().isString() || !isValidTargetDisplayId(it.value().toString())) {
+            errorCodeOut = QStringLiteral("invalid_arguments");
+            messageOut = QStringLiteral("display_id must be a 32-character lowercase hex string.");
+            return false;
+        }
+        displayIdOut = it.value().toString();
+    }
+    return true;
+}
+
+bool validateClearTargetDisplayArguments(const QJsonObject &arguments, QString &modeOut, QString &displayIdOut,
+                                         QString &errorCodeOut, QString &messageOut)
+{
+    modeOut.clear();
+    displayIdOut.clear();
+    for (auto it = arguments.begin(); it != arguments.end(); ++it) {
+        if (it.key() == QLatin1String("mode")) {
+            if (!it.value().isString()) {
+                errorCodeOut = QStringLiteral("invalid_arguments");
+                messageOut = QStringLiteral("mode must be a string.");
+                return false;
+            }
+            modeOut = it.value().toString();
+        } else if (it.key() == QLatin1String("display_id")) {
+            if (!it.value().isString() || !isValidTargetDisplayId(it.value().toString())) {
+                errorCodeOut = QStringLiteral("invalid_arguments");
+                messageOut = QStringLiteral("display_id must be a 32-character lowercase hex string.");
+                return false;
+            }
+            displayIdOut = it.value().toString();
+        } else {
+            errorCodeOut = QStringLiteral("invalid_arguments");
+            messageOut = QStringLiteral("Unsupported argument for qkm_clear_target_display.");
+            return false;
+        }
+    }
+    if (modeOut != QLatin1String("consume_confirm") && modeOut != QLatin1String("cancel")) {
+        errorCodeOut = QStringLiteral("invalid_arguments");
+        messageOut = QStringLiteral("mode must be either consume_confirm or cancel.");
+        return false;
+    }
+    if (modeOut == QLatin1String("consume_confirm") && displayIdOut.isEmpty()) {
+        errorCodeOut = QStringLiteral("invalid_arguments");
+        messageOut = QStringLiteral("display_id is required when mode is consume_confirm.");
+        return false;
+    }
+    return true;
+}
+
+TargetDisplayController::TargetDisplayController(QObject *parent, int ttlMs)
+    : QObject(parent),
+      m_ttlMs(ttlMs > 0 ? ttlMs : DefaultTtlMs)
+{
+    m_expiryTimer.setSingleShot(true);
+    connect(&m_expiryTimer, &QTimer::timeout, this, &TargetDisplayController::onExpiryTimeout);
+}
+
+TargetDisplayController::~TargetDisplayController()
+{
+    blockSignals(true);
+    clearAll();
+}
+
+bool TargetDisplayController::isActive() const
+{
+    if (!m_active) return false;
+    return QDateTime::currentDateTimeUtc() < m_record.expiresAtUtc;
+}
+
+quint64 TargetDisplayController::activeGeneration() const
+{
+    return isActive() ? m_record.displayGeneration : 0;
+}
+
+QString TargetDisplayController::activeDisplayId() const
+{
+    return isActive() ? m_record.displayId : QString();
+}
+
+bool TargetDisplayController::isActiveForegroundVerified() const
+{
+    return isActive() && m_record.foregroundVerified;
+}
+
+TargetWindowObservation TargetDisplayController::observeWindow(QWidget *mainWindow)
+{
+    TargetWindowObservation obs;
+    obs.targetWidget = mainWindow;
+    if (!mainWindow) {
+        obs.failureReason = QStringLiteral("hidden");
+        return obs;
+    }
+
+    QWidget *modal = activeOwnedModal(mainWindow);
+    QWidget *effectiveWidget = modal ? modal : mainWindow;
+    obs.targetWidget = effectiveWidget;
+    obs.targetRole = modal ? QStringLiteral("modal_dialog") : QStringLiteral("main_window");
+
+    const HWND mainHwnd = reinterpret_cast<HWND>(mainWindow->internalWinId());
+    HWND effectiveHwnd = reinterpret_cast<HWND>(effectiveWidget->internalWinId());
+    if (!effectiveHwnd) effectiveHwnd = mainHwnd;
+
+    if (!mainHwnd || !IsWindow(mainHwnd)) {
+        obs.windowVisible = false;
+        obs.windowMinimized = mainWindow->isMinimized();
+        obs.failureReason = QStringLiteral("hidden");
+        return obs;
+    }
+
+    const DWORD currentPid = GetCurrentProcessId();
+    if (!modal && (!IsWindowVisible(effectiveHwnd) || !IsWindowEnabled(effectiveHwnd))) {
+        const HWND popup = GetLastActivePopup(mainHwnd);
+        if (popup && popup != mainHwnd && IsWindow(popup) && IsWindowVisible(popup)) {
+            DWORD popupPid = 0;
+            GetWindowThreadProcessId(popup, &popupPid);
+            if (popupPid == currentPid && isOwnedByMainWindow(popup, mainHwnd)) {
+                effectiveHwnd = popup;
+                obs.targetRole = QStringLiteral("modal_dialog");
+            }
+        }
+    }
+
+    obs.windowVisible = effectiveHwnd != nullptr && IsWindow(effectiveHwnd) && IsWindowVisible(effectiveHwnd) != FALSE;
+    obs.windowMinimized = IsIconic(mainHwnd) != FALSE
+        || (effectiveHwnd != nullptr && effectiveHwnd != mainHwnd && IsIconic(effectiveHwnd) != FALSE);
+
+    const HWND fg = GetForegroundWindow();
+    if (fg != nullptr && IsWindow(fg)) {
+        DWORD fgPid = 0;
+        GetWindowThreadProcessId(fg, &fgPid);
+        if (fgPid == currentPid) {
+            obs.foregroundBelongsToInstance = true;
+            if (fg != mainHwnd && isOwnedByMainWindow(fg, mainHwnd)) {
+                obs.targetRole = QStringLiteral("modal_dialog");
+            }
+            if (obs.windowVisible && !obs.windowMinimized
+                && (fg == effectiveHwnd || fg == mainHwnd || isOwnedByMainWindow(fg, mainHwnd))) {
+                obs.foregroundVerified = true;
+            }
+        }
+    }
+
+    if (!obs.foregroundVerified) {
+        if (!obs.windowVisible) obs.failureReason = QStringLiteral("hidden");
+        else if (obs.windowMinimized) obs.failureReason = QStringLiteral("minimized");
+        else obs.failureReason = QStringLiteral("not_foreground");
+    }
+    return obs;
+}
+
+TargetWindowObservation TargetDisplayController::runObservation(QWidget *mainWindow) const
+{
+#ifdef QKM_AUTOMATION_TESTING
+    if (m_testObserver) return m_testObserver(mainWindow);
+#endif
+    return observeWindow(mainWindow);
+}
+
+void TargetDisplayController::pruneIfExpired(const QDateTime &nowUtc)
+{
+    if (m_active && nowUtc >= m_record.expiresAtUtc) {
+        resetActiveRecord(true);
+    }
+}
+
+void TargetDisplayController::onExpiryTimeout()
+{
+    if (!m_active || m_timerGeneration != m_record.displayGeneration) return;
+    resetActiveRecord(true);
+}
+
+void TargetDisplayController::resetActiveRecord(bool recordExpired)
+{
+    if (!m_active) return;
+    const quint64 clearedGeneration = m_record.displayGeneration;
+    if (recordExpired) {
+        m_lastExpiredDisplayId = m_record.displayId;
+        m_lastExpiredOwner = m_record.owner;
+    }
+    m_expiryTimer.stop();
+    m_timerGeneration = 0;
+    m_active = false;
+    m_record = {};
+    emit displayCleared(clearedGeneration);
+}
+
+bool TargetDisplayController::startDisplay(const TargetDisplayOwner &owner,
+                                           QWidget *mainWindow,
+                                           const std::function<void()> &activateWindowFn,
+                                           const QJsonObject &currentConfiguration,
+                                           QJsonObject &payloadOut,
+                                           QString &errorCodeOut,
+                                           QString &messageOut)
+{
+    if (owner.isEmpty()) {
+        errorCodeOut = QStringLiteral("invalid_context");
+        messageOut = QStringLiteral("Target display requires an authenticated session owner.");
+        return false;
+    }
+    const QDateTime beforeNow = QDateTime::currentDateTimeUtc();
+    pruneIfExpired(beforeNow);
+
+    if (m_active && !m_record.owner.matches(owner)) {
+        errorCodeOut = QStringLiteral("context_busy");
+        messageOut = QStringLiteral("Another automation session currently holds the target confirmation display.");
+        return false;
+    }
+    if (m_active) {
+        resetActiveRecord(false);
+    }
+
+    if (activateWindowFn) activateWindowFn();
+
+    const TargetWindowObservation obs = runObservation(mainWindow);
+    const QDateTime nowUtc = QDateTime::currentDateTimeUtc();
+
+    m_lastExpiredDisplayId.clear();
+    m_lastExpiredOwner = {};
+
+    ActiveRecord record;
+    record.displayId = generateDisplayId();
+    record.displayGeneration = ++m_nextGeneration;
+    record.owner = owner;
+    record.createdAtUtc = nowUtc;
+    record.expiresAtUtc = nowUtc.addMSecs(m_ttlMs);
+    record.foregroundVerified = obs.foregroundVerified;
+
+    m_record = std::move(record);
+    m_active = true;
+    m_timerGeneration = m_record.displayGeneration;
+    m_expiryTimer.start(m_ttlMs);
+
+    emit displayStarted(obs.targetWidget.data(), m_record.displayGeneration);
+
+    payloadOut = {
+        {QStringLiteral("request_accepted"), true},
+        {QStringLiteral("display_active"), true},
+        {QStringLiteral("display_state"), QStringLiteral("active")},
+        {QStringLiteral("display_id"), m_record.displayId},
+        {QStringLiteral("display_generation"), double(m_record.displayGeneration)},
+        {QStringLiteral("created_at_utc"), m_record.createdAtUtc.toString(Qt::ISODateWithMs)},
+        {QStringLiteral("expires_at_utc"), m_record.expiresAtUtc.toString(Qt::ISODateWithMs)},
+        {QStringLiteral("ttl_ms"), m_ttlMs},
+        {QStringLiteral("window_visible"), obs.windowVisible},
+        {QStringLiteral("window_minimized"), obs.windowMinimized},
+        {QStringLiteral("foreground_verified"), obs.foregroundVerified},
+        {QStringLiteral("display_foreground_verified"), m_record.foregroundVerified},
+        {QStringLiteral("foreground_belongs_to_instance"), obs.foregroundBelongsToInstance},
+        {QStringLiteral("target_role"), obs.targetRole},
+        {QStringLiteral("failure_reason"), obs.failureReason.isEmpty() ? QJsonValue(QJsonValue::Null)
+                                                                       : QJsonValue(obs.failureReason)},
+        {QStringLiteral("prompt_frame"), promptFramePlaceholder()},
+        {QStringLiteral("observed_at_utc"), nowUtc.toString(Qt::ISODateWithMs)},
+    };
+    if (!currentConfiguration.isEmpty()) {
+        payloadOut.insert(QStringLiteral("current_configuration"), currentConfiguration);
+    }
+    return true;
+}
+
+bool TargetDisplayController::observeDisplay(const TargetDisplayOwner &owner,
+                                             QWidget *mainWindow,
+                                             const QString &optionalDisplayId,
+                                             const QJsonObject &currentConfiguration,
+                                             QJsonObject &payloadOut,
+                                             QString &errorCodeOut,
+                                             QString &messageOut)
+{
+    if (owner.isEmpty()) {
+        errorCodeOut = QStringLiteral("invalid_context");
+        messageOut = QStringLiteral("Target observation requires an authenticated session owner.");
+        return false;
+    }
+    if (!optionalDisplayId.isEmpty() && !isValidTargetDisplayId(optionalDisplayId)) {
+        errorCodeOut = QStringLiteral("invalid_arguments");
+        messageOut = QStringLiteral("display_id must be a 32-character lowercase hex string.");
+        return false;
+    }
+
+    const QDateTime nowUtc = QDateTime::currentDateTimeUtc();
+    pruneIfExpired(nowUtc);
+
+    // Pure read-only observation: never activates the window or extends the active TTL.
+    const TargetWindowObservation obs = runObservation(mainWindow);
+
+    bool displayActive = false;
+    QString displayState = QStringLiteral("inactive");
+    QString reportedDisplayId;
+    quint64 reportedGeneration = 0;
+    bool displayForegroundVerified = false;
+    QString expiresAtIso;
+
+    if (m_active && m_record.owner.matches(owner)) {
+        if (optionalDisplayId.isEmpty() || optionalDisplayId == m_record.displayId) {
+            if (obs.foregroundVerified) {
+                // Latch foreground proof for this display generation without extending expiresAtUtc.
+                m_record.foregroundVerified = true;
+            }
+            displayActive = true;
+            displayState = QStringLiteral("active");
+            reportedDisplayId = m_record.displayId;
+            reportedGeneration = m_record.displayGeneration;
+            displayForegroundVerified = m_record.foregroundVerified;
+            expiresAtIso = m_record.expiresAtUtc.toString(Qt::ISODateWithMs);
+        } else {
+            displayState = QStringLiteral("mismatch");
+        }
+    } else if (!m_active && !optionalDisplayId.isEmpty()
+               && m_lastExpiredDisplayId == optionalDisplayId
+               && m_lastExpiredOwner.matches(owner)) {
+        displayState = QStringLiteral("expired");
+    } else if (m_active && !m_record.owner.matches(owner)) {
+        displayState = QStringLiteral("other_owner");
+    }
+
+    payloadOut = {
+        {QStringLiteral("display_active"), displayActive},
+        {QStringLiteral("display_state"), displayState},
+        {QStringLiteral("display_id"), reportedDisplayId.isEmpty() ? QJsonValue(QJsonValue::Null)
+                                                                   : QJsonValue(reportedDisplayId)},
+        {QStringLiteral("display_generation"), displayActive ? QJsonValue(double(reportedGeneration))
+                                                             : QJsonValue(QJsonValue::Null)},
+        {QStringLiteral("display_foreground_verified"), displayForegroundVerified},
+        {QStringLiteral("expires_at_utc"), expiresAtIso.isEmpty() ? QJsonValue(QJsonValue::Null)
+                                                                  : QJsonValue(expiresAtIso)},
+        {QStringLiteral("window_visible"), obs.windowVisible},
+        {QStringLiteral("window_minimized"), obs.windowMinimized},
+        {QStringLiteral("foreground_verified"), obs.foregroundVerified},
+        {QStringLiteral("foreground_belongs_to_instance"), obs.foregroundBelongsToInstance},
+        {QStringLiteral("target_role"), obs.targetRole},
+        {QStringLiteral("failure_reason"), obs.failureReason.isEmpty() ? QJsonValue(QJsonValue::Null)
+                                                                       : QJsonValue(obs.failureReason)},
+        {QStringLiteral("prompt_frame"), promptFramePlaceholder()},
+        {QStringLiteral("observed_at_utc"), nowUtc.toString(Qt::ISODateWithMs)},
+    };
+    if (!currentConfiguration.isEmpty()) {
+        payloadOut.insert(QStringLiteral("current_configuration"), currentConfiguration);
+    }
+    return true;
+}
+
+bool TargetDisplayController::clearDisplay(const TargetDisplayOwner &owner,
+                                           const QString &mode,
+                                           const QString &optionalDisplayId,
+                                           QJsonObject &payloadOut,
+                                           QString &errorCodeOut,
+                                           QString &messageOut)
+{
+    if (owner.isEmpty()) {
+        errorCodeOut = QStringLiteral("invalid_context");
+        messageOut = QStringLiteral("Target display clear requires an authenticated session owner.");
+        return false;
+    }
+
+    const QDateTime nowUtc = QDateTime::currentDateTimeUtc();
+    pruneIfExpired(nowUtc);
+
+    if (mode == QLatin1String("consume_confirm")) {
+        if (!isValidTargetDisplayId(optionalDisplayId)) {
+            errorCodeOut = QStringLiteral("invalid_arguments");
+            messageOut = QStringLiteral("display_id must be a 32-character lowercase hex string.");
+            return false;
+        }
+        if (!m_active) {
+            if (m_lastExpiredDisplayId == optionalDisplayId && m_lastExpiredOwner.matches(owner)) {
+                errorCodeOut = QStringLiteral("display_expired");
+                messageOut = QStringLiteral("The target confirmation display expired after its 5-minute window.");
+            } else {
+                errorCodeOut = QStringLiteral("display_not_active");
+                messageOut = QStringLiteral("No active target confirmation display exists for this session.");
+            }
+            return false;
+        }
+        if (!m_record.owner.matches(owner) || m_record.displayId != optionalDisplayId) {
+            errorCodeOut = QStringLiteral("display_not_active");
+            messageOut = QStringLiteral("The specified display_id is not active for this session.");
+            return false;
+        }
+        if (!m_record.foregroundVerified) {
+            errorCodeOut = QStringLiteral("foreground_not_verified");
+            messageOut = QStringLiteral("Target window foreground has not been verified for this display generation. Bring this QKeyMapper window to the foreground and observe it before confirming.");
+            return false;
+        }
+
+        const QString consumedId = m_record.displayId;
+        const quint64 consumedGeneration = m_record.displayGeneration;
+        resetActiveRecord(false);
+        payloadOut = {
+            {QStringLiteral("cleared"), true},
+            {QStringLiteral("consumed"), true},
+            {QStringLiteral("mode"), QStringLiteral("consume_confirm")},
+            {QStringLiteral("display_id"), consumedId},
+            {QStringLiteral("display_generation"), double(consumedGeneration)},
+            {QStringLiteral("foreground_verified"), true},
+        };
+        return true;
+    }
+
+    if (mode == QLatin1String("cancel")) {
+        if (m_active && m_record.owner.matches(owner)
+            && (optionalDisplayId.isEmpty() || m_record.displayId == optionalDisplayId)) {
+            const QString clearedId = m_record.displayId;
+            const quint64 clearedGeneration = m_record.displayGeneration;
+            resetActiveRecord(false);
+            payloadOut = {
+                {QStringLiteral("cleared"), true},
+                {QStringLiteral("consumed"), false},
+                {QStringLiteral("mode"), QStringLiteral("cancel")},
+                {QStringLiteral("display_id"), clearedId},
+                {QStringLiteral("display_generation"), double(clearedGeneration)},
+            };
+        } else {
+            payloadOut = {
+                {QStringLiteral("cleared"), false},
+                {QStringLiteral("consumed"), false},
+                {QStringLiteral("mode"), QStringLiteral("cancel")},
+                {QStringLiteral("display_id"), optionalDisplayId.isEmpty() ? QJsonValue(QJsonValue::Null)
+                                                                           : QJsonValue(optionalDisplayId)},
+            };
+        }
+        return true;
+    }
+
+    errorCodeOut = QStringLiteral("invalid_arguments");
+    messageOut = QStringLiteral("Unsupported clear mode.");
+    return false;
+}
+
+void TargetDisplayController::clearForSessionClosed()
+{
+    m_lastExpiredDisplayId.clear();
+    m_lastExpiredOwner = {};
+    resetActiveRecord(false);
+}
+
+void TargetDisplayController::clearAll()
+{
+    clearForSessionClosed();
+}
+
+#ifdef QKM_AUTOMATION_TESTING
+void TargetDisplayController::setWindowObserverForTest(WindowObserver observer)
+{
+    m_testObserver = std::move(observer);
+}
+
+void TargetDisplayController::setTtlMsForTest(int ttlMs)
+{
+    m_ttlMs = ttlMs > 0 ? ttlMs : DefaultTtlMs;
+}
+#endif
+
+QJsonObject targetWindowShowCapability()
+{
+    return {
+        {QStringLiteral("id"), QStringLiteral("target.window.show")},
+        {QStringLiteral("method"), QStringLiteral("qkm_show_target_window")},
+        {QStringLiteral("required_scopes"), int(Read | ShowWindows)},
+        {QStringLiteral("read_only"), false},
+        {QStringLiteral("arguments_schema"), QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("object")},
+            {QStringLiteral("properties"), QJsonObject()},
+            {QStringLiteral("additionalProperties"), false},
+        }},
+        {QStringLiteral("limitations"), QJsonArray{
+            QStringLiteral("requires_show_windows_scope"),
+            QStringLiteral("single_active_display_per_instance"),
+            QStringLiteral("absolute_5_minute_ttl"),
+            QStringLiteral("foreground_verified_uses_os_observation_only"),
+            QStringLiteral("prompt_frame_pending_design_58"),
+        }},
+    };
+}
+
+QJsonObject targetWindowObserveCapability()
+{
+    return {
+        {QStringLiteral("id"), QStringLiteral("target.window.observe")},
+        {QStringLiteral("method"), QStringLiteral("qkm_observe_target_window")},
+        {QStringLiteral("required_scopes"), int(Read | ShowWindows)},
+        {QStringLiteral("read_only"), true},
+        {QStringLiteral("arguments_schema"), QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("object")},
+            {QStringLiteral("additionalProperties"), false},
+            {QStringLiteral("properties"), QJsonObject{
+                {QStringLiteral("display_id"), QJsonObject{
+                    {QStringLiteral("type"), QStringLiteral("string")},
+                    {QStringLiteral("pattern"), QStringLiteral("^[0-9a-f]{32}$")},
+                }},
+            }},
+        }},
+        {QStringLiteral("limitations"), QJsonArray{
+            QStringLiteral("requires_show_windows_scope"),
+            QStringLiteral("read_only_no_activation_no_ttl_extension"),
+            QStringLiteral("no_foreign_application_window_information"),
+        }},
+    };
+}
+
+} // namespace QkmAutomation

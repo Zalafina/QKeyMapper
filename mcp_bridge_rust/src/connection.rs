@@ -6,7 +6,7 @@ use std::{
 };
 
 use qkeymapper_mcp_rust::{
-    bridge::{BackupImportKind, Bridge, Worker},
+    bridge::{BackupImportKind, Bridge, LaunchMode, Worker},
     native::{DemoOptions, DemoRecord, MacroBackupDirectory, NativeError, Target},
     wire::Object,
 };
@@ -31,15 +31,20 @@ struct Contracts {
     reviewed_product_errors: BTreeSet<String>,
 }
 
-pub fn parse_target(
+pub fn parse_launch(
     args: &mut impl Iterator<Item = OsString>,
-) -> Option<(Target, Option<DemoOptions>, Option<PathBuf>)> {
+) -> Option<(LaunchMode, Option<DemoOptions>, Option<PathBuf>)> {
     let (mut executable, mut discovery, mut persistent) = (None, None, false);
+    let (mut multi_target, mut discovery_root) = (false, None);
     let mut demo = None;
     let mut backup_dir = None;
     let mut enable_mapping = false;
     while let Some(flag) = args.next() {
         match flag.to_str()? {
+            "--multi-target" if !multi_target => multi_target = true,
+            "--discovery-root" if discovery_root.is_none() => {
+                discovery_root = Some(path::absolute(args.next()?).ok()?);
+            }
             "--executable" if executable.is_none() => {
                 executable = Some(path::absolute(args.next()?).ok()?)
             }
@@ -62,18 +67,36 @@ pub fn parse_target(
             _ => return None,
         }
     }
-    if (discovery.is_none() && !persistent) || (enable_mapping && demo.is_none()) {
+    let has_single_flags = executable.is_some() || discovery.is_some() || persistent;
+    let has_multi_flags = multi_target || discovery_root.is_some();
+    if has_single_flags && has_multi_flags {
+        return None;
+    }
+    if enable_mapping && demo.is_none() {
+        return None;
+    }
+    if has_single_flags {
+        if discovery.is_none() && !persistent {
+            return None;
+        }
+        return Some((
+            LaunchMode::SingleTarget(Target {
+                executable: executable?,
+                discovery,
+            }),
+            demo.map(|record| DemoOptions {
+                record,
+                enable_mapping,
+            }),
+            backup_dir,
+        ));
+    }
+    if demo.is_some() {
         return None;
     }
     Some((
-        Target {
-            executable: executable?,
-            discovery,
-        },
-        demo.map(|record| DemoOptions {
-            record,
-            enable_mapping,
-        }),
+        LaunchMode::MultiTarget { discovery_root },
+        None,
         backup_dir,
     ))
 }
@@ -122,8 +145,34 @@ impl ServerHandler for Handler {
         };
         let value = match request.name.as_ref() {
             "qkm_get_connection_state" => self.bridge.state(),
-            "qkm_connect" => self.bridge.connect(false),
-            "qkm_request_pairing" => self.bridge.connect(true),
+            "qkm_list_targets" => self.target_op("qkm_list_targets", arguments, context).await,
+            "qkm_import_target" => self.target_op("qkm_import_target", arguments, context).await,
+            "qkm_show_target_window" => {
+                self.target_op("qkm_show_target_window", arguments, context)
+                    .await
+            }
+            "qkm_observe_target_window" => {
+                self.target_op("qkm_observe_target_window", arguments, context)
+                    .await
+            }
+            "qkm_confirm_target_binding" => {
+                self.target_op("qkm_confirm_target_binding", arguments, context)
+                    .await
+            }
+            "qkm_connect" => {
+                let target_id = arguments
+                    .get("target_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                self.bridge.connect(false, target_id)
+            }
+            "qkm_request_pairing" => {
+                let target_id = arguments
+                    .get("target_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                self.bridge.connect(true, target_id)
+            }
             "qkm_disconnect" => self.bridge.disconnect(),
             "qkm_get_capabilities" => {
                 self.request("qkm_get_capabilities", arguments, context)
@@ -192,6 +241,83 @@ impl ServerHandler for Handler {
 }
 
 impl Handler {
+    async fn target_op(
+        &self,
+        method: &'static str,
+        arguments: Object,
+        context: RequestContext<RoleServer>,
+    ) -> Value {
+        if context.ct.is_cancelled() {
+            return json!({"ok": false, "error": "cancelled"});
+        }
+        let admitted = match method {
+            "qkm_list_targets" => self.bridge.list_targets(),
+            "qkm_import_target" => {
+                let Some(discovery_file) = arguments.get("discovery_file").and_then(Value::as_str)
+                else {
+                    return json!({"ok": false, "error": "invalid_arguments"});
+                };
+                let executable = arguments
+                    .get("executable")
+                    .and_then(Value::as_str)
+                    .map(PathBuf::from);
+                self.bridge
+                    .import_target(PathBuf::from(discovery_file), executable)
+            }
+            "qkm_show_target_window" => {
+                let target_id = arguments
+                    .get("target_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                self.bridge.show_target_window(target_id)
+            }
+            "qkm_observe_target_window" => {
+                let target_id = arguments
+                    .get("target_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let display_id = arguments
+                    .get("display_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                self.bridge.observe_target_window(target_id, display_id)
+            }
+            "qkm_confirm_target_binding" => {
+                let Some(action) = arguments.get("action").and_then(Value::as_str) else {
+                    return json!({"ok": false, "error": "invalid_arguments"});
+                };
+                let target_id = arguments
+                    .get("target_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let display_id = arguments
+                    .get("display_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                self.bridge
+                    .confirm_target_binding(action.to_owned(), target_id, display_id)
+            }
+            _ => return json!({"ok": false, "error": "unsupported_method"}),
+        };
+        let mut job = match admitted {
+            Ok(job) => job,
+            Err(error) => return json!({"ok": false, "error": error.code}),
+        };
+        let result = tokio::select! {
+            response = &mut job.reply => response,
+            _ = context.ct.cancelled() => {
+                let _ = job.cancel.signal();
+                job.reply.await
+            }
+        };
+        result
+            .unwrap_or(Err(NativeError {
+                code: "internal_error",
+                win32: None,
+            }))
+            .unwrap_or_else(|error| json!({"ok": false, "error": error.code}))
+    }
+
     async fn request(
         &self,
         method: &'static str,
@@ -333,7 +459,7 @@ impl Contracts {
 }
 
 pub fn run(
-    target: Target,
+    mode: LaunchMode,
     demo: Option<DemoOptions>,
     backup_dir: Option<PathBuf>,
 ) -> Result<(), &'static str> {
@@ -354,7 +480,7 @@ pub fn run(
         }
         _ => true,
     });
-    let worker = Worker::start(target, demo).map_err(|_| "Could not start the IPC worker")?;
+    let worker = Worker::start(mode, demo).map_err(|_| "Could not start the IPC worker")?;
     let client = worker.client.clone();
     let handler = Handler {
         bridge: worker.client.clone(),
@@ -401,5 +527,55 @@ mod tests {
             assert_eq!(result["content"].as_array().unwrap().len(), 1);
             assert_eq!(result["content"][0]["type"], "text");
         }
+    }
+
+    #[test]
+    fn cli_launch_modes_cover_multi_target_and_backward_compatible_single_target() {
+        let parse = |args: &[&str]| parse_launch(&mut args.iter().map(OsString::from));
+        // Zero args -> default multi-target mode.
+        assert!(matches!(
+            parse(&[]),
+            Some((LaunchMode::MultiTarget { discovery_root: None }, None, None))
+        ));
+        assert!(matches!(
+            parse(&["--multi-target", "--discovery-root", r"C:\Temp\targets"]),
+            Some((
+                LaunchMode::MultiTarget {
+                    discovery_root: Some(_)
+                },
+                None,
+                None
+            ))
+        ));
+        // Backward-compatible single-target modes.
+        assert!(matches!(
+            parse(&[
+                "--executable",
+                r"C:\App\QKeyMapper.exe",
+                "--persistent-target"
+            ]),
+            Some((LaunchMode::SingleTarget(_), None, None))
+        ));
+        assert!(matches!(
+            parse(&[
+                "--executable",
+                r"C:\App\QKeyMapper.exe",
+                "--discovery-file",
+                r"C:\App\instance.json"
+            ]),
+            Some((LaunchMode::SingleTarget(_), None, None))
+        ));
+        // Invalid mixes rejected.
+        assert!(
+            parse(&[
+                "--multi-target",
+                "--executable",
+                r"C:\App\QKeyMapper.exe",
+                "--persistent-target"
+            ])
+            .is_none()
+        );
+        assert!(parse(&["--multi-target", "--product-demo-record"]).is_none());
+        assert!(parse(&["--executable", r"C:\App\QKeyMapper.exe"]).is_none());
     }
 }

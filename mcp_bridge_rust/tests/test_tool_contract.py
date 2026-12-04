@@ -22,6 +22,8 @@ EXPORT_CONFIGURATIONS = "qkm_export_configurations"
 RECORD = ROOT / "out/rust_sidecar/catalog-only/creation.json"
 TOOLS = {
     "qkm_get_connection_state", "qkm_connect", "qkm_request_pairing", "qkm_disconnect",
+    "qkm_list_targets", "qkm_import_target", "qkm_show_target_window",
+    "qkm_observe_target_window", "qkm_confirm_target_binding",
     "qkm_get_capabilities", "qkm_get_state", "qkm_wait_state", "qkm_get_help", "qkm_query", "qkm_get_operation",
     "qkm_preview_changes", "qkm_apply_changes", "qkm_cancel_changes", "qkm_stop_mapping", "qkm_start_mapping",
     "qkm_open_mapping_editor", "qkm_close_mapping_editor", "qkm_open_mapping_settings",
@@ -177,6 +179,46 @@ async def check_contract(exe):
             ):
                 denied = await client.call_tool("qkm_probe_ibinput", bad_probe)
                 assert denied.is_error is True and denied.structured_content is None, bad_probe
+            list_targets_tool = next(tool for tool in tools if tool.name == "qkm_list_targets")
+            assert list_targets_tool.annotations.read_only_hint is True
+            assert list_targets_tool.input_schema["additionalProperties"] is False
+            import_target_tool = next(tool for tool in tools if tool.name == "qkm_import_target")
+            assert import_target_tool.annotations.read_only_hint is False
+            import_validator = Draft202012Validator(import_target_tool.input_schema)
+            import_validator.validate({"discovery_file": r"C:\QKM\instance.json"})
+            import_validator.validate({"discovery_file": r"C:\QKM\instance.json", "executable": r"C:\QKM\QKeyMapper.exe"})
+            for bad_import in ({}, {"discovery_file": ""}, {"discovery_file": "a\nb"}, {"discovery_file": r"C:\QKM\instance.json", "extra": 1}):
+                assert not import_validator.is_valid(bad_import), bad_import
+                denied = await client.call_tool("qkm_import_target", bad_import)
+                assert denied.is_error is True and denied.structured_content is None, bad_import
+            show_target_tool = next(tool for tool in tools if tool.name == "qkm_show_target_window")
+            assert show_target_tool.annotations.read_only_hint is False
+            observe_target_tool = next(tool for tool in tools if tool.name == "qkm_observe_target_window")
+            assert observe_target_tool.annotations.read_only_hint is True
+            confirm_target_tool = next(tool for tool in tools if tool.name == "qkm_confirm_target_binding")
+            assert confirm_target_tool.annotations.read_only_hint is False
+            confirm_validator = Draft202012Validator(confirm_target_tool.input_schema)
+            tid = "a" * 32
+            did = "b" * 32
+            for valid_confirm in (
+                {"action": "confirm", "target_id": tid, "display_id": did},
+                {"action": "deny"},
+                {"action": "cancel", "target_id": tid},
+            ):
+                confirm_validator.validate(valid_confirm)
+            for bad_confirm in (
+                {"action": "confirm", "target_id": tid},
+                {"action": "confirm", "display_id": did},
+                {"action": "approve"},
+                {"action": "cancel", "extra": 1},
+            ):
+                assert not confirm_validator.is_valid(bad_confirm), bad_confirm
+                denied = await client.call_tool("qkm_confirm_target_binding", bad_confirm)
+                assert denied.is_error is True and denied.structured_content is None, bad_confirm
+            expect_not_connected(await client.call_tool("qkm_show_target_window", {}))
+            expect_not_connected(await client.call_tool("qkm_observe_target_window", {}))
+            no_disp = await client.call_tool("qkm_confirm_target_binding", {"action": "confirm", "target_id": tid, "display_id": did})
+            assert no_disp.is_error is True and no_disp.structured_content["error"] == "display_not_active"
             previews = next(tool.input_schema for tool in tools if tool.name == "qkm_preview_changes")
             macro_rule, = (rule for rule in previews["oneOf"]
                            if rule["properties"]["action"].get("const") == "macro.upsert")
@@ -1679,9 +1721,39 @@ async def check_contract(exe):
             assert not list(Path(directory).iterdir())
         print("PASS", mode, "opt-in backup contracts")
 
+        with tempfile.TemporaryDirectory(prefix="qkm-multitarget-contract-", dir=ROOT / "out") as empty_root:
+            multi_params = StdioServerParameters(
+                command=str(exe), args=["--multi-target", "--discovery-root", empty_root])
+            async with Client(multi_params, mode=mode, cache=None) as client:
+                tools = (await client.list_tools()).tools
+                assert len(tools) == len(TOOLS)
+                conn_state = await client.call_tool("qkm_get_connection_state", {})
+                assert conn_state.is_error is False
+                assert conn_state.structured_content["mode"] == "multi_target"
+                assert conn_state.structured_content["bound"] is False
+                listed = await client.call_tool("qkm_list_targets", {})
+                assert listed.is_error is False
+                assert listed.structured_content["ok"] is True
+                assert listed.structured_content["result"]["mode"] == "multi_target"
+                assert listed.structured_content["result"]["targets"] == []
+                gated = await client.call_tool("qkm_get_state", {})
+                assert gated.is_error is True
+                assert gated.structured_content["error"] == "target_not_bound"
+            zero_arg_params = StdioServerParameters(command=str(exe), args=[])
+            async with Client(zero_arg_params, mode=mode, cache=None) as client:
+                conn_state = await client.call_tool("qkm_get_connection_state", {})
+                assert conn_state.is_error is False
+                assert conn_state.structured_content["mode"] == "multi_target"
+                assert conn_state.structured_content["bound"] is False
+        print("PASS", mode, "multi-target default and --discovery-root contracts")
+
     parameters = config(exe, "--enable-demo-mapping")
     rejected = subprocess.run([parameters.command, *parameters.args], capture_output=True, timeout=5)
     assert rejected.returncode == 2 and rejected.stdout == b""
+    rejected_mix = subprocess.run(
+        [str(exe), "--multi-target", "--executable", str(exe), "--persistent-target"],
+        capture_output=True, timeout=5)
+    assert rejected_mix.returncode == 2 and rejected_mix.stdout == b""
     invalid_directory = ROOT / "out/rust_sidecar/catalog-only/nonexistent-macro-backup-directory"
     assert not invalid_directory.exists()
     parameters = config(exe, "--macro-backup-directory", str(invalid_directory))

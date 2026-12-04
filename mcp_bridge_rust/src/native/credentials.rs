@@ -48,6 +48,21 @@ const REJECTED: &str = "credential_rejected";
 const WRITE_FAILED: &str = "credential_write_failed";
 const LABEL: &str = "QKeyMapper MCP bridge";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CredentialMode {
+    PersistentV2,
+    LegacyV1,
+}
+
+impl CredentialMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::PersistentV2 => "persistent_v2",
+            Self::LegacyV1 => "legacy_v1",
+        }
+    }
+}
+
 pub struct Credential {
     pub pair_id: [u8; 16],
     pub epoch: NonZeroU64,
@@ -102,13 +117,8 @@ impl CredentialStore {
     }
 
     pub fn persistent(executable: &Path, session: u32) -> Result<(Self, PathBuf)> {
-        let canonical = canonical_target(executable)?;
-        let mut digest = Sha256::new();
-        digest.update(b"QKeyMapper-MCP-App/v2\0");
-        digest.update(canonical.as_bytes());
-        let binding = digest.finalize();
-        let path = local_app_data()?
-            .join("QKeyMapper/MCP/targets-v2")
+        let binding = target_v2_binding(executable)?;
+        let path = default_targets_root()?
             .join(lower_hex(&binding))
             .join("sessions")
             .join(session.to_string())
@@ -116,6 +126,29 @@ impl CredentialStore {
         let mut context = format!("QKeyMapper-MCP-Bridge/v2\0{}\0", machine_guid()?).into_bytes();
         context.extend_from_slice(&binding);
         Ok((Self::for_context(&context, true)?, path))
+    }
+
+    pub fn persistent_store(executable: &Path) -> Result<Self> {
+        let binding = target_v2_binding(executable)?;
+        let mut context = format!("QKeyMapper-MCP-Bridge/v2\0{}\0", machine_guid()?).into_bytes();
+        context.extend_from_slice(&binding);
+        Self::for_context(&context, true)
+    }
+
+    pub fn for_target(
+        executable: &Path,
+        discovery_path: &Path,
+        mode: CredentialMode,
+        session: u32,
+    ) -> Result<Self> {
+        match mode {
+            CredentialMode::PersistentV2 => Self::persistent_store(executable),
+            CredentialMode::LegacyV1 => Self::legacy(discovery_path, executable, session),
+        }
+    }
+
+    pub fn has_stored_credential(&self) -> bool {
+        matches!(self.load(), Ok(Some(_)))
     }
 
     fn for_context(context: &[u8], persistent: bool) -> Result<Self> {
@@ -350,6 +383,30 @@ fn canonical_target(executable: &Path) -> Result<String> {
         return Err(NativeError::new(CONTEXT));
     }
     Ok(path)
+}
+
+fn target_v2_binding(executable: &Path) -> Result<[u8; 32]> {
+    let canonical = canonical_target(executable)?;
+    let mut digest = Sha256::new();
+    digest.update(b"QKeyMapper-MCP-App/v2\0");
+    digest.update(canonical.as_bytes());
+    Ok(digest.finalize().into())
+}
+
+pub fn target_v2_hash(executable: &Path) -> Result<String> {
+    Ok(lower_hex(&target_v2_binding(executable)?))
+}
+
+pub fn default_targets_root() -> Result<PathBuf> {
+    Ok(local_app_data()?.join("QKeyMapper/MCP/targets-v2"))
+}
+
+pub fn persistent_discovery_path(executable: &Path, session: u32) -> Result<PathBuf> {
+    Ok(default_targets_root()?
+        .join(target_v2_hash(executable)?)
+        .join("sessions")
+        .join(session.to_string())
+        .join("instance.json"))
 }
 
 fn local_app_data() -> Result<PathBuf> {

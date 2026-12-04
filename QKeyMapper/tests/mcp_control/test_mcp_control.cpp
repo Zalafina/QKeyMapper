@@ -10,6 +10,7 @@
 #include "../../automation/qkm_window_image.h"
 #include "../../automation/qkm_safe_image_asset.h"
 #include "../../automation/qkm_diagnostic_events.h"
+#include "../../automation/qkm_target_display.h"
 #include "../../qkm_mapping_source_access.h"
 #include "../../qkeymapper_qt_compat.h"
 #include "../../qkeymapper_constants.h"
@@ -235,6 +236,7 @@ private slots:
     void configurationSaveLimits();
     void safeImageAssetAndTrayScanSecurity();
     void diagnosticEventLogAndArtifacts();
+    void targetDisplayControllerLifecycle();
 };
 
 void McpControlTest::ibInputChangeArguments()
@@ -7756,6 +7758,174 @@ void McpControlTest::diagnosticEventLogAndArtifacts()
     QCOMPARE(diagnosticsSnapshotCapability().value(QStringLiteral("id")).toString(), QStringLiteral("diagnostics.external.read"));
     QCOMPARE(ibInputProbeCapability().value(QStringLiteral("id")).toString(), QStringLiteral("ibinput.probe"));
     QVERIFY(QJsonDocument(combinedCaps).toJson(QJsonDocument::Compact).size() < MaxFramePayload - 4096);
+}
+
+void McpControlTest::targetDisplayControllerLifecycle()
+{
+    // 1. Argument validators (strict schema, zero unknown keys, 32-char lowercase hex display_id).
+    QString errCode;
+    QString errMsg;
+    QVERIFY(validateShowTargetWindowArguments(QJsonObject{}, errCode, errMsg));
+    QVERIFY(!validateShowTargetWindowArguments(QJsonObject{{QStringLiteral("pid"), 123}}, errCode, errMsg));
+    QCOMPARE(errCode, QStringLiteral("invalid_arguments"));
+
+    QString displayIdOut;
+    QVERIFY(validateObserveTargetWindowArguments(QJsonObject{}, displayIdOut, errCode, errMsg));
+    QVERIFY(displayIdOut.isEmpty());
+    const QString validId(32, QLatin1Char('a'));
+    QVERIFY(validateObserveTargetWindowArguments(QJsonObject{{QStringLiteral("display_id"), validId}},
+        displayIdOut, errCode, errMsg));
+    QCOMPARE(displayIdOut, validId);
+    QVERIFY(!validateObserveTargetWindowArguments(QJsonObject{{QStringLiteral("display_id"), QStringLiteral("BAD")}},
+        displayIdOut, errCode, errMsg));
+    QVERIFY(!validateObserveTargetWindowArguments(QJsonObject{{QStringLiteral("hwnd"), 1}},
+        displayIdOut, errCode, errMsg));
+
+    QString modeOut;
+    QVERIFY(validateClearTargetDisplayArguments(
+        QJsonObject{{QStringLiteral("mode"), QStringLiteral("consume_confirm")},
+                    {QStringLiteral("display_id"), validId}},
+        modeOut, displayIdOut, errCode, errMsg));
+    QCOMPARE(modeOut, QStringLiteral("consume_confirm"));
+    QCOMPARE(displayIdOut, validId);
+    QVERIFY(!validateClearTargetDisplayArguments(
+        QJsonObject{{QStringLiteral("mode"), QStringLiteral("consume_confirm")}},
+        modeOut, displayIdOut, errCode, errMsg));
+    QVERIFY(validateClearTargetDisplayArguments(
+        QJsonObject{{QStringLiteral("mode"), QStringLiteral("cancel")}},
+        modeOut, displayIdOut, errCode, errMsg));
+    QVERIFY(!validateClearTargetDisplayArguments(
+        QJsonObject{{QStringLiteral("mode"), QStringLiteral("extend")}},
+        modeOut, displayIdOut, errCode, errMsg));
+
+    // 2. Controller lifecycle: single holder, foreground latch, one-shot consume, pure read-only observe, expiry.
+    QWidget fakeMain;
+    TargetDisplayController controller(nullptr, 5000);
+    QSignalSpy startedSpy(&controller, &TargetDisplayController::displayStarted);
+    QSignalSpy clearedSpy(&controller, &TargetDisplayController::displayCleared);
+
+    bool simulatedForeground = false;
+    int activateCalls = 0;
+    controller.setWindowObserverForTest([&](QWidget *w) {
+        TargetWindowObservation obs;
+        obs.targetWidget = w;
+        obs.windowVisible = true;
+        obs.windowMinimized = false;
+        obs.foregroundBelongsToInstance = simulatedForeground;
+        obs.foregroundVerified = simulatedForeground;
+        obs.targetRole = QStringLiteral("main_window");
+        if (!simulatedForeground) obs.failureReason = QStringLiteral("not_foreground");
+        return obs;
+    });
+
+    const TargetDisplayOwner ownerA{QStringLiteral("conn-a"), QString(32, QLatin1Char('1')), 1};
+    const TargetDisplayOwner ownerB{QStringLiteral("conn-b"), QString(32, QLatin1Char('2')), 1};
+    const QJsonObject cfg{{QStringLiteral("group"), QStringLiteral("Global")},
+                          {QStringLiteral("kind"), QStringLiteral("global")},
+                          {QStringLiteral("has_unsaved_changes"), false}};
+
+    QJsonObject showPayload;
+    QVERIFY(controller.startDisplay(ownerA, &fakeMain, [&]() { ++activateCalls; }, cfg, showPayload, errCode, errMsg));
+    QCOMPARE(activateCalls, 1);
+    QCOMPARE(startedSpy.count(), 1);
+    QCOMPARE(showPayload.value(QStringLiteral("display_active")).toBool(), true);
+    QCOMPARE(showPayload.value(QStringLiteral("display_generation")).toInt(), 1);
+    QCOMPARE(showPayload.value(QStringLiteral("foreground_verified")).toBool(), false);
+    QCOMPARE(showPayload.value(QStringLiteral("display_foreground_verified")).toBool(), false);
+    QCOMPARE(showPayload.value(QStringLiteral("failure_reason")).toString(), QStringLiteral("not_foreground"));
+    QCOMPARE(showPayload.value(QStringLiteral("prompt_frame")).toObject().value(QStringLiteral("reason")).toString(),
+        QStringLiteral("design_58_pending"));
+    const QString gen1Id = showPayload.value(QStringLiteral("display_id")).toString();
+    const QString gen1Expires = showPayload.value(QStringLiteral("expires_at_utc")).toString();
+    QVERIFY(isValidTargetDisplayId(gen1Id));
+
+    // Another session must be rejected with context_busy without activating.
+    QJsonObject otherPayload;
+    QVERIFY(!controller.startDisplay(ownerB, &fakeMain, [&]() { ++activateCalls; }, cfg, otherPayload, errCode, errMsg));
+    QCOMPARE(errCode, QStringLiteral("context_busy"));
+    QCOMPARE(activateCalls, 1);
+
+    // consume_confirm MUST fail with foreground_not_verified and keep active record intact.
+    QJsonObject clearPayload;
+    QVERIFY(!controller.clearDisplay(ownerA, QStringLiteral("consume_confirm"), gen1Id, clearPayload, errCode, errMsg));
+    QCOMPARE(errCode, QStringLiteral("foreground_not_verified"));
+    QVERIFY(controller.isActive());
+    QCOMPARE(controller.activeDisplayId(), gen1Id);
+
+    // Pure read-only observe latches foregroundVerified=true without activating or extending expires_at_utc.
+    simulatedForeground = true;
+    QJsonObject obsPayload;
+    QVERIFY(controller.observeDisplay(ownerA, &fakeMain, gen1Id, cfg, obsPayload, errCode, errMsg));
+    QCOMPARE(activateCalls, 1);
+    QCOMPARE(obsPayload.value(QStringLiteral("display_active")).toBool(), true);
+    QCOMPARE(obsPayload.value(QStringLiteral("foreground_verified")).toBool(), true);
+    QCOMPARE(obsPayload.value(QStringLiteral("display_foreground_verified")).toBool(), true);
+    QCOMPARE(obsPayload.value(QStringLiteral("expires_at_utc")).toString(), gen1Expires);
+
+    // User switches back to Agent (live foreground is now false), yet latched proof still allows one-shot confirm!
+    simulatedForeground = false;
+    QVERIFY(controller.observeDisplay(ownerA, &fakeMain, gen1Id, cfg, obsPayload, errCode, errMsg));
+    QCOMPARE(obsPayload.value(QStringLiteral("foreground_verified")).toBool(), false);
+    QCOMPARE(obsPayload.value(QStringLiteral("display_foreground_verified")).toBool(), true);
+    QVERIFY(controller.clearDisplay(ownerA, QStringLiteral("consume_confirm"), gen1Id, clearPayload, errCode, errMsg));
+    QCOMPARE(clearPayload.value(QStringLiteral("consumed")).toBool(), true);
+    QCOMPARE(clearedSpy.count(), 1);
+    QVERIFY(!controller.isActive());
+
+    // Second consume_confirm with the same display_id must fail (one-shot consumption).
+    QVERIFY(!controller.clearDisplay(ownerA, QStringLiteral("consume_confirm"), gen1Id, clearPayload, errCode, errMsg));
+    QCOMPARE(errCode, QStringLiteral("display_not_active"));
+
+    // Same-owner replace increments generation and resets foregroundVerified to false.
+    simulatedForeground = true;
+    QVERIFY(controller.startDisplay(ownerA, &fakeMain, [&]() { ++activateCalls; }, cfg, showPayload, errCode, errMsg));
+    QVERIFY(controller.isActiveForegroundVerified());
+    simulatedForeground = false;
+    QVERIFY(controller.startDisplay(ownerA, &fakeMain, [&]() { ++activateCalls; }, cfg, showPayload, errCode, errMsg));
+    QCOMPARE(showPayload.value(QStringLiteral("display_generation")).toInt(), 3);
+    QVERIFY(!controller.isActiveForegroundVerified());
+
+    // Short TTL expiry & stale generation safety.
+    controller.setTtlMsForTest(80);
+    QVERIFY(controller.startDisplay(ownerA, &fakeMain, nullptr, cfg, showPayload, errCode, errMsg));
+    const QString shortId = showPayload.value(QStringLiteral("display_id")).toString();
+    QTest::qWait(140);
+    QVERIFY(!controller.isActive());
+    QVERIFY(controller.observeDisplay(ownerA, &fakeMain, shortId, cfg, obsPayload, errCode, errMsg));
+    QCOMPARE(obsPayload.value(QStringLiteral("display_active")).toBool(), false);
+    QCOMPARE(obsPayload.value(QStringLiteral("display_state")).toString(), QStringLiteral("expired"));
+    QVERIFY(!controller.clearDisplay(ownerA, QStringLiteral("consume_confirm"), shortId, clearPayload, errCode, errMsg));
+    QCOMPARE(errCode, QStringLiteral("display_expired"));
+
+    // sessionClosed clears active display immediately.
+    controller.setTtlMsForTest(5000);
+    QVERIFY(controller.startDisplay(ownerA, &fakeMain, nullptr, cfg, showPayload, errCode, errMsg));
+    QVERIFY(controller.isActive());
+    controller.clearForSessionClosed();
+    QVERIFY(!controller.isActive());
+
+    // Real Win32 observeWindow on hidden / shown / minimized QWidget (no crash, honest state).
+    QWidget realWidget;
+    const auto hiddenObs = TargetDisplayController::observeWindow(&realWidget);
+    QVERIFY(!hiddenObs.windowVisible);
+    QCOMPARE(hiddenObs.failureReason, QStringLiteral("hidden"));
+    realWidget.resize(160, 100);
+    realWidget.show();
+    QCoreApplication::processEvents();
+    const auto shownObs = TargetDisplayController::observeWindow(&realWidget);
+    QVERIFY(shownObs.windowVisible);
+    QVERIFY(!shownObs.windowMinimized);
+    realWidget.showMinimized();
+    QCoreApplication::processEvents();
+    const auto minObs = TargetDisplayController::observeWindow(&realWidget);
+    QVERIFY(minObs.windowMinimized);
+    realWidget.close();
+
+    // Capabilities sanity check.
+    QCOMPARE(targetWindowShowCapability().value(QStringLiteral("id")).toString(), QStringLiteral("target.window.show"));
+    QCOMPARE(targetWindowShowCapability().value(QStringLiteral("required_scopes")).toInt(), int(Read | ShowWindows));
+    QCOMPARE(targetWindowObserveCapability().value(QStringLiteral("id")).toString(), QStringLiteral("target.window.observe"));
+    QCOMPARE(targetWindowObserveCapability().value(QStringLiteral("read_only")).toBool(), true);
 }
 
 #include "test_mcp_control.moc"

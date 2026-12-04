@@ -22,9 +22,16 @@ mod macro_backup;
 mod pipe;
 mod session;
 
-pub use credentials::{Credential, CredentialStore};
+pub use credentials::{
+    Credential, CredentialMode, CredentialStore, default_targets_root, persistent_discovery_path,
+    target_v2_hash,
+};
 pub use demo::{DemoOptions, DemoRecord};
-pub use discovery::{Discovery, discover, file_identity};
+pub use discovery::{
+    Discovery, MAX_ENUMERATED_TARGETS, ResolvedTarget, TargetCandidate, classify_credential_mode,
+    discover, enumerate_default_targets, file_identity, inspect_imported_target,
+    inspect_resolved_target,
+};
 pub use identity::{Identity, identity, own_identity, require_pristine_thread};
 pub use macro_backup::{MacroBackupDirectory, valid_macro_backup_name};
 pub(crate) use macro_backup::{backup_bytes, configuration_backup_bytes, table_backup_bytes};
