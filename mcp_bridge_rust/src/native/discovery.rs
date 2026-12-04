@@ -729,24 +729,37 @@ impl VerifiedDir {
                         .read_unaligned()
                 };
                 let name_bytes = entry.file_name_length as usize;
-                if name_bytes.is_multiple_of(2) && offset + header_size + name_bytes <= bytes_returned {
-                    let name_slice = &raw_bytes[offset + header_size..offset + header_size + name_bytes];
-                    let units: Vec<u16> = name_slice
-                        .chunks_exact(2)
-                        .map(|pair| u16::from_ne_bytes([pair[0], pair[1]]))
-                        .collect();
-                    if let Ok(name) = String::from_utf16(&units)
-                        && name != "."
-                        && name != ".."
+                let units: Option<Vec<u16>> = if name_bytes.is_multiple_of(2)
+                    && offset + header_size + name_bytes <= bytes_returned
+                {
+                    let name_slice =
+                        &raw_bytes[offset + header_size..offset + header_size + name_bytes];
+                    Some(
+                        name_slice
+                            .chunks_exact(2)
+                            .map(|pair| u16::from_ne_bytes([pair[0], pair[1]]))
+                            .collect(),
+                    )
+                } else {
+                    None
+                };
+                let is_dot_entry = matches!(
+                    units.as_deref(),
+                    Some([0x002E]) | Some([0x002E, 0x002E])
+                );
+                if !is_dot_entry {
+                    // Always charge the raw scan budget per directory entry BEFORE UTF-16
+                    // decoding so names with unpaired UTF-16 surrogates cannot bypass the cap.
+                    scanned += 1;
+                    if scanned > max_scan {
+                        truncated = true;
+                        break;
+                    }
+                    if let Some(units) = units
+                        && let Ok(name) = String::from_utf16(&units)
+                        && is_lower_hex_64(&name)
                     {
-                        scanned += 1;
-                        if scanned > max_scan {
-                            truncated = true;
-                            break;
-                        }
-                        if is_lower_hex_64(&name) {
-                            names.push(name);
-                        }
+                        names.push(name);
                     }
                 }
                 if entry.next_entry_offset == 0 {
@@ -1876,5 +1889,37 @@ mod tests {
             discover_resolved(&cached_legacy, &own).err().unwrap().code,
             "unsafe_discovery"
         );
+    }
+
+    #[test]
+    fn raw_scan_budget_counts_non_utf8_surrogate_filenames_and_sets_truncated() {
+        let own = own_identity().unwrap();
+        let mut nonce = [0u8; 8];
+        getrandom::fill(&mut nonce).unwrap();
+        let base =
+            std::env::temp_dir().join(format!("qkm-surrogate-budget-{}", lower_hex(&nonce)));
+        fs::create_dir_all(&base).unwrap();
+
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(base.clone());
+
+        // Create 515 files whose UTF-16 names contain an unpaired high surrogate (0xD800),
+        // which Windows NTFS accepts natively but String::from_utf16 rejects.
+        for i in 0..(MAX_ROOT_SCAN_ENTRIES + 3) {
+            let mut units: Vec<u16> = format!("surr_{i:04}_").encode_utf16().collect();
+            units.push(0xD800);
+            let name = OsString::from_wide(&units);
+            let path = base.join(name);
+            File::create(&path).unwrap();
+        }
+
+        let (cands, truncated) = enumerate_default_targets(Some(&base), &own).unwrap();
+        assert!(truncated, "unpaired-surrogate entries must still exhaust the 512 raw scan budget");
+        assert!(cands.is_empty());
     }
 }

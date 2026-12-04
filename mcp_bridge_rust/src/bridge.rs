@@ -155,6 +155,10 @@ struct RecordedOperation {
     file_id: (u64, [u8; 16]),
 }
 
+#[cfg(test)]
+type PreviousOpConnector =
+    Box<dyn FnMut(&RecordedOperation, &Cancel) -> Result<Connection> + Send>;
+
 struct SessionContext {
     mode: LaunchMode,
     bound: Option<BoundSession>,
@@ -166,6 +170,8 @@ struct SessionContext {
     op_history_evicted: bool,
     has_switched_targets: bool,
     last_error: Option<String>,
+    #[cfg(test)]
+    test_previous_op_connector: Option<PreviousOpConnector>,
 }
 
 impl SessionContext {
@@ -181,6 +187,8 @@ impl SessionContext {
             op_history_evicted: false,
             has_switched_targets: false,
             last_error: None,
+            #[cfg(test)]
+            test_previous_op_connector: None,
         }
     }
 
@@ -824,6 +832,30 @@ fn query_previous_operation(
     active_bound_instance: Option<&str>,
     cancel: &Cancel,
 ) -> Result<Value> {
+    query_previous_operation_with_connector(
+        recorded,
+        arguments,
+        active_bound_instance,
+        cancel,
+        |rec, cancel| {
+            Connection::connect_exact_readonly(
+                &rec.target,
+                &rec.instance,
+                rec.stamp,
+                rec.file_id,
+                cancel,
+            )
+        },
+    )
+}
+
+fn query_previous_operation_with_connector(
+    recorded: &RecordedOperation,
+    arguments: Object,
+    active_bound_instance: Option<&str>,
+    cancel: &Cancel,
+    connect: impl FnOnce(&RecordedOperation, &Cancel) -> Result<Connection>,
+) -> Result<Value> {
     let unavailable = |reason: &str| {
         json!({
             "ok": false,
@@ -838,13 +870,7 @@ fn query_previous_operation(
             "active_bound_instance": active_bound_instance,
         })
     };
-    let mut temp = match Connection::connect_exact_readonly(
-        &recorded.target,
-        &recorded.instance,
-        recorded.stamp,
-        recorded.file_id,
-        cancel,
-    ) {
+    let mut temp = match connect(recorded, cancel) {
         Ok(conn) => conn,
         Err(err) if err.code == "cancelled" => return Err(err),
         Err(err) => {
@@ -898,8 +924,12 @@ fn perform(
 ) -> Result<Value> {
     match operation {
         Operation::ListTargets => {
-            verify_prior_bound(ctx);
-            ctx.last_error = None;
+            let (_, lost) = verify_prior_bound(ctx);
+            ctx.last_error = if lost {
+                Some("prior_binding_lost".to_owned())
+            } else {
+                None
+            };
             let value = ctx.list_targets()?;
             state.lock().unwrap().status = ctx.status_json();
             Ok(value)
@@ -908,18 +938,25 @@ fn perform(
             discovery_file,
             executable,
         } => {
-            verify_prior_bound(ctx);
+            let (_, lost) = verify_prior_bound(ctx);
             let own = own_identity()?;
             match inspect_imported_target(&discovery_file, executable.as_deref(), &own) {
                 Ok(cand) => {
                     if let Some(resolved) = cand.resolved.clone() {
                         ctx.add_imported(resolved);
                     }
-                    ctx.last_error = None;
+                    ctx.last_error = if lost {
+                        Some("prior_binding_lost".to_owned())
+                    } else {
+                        None
+                    };
                     state.lock().unwrap().status = ctx.status_json();
                     Ok(json!({"ok": true, "result": {"target": cand.to_json()}}))
                 }
                 Err(err) => {
+                    if lost {
+                        ctx.last_error = Some("prior_binding_lost".to_owned());
+                    }
                     state.lock().unwrap().status = ctx.status_json();
                     Ok(json!({"ok": false, "error": err.code}))
                 }
@@ -1092,11 +1129,17 @@ fn perform(
                     None,
                 )
             };
+            let mut prior_lost = false;
             if use_pending {
                 let (_, lost) = verify_prior_bound(ctx);
                 if lost {
+                    prior_lost = true;
                     ctx.last_error = Some("prior_binding_lost".to_owned());
-                    state.lock().unwrap().status = ctx.status_json();
+                    let mut st = ctx.status_json();
+                    st["error"] = "prior_binding_lost".into();
+                    st["prior_binding_preserved"] = false.into();
+                    st["prior_binding_lost"] = true.into();
+                    state.lock().unwrap().status = st;
                     if response["ok"].as_bool() != Some(true) {
                         let candidate_error = response["error"]
                             .as_str()
@@ -1112,8 +1155,10 @@ fn perform(
                     }
                 }
             }
-            ctx.last_error = None;
-            state.lock().unwrap().status = ctx.status_json();
+            if !prior_lost {
+                ctx.last_error = None;
+                state.lock().unwrap().status = ctx.status_json();
+            }
             Ok(response)
         }
         Operation::ObserveTargetWindow {
@@ -1177,11 +1222,17 @@ fn perform(
                     display_id.as_deref(),
                 )
             };
+            let mut prior_lost = false;
             if use_pending {
                 let (_, lost) = verify_prior_bound(ctx);
                 if lost {
+                    prior_lost = true;
                     ctx.last_error = Some("prior_binding_lost".to_owned());
-                    state.lock().unwrap().status = ctx.status_json();
+                    let mut st = ctx.status_json();
+                    st["error"] = "prior_binding_lost".into();
+                    st["prior_binding_preserved"] = false.into();
+                    st["prior_binding_lost"] = true.into();
+                    state.lock().unwrap().status = st;
                     if response["ok"].as_bool() != Some(true) {
                         let candidate_error = response["error"]
                             .as_str()
@@ -1197,8 +1248,10 @@ fn perform(
                     }
                 }
             }
-            ctx.last_error = None;
-            state.lock().unwrap().status = ctx.status_json();
+            if !prior_lost {
+                ctx.last_error = None;
+                state.lock().unwrap().status = ctx.status_json();
+            }
             Ok(response)
         }
         Operation::ConfirmTargetBinding {
@@ -1214,7 +1267,16 @@ fn perform(
                 cancel,
                 touched_bound,
             )?;
-            state.lock().unwrap().status = ctx.status_json();
+            let mut st = ctx.status_json();
+            if value["prior_binding_lost"].as_bool() == Some(true) {
+                st["error"] = "prior_binding_lost".into();
+                if let Some(cand_err) = value.get("candidate_error").and_then(Value::as_str) {
+                    st["candidate_error"] = cand_err.into();
+                }
+                st["prior_binding_preserved"] = false.into();
+                st["prior_binding_lost"] = true.into();
+            }
+            state.lock().unwrap().status = st;
             Ok(value)
         }
         Operation::ExportBackup {
@@ -1343,21 +1405,65 @@ fn perform(
                     Some(recorded) => {
                         // Proven to belong to a previously bound instance; query on a temporary
                         // read-only pipe without marking touched_bound so cancellation preserves B.
-                        let value = query_previous_operation(
+                        #[cfg(test)]
+                        let mut value = if let Some(connector) =
+                            ctx.test_previous_op_connector.as_mut()
+                        {
+                            query_previous_operation_with_connector(
+                                &recorded,
+                                arguments,
+                                Some(&bound_instance),
+                                cancel,
+                                |rec, c| connector(rec, c),
+                            )?
+                        } else {
+                            query_previous_operation(
+                                &recorded,
+                                arguments,
+                                Some(&bound_instance),
+                                cancel,
+                            )?
+                        };
+                        #[cfg(not(test))]
+                        let mut value = query_previous_operation(
                             &recorded,
                             arguments,
                             Some(&bound_instance),
                             cancel,
                         )?;
                         let (_, lost) = verify_prior_bound(ctx);
-                        state.lock().unwrap().status = ctx.status_json();
                         if lost {
-                            return Ok(json!({
-                                "ok": false,
-                                "error": "prior_binding_lost",
-                                "prior_binding_preserved": false,
-                                "prior_binding_lost": true,
-                            }));
+                            // Never discard an identity-verified result already obtained from A;
+                            // preserve it and report current binding loss independently.
+                            ctx.last_error = Some("prior_binding_lost".to_owned());
+                            let mut st = ctx.status_json();
+                            if ctx.bound.is_none() && ctx.pending.is_none() {
+                                st["status"] = "disconnected".into();
+                            }
+                            st["error"] = "prior_binding_lost".into();
+                            st["prior_binding_preserved"] = false.into();
+                            st["prior_binding_lost"] = true.into();
+                            state.lock().unwrap().status = st;
+
+                            let target_obj = if value["ok"].as_bool() == Some(true) {
+                                value.get_mut("result").and_then(Value::as_object_mut)
+                            } else {
+                                value.as_object_mut()
+                            };
+                            if let Some(obj) = target_obj {
+                                obj.insert("active_bound_instance".to_owned(), Value::Null);
+                                obj.insert(
+                                    "previous_active_bound_instance".to_owned(),
+                                    bound_instance.into(),
+                                );
+                                obj.insert("active_bound_lost".to_owned(), true.into());
+                                obj.insert(
+                                    "active_bound_error".to_owned(),
+                                    "prior_binding_lost".into(),
+                                );
+                            }
+                        } else {
+                            state.lock().unwrap().status = ctx.status_json();
                         }
                         return Ok(value);
                     }
@@ -1586,6 +1692,28 @@ fn verify_prior_bound(ctx: &mut SessionContext) -> (bool, bool) {
     }
 }
 
+fn reject_confirm_preserving_pending(ctx: &mut SessionContext, code: &'static str) -> Value {
+    let (preserved, lost) = verify_prior_bound(ctx);
+    if lost {
+        ctx.last_error = Some("prior_binding_lost".to_owned());
+        json!({
+            "ok": false,
+            "error": "prior_binding_lost",
+            "candidate_error": code,
+            "prior_binding_preserved": false,
+            "prior_binding_lost": true,
+        })
+    } else {
+        json!({
+            "ok": false,
+            "error": code,
+            "candidate_error": code,
+            "prior_binding_preserved": preserved,
+            "prior_binding_lost": false,
+        })
+    }
+}
+
 fn handle_confirm_binding(
     ctx: &mut SessionContext,
     action: &str,
@@ -1596,21 +1724,21 @@ fn handle_confirm_binding(
 ) -> Result<Value> {
     if action == "confirm" {
         let Some(target_id) = target_id else {
-            return Ok(json!({"ok": false, "error": "invalid_arguments"}));
+            return Ok(reject_confirm_preserving_pending(ctx, "invalid_arguments"));
         };
         let Some(display_id) = display_id else {
-            return Ok(json!({"ok": false, "error": "invalid_arguments"}));
+            return Ok(reject_confirm_preserving_pending(ctx, "invalid_arguments"));
         };
 
         // Determine whether we are confirming a pending switch/initial target or re-confirming bound.
         let confirming_pending = if let Some(p) = &ctx.pending {
             if p.identity.target_id != target_id {
-                return Ok(json!({"ok": false, "error": "target_mismatch"}));
+                return Ok(reject_confirm_preserving_pending(ctx, "target_mismatch"));
             }
             true
         } else if let Some(b) = &ctx.bound {
             if b.identity.target_id != target_id {
-                return Ok(json!({"ok": false, "error": "target_mismatch"}));
+                return Ok(reject_confirm_preserving_pending(ctx, "target_mismatch"));
             }
             false
         } else {
@@ -1622,44 +1750,14 @@ fn handle_confirm_binding(
         if confirming_pending {
             let p = ctx.pending.as_mut().unwrap();
             let Some(disp) = &p.display else {
-                let (preserved, lost) = verify_prior_bound(ctx);
-                if lost {
-                    ctx.last_error = Some("prior_binding_lost".to_owned());
-                }
-                return Ok(json!({
-                    "ok": false,
-                    "error": if lost { "prior_binding_lost" } else { "display_not_active" },
-                    "candidate_error": "display_not_active",
-                    "prior_binding_preserved": preserved,
-                    "prior_binding_lost": lost,
-                }));
+                return Ok(reject_confirm_preserving_pending(ctx, "display_not_active"));
             };
             if disp.display_id != display_id {
-                let (preserved, lost) = verify_prior_bound(ctx);
-                if lost {
-                    ctx.last_error = Some("prior_binding_lost".to_owned());
-                }
-                return Ok(json!({
-                    "ok": false,
-                    "error": if lost { "prior_binding_lost" } else { "display_not_active" },
-                    "candidate_error": "display_not_active",
-                    "prior_binding_preserved": preserved,
-                    "prior_binding_lost": lost,
-                }));
+                return Ok(reject_confirm_preserving_pending(ctx, "display_not_active"));
             }
             if Instant::now() >= disp.expires_at {
                 p.display = None;
-                let (preserved, lost) = verify_prior_bound(ctx);
-                if lost {
-                    ctx.last_error = Some("prior_binding_lost".to_owned());
-                }
-                return Ok(json!({
-                    "ok": false,
-                    "error": if lost { "prior_binding_lost" } else { "display_expired" },
-                    "candidate_error": "display_expired",
-                    "prior_binding_preserved": preserved,
-                    "prior_binding_lost": lost,
-                }));
+                return Ok(reject_confirm_preserving_pending(ctx, "display_expired"));
             }
             let live_ok = p.connection.verify_pipe().is_ok()
                 && discover_resolved(&p.resolved, &own)
@@ -1675,17 +1773,7 @@ fn handle_confirm_binding(
                     .unwrap_or(false);
             if !live_ok {
                 drop(ctx.pending.take());
-                let (preserved, lost) = verify_prior_bound(ctx);
-                if lost {
-                    ctx.last_error = Some("prior_binding_lost".to_owned());
-                }
-                return Ok(json!({
-                    "ok": false,
-                    "error": if lost { "prior_binding_lost" } else { "identity_rejected" },
-                    "candidate_error": "identity_rejected",
-                    "prior_binding_preserved": preserved,
-                    "prior_binding_lost": lost,
-                }));
+                return Ok(reject_confirm_preserving_pending(ctx, "identity_rejected"));
             }
 
             let mut clear_args = Object::new();
@@ -1774,19 +1862,14 @@ fn handle_confirm_binding(
         } else {
             let b = ctx.bound.as_mut().unwrap();
             let Some(disp) = &b.display else {
-                return Ok(json!({"ok": false, "error": "display_not_active"}));
+                return Ok(reject_confirm_preserving_pending(ctx, "display_not_active"));
             };
             if disp.display_id != display_id {
-                return Ok(json!({"ok": false, "error": "display_not_active"}));
+                return Ok(reject_confirm_preserving_pending(ctx, "display_not_active"));
             }
             if Instant::now() >= disp.expires_at {
                 b.display = None;
-                return Ok(json!({
-                    "ok": false,
-                    "error": "display_expired",
-                    "prior_binding_preserved": true,
-                    "prior_binding_lost": false,
-                }));
+                return Ok(reject_confirm_preserving_pending(ctx, "display_expired"));
             }
             let live_ok = b.connection.verify_pipe().is_ok()
                 && discover_resolved(&b.resolved, &own)
@@ -1854,23 +1937,13 @@ fn handle_confirm_binding(
     } else if action == "deny" || action == "cancel" {
         if let Some(p) = ctx.pending.as_mut() {
             if target_id.is_some_and(|id| id != p.identity.target_id) {
-                return Ok(json!({"ok": false, "error": "target_mismatch"}));
+                return Ok(reject_confirm_preserving_pending(ctx, "target_mismatch"));
             }
             if let Some(req_id) = display_id {
                 // Verify explicit display_id against the active display BEFORE clearing or
                 // dropping ctx.pending so a stale cancel/deny never tears down a newer generation.
                 if !p.display.as_ref().is_some_and(|d| d.display_id == req_id) {
-                    let (preserved, lost) = verify_prior_bound(ctx);
-                    if lost {
-                        ctx.last_error = Some("prior_binding_lost".to_owned());
-                    }
-                    return Ok(json!({
-                        "ok": false,
-                        "error": if lost { "prior_binding_lost" } else { "display_not_active" },
-                        "candidate_error": "display_not_active",
-                        "prior_binding_preserved": preserved,
-                        "prior_binding_lost": lost,
-                    }));
+                    return Ok(reject_confirm_preserving_pending(ctx, "display_not_active"));
                 }
                 let mut clear_args = Object::new();
                 clear_args.insert("mode".to_owned(), "cancel".into());
@@ -1925,21 +1998,11 @@ fn handle_confirm_binding(
             }
         } else if let Some(b) = ctx.bound.as_mut() {
             if target_id.is_some_and(|id| id != b.identity.target_id) {
-                return Ok(json!({"ok": false, "error": "target_mismatch"}));
+                return Ok(reject_confirm_preserving_pending(ctx, "target_mismatch"));
             }
             if let Some(req_id) = display_id {
                 if !b.display.as_ref().is_some_and(|d| d.display_id == req_id) {
-                    let (preserved, lost) = verify_prior_bound(ctx);
-                    if lost {
-                        ctx.last_error = Some("prior_binding_lost".to_owned());
-                    }
-                    return Ok(json!({
-                        "ok": false,
-                        "error": if lost { "prior_binding_lost" } else { "display_not_active" },
-                        "candidate_error": "display_not_active",
-                        "prior_binding_preserved": preserved,
-                        "prior_binding_lost": lost,
-                    }));
+                    return Ok(reject_confirm_preserving_pending(ctx, "display_not_active"));
                 }
                 let mut clear_args = Object::new();
                 clear_args.insert("mode".to_owned(), "cancel".into());
@@ -2016,7 +2079,7 @@ fn handle_confirm_binding(
             }
         }))
     } else {
-        Ok(json!({"ok": false, "error": "invalid_arguments"}))
+        Ok(reject_confirm_preserving_pending(ctx, "invalid_arguments"))
     }
 }
 
@@ -3011,6 +3074,270 @@ mod tests {
             assert_eq!(st2["error"], "prior_binding_lost");
             assert_eq!(st2["candidate_error"], "application_unavailable");
             assert_eq!(st2["prior_binding_lost"], true);
+        });
+        bridge.stop();
+        worker_thread.join().unwrap();
+    }
+
+    #[test]
+    fn mismatched_target_id_confirm_and_cancel_verify_dead_prior_bound_without_disturbing_pending() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        for action in ["confirm", "cancel", "deny"] {
+            let mut inst_a = [0u8; 16];
+            let mut inst_b = [0u8; 16];
+            getrandom::fill(&mut inst_a).unwrap();
+            getrandom::fill(&mut inst_b).unwrap();
+
+            let b_calls = Arc::new(AtomicUsize::new(0));
+            let b_calls_srv = b_calls.clone();
+
+            let (bound_a, srv_a) = make_mock_bound(
+                inst_a,
+                PathBuf::from(r"C:\tmp\qkm-mismatch-a\instance.json"),
+                |method, _| json!({"ok": true, "result": {"method": method}}),
+            );
+            let (mut pending_b, _srv_b) = make_mock_pending(
+                inst_b,
+                PathBuf::from(r"C:\tmp\qkm-mismatch-b\instance.json"),
+                move |method, _| {
+                    b_calls_srv.fetch_add(1, Ordering::SeqCst);
+                    json!({"ok": true, "result": {"method": method}})
+                },
+            );
+            let id_b = "9".repeat(32);
+            let target_b_id = pending_b.identity.target_id.clone();
+            pending_b.display = Some(DisplayState {
+                display_id: id_b.clone(),
+                display_generation: 2,
+                expires_at: Instant::now() + Duration::from_secs(300),
+                foreground_verified: true,
+                last_observation: None,
+            });
+            let wrong_target = "0".repeat(32);
+            assert_ne!(wrong_target, target_b_id);
+
+            let (sender, queue) = mpsc::channel();
+            let state = Arc::new(Mutex::new(State {
+                status: json!({"status": "disconnected", "mode": "multi_target", "bound": false}),
+                active: None,
+                closing: false,
+                stopped: false,
+            }));
+            let state_worker = state.clone();
+            let worker_thread = thread::spawn(move || {
+                let mut ctx = SessionContext::new(LaunchMode::MultiTarget {
+                    discovery_root: None,
+                });
+                ctx.bound = Some(bound_a);
+                ctx.pending = Some(pending_b);
+                state_worker.lock().unwrap().status = ctx.status_json();
+                run_command_loop(&mut ctx, None, queue, state_worker);
+            });
+            let bridge = Bridge { state, sender };
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+
+            rt.block_on(async {
+                // While A is alive, mismatched target_id rejects cleanly without touching B's display.
+                let r_alive = bridge
+                    .confirm_target_binding(
+                        action.to_owned(),
+                        Some(wrong_target.clone()),
+                        Some(id_b.clone()),
+                    )
+                    .unwrap()
+                    .reply
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(r_alive["ok"], false, "{action} alive");
+                assert_eq!(r_alive["error"], "target_mismatch", "{action} alive");
+                assert_eq!(r_alive["candidate_error"], "target_mismatch", "{action} alive");
+                assert_eq!(r_alive["prior_binding_preserved"], true, "{action} alive");
+                assert_eq!(r_alive["prior_binding_lost"], false, "{action} alive");
+                let st_alive = bridge.state();
+                assert_eq!(st_alive["bound"], true);
+                assert_eq!(st_alive["status"], "connected");
+                assert_eq!(st_alive["pending"]["display_id"], id_b);
+                assert_eq!(st_alive["pending"]["foreground_verified"], true);
+                assert_eq!(b_calls.load(Ordering::SeqCst), 0);
+
+                // Once A exits, the same mismatched target_id MUST detect prior_binding_lost,
+                // keep candidate_error=target_mismatch, stop publishing dead A as connected,
+                // and leave pending B's display completely untouched.
+                srv_a.close();
+                let r_dead = bridge
+                    .confirm_target_binding(
+                        action.to_owned(),
+                        Some(wrong_target.clone()),
+                        Some(id_b.clone()),
+                    )
+                    .unwrap()
+                    .reply
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(r_dead["ok"], false, "{action} dead");
+                assert_eq!(r_dead["error"], "prior_binding_lost", "{action} dead");
+                assert_eq!(r_dead["candidate_error"], "target_mismatch", "{action} dead");
+                assert_eq!(r_dead["prior_binding_preserved"], false, "{action} dead");
+                assert_eq!(r_dead["prior_binding_lost"], true, "{action} dead");
+                let st_dead = bridge.state();
+                assert_eq!(st_dead["bound"], false, "{action} dead state");
+                assert_eq!(st_dead["status"], "pending_confirmation", "{action} dead state");
+                assert_eq!(st_dead["error"], "prior_binding_lost", "{action} dead state");
+                assert_eq!(st_dead["candidate_error"], "target_mismatch", "{action} dead state");
+                assert_eq!(st_dead["prior_binding_lost"], true, "{action} dead state");
+                assert_eq!(st_dead["pending"]["target_id"], target_b_id);
+                assert_eq!(st_dead["pending"]["display_id"], id_b);
+                assert_eq!(st_dead["pending"]["foreground_verified"], true);
+                assert_eq!(b_calls.load(Ordering::SeqCst), 0);
+            });
+            bridge.stop();
+            worker_thread.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn previous_target_known_result_preserved_when_active_bound_dies_concurrently() {
+        let mut inst_a = [0u8; 16];
+        let mut inst_b = [0u8; 16];
+        getrandom::fill(&mut inst_a).unwrap();
+        getrandom::fill(&mut inst_b).unwrap();
+        let inst_a_hex = lower_hex(&inst_a);
+        let inst_b_hex = lower_hex(&inst_b);
+
+        let (bound_b, srv_b) = make_mock_bound(
+            inst_b,
+            PathBuf::from(r"C:\tmp\qkm-prev-result-b\instance.json"),
+            |method, _| json!({"ok": true, "result": {"method": method}}),
+        );
+        let srv_b_slot = Arc::new(Mutex::new(Some(srv_b)));
+
+        let own = own_identity().unwrap();
+        let fid = file_identity(&own.executable).unwrap();
+        let target_a = ResolvedTarget {
+            executable: own.executable.clone(),
+            discovery_path: PathBuf::from(r"C:\tmp\qkm-prev-result-a\instance.json"),
+            credential_mode: CredentialMode::LegacyV1,
+            root_binding: None,
+            parent_binding: None,
+        };
+        let target_a_id = target_a.target_id();
+        let op_a = "7".repeat(32);
+
+        let (sender, queue) = mpsc::channel();
+        let state = Arc::new(Mutex::new(State {
+            status: json!({"status": "disconnected", "mode": "multi_target", "bound": false}),
+            active: None,
+            closing: false,
+            stopped: false,
+        }));
+        let state_worker = state.clone();
+        let op_a_init = op_a.clone();
+        let target_a_conn = target_a.clone();
+        let srv_b_for_a = srv_b_slot.clone();
+        let worker_thread = thread::spawn(move || {
+            let mut ctx = SessionContext::new(LaunchMode::MultiTarget {
+                discovery_root: None,
+            });
+            ctx.op_history.push_back(RecordedOperation {
+                operation_id: op_a_init.clone(),
+                target: target_a.clone(),
+                target_id: target_a.target_id(),
+                instance: inst_a_hex,
+                stamp: own.stamp,
+                file_id: fid,
+            });
+            ctx.bound = Some(bound_b);
+            ctx.has_switched_targets = true;
+
+            // Keep mock server A alive until the worker thread ends.
+            let servers_a: Arc<Mutex<Vec<crate::native::MockPipeServer>>> =
+                Arc::new(Mutex::new(Vec::new()));
+            let servers_a_hook = servers_a.clone();
+            ctx.test_previous_op_connector = Some(Box::new(move |rec, cancel| {
+                cancel.wait(0)?;
+                let op_expected = rec.operation_id.clone();
+                let kill_b = srv_b_for_a.clone();
+                let (pipe_a, srv_a) = crate::native::MockPipeServer::spawn(inst_a, move |method, args| {
+                    assert_eq!(method, "qkm_get_operation");
+                    assert_eq!(args.get("operation_id").and_then(Value::as_str), Some(op_expected.as_str()));
+                    // Simulate active bound B exiting concurrently while A serves its verified result.
+                    if let Some(b_srv) = kill_b.lock().unwrap().take() {
+                        b_srv.close();
+                    }
+                    json!({
+                        "ok": true,
+                        "result": {
+                            "operation_id": op_expected,
+                            "status": "completed",
+                            "applied": true
+                        }
+                    })
+                });
+                servers_a_hook.lock().unwrap().push(srv_a);
+                Ok(Connection::from_pipe_for_test(
+                    pipe_a,
+                    target_a_conn.clone(),
+                    fid,
+                    1,
+                ))
+            }));
+
+            state_worker.lock().unwrap().status = ctx.status_json();
+            run_command_loop(&mut ctx, None, queue, state_worker);
+            drop(servers_a);
+        });
+        let bridge = Bridge { state, sender };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        rt.block_on(async {
+            let mut args = Object::new();
+            args.insert("operation_id".to_owned(), op_a.clone().into());
+            let resp = bridge
+                .request("qkm_get_operation", args)
+                .unwrap()
+                .reply
+                .await
+                .unwrap()
+                .unwrap();
+            // A's verified known terminal result MUST be preserved intact.
+            assert_eq!(resp["ok"], true);
+            assert_eq!(resp["result"]["operation_id"], op_a);
+            assert_eq!(resp["result"]["status"], "completed");
+            assert_eq!(resp["result"]["applied"], true);
+            assert_eq!(resp["result"]["operation_target_scope"], "previous_target");
+            assert_eq!(resp["result"]["target_id"], target_a_id);
+            // Concurrent loss of current binding B MUST be reported independently.
+            assert_eq!(resp["result"]["active_bound_lost"], true);
+            assert_eq!(resp["result"]["active_bound_error"], "prior_binding_lost");
+            assert!(resp["result"]["active_bound_instance"].is_null());
+            assert_eq!(resp["result"]["previous_active_bound_instance"], inst_b_hex);
+
+            // Connection state MUST immediately reflect B's loss (never connected).
+            let st = bridge.state();
+            assert_eq!(st["status"], "disconnected");
+            assert_eq!(st["bound"], false);
+            assert_eq!(st["error"], "prior_binding_lost");
+            assert_eq!(st["prior_binding_lost"], true);
+
+            // Subsequent business call fails cleanly with target_not_bound.
+            let next = bridge
+                .request("qkm_get_state", Object::new())
+                .unwrap()
+                .reply
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(next["ok"], false);
+            assert_eq!(next["error"], "target_not_bound");
         });
         bridge.stop();
         worker_thread.join().unwrap();
