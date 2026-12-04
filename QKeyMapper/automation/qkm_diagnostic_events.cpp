@@ -1,4 +1,5 @@
 #include "qkm_diagnostic_events.h"
+#include "../diagnostics/crash_files.h"
 
 #include <QDir>
 #include <QJsonDocument>
@@ -99,23 +100,52 @@ bool parseNonNegativeInt(const QJsonValue &value, qint64 maxValue, qint64 &out)
     return true;
 }
 
-bool openSafeDirectoryHandle(const QString &path, HANDLE &handleOut)
+bool normalizeDirectoryPath(const QString &path, std::wstring &nativeOut)
+{
+    nativeOut.clear();
+    if (path.isEmpty() || path.size() >= MAX_PATH) return false;
+    QString native = QDir::toNativeSeparators(path);
+    // Reject relative traversal segments; caller must supply an absolute local directory path.
+    const QStringList parts = native.split(QLatin1Char('\\'), Qt::SkipEmptyParts);
+    for (const QString &part : parts) {
+        if (part == QLatin1String(".") || part == QLatin1String("..")) return false;
+    }
+    while (native.size() > 3 && native.endsWith(QLatin1Char('\\'))) {
+        native.chop(1);
+    }
+    if (native.isEmpty() || native.size() >= MAX_PATH) return false;
+    nativeOut = native.toStdWString();
+    return QkmDiagnostics::supportedPath(nativeOut);
+}
+
+bool queryNormalizedFinalPath(HANDLE handle, std::wstring &finalPathOut)
+{
+    finalPathOut.clear();
+    WCHAR buf[QkmDiagnostics::PathCapacity + 16] = {};
+    const DWORD len = GetFinalPathNameByHandleW(handle, buf, QkmDiagnostics::PathCapacity + 16, FILE_NAME_NORMALIZED);
+    if (!len || len >= QkmDiagnostics::PathCapacity + 16) return false;
+    finalPathOut.assign(buf, len);
+    return true;
+}
+
+bool lockVerifiedDirectory(const std::wstring &nativePath, HANDLE &handleOut, std::wstring &finalPathOut, DWORD &volumeSerialOut)
 {
     handleOut = INVALID_HANDLE_VALUE;
-    if (path.isEmpty() || path.size() >= MAX_PATH) return false;
-    const QString native = QDir::toNativeSeparators(path);
-    const std::wstring wpath = native.toStdWString();
-    HANDLE handle = CreateFileW(wpath.c_str(), FILE_READ_ATTRIBUTES,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    finalPathOut.clear();
+    volumeSerialOut = 0;
+    // Reuse QkmDiagnostics::lockDirectory: denies FILE_SHARE_DELETE, rejects reparse points,
+    // and enforces exact GetFinalPathNameByHandleW match against expected normalized path.
+    HANDLE handle = QkmDiagnostics::lockDirectory(nativePath);
     if (handle == INVALID_HANDLE_VALUE) return false;
     BY_HANDLE_FILE_INFORMATION info = {};
     if (!GetFileInformationByHandle(handle, &info)
         || !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-        || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+        || !queryNormalizedFinalPath(handle, finalPathOut)) {
         CloseHandle(handle);
         return false;
     }
+    volumeSerialOut = info.dwVolumeSerialNumber;
     handleOut = handle;
     return true;
 }
@@ -134,26 +164,39 @@ QString fileTimeToIsoUtc(const FILETIME &ft)
         .arg(st.wMilliseconds, 3, 10, QLatin1Char('0'));
 }
 
-bool verifyDiagnosticMetadataHeader(const QString &nativeFilePath, const QString &stem)
+bool verifyDiagnosticMetadataHeader(const std::wstring &folderNative, const std::wstring &folderFinal,
+    DWORD folderVolumeSerial, const QString &fileName, const QString &stem)
 {
-    const std::wstring wpath = nativeFilePath.toStdWString();
-    HANDLE file = CreateFileW(wpath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+    if (fileName.isEmpty() || fileName.contains(QLatin1Char('\\')) || fileName.contains(QLatin1Char('/'))) {
+        return false;
+    }
+    const std::wstring wFileName = fileName.toStdWString();
+    const std::wstring fullPath = QkmDiagnostics::childPath(folderNative, wFileName);
+    if (!QkmDiagnostics::supportedPath(fullPath)) return false;
+    HANDLE file = CreateFileW(fullPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
         nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (file == INVALID_HANDLE_VALUE) return false;
+    QkmDiagnostics::FileHandle guard(file);
     BY_HANDLE_FILE_INFORMATION info = {};
-    bool valid = false;
-    if (GetFileInformationByHandle(file, &info)
-        && !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) {
-        char buffer[512] = {};
-        DWORD readBytes = 0;
-        if (ReadFile(file, buffer, sizeof(buffer), &readBytes, nullptr)) {
-            const QByteArray expected = QByteArrayLiteral("QKM-DIAGNOSTICS-V1\ngroup=") + stem.toUtf8() + '\n';
-            valid = readBytes >= static_cast<DWORD>(expected.size())
-                && QByteArray(buffer, expected.size()) == expected;
-        }
+    if (!GetFileInformationByHandle(file, &info)
+        || (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
+        || info.dwVolumeSerialNumber != folderVolumeSerial) {
+        return false;
     }
-    CloseHandle(file);
-    return valid;
+    std::wstring actualFinal;
+    const std::wstring expectedFinal = QkmDiagnostics::childPath(folderFinal, wFileName);
+    if (!queryNormalizedFinalPath(file, actualFinal)
+        || _wcsicmp(actualFinal.c_str(), expectedFinal.c_str()) != 0) {
+        return false;
+    }
+    char buffer[512] = {};
+    DWORD readBytes = 0;
+    if (!ReadFile(file, buffer, sizeof(buffer), &readBytes, nullptr)) {
+        return false;
+    }
+    const QByteArray expected = QByteArrayLiteral("QKM-DIAGNOSTICS-V1\ngroup=") + stem.toUtf8() + '\n';
+    return readBytes >= static_cast<DWORD>(expected.size())
+        && QByteArray(buffer, expected.size()) == expected;
 }
 
 } // namespace
@@ -295,23 +338,45 @@ DiagnosticArtifactScanResult scanDiagnosticArtifacts(const QString &appDirectory
 {
     DiagnosticArtifactScanResult result;
     const int clampedLimit = qBound(1, limit, DiagnosticArtifactScanResult::MaxLimit);
-    HANDLE appHandle = INVALID_HANDLE_VALUE;
-    result.appDirAccessible = openSafeDirectoryHandle(appDirectory, appHandle);
-    if (!result.appDirAccessible) return result;
+    std::wstring appNative;
+    if (!normalizeDirectoryPath(appDirectory, appNative)) return result;
 
-    const QString logDirectory = QDir(appDirectory).filePath(QStringLiteral("log"));
-    HANDLE logHandle = INVALID_HANDLE_VALUE;
-    const DWORD logAttrs = GetFileAttributesW(QDir::toNativeSeparators(logDirectory).toStdWString().c_str());
+    HANDLE rawAppHandle = INVALID_HANDLE_VALUE;
+    std::wstring appFinal;
+    DWORD appVolumeSerial = 0;
+    result.appDirAccessible = lockVerifiedDirectory(appNative, rawAppHandle, appFinal, appVolumeSerial);
+    if (!result.appDirAccessible) return result;
+    QkmDiagnostics::FileHandle appGuard(rawAppHandle);
+
+    const std::wstring logNative = QkmDiagnostics::childPath(appNative, L"log");
+    HANDLE rawLogHandle = INVALID_HANDLE_VALUE;
+    std::wstring logFinal;
+    DWORD logVolumeSerial = 0;
+    const DWORD logAttrs = QkmDiagnostics::supportedPath(logNative)
+        ? GetFileAttributesW(logNative.c_str()) : INVALID_FILE_ATTRIBUTES;
     if (logAttrs != INVALID_FILE_ATTRIBUTES) {
         result.logDirPresent = true;
-        result.logDirAccessible = openSafeDirectoryHandle(logDirectory, logHandle);
+        if (lockVerifiedDirectory(logNative, rawLogHandle, logFinal, logVolumeSerial)) {
+            const std::wstring expectedLogFinal = QkmDiagnostics::childPath(appFinal, L"log");
+            if (logVolumeSerial == appVolumeSerial
+                && _wcsicmp(logFinal.c_str(), expectedLogFinal.c_str()) == 0) {
+                result.logDirAccessible = true;
+            } else {
+                CloseHandle(rawLogHandle);
+                rawLogHandle = INVALID_HANDLE_VALUE;
+            }
+        }
     }
+    QkmDiagnostics::FileHandle logGuard(rawLogHandle);
 
     struct GroupEntry {
         QString stem;
         QString kind;
         QString location;
-        QString metadataNativePath;
+        QString metadataFileName;
+        std::wstring folderNative;
+        std::wstring folderFinal;
+        DWORD folderVolumeSerial = 0;
         bool hasDmp = false;
         bool hasTxt = false;
         bool hasPartial = false;
@@ -324,11 +389,23 @@ DiagnosticArtifactScanResult scanDiagnosticArtifacts(const QString &appDirectory
     static const QRegularExpression nameRegex(
         QStringLiteral("^(QKM_Diag_v1_[0-9]{8}_[0-9]{6}_[0-9]{3}_[0-9]+_[0-9A-F]{16}_[0-9]+_(Crash|Hang))\\.(partial|dmp|txt)$"));
 
-    const auto scanFolder = [&](const QString &folderPath, const QString &locationLabel) {
-        const QString pattern = QDir::toNativeSeparators(QDir(folderPath).filePath(QStringLiteral("QKM_Diag_v1_*")));
+    const auto scanFolder = [&](HANDLE folderHandle, const std::wstring &folderNative,
+        const std::wstring &folderFinal, DWORD folderVol, const QString &locationLabel) {
+        std::wstring checkFinal;
+        if (!queryNormalizedFinalPath(folderHandle, checkFinal)
+            || _wcsicmp(checkFinal.c_str(), folderFinal.c_str()) != 0) {
+            return;
+        }
+        const std::wstring pattern = QkmDiagnostics::childPath(folderNative, L"QKM_Diag_v1_*");
+        if (!QkmDiagnostics::supportedPath(pattern)) return;
         WIN32_FIND_DATAW found = {};
-        HANDLE search = FindFirstFileW(pattern.toStdWString().c_str(), &found);
+        HANDLE search = FindFirstFileW(pattern.c_str(), &found);
         if (search == INVALID_HANDLE_VALUE) return;
+        struct FindGuard { HANDLE handle; ~FindGuard() { FindClose(handle); } } findGuard{search};
+        if (!queryNormalizedFinalPath(folderHandle, checkFinal)
+            || _wcsicmp(checkFinal.c_str(), folderFinal.c_str()) != 0) {
+            return;
+        }
         std::map<QString, GroupEntry> inFolder;
         int scanned = 0;
         do {
@@ -348,6 +425,9 @@ DiagnosticArtifactScanResult scanDiagnosticArtifacts(const QString &appDirectory
             entry.stem = stem;
             entry.kind = kind;
             entry.location = locationLabel;
+            entry.folderNative = folderNative;
+            entry.folderFinal = folderFinal;
+            entry.folderVolumeSerial = folderVol;
             const quint64 fileSize = (static_cast<quint64>(found.nFileSizeHigh) << 32) | found.nFileSizeLow;
             entry.sizeBytes += fileSize;
             if (CompareFileTime(&found.ftLastWriteTime, &entry.latestWrite) > 0) {
@@ -357,15 +437,14 @@ DiagnosticArtifactScanResult scanDiagnosticArtifacts(const QString &appDirectory
             else if (ext == QLatin1String("partial")) entry.hasPartial = true;
             else if (ext == QLatin1String("txt")) {
                 entry.hasTxt = true;
-                entry.metadataNativePath = QDir::toNativeSeparators(QDir(folderPath).filePath(fileName));
+                entry.metadataFileName = fileName;
             }
         } while (FindNextFileW(search, &found));
-        FindClose(search);
         for (auto &kv : inFolder) allGroups.push_back(std::move(kv.second));
     };
 
-    if (result.logDirAccessible) scanFolder(logDirectory, QStringLiteral("log"));
-    scanFolder(appDirectory, QStringLiteral("app_dir"));
+    if (result.logDirAccessible) scanFolder(logGuard.value, logNative, logFinal, logVolumeSerial, QStringLiteral("log"));
+    scanFolder(appGuard.value, appNative, appFinal, appVolumeSerial, QStringLiteral("app_dir"));
 
     std::sort(allGroups.begin(), allGroups.end(), [](const GroupEntry &a, const GroupEntry &b) {
         if (a.stem != b.stem) return a.stem > b.stem;
@@ -375,10 +454,12 @@ DiagnosticArtifactScanResult scanDiagnosticArtifacts(const QString &appDirectory
     int metadataReads = 0;
     for (auto &entry : allGroups) {
         if (result.items.size() >= clampedLimit) break;
-        if (entry.hasTxt && !entry.metadataNativePath.isEmpty()) {
+        if (entry.hasTxt && !entry.metadataFileName.isEmpty()) {
             if (metadataReads < DiagnosticArtifactScanResult::MaxMetadataReads) {
                 ++metadataReads;
-                entry.metadataHeaderValid = verifyDiagnosticMetadataHeader(entry.metadataNativePath, entry.stem);
+                entry.metadataHeaderValid = verifyDiagnosticMetadataHeader(
+                    entry.folderNative, entry.folderFinal, entry.folderVolumeSerial,
+                    entry.metadataFileName, entry.stem);
             } else {
                 result.scanTruncated = true;
             }
@@ -398,8 +479,6 @@ DiagnosticArtifactScanResult scanDiagnosticArtifacts(const QString &appDirectory
         });
     }
 
-    if (logHandle != INVALID_HANDLE_VALUE) CloseHandle(logHandle);
-    CloseHandle(appHandle);
     return result;
 }
 

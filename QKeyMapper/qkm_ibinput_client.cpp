@@ -102,7 +102,7 @@ QkmIbInputClient::Preferences QkmIbInputClient::preferences() const { QMutexLock
 bool QkmIbInputClient::setPreferences(const Preferences &preferences) {
     QMutexLocker lock(&m_statusMutex);
     if (m_published.connected || m_published.stopping || m_published.releaseIncomplete
-        || m_probeActive.load(std::memory_order_acquire) || (acceptingInput() && m_requested.load()!=0)) return false;
+        || m_probeActive.load(std::memory_order_acquire) || acceptingInput() || m_stopGeneration.load() != 0) return false;
     if (candidates(preferences.backend).isEmpty() || (preferences.unavailablePolicy!=QStringLiteral("block") && preferences.unavailablePolicy!=QStringLiteral("sendinput_before_start"))) return false;
     if (m_preferences.backend!=preferences.backend || m_preferences.unavailablePolicy!=preferences.unavailablePolicy) {
         m_preferences=preferences;
@@ -115,7 +115,7 @@ quint64 QkmIbInputClient::preferencesRevision() const { QMutexLocker lock(&m_sta
 bool QkmIbInputClient::busy() const {
     const auto state=statusSnapshot();
     return state.connected || state.stopping || state.releaseIncomplete
-        || m_probeActive.load(std::memory_order_acquire) || (acceptingInput() && m_requested.load()!=0);
+        || m_probeActive.load(std::memory_order_acquire) || acceptingInput() || m_stopGeneration.load() != 0;
 }
 void QkmIbInputClient::publish() { m_status.sampledAt=QDateTime::currentDateTimeUtc(); QMutexLocker lock(&m_statusMutex); m_published=m_status; }
 bool QkmIbInputClient::fail(const QString &detail,quint64 generation) { m_status.detail=detail; m_status.failed=true; cancelRun(generation); publish(); return false; }
@@ -417,7 +417,7 @@ bool QkmIbInputClient::beginProbe() {
     if (QkmAutomation::denyDemoEffect()) return false;
     QMutexLocker lock(&m_statusMutex);
     if (m_published.connected || m_published.stopping || m_published.releaseIncomplete
-        || m_probeActive.load(std::memory_order_acquire) || (acceptingInput() && m_requested.load()!=0)) return false;
+        || m_probeActive.load(std::memory_order_acquire) || acceptingInput() || m_stopGeneration.load() != 0) return false;
     m_probeActive.store(true, std::memory_order_release);
     return true;
 }
@@ -440,7 +440,8 @@ static QString ibSendErrorName(Send::Error error) {
 }
 #endif
 QkmIbInputClient::ProbeResult QkmIbInputClient::probeBackend(const QString &requestedBackend,
-    bool sendZeroMoveProbe, std::shared_ptr<std::atomic<int>> gate, bool alreadyReserved) {
+    bool sendZeroMoveProbe, std::shared_ptr<std::atomic<int>> gate, bool alreadyReserved,
+    QDeadlineTimer deadline) {
     ProbeResult result;
     result.sampledAt = QDateTime::currentDateTimeUtc();
     bool ownsReservation = alreadyReserved;
@@ -453,6 +454,16 @@ QkmIbInputClient::ProbeResult QkmIbInputClient::probeBackend(const QString &requ
         result.rejectMessage = message;
         result.sampledAt = QDateTime::currentDateTimeUtc();
         return result;
+    };
+    const auto expiredNow = [&]() -> bool {
+        if (!deadline.hasExpired()) return false;
+        if (gate) {
+            int expected = int(ProbeGateState::Pending);
+            gate->compare_exchange_strong(expected, int(ProbeGateState::Cancelled), std::memory_order_acq_rel);
+        }
+        result.timedOut = true;
+        result.cancelled = true;
+        return true;
     };
     if (QkmAutomation::denyDemoEffect())
         return reject(QStringLiteral("unsupported_mode"), QStringLiteral("IbInput probing is unavailable in configuration-only demo mode."));
@@ -478,7 +489,7 @@ QkmIbInputClient::ProbeResult QkmIbInputClient::probeBackend(const QString &requ
         ordered = std::move(eligible);
     }
     result.effectiveCandidates = ordered;
-    if (gate && gate->load(std::memory_order_acquire) == int(ProbeGateState::Cancelled)) {
+    if (expiredNow() || (gate && gate->load(std::memory_order_acquire) == int(ProbeGateState::Cancelled))) {
         result.cancelled = true;
         result.sampledAt = QDateTime::currentDateTimeUtc();
         return result;
@@ -489,7 +500,8 @@ QkmIbInputClient::ProbeResult QkmIbInputClient::probeBackend(const QString &requ
         ownsReservation = true;
     }
     QMutexLocker calls(&m_callMutex);
-    if (m_status.connected || m_status.stopping || m_status.releaseIncomplete || m_requested.load() != 0)
+    if (m_status.connected || m_status.stopping || m_status.releaseIncomplete
+        || acceptingInput() || m_stopGeneration.load() != 0)
         return reject(QStringLiteral("context_busy"), QStringLiteral("IbInput is busy or previous cleanup is incomplete."));
 #ifndef IBINPUT_SUPPORT
     return reject(QStringLiteral("unsupported_capability"), QStringLiteral("IbInput support is not included in this build."));
@@ -497,7 +509,7 @@ QkmIbInputClient::ProbeResult QkmIbInputClient::probeBackend(const QString &requ
     QStringList failures;
     bool anyInitAttempted = false;
     for (const QString &backend : std::as_const(ordered)) {
-        if (gate && gate->load(std::memory_order_acquire) == int(ProbeGateState::Cancelled)) {
+        if (expiredNow() || (gate && gate->load(std::memory_order_acquire) == int(ProbeGateState::Cancelled))) {
             result.cancelled = true;
             break;
         }
@@ -514,19 +526,25 @@ QkmIbInputClient::ProbeResult QkmIbInputClient::probeBackend(const QString &requ
             result.attempts.append({backend, 0, QStringLiteral("success"), sendSupported,
                 QCoreApplication::translate("QkmIbInputClient", "Connected; input reception has not been verified.")});
             if (sendZeroMoveProbe) {
-                int expected = int(ProbeGateState::Pending);
-                if (!gate || gate->compare_exchange_strong(expected, int(ProbeGateState::SendAdmitted), std::memory_order_acq_rel)) {
-                    INPUT move{};
-                    move.type = INPUT_MOUSE;
-                    move.mi.dwFlags = MOUSEEVENTF_MOVE;
-                    move.mi.dx = 0;
-                    move.mi.dy = 0;
-                    result.sendAttempted = true;
-                    result.sendCallAccepted = sendOne(move);
-                } else {
-                    result.cancelled = true;
+                if (expiredNow()) {
                     result.sendAttempted = false;
+                } else {
+                    int expected = int(ProbeGateState::Pending);
+                    if (!gate || gate->compare_exchange_strong(expected, int(ProbeGateState::SendAdmitted), std::memory_order_acq_rel)) {
+                        INPUT move{};
+                        move.type = INPUT_MOUSE;
+                        move.mi.dwFlags = MOUSEEVENTF_MOVE;
+                        move.mi.dx = 0;
+                        move.mi.dy = 0;
+                        result.sendAttempted = true;
+                        result.sendCallAccepted = sendOne(move);
+                    } else {
+                        result.cancelled = true;
+                        result.sendAttempted = false;
+                    }
                 }
+            } else if (expiredNow() || (gate && gate->load(std::memory_order_acquire) == int(ProbeGateState::Cancelled))) {
+                result.cancelled = true;
             }
             IbSendDestroy();
             result.cleanupCompleted = true;
@@ -545,7 +563,7 @@ QkmIbInputClient::ProbeResult QkmIbInputClient::probeBackend(const QString &requ
         m_status.failed = !result.connected && !result.cancelled;
         m_status.backend = result.selectedBackend;
         if (result.cancelled) {
-            m_status.detail = QCoreApplication::translate("QkmIbInputClient", "IbInput probe was cancelled.");
+            m_status.detail = QCoreApplication::translate("QkmIbInputClient", "IbInput startup was cancelled.");
         } else if (result.connected) {
             m_status.detail = QCoreApplication::translate("QkmIbInputClient", "Connected; input reception has not been verified.");
         } else {

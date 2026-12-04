@@ -117,21 +117,41 @@ async def check_contract(exe):
             assert set(query["properties"]["entity"]["enum"]) == {
                 "configurations", "tabs", "mapping_sources", "mappings", "windows", "demo_context", "macros", "ignore_rules",
                 "diagnostic_events", "diagnostics"}
+            assert "default" not in query["properties"]["offset"] and "default" not in query["properties"]["limit"]
+            query_validator = Draft202012Validator(query)
+            for valid_query in (
+                {"entity": "windows", "offset": 0, "limit": 50},
+                {"entity": "diagnostic_events"},
+                {"entity": "diagnostic_events", "since_seq": 0, "limit": 50, "category": "ibinput"},
+                {"entity": "diagnostics"},
+                {"entity": "diagnostics", "limit": 10},
+                {"entity": "diagnostics", "limit": 20},
+            ):
+                query_validator.validate(valid_query)
             expect_not_connected(await client.call_tool(
                 "qkm_query", {"entity": "macros", "offset": 1, "catalog_revision": "a" * 64}))
             expect_not_connected(await client.call_tool(
                 "qkm_query", {"entity": "ignore_rules", "offset": 1, "catalog_revision": "a" * 64}))
             expect_not_connected(await client.call_tool(
-                "qkm_query", {"entity": "diagnostic_events", "since_seq": 0, "limit": 25, "category": "ibinput"}))
+                "qkm_query", {"entity": "diagnostic_events", "since_seq": 0, "limit": 50, "category": "ibinput"}))
             expect_not_connected(await client.call_tool(
                 "qkm_query", {"entity": "diagnostics", "limit": 10}))
             for bad_query in (
                 {"entity": "diagnostic_events", "offset": 0},
                 {"entity": "diagnostic_events", "limit": 101},
+                {"entity": "diagnostic_events", "limit": None},
+                {"entity": "diagnostic_events", "catalog_revision": None},
+                {"entity": "diagnostics", "offset": 0},
                 {"entity": "diagnostics", "limit": 21},
+                {"entity": "diagnostics", "limit": 50},
+                {"entity": "diagnostics", "limit": None},
                 {"entity": "diagnostics", "since_seq": 0},
+                {"entity": "windows", "offset": None},
+                {"entity": "windows", "limit": None},
                 {"entity": "windows", "category": "ibinput"},
+                {"entity": "windows", "since_seq": None},
             ):
+                assert not query_validator.is_valid(bad_query), bad_query
                 denied = await client.call_tool("qkm_query", bad_query)
                 assert denied.is_error is True and denied.structured_content is None, bad_query
             probe_tool = next(tool for tool in tools if tool.name == "qkm_probe_ibinput")

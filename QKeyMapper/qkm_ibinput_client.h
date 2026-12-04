@@ -3,6 +3,7 @@
 
 #include <Windows.h>
 #include <QDateTime>
+#include <QDeadlineTimer>
 #include <QList>
 #include <QMutex>
 #include <QSet>
@@ -64,6 +65,7 @@ public:
         QString rejectCode;
         QString rejectMessage;
         bool cancelled = false;
+        bool timedOut = false;
         bool connected = false;
         QString requestedBackend;
         QStringList effectiveCandidates;
@@ -80,7 +82,9 @@ public:
     bool beginProbe();
     void releaseProbeReservation();
     ProbeResult probeBackend(const QString &requestedBackend, bool sendZeroMoveProbe,
-        std::shared_ptr<std::atomic<int>> gate = nullptr, bool alreadyReserved = false);
+        std::shared_ptr<std::atomic<int>> gate = nullptr, bool alreadyReserved = false,
+        QDeadlineTimer deadline = QDeadlineTimer(QDeadlineTimer::Forever));
+    bool probeActive() const { return m_probeActive.load(std::memory_order_acquire); }
     bool busy() const;
 
 private:

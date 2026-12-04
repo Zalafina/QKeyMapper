@@ -2,6 +2,7 @@ use std::{
     io,
     sync::{Arc, Mutex, mpsc},
     thread::{self, JoinHandle},
+    time::{Duration, Instant},
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -450,6 +451,12 @@ fn perform(
                         &arguments,
                     )?
                 }
+                "qkm_probe_ibinput" => session.call_before(
+                    method,
+                    arguments,
+                    cancel,
+                    Instant::now() + Duration::from_secs(15),
+                )?,
                 _ => session.call(method, arguments, cancel)?,
             };
             state.lock().unwrap().status = session.info();

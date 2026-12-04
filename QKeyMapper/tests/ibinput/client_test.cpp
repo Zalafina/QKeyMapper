@@ -75,6 +75,7 @@ bool initFails=false, sendFails=false;
 int failSendAt=0;
 std::function<void()> duringInit;
 std::function<void()> duringSend;
+std::function<void()> duringDestroy;
 void check(bool value,const char *message) { if (!value) throw std::runtime_error(message); }
 INPUT key(WORD vk,bool up=false) { INPUT value{}; value.type=INPUT_KEYBOARD; value.ki.wVk=vk; value.ki.dwFlags=up ? KEYEVENTF_KEYUP : DWORD{0}; return value; }
 struct MouseButton { WORD vk; DWORD down,up,data; };
@@ -89,7 +90,7 @@ INPUT mouse(DWORD flags,LONG x=0,LONG y=0,DWORD data=0) {
     INPUT value{}; value.type=INPUT_MOUSE; value.mi.dwFlags=flags;
     value.mi.dx=x; value.mi.dy=y; value.mi.mouseData=data; return value;
 }
-void reset() { QkmIbInputSystem::reset(); attempts.clear(); events.clear(); destroyCalls=0; initFails=false; sendFails=false; failSendAt=0; duringInit={}; duringSend={}; }
+void reset() { QkmIbInputSystem::reset(); attempts.clear(); events.clear(); destroyCalls=0; initFails=false; sendFails=false; failSendAt=0; duringInit={}; duringSend={}; duringDestroy={}; }
 void preferencesRevisionCase() {
     QkmIbInputClient client;
     const auto original=client.preferences();
@@ -747,14 +748,104 @@ void probeBackendCase() {
     // 8. Mutual-exclusion reservation blocks concurrent probe and preference updates until released.
     {
         reset();
-        check(client.beginProbe() && client.busy(), "beginProbe did not mark client busy");
+        check(client.beginProbe() && client.busy() && client.probeActive(), "beginProbe did not mark client busy/probeActive");
         check(!client.setPreferences({QStringLiteral("razer"), QStringLiteral("block")}),
             "setPreferences succeeded during active probe");
         const auto busyRes = client.probeBackend(QStringLiteral("razer"), false, nullptr, false);
         check(busyRes.rejected && busyRes.rejectCode == QStringLiteral("context_busy"), "overlapping probe not rejected");
         check(attempts.empty() && events.empty() && destroyCalls == 0, "overlapping probe called DLL");
         client.releaseProbeReservation();
-        check(!client.busy(), "releaseProbeReservation did not clear busy");
+        check(!client.busy() && !client.probeActive(), "releaseProbeReservation did not clear busy/probeActive");
+    }
+    // 9. OBS-288-PROBE-GENERATION & OBS-288-PROBE-STATE: non-zero monotonic run history admits idle probe after drain,
+    //    while active run / stop-action blocks probe and reports busy()==true && probeActive()==false.
+    {
+        reset();
+        const auto gen = client.requestRun();
+        check(gen > 0 && client.busy() && !client.probeActive(), "active requestRun should be busy and not probeActive");
+        check(client.prepareRun(gen, needs(QkmIbInputClient::Keyboard)), "prepareRun fixture failed");
+        check(client.busy() && !client.probeActive(), "connected mapping run must not set probeActive");
+        const auto activeBlocked = client.probeBackend(QStringLiteral("logitech_ghub"), false);
+        check(activeBlocked.rejected && activeBlocked.rejectCode == QStringLiteral("context_busy"), "probe admitted during active run");
+        client.cancelRun(gen);
+        check(client.releaseOwnedInputs(gen) && client.busy() && !client.probeActive(), "releaseOwnedInputs should be busy and not probeActive");
+        check(client.beginStopAction(gen) && client.busy() && !client.probeActive(), "stopAction should be busy and not probeActive");
+        const auto stopBlocked = client.probeBackend(QStringLiteral("logitech_ghub"), false);
+        check(stopBlocked.rejected && stopBlocked.rejectCode == QStringLiteral("context_busy"), "probe admitted during stopAction");
+        check(client.closeAfterDrain(gen), "closeAfterDrain failed");
+        check(client.requestedGeneration() == gen && !client.busy() && !client.probeActive(), "drained client did not return idle while preserving generation");
+        reset();
+        const auto ccAfter = client.probeBackend(QStringLiteral("logitech_ghub"), false);
+        check(!ccAfter.rejected && !ccAfter.cancelled && ccAfter.connected && ccAfter.cleanupCompleted, "connection_check failed after prior run history");
+        check(attempts == std::vector<Send::SendType>{Send::SendType::LogitechGHubNew} && events.empty() && destroyCalls == 1, "post-run connection_check call counts wrong");
+        reset();
+        const auto psAfter = client.probeBackend(QStringLiteral("logitech_ghub"), true);
+        check(!psAfter.rejected && !psAfter.cancelled && psAfter.connected && psAfter.sendAttempted && psAfter.sendCallAccepted && psAfter.cleanupCompleted, "probe_send failed after prior run history");
+        check(events.size() == 1 && destroyCalls == 1 && !client.busy() && !client.probeActive(), "post-run probe_send cleanup wrong");
+        // Also verify hook-only requestRun -> cancelRun without prepareRun returns idle and admits probe.
+        const auto hookOnlyGen = client.requestRun();
+        check(hookOnlyGen > gen && client.busy() && !client.probeActive(), "hook-only requestRun not busy");
+        client.cancelRun(hookOnlyGen);
+        check(!client.busy() && !client.probeActive(), "cancelled hook-only run stayed busy");
+        reset();
+        const auto afterHookOnly = client.probeBackend(QStringLiteral("razer"), false);
+        check(!afterHookOnly.rejected && afterHookOnly.connected && destroyCalls == 1, "probe failed after cancelled hook-only run");
+    }
+    // 10. OBS-288-PROBE-DEADLINE & OBS-288-CANCEL-TEXT: worker enforces monotonic deadline before init & before send,
+    //     guarantees zero send after expiry, always cleans up, and reuses formal translated cancel detail.
+    {
+        reset();
+        QDeadlineTimer alreadyExpired;
+        alreadyExpired.setRemainingTime(0);
+        while (!alreadyExpired.hasExpired()) std::this_thread::yield();
+        auto gate = std::make_shared<std::atomic<int>>(int(QkmIbInputClient::ProbeGateState::Pending));
+        const auto preExp = client.probeBackend(QStringLiteral("logitech_ghub"), true, gate, false, alreadyExpired);
+        check(preExp.timedOut && preExp.cancelled && !preExp.sendAttempted && attempts.empty() && events.empty() && destroyCalls == 0,
+            "expired deadline before init did not short-circuit with zero DLL calls");
+        check(gate->load() == int(QkmIbInputClient::ProbeGateState::Cancelled), "expired deadline did not close probe gate");
+
+        // Deadline expires during IbSendInit on probe_send without GUI timer intervention: 0 sends, 1 destroy, formal cancel detail.
+        reset();
+        gate = std::make_shared<std::atomic<int>>(int(QkmIbInputClient::ProbeGateState::Pending));
+        QDeadlineTimer shortDeadline(15);
+        bool sawProbeActiveInsideInit = false;
+        bool sawProbeActiveInsideDestroy = false;
+        bool rejectedBeforeCleanupFinished = false;
+        duringInit = [&] {
+            sawProbeActiveInsideInit = client.probeActive() && client.busy();
+            while (!shortDeadline.hasExpired()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        };
+        duringDestroy = [&] {
+            sawProbeActiveInsideDestroy = client.probeActive() && client.busy();
+            rejectedBeforeCleanupFinished = !client.beginProbe()
+                && client.probeBackend(QStringLiteral("razer"), false).rejectCode == QStringLiteral("context_busy");
+        };
+        const auto midExp = client.probeBackend(QStringLiteral("logitech_ghub"), true, gate, false, shortDeadline);
+        check(sawProbeActiveInsideInit, "probeActive was not true during active probe");
+        check(sawProbeActiveInsideDestroy && rejectedBeforeCleanupFinished,
+            "new probe was not rejected while timed-out cleanup was still running");
+        check(midExp.timedOut && midExp.cancelled && !midExp.sendAttempted && midExp.cleanupCompleted,
+            "expired deadline during init did not block probe_send");
+        check(attempts.size() == 1 && events.empty() && destroyCalls == 1 && !client.busy() && !client.probeActive(),
+            "expired deadline during init sent input or skipped destroy");
+        check(gate->load() == int(QkmIbInputClient::ProbeGateState::Cancelled), "expired deadline during init did not cancel gate");
+        check(client.statusSnapshot().detail == QStringLiteral("IbInput startup was cancelled."),
+            "cancelled probe wrote untranslated status detail");
+        reset();
+        const auto afterCleanup = client.probeBackend(QStringLiteral("razer"), false);
+        check(!afterCleanup.rejected && afterCleanup.connected && afterCleanup.cleanupCompleted,
+            "probe after completed timeout cleanup failed");
+
+        // Deadline expires during first failed candidate in preferred auto list: stops before 2nd candidate.
+        reset();
+        initFails = true;
+        QDeadlineTimer autoDeadline(15);
+        duringInit = [&] {
+            while (!autoDeadline.hasExpired()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        };
+        const auto autoExp = client.probeBackend(QStringLiteral("preferred"), false, nullptr, false, autoDeadline);
+        check(autoExp.timedOut && autoExp.cancelled && !autoExp.connected && attempts.size() == 1 && destroyCalls == 1,
+            "expired deadline on failed candidate continued to next backend");
     }
 }
 }
@@ -763,7 +854,7 @@ DLLAPI Send::Error __stdcall IbSendInit(Send::SendType type,Send::InitFlags flag
     if (duringInit) duringInit();
     return initFails ? Send::Error::DeviceNotFound : Send::Error::Success;
 }
-DLLAPI void __stdcall IbSendDestroy() { ++destroyCalls; }
+DLLAPI void __stdcall IbSendDestroy() { ++destroyCalls; if (duringDestroy) duringDestroy(); }
 DLLAPI UINT WINAPI IbSendInput(UINT count,LPINPUT inputs,int size) {
     check(count==1 && size==sizeof(INPUT),"batched or ABI-incompatible input");
     events.push_back(*inputs); if (duringSend) duringSend();

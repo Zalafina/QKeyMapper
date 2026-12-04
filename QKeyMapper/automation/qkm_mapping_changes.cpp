@@ -5322,10 +5322,10 @@ bool MappingChangeStore::remember(const MappingChangePreview &preview, const QSt
         value.insert(QStringLiteral("target"), preview.description.value(QStringLiteral("target")));
     if (!errorCode.isEmpty()) value.insert(QStringLiteral("error"), QJsonObject{
         {QStringLiteral("code"), errorCode}, {QStringLiteral("message"), message}});
-    return remember(preview.owner, preview.id, std::move(value));
+    return remember(preview.owner, preview.id, std::move(value), preview.description.value(QStringLiteral("action")).toString());
 }
 
-bool MappingChangeStore::remember(const MappingChangeOwner &owner, const QString &id, QJsonObject value)
+bool MappingChangeStore::remember(const MappingChangeOwner &owner, const QString &id, QJsonObject value, const QString &action)
 {
     if (!m_results.contains(id) && m_results.size() >= MaxResults) {
         auto oldest = m_results.end();
@@ -5336,10 +5336,11 @@ bool MappingChangeStore::remember(const MappingChangeOwner &owner, const QString
         if (oldest == m_results.end()) return false;
         m_results.erase(oldest);
     }
+    const QString resolvedAction = !action.isEmpty() ? action : value.value(QStringLiteral("action")).toString();
     value.insert(QStringLiteral("operation_id"), id);
     value.insert(QStringLiteral("sampled_at_utc"), sampleTime());
     value.insert(QStringLiteral("result_known"), true);
-    m_results.insert(id, {owner, std::move(value), now()});
+    m_results.insert(id, {owner, std::move(value), now(), resolvedAction});
     return true;
 }
 
@@ -5380,14 +5381,19 @@ void MappingChangeStore::bindStop(const QString &id, quint64 generation, bool ti
     if (timedOut) updateStop(it.value(), false, true);
 }
 
-void MappingChangeStore::observeStop(quint64 generation, bool completed, bool timedOut,
+QList<MappingChangeStore::StopObservation> MappingChangeStore::observeStop(quint64 generation, bool completed, bool timedOut,
     quint64 completedRuntimeRevision, quint64 completedRunEpoch)
 {
-    if (generation == 0) return;
+    QList<StopObservation> observed;
+    if (generation == 0) return observed;
     for (auto it = m_results.begin(); it != m_results.end(); ++it) {
-        if (it->stopGeneration == generation && it->value.value(QStringLiteral("status")) == QLatin1String("waiting_cleanup"))
+        if (it->stopGeneration == generation && it->value.value(QStringLiteral("status")) == QLatin1String("waiting_cleanup")) {
             updateStop(it.value(), completed, timedOut, completedRuntimeRevision, completedRunEpoch);
+            observed.append({it.key(), it->owner, completed,
+                it->value.value(QStringLiteral("cleanup_timed_out")).toBool(), generation});
+        }
     }
+    return observed;
 }
 
 bool MappingChangeStore::verifyCompletedStop(const MappingChangeOwner &owner, const QString &stopOperationId,
@@ -5655,6 +5661,12 @@ void MappingChangeStore::finish(const MappingChangeOwner &owner, const QString &
     if (!errorCode.isEmpty()) it->value.insert(QStringLiteral("error"), QJsonObject{
         {QStringLiteral("code"), errorCode}, {QStringLiteral("message"), message}});
     it->created = now();
+    if (m_finishCallback) {
+        const QString action = !it->action.isEmpty()
+            ? it->action
+            : result.value(QStringLiteral("action")).toString();
+        m_finishCallback(owner, id, action, status, result, errorCode);
+    }
 }
 
 bool MappingChangeStore::cancel(const MappingChangeOwner &owner, const QString &id)

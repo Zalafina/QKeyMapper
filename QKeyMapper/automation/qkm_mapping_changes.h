@@ -11,6 +11,7 @@
 #include <QPoint>
 #include <QSize>
 #include <QStringList>
+#include <functional>
 #include <optional>
 
 namespace QkmAutomation {
@@ -616,8 +617,18 @@ public:
     RunReservation reserveStart(const MappingChangeOwner &owner, const QString &id, const QJsonObject &target);
     RunReservation reserveStop(const MappingChangeOwner &owner, const QString &id, bool idle, bool initiated,
         bool cleanupObserved);
+    struct StopObservation {
+        QString operationId;
+        MappingChangeOwner owner;
+        bool completed = false;
+        bool timedOut = false;
+        quint64 generation = 0;
+    };
+    using FinishCallback = std::function<void(const MappingChangeOwner &owner, const QString &id,
+        const QString &action, const QString &status, const QJsonObject &result, const QString &errorCode)>;
+    void setFinishCallback(FinishCallback callback) { m_finishCallback = std::move(callback); }
     void bindStop(const QString &id, quint64 generation, bool timedOut);
-    void observeStop(quint64 generation, bool completed, bool timedOut,
+    QList<StopObservation> observeStop(quint64 generation, bool completed, bool timedOut,
         quint64 completedRuntimeRevision = 0, quint64 completedRunEpoch = 0);
     bool verifyCompletedStop(const MappingChangeOwner &owner, const QString &stopOperationId,
         bool currentIdle, quint64 currentCleanupGeneration, quint64 currentRuntimeRevision,
@@ -632,6 +643,7 @@ private:
         MappingChangeOwner owner;
         QJsonObject value;
         qint64 created = 0;
+        QString action;
         quint64 stopGeneration = 0;
         quint64 completedRuntimeRevision = 0;
         quint64 completedRunEpoch = 0;
@@ -641,7 +653,7 @@ private:
     void prune();
     bool remember(const MappingChangePreview &preview, const QString &status,
         const QString &errorCode = {}, const QString &message = {});
-    bool remember(const MappingChangeOwner &owner, const QString &id, QJsonObject value);
+    bool remember(const MappingChangeOwner &owner, const QString &id, QJsonObject value, const QString &action = {});
     bool releaseConfigurationImportDraft(const MappingChangeOwner &owner, const QString &id, const QString &state);
     RunReservation reserveRun(const MappingChangeOwner &owner, const QString &id, QJsonObject value);
     void updateStop(Operation &operation, bool completed, bool timedOut,
@@ -649,6 +661,7 @@ private:
     QElapsedTimer m_clock;
     QHash<QString, MappingChangePreview> m_previews;
     QHash<QString, Operation> m_results;
+    FinishCallback m_finishCallback;
 };
 
 } // namespace QkmAutomation

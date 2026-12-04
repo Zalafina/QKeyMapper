@@ -7433,6 +7433,115 @@ void McpControlTest::diagnosticEventLogAndArtifacts()
     QVERIFY(floodScan.scanTruncated);
     QCOMPARE(floodScan.items.size(), 10);
 
+    // 3b. OBS-288-DIAG-PATH: directory-level NTFS junction / reparse-point & root-binding security.
+    {
+        QTemporaryDir secRoot;
+        QVERIFY(secRoot.isValid());
+        const QString outsideDir = QDir::toNativeSeparators(secRoot.path() + QStringLiteral("/outside"));
+        const QString safeAppDir = QDir::toNativeSeparators(secRoot.path() + QStringLiteral("/safe_app"));
+        const QString junctionRootDir = QDir::toNativeSeparators(secRoot.path() + QStringLiteral("/linked_app"));
+        const QString junctionLogDir = QDir::toNativeSeparators(safeAppDir + QStringLiteral("/log"));
+        QVERIFY(QDir().mkpath(outsideDir));
+        QVERIFY(QDir().mkpath(safeAppDir));
+        const QString outStem = QStringLiteral("QKM_Diag_v1_20261204_110000_001_5555_0123456789ABCDEF_1_Crash");
+        QVERIFY(writeFile(outsideDir + QLatin1Char('\\') + outStem + QStringLiteral(".dmp"), QByteArrayLiteral("MDMP")));
+        QVERIFY(writeFile(outsideDir + QLatin1Char('\\') + outStem + QStringLiteral(".txt"),
+            QByteArrayLiteral("QKM-DIAGNOSTICS-V1\ngroup=") + outStem.toUtf8() + QByteArrayLiteral("\n")));
+
+        const auto makeJunction = [](const QString &linkPath, const QString &targetPath) {
+            return QProcess::execute(QStringLiteral("cmd.exe"),
+                {QStringLiteral("/c"), QStringLiteral("mklink"), QStringLiteral("/J"), linkPath, targetPath}) == 0;
+        };
+        const auto removeJunction = [](const QString &linkPath) {
+            QProcess::execute(QStringLiteral("cmd.exe"),
+                {QStringLiteral("/c"), QStringLiteral("rmdir"), linkPath});
+        };
+        const auto cleanupJunctions = qScopeGuard([&] {
+            removeJunction(junctionLogDir);
+            removeJunction(junctionRootDir);
+        });
+        QVERIFY(makeJunction(junctionRootDir, outsideDir));
+        QVERIFY(makeJunction(junctionLogDir, outsideDir));
+
+        // Root directory junction must be refused completely.
+        const auto rootJuncScan = scanDiagnosticArtifacts(junctionRootDir, 10);
+        QVERIFY(!rootJuncScan.appDirAccessible && rootJuncScan.items.isEmpty());
+
+        // Safe root with junctioned log/ must report logDirPresent=true, logDirAccessible=false, and scan 0 outside items.
+        const auto logJuncScan = scanDiagnosticArtifacts(safeAppDir, 10);
+        QVERIFY(logJuncScan.appDirAccessible && logJuncScan.logDirPresent && !logJuncScan.logDirAccessible);
+        QVERIFY(logJuncScan.items.isEmpty());
+
+        // Traversal path segments must be refused.
+        QVERIFY(!scanDiagnosticArtifacts(safeAppDir + QStringLiteral("/sub/.."), 10).appDirAccessible);
+    }
+
+    // 3c. OBS-288-EVENT-COVERAGE: MappingChangeStore finish callback covers mapping.add/delete without replay duplicates,
+    //     and observeStop returns owner + operation_id for both timeout and completion transitions.
+    {
+        DiagnosticEventLog storeLog(64);
+        MappingChangeStore store;
+        store.setFinishCallback([&](const MappingChangeOwner &opOwner, const QString &opId,
+            const QString &action, const QString &status, const QJsonObject &res, const QString &err) {
+            const DiagnosticEventOwner evOwner{opOwner.instance, opOwner.pairId, opOwner.permissionEpoch};
+            storeLog.record(QStringLiteral("mapping_change"),
+                status == QLatin1String("applied") ? QStringLiteral("apply_completed") : QStringLiteral("apply_rejected"),
+                status == QLatin1String("applied") ? QStringLiteral("info") : QStringLiteral("warning"),
+                status, err,
+                QJsonObject{{QStringLiteral("action"), action}, {QStringLiteral("modified"), res.value(QStringLiteral("modified")).toBool()}},
+                opId, evOwner);
+        });
+        const MappingChangeOwner mOwner{instA, pair1, 9};
+        const auto addPrev = store.create(mOwner, MappingAdditionArguments{},
+            QJsonObject{{QStringLiteral("action"), QStringLiteral("mapping.add")}}, QString(64, QLatin1Char('1')));
+        QVERIFY(addPrev.has_value());
+        QVERIFY(store.begin(mOwner, addPrev->id).has_value());
+        store.finish(mOwner, addPrev->id, QStringLiteral("applied"), QJsonObject{{QStringLiteral("modified"), true}});
+        // Read-only replay must not emit a duplicate diagnostic event.
+        const quint64 countAfterAdd = storeLog.totalRecorded();
+        QCOMPARE(countAfterAdd, quint64(1));
+        QCOMPARE(store.operation(mOwner, addPrev->id).value(QStringLiteral("status")).toString(), QStringLiteral("applied"));
+        QCOMPARE(store.operation(mOwner, addPrev->id).value(QStringLiteral("status")).toString(), QStringLiteral("applied"));
+        QCOMPARE(storeLog.totalRecorded(), countAfterAdd);
+
+        const auto delPrev = store.createRemoval(mOwner, MappingRemovalArguments{},
+            QJsonObject{{QStringLiteral("action"), QStringLiteral("mapping.delete")}}, QString(64, QLatin1Char('1')));
+        QVERIFY(delPrev.has_value());
+        QVERIFY(store.begin(mOwner, delPrev->id).has_value());
+        store.finish(mOwner, delPrev->id, QStringLiteral("applied"),
+            QJsonObject{{QStringLiteral("action"), QStringLiteral("mapping.delete")}, {QStringLiteral("modified"), true}});
+        QCOMPARE(storeLog.totalRecorded(), quint64(2));
+
+        // Verify stop timeout and completion observations return exact operation_id + owner 3-tuple.
+        const QString stopId(32, QLatin1Char('d'));
+        QCOMPARE(store.reserveStop(mOwner, stopId, false, true, false), MappingChangeStore::RunReservation::Reserved);
+        store.bindStop(stopId, 42, false);
+        const auto timedOutObs = store.observeStop(42, false, true);
+        QCOMPARE(timedOutObs.size(), 1);
+        QCOMPARE(timedOutObs.first().operationId, stopId);
+        QVERIFY(timedOutObs.first().owner == mOwner && timedOutObs.first().timedOut && !timedOutObs.first().completed);
+        const auto completedObs = store.observeStop(42, true, true, 100, 5);
+        QCOMPARE(completedObs.size(), 1);
+        QCOMPARE(completedObs.first().operationId, stopId);
+        QVERIFY(completedObs.first().owner == mOwner && completedObs.first().completed && completedObs.first().timedOut);
+        // Subsequent observeStop on already-completed operation emits nothing.
+        QVERIFY(store.observeStop(42, true, true, 100, 5).isEmpty());
+
+        // Verify owner 3-tuple filtering on storeLog (same pair with bumped epoch hides operation_id).
+        const auto sameSess = storeLog.query(instA, pair1, 9, QJsonObject{{QStringLiteral("entity"), QStringLiteral("diagnostic_events")}});
+        QVERIFY(sameSess.ok());
+        const auto evItems = sameSess.page.value(QStringLiteral("items")).toArray();
+        QCOMPARE(evItems.size(), 2);
+        QCOMPARE(evItems.at(0).toObject().value(QStringLiteral("details")).toObject().value(QStringLiteral("action")).toString(), QStringLiteral("mapping.add"));
+        QCOMPARE(evItems.at(0).toObject().value(QStringLiteral("operation_id")).toString(), addPrev->id);
+        QCOMPARE(evItems.at(1).toObject().value(QStringLiteral("details")).toObject().value(QStringLiteral("action")).toString(), QStringLiteral("mapping.delete"));
+        QCOMPARE(evItems.at(1).toObject().value(QStringLiteral("operation_id")).toString(), delPrev->id);
+        const auto nextEpoch = storeLog.query(instA, pair1, 10, QJsonObject{{QStringLiteral("entity"), QStringLiteral("diagnostic_events")}});
+        QVERIFY(nextEpoch.ok());
+        QVERIFY(!nextEpoch.page.value(QStringLiteral("items")).toArray().at(0).toObject().contains(QStringLiteral("operation_id")));
+        QVERIFY(!nextEpoch.page.value(QStringLiteral("items")).toArray().at(1).toObject().contains(QStringLiteral("operation_id")));
+    }
+
     // 4. Diagnostics snapshot and IbInput probe argument validators + capabilities payload check.
     int limitOut = 0;
     QString errCode, errMsg;

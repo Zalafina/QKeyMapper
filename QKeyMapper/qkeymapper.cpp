@@ -3853,20 +3853,45 @@ QKeyMapper::QKeyMapper(QWidget *parent) :
             cancelPendingAutomationIbInputProbe();
         });
     connect(this, &QKeyMapper::mappingCleanupTimedOut_Signal, this, [this](quint64 generation) {
-        if (m_AutomationMappingChanges) m_AutomationMappingChanges->observeStop(generation, false, true);
-        recordAutomationDiagnosticEvent(QStringLiteral("mapping_run"), QStringLiteral("stop_timed_out"),
-            QStringLiteral("warning"), QStringLiteral("timed_out"), QStringLiteral("stop_timeout"),
-            QJsonObject{{QStringLiteral("cleanup_generation"), double(generation)}, {QStringLiteral("timed_out"), true}});
+        QList<QkmAutomation::MappingChangeStore::StopObservation> observed;
+        if (m_AutomationMappingChanges) observed = m_AutomationMappingChanges->observeStop(generation, false, true);
+        if (observed.isEmpty()) {
+            recordAutomationDiagnosticEvent(QStringLiteral("mapping_run"), QStringLiteral("stop_timed_out"),
+                QStringLiteral("warning"), QStringLiteral("timed_out"), QStringLiteral("stop_timeout"),
+                QJsonObject{{QStringLiteral("cleanup_generation"), double(generation)}, {QStringLiteral("timed_out"), true}});
+        } else {
+            for (const auto &obs : std::as_const(observed)) {
+                const QkmAutomation::DiagnosticEventOwner owner{obs.owner.instance, obs.owner.pairId, obs.owner.permissionEpoch};
+                recordAutomationDiagnosticEvent(QStringLiteral("mapping_run"), QStringLiteral("stop_timed_out"),
+                    QStringLiteral("warning"), QStringLiteral("timed_out"), QStringLiteral("stop_timeout"),
+                    QJsonObject{{QStringLiteral("action"), QStringLiteral("mapping.stop")},
+                        {QStringLiteral("cleanup_generation"), double(generation)}, {QStringLiteral("timed_out"), true}},
+                    obs.operationId, &owner);
+            }
+        }
     });
     connect(this, &QKeyMapper::mappingCleanupCompleted_Signal, this, [this](quint64 generation, bool timedOut) {
+        QList<QkmAutomation::MappingChangeStore::StopObservation> observed;
         if (m_AutomationMappingChanges) {
-            m_AutomationMappingChanges->observeStop(generation, true, timedOut,
+            observed = m_AutomationMappingChanges->observeStop(generation, true, timedOut,
                 m_AutomationSourceCleanupRevision, m_AutomationRunStateEpoch);
         }
-        recordAutomationDiagnosticEvent(QStringLiteral("mapping_run"), QStringLiteral("stop_completed"),
-            timedOut ? QStringLiteral("warning") : QStringLiteral("info"), QStringLiteral("completed"),
-            timedOut ? QStringLiteral("stop_timeout") : QString(),
-            QJsonObject{{QStringLiteral("cleanup_generation"), double(generation)}, {QStringLiteral("timed_out"), timedOut}});
+        if (observed.isEmpty()) {
+            recordAutomationDiagnosticEvent(QStringLiteral("mapping_run"), QStringLiteral("stop_completed"),
+                timedOut ? QStringLiteral("warning") : QStringLiteral("info"), QStringLiteral("completed"),
+                timedOut ? QStringLiteral("stop_timeout") : QString(),
+                QJsonObject{{QStringLiteral("cleanup_generation"), double(generation)}, {QStringLiteral("timed_out"), timedOut}});
+        } else {
+            for (const auto &obs : std::as_const(observed)) {
+                const QkmAutomation::DiagnosticEventOwner owner{obs.owner.instance, obs.owner.pairId, obs.owner.permissionEpoch};
+                recordAutomationDiagnosticEvent(QStringLiteral("mapping_run"), QStringLiteral("stop_completed"),
+                    obs.timedOut ? QStringLiteral("warning") : QStringLiteral("info"), QStringLiteral("completed"),
+                    obs.timedOut ? QStringLiteral("stop_timeout") : QString(),
+                    QJsonObject{{QStringLiteral("action"), QStringLiteral("mapping.stop")},
+                        {QStringLiteral("cleanup_generation"), double(generation)}, {QStringLiteral("timed_out"), obs.timedOut}},
+                    obs.operationId, &owner);
+            }
+        }
     });
     connect(m_GeneralAdvancedDialog, &QGeneralAdvancedDialog::mcpControlRequested, this, &QKeyMapper::showMcpControlDialog);
     m_IgnoreRulesListDialog = new QIgnoreWindowInfoListDialog(this);
@@ -42382,7 +42407,42 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         return;
     }
     const MappingChangeOwner owner{server.instanceId(), request.pairId, request.permissionEpoch};
-    if (!m_AutomationMappingChanges) m_AutomationMappingChanges = std::make_unique<MappingChangeStore>();
+    if (!m_AutomationMappingChanges) {
+        m_AutomationMappingChanges = std::make_unique<MappingChangeStore>();
+        m_AutomationMappingChanges->setFinishCallback([this](const MappingChangeOwner &opOwner, const QString &opId,
+            const QString &action, const QString &status, const QJsonObject &result, const QString &errorCode) {
+            const DiagnosticEventOwner eventOwner{opOwner.instance, opOwner.pairId, opOwner.permissionEpoch};
+            if (action == QLatin1String("mapping.start")) {
+                const bool ok = status == QLatin1String("completed");
+                recordAutomationDiagnosticEvent(QStringLiteral("mapping_run"),
+                    ok ? QStringLiteral("start_completed") : QStringLiteral("start_rejected"),
+                    ok ? QStringLiteral("info") : QStringLiteral("warning"),
+                    status, errorCode,
+                    QJsonObject{{QStringLiteral("action"), action},
+                        {QStringLiteral("gui_state"), automationRunGuiState()}},
+                    opId, &eventOwner);
+                return;
+            }
+            const bool isSave = action == QLatin1String("configuration.save")
+                || action == QLatin1String("configuration.save_import");
+            const QString eventName = isSave
+                ? (status == QLatin1String("applied") ? QStringLiteral("save_completed")
+                    : (status == QLatin1String("failed") ? QStringLiteral("save_failed") : QStringLiteral("save_rejected")))
+                : (status == QLatin1String("applied") ? QStringLiteral("apply_completed")
+                    : (status == QLatin1String("failed") ? QStringLiteral("apply_failed") : QStringLiteral("apply_rejected")));
+            const QString severity = status == QLatin1String("applied") ? QStringLiteral("info")
+                : (status == QLatin1String("failed") ? QStringLiteral("error") : QStringLiteral("warning"));
+            QJsonObject details{{QStringLiteral("action"), action}};
+            if (result.contains(QStringLiteral("modified")) && result.value(QStringLiteral("modified")).isBool()) {
+                details.insert(QStringLiteral("modified"), result.value(QStringLiteral("modified")).toBool());
+            }
+            if (result.contains(QStringLiteral("saved")) && result.value(QStringLiteral("saved")).isBool()) {
+                details.insert(QStringLiteral("saved"), result.value(QStringLiteral("saved")).toBool());
+            }
+            recordAutomationDiagnosticEvent(QStringLiteral("mapping_change"), eventName, severity, status, errorCode,
+                details, opId, &eventOwner);
+        });
+    }
     auto &store = *m_AutomationMappingChanges;
     const bool start = validation.method == MappingChangeMethod::Start;
     if (start || validation.method == MappingChangeMethod::Stop) {
@@ -42514,15 +42574,6 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 {{QStringLiteral("monitoring_enabled"), monitoring}, {QStringLiteral("saved"), false}},
                 monitoring ? QString() : QStringLiteral("start_blocked"),
                 monitoring ? QString() : QStringLiteral("The product did not enter monitoring."));
-            const QkmAutomation::DiagnosticEventOwner eventOwner{owner.instance, owner.pairId, owner.permissionEpoch};
-            recordAutomationDiagnosticEvent(QStringLiteral("mapping_run"),
-                monitoring ? QStringLiteral("start_completed") : QStringLiteral("start_rejected"),
-                monitoring ? QStringLiteral("info") : QStringLiteral("warning"),
-                monitoring ? QStringLiteral("completed") : QStringLiteral("rejected"),
-                monitoring ? QString() : QStringLiteral("start_blocked"),
-                QJsonObject{{QStringLiteral("action"), QStringLiteral("mapping.start")},
-                    {QStringLiteral("gui_state"), automationRunGuiState()}},
-                validation.id, &eventOwner);
             server.reply(request.connectionId, request.requestId, store.operation(owner, validation.id));
             return;
         }
@@ -46869,12 +46920,6 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         }
         store.finish(owner, validation.id, QStringLiteral("applied"), result);
         access.unlock();
-        const QkmAutomation::DiagnosticEventOwner eventOwner{owner.instance, owner.pairId, owner.permissionEpoch};
-        recordAutomationDiagnosticEvent(QStringLiteral("mapping_change"), QStringLiteral("apply_completed"),
-            QStringLiteral("info"), QStringLiteral("applied"), QString(),
-            QJsonObject{{QStringLiteral("action"), action}, {QStringLiteral("modified"), modified},
-                {QStringLiteral("saved"), false}},
-            validation.id, &eventOwner);
         if (deferredTabDisplayTab >= 0) {
             updateKeyMappingTabWidgetTabDisplay(
                 deferredTabDisplayTab,
@@ -46982,21 +47027,9 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 ? QStringLiteral("Disk saving failed. In-memory preparation may have changed; only this save's pending values were restored. Query this operation and current state before deciding on any fresh save.")
                 : QStringLiteral("The configuration was written to disk but reload failed; it was not rolled back. Query this operation and current state before recovery; do not blindly repeat the save.");
             store.finish(owner, validation.id, QStringLiteral("failed"), result, code, message);
-            const QkmAutomation::DiagnosticEventOwner eventOwner{owner.instance, owner.pairId, owner.permissionEpoch};
-            recordAutomationDiagnosticEvent(QStringLiteral("mapping_change"), QStringLiteral("save_failed"),
-                QStringLiteral("error"), QStringLiteral("failed"), code,
-                QJsonObject{{QStringLiteral("action"), QStringLiteral("configuration.save")},
-                    {QStringLiteral("saved"), outcome.diskSaved}},
-                validation.id, &eventOwner);
             fail(code, message);
         } else {
             store.finish(owner, validation.id, QStringLiteral("applied"), result);
-            const QkmAutomation::DiagnosticEventOwner eventOwner{owner.instance, owner.pairId, owner.permissionEpoch};
-            recordAutomationDiagnosticEvent(QStringLiteral("mapping_change"), QStringLiteral("save_completed"),
-                QStringLiteral("info"), QStringLiteral("applied"), QString(),
-                QJsonObject{{QStringLiteral("action"), QStringLiteral("configuration.save")},
-                    {QStringLiteral("saved"), outcome.diskSaved}},
-                validation.id, &eventOwner);
             server.reply(request.connectionId, request.requestId, store.operation(owner, validation.id));
         }
         return;
@@ -47949,7 +47982,7 @@ void QKeyMapper::handleAutomationDiagnosticsQuery(const QkmAutomation::Automatio
             {QStringLiteral("failed"), ibStatus.failed},
             {QStringLiteral("release_incomplete"), ibStatus.releaseIncomplete},
             {QStringLiteral("backend"), ibStatus.backend.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(ibStatus.backend)},
-            {QStringLiteral("probe_active"), m_IbInputProbePending || ibClient.busy()},
+            {QStringLiteral("probe_active"), m_IbInputProbePending || ibClient.probeActive()},
             {QStringLiteral("sampled_at_utc"), ibStatus.sampledAt.isValid()
                 ? QJsonValue(ibStatus.sampledAt.toUTC().toString(Qt::ISODateWithMs))
                 : QJsonValue(QJsonValue::Null)},
@@ -48068,11 +48101,12 @@ void QKeyMapper::handleAutomationIbInputProbe(const QkmAutomation::AutomationReq
                 QStringLiteral("IbInput probe timed out; cleanup will complete on the worker thread before new probes or starts are admitted."));
         }
     });
+    const QDeadlineTimer probeDeadline(10000);
     m_IbInputProbeTimer->start(10000);
 
     QPointer<QKeyMapper> self(this);
-    QMetaObject::invokeMethod(QKeyMapper_Worker::getInstance(), [self, request, parsed, sendZeroMove, gate]() {
-        const auto probe = QkmIbInputClient::instance().probeBackend(parsed.backend, sendZeroMove, gate, true);
+    QMetaObject::invokeMethod(QKeyMapper_Worker::getInstance(), [self, request, parsed, sendZeroMove, gate, probeDeadline]() {
+        const auto probe = QkmIbInputClient::instance().probeBackend(parsed.backend, sendZeroMove, gate, true, probeDeadline);
         emit QKeyMapper_Worker::getInstance()->ibInputStatusChanged_Signal();
         QMetaObject::invokeMethod(qApp, [self, request, parsed, sendZeroMove, gate, probe]() {
             if (!self) return;
@@ -48082,7 +48116,9 @@ void QKeyMapper::handleAutomationIbInputProbe(const QkmAutomation::AutomationReq
             if (self->m_IbInputProbeGate == gate) {
                 self->m_IbInputProbeGate.reset();
             }
-            const bool timedOut = self->m_IbInputProbeTimedOut;
+            const bool timerTimedOut = self->m_IbInputProbeTimedOut;
+            const bool workerTimedOut = probe.timedOut;
+            const bool timedOut = timerTimedOut || workerTimedOut;
             self->m_IbInputProbeTimedOut = false;
             self->m_IbInputProbePending = false;
             self->refreshIbInputUi();
@@ -48091,15 +48127,17 @@ void QKeyMapper::handleAutomationIbInputProbe(const QkmAutomation::AutomationReq
             const QkmAutomation::DiagnosticEventOwner eventOwner{instanceId, request.pairId, request.permissionEpoch};
             const QString eventName = sendZeroMove ? QStringLiteral("probe_sent") : QStringLiteral("connection_checked");
             const QString statusStr = probe.rejected ? QStringLiteral("rejected")
-                : (probe.cancelled ? QStringLiteral("cancelled")
-                    : (probe.connected ? (sendZeroMove && !probe.sendCallAccepted ? QStringLiteral("send_failed") : QStringLiteral("connected"))
-                        : QStringLiteral("failed")));
-            const QString severityStr = (probe.connected && (!sendZeroMove || probe.sendCallAccepted) && !probe.cancelled && !probe.rejected)
+                : (timedOut ? QStringLiteral("timed_out")
+                    : (probe.cancelled ? QStringLiteral("cancelled")
+                        : (probe.connected ? (sendZeroMove && !probe.sendCallAccepted ? QStringLiteral("send_failed") : QStringLiteral("connected"))
+                            : QStringLiteral("failed"))));
+            const QString severityStr = (probe.connected && (!sendZeroMove || probe.sendCallAccepted) && !probe.cancelled && !probe.rejected && !timedOut)
                 ? QStringLiteral("info") : QStringLiteral("warning");
             const QString errStr = probe.rejected ? probe.rejectCode
-                : (probe.cancelled ? QStringLiteral("probe_cancelled")
-                    : (!probe.connected ? QStringLiteral("driver_unavailable")
-                        : (sendZeroMove && !probe.sendCallAccepted ? QStringLiteral("probe_send_failed") : QString())));
+                : (timedOut ? QStringLiteral("probe_timeout")
+                    : (probe.cancelled ? QStringLiteral("probe_cancelled")
+                        : (!probe.connected ? QStringLiteral("driver_unavailable")
+                            : (sendZeroMove && !probe.sendCallAccepted ? QStringLiteral("probe_send_failed") : QString()))));
             self->recordAutomationDiagnosticEvent(QStringLiteral("ibinput"), eventName, severityStr, statusStr, errStr,
                 QJsonObject{
                     {QStringLiteral("mode"), parsed.mode},
@@ -48114,10 +48152,15 @@ void QKeyMapper::handleAutomationIbInputProbe(const QkmAutomation::AutomationReq
                     {QStringLiteral("timed_out"), timedOut},
                 }, QString(), &eventOwner);
 
-            if (timedOut || !self->m_McpControlDialog || !self->m_McpControlDialog->server().isRequestCurrent(request)) {
+            if (timerTimedOut || !self->m_McpControlDialog || !self->m_McpControlDialog->server().isRequestCurrent(request)) {
                 return;
             }
             auto &srv = self->m_McpControlDialog->server();
+            if (workerTimedOut) {
+                srv.replyError(request.connectionId, request.requestId, QStringLiteral("probe_timeout"),
+                    QStringLiteral("IbInput probe timed out before admission; temporary connection has been cleaned up."));
+                return;
+            }
             if (probe.rejected) {
                 srv.replyError(request.connectionId, request.requestId, probe.rejectCode, probe.rejectMessage);
                 return;

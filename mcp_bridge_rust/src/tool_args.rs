@@ -1734,6 +1734,18 @@ pub fn parse(tool: &str, arguments: Object) -> Result<Object, InvalidMessage> {
     match tool {
         "qkm_get_help" => typed(arguments, |v: &Help| page(v.offset, v.limit)),
         "qkm_query" => {
+            if arguments.get("offset").is_some_and(Value::is_null)
+                || arguments.get("limit").is_some_and(Value::is_null)
+            {
+                return Err(InvalidMessage);
+            }
+            let has_key = |name: &str| arguments.contains_key(name);
+            let has_legacy_only = has_key("catalog_revision")
+                || has_key("source_revision")
+                || has_key("source_tab_ref")
+                || has_key("window_role")
+                || has_key("offset");
+            let has_diag_event_only = has_key("since_seq") || has_key("category");
             let value: Query =
                 serde_json::from_value(Value::Object(arguments)).map_err(|_| InvalidMessage)?;
             let mut out = Object::new();
@@ -1743,11 +1755,7 @@ pub fn parse(tool: &str, arguments: Object) -> Result<Object, InvalidMessage> {
             );
             match value.entity {
                 Entity::DiagnosticEvents => {
-                    if value.catalog_revision.is_some()
-                        || value.source_revision.is_some()
-                        || value.source_tab_ref.is_some()
-                        || value.window_role.is_some()
-                        || value.offset.is_some()
+                    if has_legacy_only
                         || value.since_seq.is_some_and(|s| s > 9_007_199_254_740_991)
                         || value.limit.is_some_and(|l| !(1..=100).contains(&l))
                     {
@@ -1768,13 +1776,8 @@ pub fn parse(tool: &str, arguments: Object) -> Result<Object, InvalidMessage> {
                     Ok(out)
                 }
                 Entity::Diagnostics => {
-                    if value.catalog_revision.is_some()
-                        || value.source_revision.is_some()
-                        || value.source_tab_ref.is_some()
-                        || value.window_role.is_some()
-                        || value.offset.is_some()
-                        || value.since_seq.is_some()
-                        || value.category.is_some()
+                    if has_legacy_only
+                        || has_diag_event_only
                         || value.limit.is_some_and(|l| !(1..=20).contains(&l))
                     {
                         return Err(InvalidMessage);
@@ -1787,8 +1790,7 @@ pub fn parse(tool: &str, arguments: Object) -> Result<Object, InvalidMessage> {
                 _ => {
                     let offset = value.offset.unwrap_or(0);
                     let limit = value.limit.unwrap_or(default_limit());
-                    if value.since_seq.is_some()
-                        || value.category.is_some()
+                    if has_diag_event_only
                         || !page(offset, limit)
                         || !value.catalog_revision.as_deref().is_none_or(revision)
                         || !value.source_revision.as_deref().is_none_or(revision)
@@ -5133,18 +5135,23 @@ mod tests {
             ),
             (
                 "qkm_query",
-                json!({"entity": "diagnostic_events", "since_seq": 12, "limit": 25, "category": "ibinput", "catalog_revision": null}),
+                json!({"entity": "diagnostic_events", "since_seq": 12, "limit": 25, "category": "ibinput"}),
                 json!({"entity": "diagnostic_events", "since_seq": 12, "limit": 25, "category": "ibinput"}),
             ),
             (
                 "qkm_query",
+                json!({"entity": "diagnostic_events", "since_seq": null, "category": null, "limit": 50}),
+                json!({"entity": "diagnostic_events", "limit": 50}),
+            ),
+            (
+                "qkm_query",
                 json!({"entity": "diagnostics"}),
                 json!({"entity": "diagnostics"}),
             ),
             (
                 "qkm_query",
-                json!({"entity": "diagnostics", "limit": 20}),
-                json!({"entity": "diagnostics", "limit": 20}),
+                json!({"entity": "diagnostics", "limit": 10}),
+                json!({"entity": "diagnostics", "limit": 10}),
             ),
             ("qkm_probe_ibinput", json!({}), json!({})),
             (
@@ -5171,14 +5178,23 @@ mod tests {
         }
         for (tool, bad) in [
             ("qkm_query", json!({"entity": "diagnostic_events", "offset": 0})),
+            ("qkm_query", json!({"entity": "diagnostic_events", "offset": null})),
+            ("qkm_query", json!({"entity": "diagnostic_events", "catalog_revision": null})),
+            ("qkm_query", json!({"entity": "diagnostic_events", "limit": null})),
             ("qkm_query", json!({"entity": "diagnostic_events", "limit": 0})),
             ("qkm_query", json!({"entity": "diagnostic_events", "limit": 101})),
             ("qkm_query", json!({"entity": "diagnostic_events", "category": "unknown"})),
             ("qkm_query", json!({"entity": "diagnostics", "offset": 0})),
+            ("qkm_query", json!({"entity": "diagnostics", "limit": null})),
             ("qkm_query", json!({"entity": "diagnostics", "limit": 21})),
+            ("qkm_query", json!({"entity": "diagnostics", "limit": 50})),
             ("qkm_query", json!({"entity": "diagnostics", "since_seq": 0})),
+            ("qkm_query", json!({"entity": "windows", "offset": null})),
+            ("qkm_query", json!({"entity": "windows", "limit": null})),
             ("qkm_query", json!({"entity": "windows", "since_seq": 0})),
+            ("qkm_query", json!({"entity": "windows", "since_seq": null})),
             ("qkm_query", json!({"entity": "windows", "category": "ibinput"})),
+            ("qkm_query", json!({"entity": "windows", "category": null})),
             ("qkm_probe_ibinput", json!({"backend": "auto"})),
             ("qkm_probe_ibinput", json!({"mode": "connection_check", "payload": "mouse_move_zero"})),
             ("qkm_probe_ibinput", json!({"mode": "connection_check", "confirm_probe_send": true})),

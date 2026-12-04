@@ -769,14 +769,12 @@
             "type": "string"
           },
           "limit": {
-            "default": 50,
             "maximum": 100,
             "minimum": 1,
             "title": "Limit",
             "type": "integer"
           },
           "offset": {
-            "default": 0,
             "maximum": 2147483647,
             "minimum": 0,
             "title": "Offset",
@@ -850,6 +848,87 @@
             "title": "Window Role"
           }
         },
+        "oneOf": [
+          {
+            "properties": {
+              "entity": {
+                "enum": [
+                  "configurations",
+                  "tabs",
+                  "mapping_sources",
+                  "mappings",
+                  "windows",
+                  "demo_context",
+                  "macros",
+                  "ignore_rules"
+                ]
+              },
+              "limit": {
+                "default": 50,
+                "maximum": 100,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "offset": {
+                "default": 0,
+                "maximum": 2147483647,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "propertyNames": {
+              "enum": [
+                "entity",
+                "catalog_revision",
+                "source_revision",
+                "source_tab_ref",
+                "window_role",
+                "offset",
+                "limit"
+              ]
+            }
+          },
+          {
+            "properties": {
+              "entity": {
+                "const": "diagnostic_events"
+              },
+              "limit": {
+                "default": 50,
+                "maximum": 100,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "propertyNames": {
+              "enum": [
+                "entity",
+                "since_seq",
+                "category",
+                "limit"
+              ]
+            }
+          },
+          {
+            "properties": {
+              "entity": {
+                "const": "diagnostics"
+              },
+              "limit": {
+                "default": 10,
+                "maximum": 20,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "propertyNames": {
+              "enum": [
+                "entity",
+                "limit"
+              ]
+            }
+          }
+        ],
         "required": [
           "entity"
         ],
