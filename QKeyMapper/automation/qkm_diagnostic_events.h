@@ -10,6 +10,9 @@
 #include <QString>
 #include <QStringList>
 #include <deque>
+#ifdef QKM_AUTOMATION_TESTING
+#include <functional>
+#endif
 
 namespace QkmAutomation {
 
@@ -89,6 +92,13 @@ struct DiagnosticArtifactScanResult {
 };
 
 DiagnosticArtifactScanResult scanDiagnosticArtifacts(const QString &appDirectory, int limit = DiagnosticArtifactScanResult::DefaultLimit);
+#ifdef QKM_AUTOMATION_TESTING
+struct DiagnosticScanTestHooks {
+    std::function<void(const QString &stage, const QString &location)> onStage;
+};
+DiagnosticArtifactScanResult scanDiagnosticArtifactsForTest(const QString &appDirectory, int limit,
+    const DiagnosticScanTestHooks &hooks);
+#endif
 
 bool validateDiagnosticsSnapshotArguments(const QJsonObject &arguments, int &limitOut, QString &errorCodeOut, QString &messageOut);
 

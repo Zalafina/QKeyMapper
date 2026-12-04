@@ -54,6 +54,8 @@
 #include <QtTest/QTest>
 #include <thread>
 #include <cstring>
+#include <windows.h>
+#include <winioctl.h>
 
 using namespace QkmAutomation;
 
@@ -7474,6 +7476,175 @@ void McpControlTest::diagnosticEventLogAndArtifacts()
 
         // Traversal path segments must be refused.
         QVERIFY(!scanDiagnosticArtifacts(safeAppDir + QStringLiteral("/sub/.."), 10).appDirAccessible);
+
+        // Non-directory file named "log" must report logDirPresent=true, logDirAccessible=false.
+        const QString fileLogAppDir = QDir::toNativeSeparators(secRoot.path() + QStringLiteral("/file_log_app"));
+        QVERIFY(QDir().mkpath(fileLogAppDir));
+        QVERIFY(writeFile(fileLogAppDir + QStringLiteral("\\log"), QByteArrayLiteral("not-a-dir")));
+        const auto fileLogScan = scanDiagnosticArtifacts(fileLogAppDir, 10);
+        QVERIFY(fileLogScan.appDirAccessible && fileLogScan.logDirPresent && !fileLogScan.logDirAccessible);
+        QVERIFY(fileLogScan.items.isEmpty());
+
+        // Dynamic OBS-288-DIAG-PATH regressions: live MS-FSA share-delete lock, in-place FSCTL_SET_REPARSE_POINT
+        // mutation (before & after enumeration), and mid-scan .txt FileId swap rejection.
+        const auto setMountPointInPlace = [](const QString &dirPath, const QString &targetPath) -> bool {
+            const std::wstring wDir = QDir::toNativeSeparators(dirPath).toStdWString();
+            const std::wstring wTarget = QDir::toNativeSeparators(targetPath).toStdWString();
+            const std::wstring wSub = L"\\??\\" + wTarget;
+            HANDLE h = CreateFileW(wDir.c_str(), FILE_WRITE_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+            if (h == INVALID_HANDLE_VALUE) return false;
+            const auto closeH = qScopeGuard([&] { CloseHandle(h); });
+            const size_t subBytes = wSub.size() * sizeof(WCHAR);
+            const size_t printBytes = wTarget.size() * sizeof(WCHAR);
+            const size_t dataLen = 8 + subBytes + sizeof(WCHAR) + printBytes + sizeof(WCHAR);
+            std::vector<unsigned char> raw(8 + dataLen, 0);
+            const ULONG tag = IO_REPARSE_TAG_MOUNT_POINT;
+            const USHORT rDataLen = static_cast<USHORT>(dataLen);
+            const USHORT subOff = 0;
+            const USHORT subLen = static_cast<USHORT>(subBytes);
+            const USHORT printOff = static_cast<USHORT>(subBytes + sizeof(WCHAR));
+            const USHORT printLen = static_cast<USHORT>(printBytes);
+            std::memcpy(raw.data() + 0, &tag, sizeof(tag));
+            std::memcpy(raw.data() + 4, &rDataLen, sizeof(rDataLen));
+            std::memcpy(raw.data() + 8, &subOff, sizeof(subOff));
+            std::memcpy(raw.data() + 10, &subLen, sizeof(subLen));
+            std::memcpy(raw.data() + 12, &printOff, sizeof(printOff));
+            std::memcpy(raw.data() + 14, &printLen, sizeof(printLen));
+            std::memcpy(raw.data() + 16, wSub.c_str(), subBytes);
+            std::memcpy(raw.data() + 16 + printOff, wTarget.c_str(), printBytes);
+            DWORD returned = 0;
+            return DeviceIoControl(h, FSCTL_SET_REPARSE_POINT, raw.data(), static_cast<DWORD>(raw.size()),
+                nullptr, 0, &returned, nullptr) != FALSE;
+        };
+        const auto clearMountPointInPlace = [](const QString &dirPath) {
+            const std::wstring wDir = QDir::toNativeSeparators(dirPath).toStdWString();
+            HANDLE h = CreateFileW(wDir.c_str(), FILE_WRITE_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+            if (h == INVALID_HANDLE_VALUE) return;
+            unsigned char hdr[8] = {};
+            const ULONG tag = IO_REPARSE_TAG_MOUNT_POINT;
+            std::memcpy(hdr, &tag, sizeof(tag));
+            DWORD returned = 0;
+            DeviceIoControl(h, FSCTL_DELETE_REPARSE_POINT, hdr, sizeof(hdr), nullptr, 0, &returned, nullptr);
+            CloseHandle(h);
+        };
+
+        // Dynamic 1: FILE_LIST_DIRECTORY without FILE_SHARE_DELETE actively blocks rename & DELETE opens during scan.
+        {
+            const QString lockApp = QDir::toNativeSeparators(secRoot.path() + QStringLiteral("/lock_app"));
+            const QString lockLog = QDir::toNativeSeparators(lockApp + QStringLiteral("/log"));
+            QVERIFY(QDir().mkpath(lockLog));
+            const QString lockStem = QStringLiteral("QKM_Diag_v1_20261204_111000_001_5556_0123456789ABCDEF_1_Crash");
+            QVERIFY(writeFile(lockLog + QLatin1Char('\\') + lockStem + QStringLiteral(".dmp"), QByteArrayLiteral("MDMP")));
+            QVERIFY(writeFile(lockLog + QLatin1Char('\\') + lockStem + QStringLiteral(".txt"),
+                QByteArrayLiteral("QKM-DIAGNOSTICS-V1\ngroup=") + lockStem.toUtf8() + QByteArrayLiteral("\n")));
+
+            bool hookRan = false;
+            bool logRenameBlocked = false;
+            bool logDeleteOpenBlocked = false;
+            bool appRenameBlocked = false;
+            DiagnosticScanTestHooks hooks;
+            hooks.onStage = [&](const QString &stage, const QString &loc) {
+                if (stage != QLatin1String("before_enumerate") || loc != QLatin1String("log")) return;
+                hookRan = true;
+                const std::wstring wLog = lockLog.toStdWString();
+                const std::wstring wLogMoved = (lockApp + QStringLiteral("\\log_moved")).toStdWString();
+                logRenameBlocked = (MoveFileExW(wLog.c_str(), wLogMoved.c_str(), 0) == FALSE);
+                HANDLE delHandle = CreateFileW(wLog.c_str(), DELETE,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+                if (delHandle == INVALID_HANDLE_VALUE) {
+                    logDeleteOpenBlocked = (GetLastError() == ERROR_SHARING_VIOLATION);
+                } else {
+                    CloseHandle(delHandle);
+                }
+                const std::wstring wApp = lockApp.toStdWString();
+                const std::wstring wAppMoved = QDir::toNativeSeparators(secRoot.path() + QStringLiteral("/lock_app_moved")).toStdWString();
+                appRenameBlocked = (MoveFileExW(wApp.c_str(), wAppMoved.c_str(), 0) == FALSE);
+            };
+            const auto lockScan = scanDiagnosticArtifactsForTest(lockApp, 10, hooks);
+            QVERIFY(hookRan && logRenameBlocked && logDeleteOpenBlocked && appRenameBlocked);
+            QVERIFY(lockScan.appDirAccessible && lockScan.logDirPresent && lockScan.logDirAccessible);
+            QCOMPARE(lockScan.items.size(), 1);
+            QVERIFY(lockScan.items.at(0).toObject().value(QStringLiteral("complete")).toBool());
+        }
+
+        // Dynamic 2: Live in-place FSCTL_SET_REPARSE_POINT on empty log/ before enumeration is rejected with 0 items.
+        {
+            const QString mutApp = QDir::toNativeSeparators(secRoot.path() + QStringLiteral("/mut_before_app"));
+            const QString mutLog = QDir::toNativeSeparators(mutApp + QStringLiteral("/log"));
+            QVERIFY(QDir().mkpath(mutLog));
+            const auto cleanupMut = qScopeGuard([&] { clearMountPointInPlace(mutLog); });
+            bool mutated = false;
+            DiagnosticScanTestHooks hooks;
+            hooks.onStage = [&](const QString &stage, const QString &loc) {
+                if (stage == QLatin1String("before_enumerate") && loc == QLatin1String("log")) {
+                    mutated = setMountPointInPlace(mutLog, outsideDir);
+                }
+            };
+            const auto mutScan = scanDiagnosticArtifactsForTest(mutApp, 10, hooks);
+            QVERIFY(mutated);
+            QVERIFY(mutScan.appDirAccessible && mutScan.logDirPresent && !mutScan.logDirAccessible);
+            QVERIFY(mutScan.items.isEmpty());
+        }
+
+        // Dynamic 3: Live in-place FSCTL_SET_REPARSE_POINT on log/ after enumeration purges all log items.
+        {
+            const QString mut2App = QDir::toNativeSeparators(secRoot.path() + QStringLiteral("/mut_after_app"));
+            const QString mut2Log = QDir::toNativeSeparators(mut2App + QStringLiteral("/log"));
+            QVERIFY(QDir().mkpath(mut2Log));
+            const auto cleanupMut2 = qScopeGuard([&] { clearMountPointInPlace(mut2Log); });
+            const QString legitStem = QStringLiteral("QKM_Diag_v1_20261204_111500_001_5557_0123456789ABCDEF_1_Crash");
+            const QString dmpPath = mut2Log + QLatin1Char('\\') + legitStem + QStringLiteral(".dmp");
+            const QString txtPath = mut2Log + QLatin1Char('\\') + legitStem + QStringLiteral(".txt");
+            QVERIFY(writeFile(dmpPath, QByteArrayLiteral("MDMP")));
+            QVERIFY(writeFile(txtPath, QByteArrayLiteral("QKM-DIAGNOSTICS-V1\ngroup=") + legitStem.toUtf8() + QByteArrayLiteral("\n")));
+            bool mutated = false;
+            DiagnosticScanTestHooks hooks;
+            hooks.onStage = [&](const QString &stage, const QString &loc) {
+                if (stage == QLatin1String("after_enumerate") && loc == QLatin1String("log")) {
+                    QFile::remove(dmpPath);
+                    QFile::remove(txtPath);
+                    mutated = setMountPointInPlace(mut2Log, outsideDir);
+                }
+            };
+            const auto mut2Scan = scanDiagnosticArtifactsForTest(mut2App, 10, hooks);
+            QVERIFY(mutated);
+            QVERIFY(mut2Scan.appDirAccessible && mut2Scan.logDirPresent && !mut2Scan.logDirAccessible);
+            QVERIFY(mut2Scan.items.isEmpty());
+        }
+
+        // Dynamic 4: Replacing .txt with a new file (different NTFS FileId) between enumerate and read rejects header.
+        {
+            const QString swapApp = QDir::toNativeSeparators(secRoot.path() + QStringLiteral("/swap_file_app"));
+            const QString swapLog = QDir::toNativeSeparators(swapApp + QStringLiteral("/log"));
+            QVERIFY(QDir().mkpath(swapLog));
+            const QString swapStem = QStringLiteral("QKM_Diag_v1_20261204_112000_001_5558_0123456789ABCDEF_1_Crash");
+            const QString dmpPath = swapLog + QLatin1Char('\\') + swapStem + QStringLiteral(".dmp");
+            const QString txtPath = swapLog + QLatin1Char('\\') + swapStem + QStringLiteral(".txt");
+            const QByteArray validHdr = QByteArrayLiteral("QKM-DIAGNOSTICS-V1\ngroup=") + swapStem.toUtf8() + QByteArrayLiteral("\n");
+            QVERIFY(writeFile(dmpPath, QByteArrayLiteral("MDMP")));
+            QVERIFY(writeFile(txtPath, validHdr));
+            bool swapped = false;
+            DiagnosticScanTestHooks hooks;
+            hooks.onStage = [&](const QString &stage, const QString &loc) {
+                if (stage == QLatin1String("before_metadata_read") && loc == QLatin1String("log") && !swapped) {
+                    const QString replacement = swapLog + QStringLiteral("\\replacement_tmp.txt");
+                    if (writeFile(replacement, validHdr) && QFile::remove(txtPath) && QFile::rename(replacement, txtPath)) {
+                        swapped = true;
+                    }
+                }
+            };
+            const auto swapScan = scanDiagnosticArtifactsForTest(swapApp, 10, hooks);
+            QVERIFY(swapped);
+            QVERIFY(swapScan.appDirAccessible && swapScan.logDirPresent && swapScan.logDirAccessible);
+            QCOMPARE(swapScan.items.size(), 1);
+            QVERIFY(!swapScan.items.at(0).toObject().value(QStringLiteral("metadata_header_valid")).toBool());
+            QVERIFY(!swapScan.items.at(0).toObject().value(QStringLiteral("complete")).toBool());
+        }
     }
 
     // 3c. OBS-288-EVENT-COVERAGE: MappingChangeStore finish callback covers mapping.add/delete without replay duplicates,
