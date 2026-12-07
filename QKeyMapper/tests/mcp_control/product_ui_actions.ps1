@@ -35,8 +35,10 @@ $privateTabName = $DesktopName -cmatch '^QkmProduct_[a-f0-9]{32}$' -and
     [IO.Path]::GetFileName($expected) -ceq 'QKeyMapperMcpAcceptance_TabName.exe'
 $privateTarget47a = $DesktopName -cmatch '^QkmProduct_[a-f0-9]{32}$' -and
     [IO.Path]::GetFileName($expected) -cmatch '^QKeyMapperMcpAcceptance_Target[AB]\.exe$'
+$design58bDefault = $AllowDefaultDesktop -and $DesktopName -eq 'Default' -and
+    [IO.Path]::GetFileName($expected) -cmatch '^QKeyMapperMcpAcceptance_Target[AB]\.exe$'
 if (($Action -in 'StartPrivateMonitoring','StopPrivateMonitoring','ApproveRunMapping','ApproveConfigureRunMapping' -and -not $privateMonitoring) -or
-    ($Action -in 'ApproveShowWindows','MinimizeMainWindow' -and -not $privateTarget47a) -or
+    ($Action -in 'ApproveShowWindows','MinimizeMainWindow' -and -not ($privateTarget47a -or $design58bDefault)) -or
     ($Action -in 'MoveFirstDown','MoveLastToTop','MoveFirstToBottom' -and -not $privateRowOrder) -or
     ($Action -eq 'ReadRenamedTab168' -and -not $privateTabName) -or
     ($Action -eq 'ReadAddedTab169' -and ($DesktopName -cnotmatch '^QkmProduct_[a-f0-9]{32}$' -or
@@ -47,8 +49,8 @@ if (($Action -in 'StartPrivateMonitoring','StopPrivateMonitoring','ApproveRunMap
     -not $resultPath.StartsWith($runtimeRoot, [StringComparison]::OrdinalIgnoreCase) -or
     [IO.Path]::GetExtension($resultPath) -ine '.json' -or
     [IO.Path]::GetFileName($expected) -notmatch '^QKeyMapperMcpAcceptance_[a-zA-Z0-9_]+\.exe$' -or
-    ($DesktopName -notmatch '^QkmProduct_[a-f0-9]{32}$' -and -not $engineDefault) -or
-    ($AllowDefaultDesktop -and -not $engineDefault) -or
+    ($DesktopName -notmatch '^QkmProduct_[a-f0-9]{32}$' -and -not ($engineDefault -or $design58bDefault)) -or
+    ($AllowDefaultDesktop -and -not ($engineDefault -or $design58bDefault)) -or
     ($Action -in 'StartMapping','StopMapping','ClearBasicMapping','ShowForCapture','OpenFloatingSetup',
         'CloseFloatingSetup','SyncGroupOne','SyncGroupZero' -and -not $engineDefault) -or
     ($Action -eq 'AddBasicMapping' -and $engineDefault)) { throw 'Select an owned, isolated product fixture.' }

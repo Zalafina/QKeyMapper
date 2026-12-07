@@ -1,4 +1,5 @@
 #include "qkm_target_display.h"
+#include "qkm_target_prompt_frame.h"
 
 #include <windows.h>
 
@@ -51,15 +52,6 @@ QString generateDisplayId()
         raw[offset + 3] = static_cast<char>(value & 0xFFu);
     }
     return QString::fromLatin1(raw.toHex());
-}
-
-QJsonObject promptFramePlaceholder()
-{
-    return {
-        {QStringLiteral("supported"), false},
-        {QStringLiteral("active"), false},
-        {QStringLiteral("reason"), QStringLiteral("design_58_pending")},
-    };
 }
 
 } // namespace
@@ -182,7 +174,7 @@ bool TargetDisplayController::isActiveForegroundVerified() const
 
 namespace {
 
-TargetWindowObservation observeWindowInternal(QWidget *mainWindow, HWND foregroundHwnd)
+TargetWindowObservation observeWindowInternal(QWidget *mainWindow, HWND foregroundHwnd, HWND excludedOverlayHwnd)
 {
     TargetWindowObservation obs;
     obs.targetWidget = mainWindow;
@@ -212,11 +204,11 @@ TargetWindowObservation observeWindowInternal(QWidget *mainWindow, HWND foregrou
 
     const DWORD currentPid = GetCurrentProcessId();
     // Only treat an owned popup as a native modal when it actually disables mainHwnd.
-    // Modeless owned windows (e.g. show()-opened dialogs) leave mainHwnd enabled and must
+    // Modeless owned windows (e.g. show()-opened dialogs) and the prompt overlay must
     // never satisfy foreground confirmation or be mislabeled as modal_dialog.
     if (!modal && !IsWindowEnabled(mainHwnd)) {
         const HWND popup = GetLastActivePopup(mainHwnd);
-        if (popup && popup != mainHwnd && IsWindow(popup)
+        if (popup && popup != mainHwnd && popup != excludedOverlayHwnd && IsWindow(popup)
             && IsWindowVisible(popup) && IsWindowEnabled(popup)) {
             DWORD popupPid = 0;
             GetWindowThreadProcessId(popup, &popupPid);
@@ -230,11 +222,12 @@ TargetWindowObservation observeWindowInternal(QWidget *mainWindow, HWND foregrou
         }
     }
 
+    obs.targetHwnd = reinterpret_cast<void *>(effectiveHwnd);
     obs.windowVisible = effectiveHwnd != nullptr && IsWindow(effectiveHwnd) && IsWindowVisible(effectiveHwnd) != FALSE;
     obs.windowMinimized = IsIconic(mainHwnd) != FALSE
         || (effectiveHwnd != nullptr && effectiveHwnd != mainHwnd && IsIconic(effectiveHwnd) != FALSE);
 
-    if (foregroundHwnd != nullptr && IsWindow(foregroundHwnd)) {
+    if (foregroundHwnd != nullptr && foregroundHwnd != excludedOverlayHwnd && IsWindow(foregroundHwnd)) {
         DWORD fgPid = 0;
         GetWindowThreadProcessId(foregroundHwnd, &fgPid);
         if (fgPid == currentPid) {
@@ -257,7 +250,12 @@ TargetWindowObservation observeWindowInternal(QWidget *mainWindow, HWND foregrou
 
 TargetWindowObservation TargetDisplayController::observeWindow(QWidget *mainWindow)
 {
-    return observeWindowInternal(mainWindow, GetForegroundWindow());
+    return observeWindowInternal(mainWindow, GetForegroundWindow(), nullptr);
+}
+
+void *TargetDisplayController::activeOverlayHwnd() const
+{
+    return m_promptFrame ? m_promptFrame->overlayHwnd() : nullptr;
 }
 
 TargetWindowObservation TargetDisplayController::runObservation(QWidget *mainWindow) const
@@ -265,7 +263,8 @@ TargetWindowObservation TargetDisplayController::runObservation(QWidget *mainWin
 #ifdef QKM_AUTOMATION_TESTING
     if (m_testObserver) return m_testObserver(mainWindow);
 #endif
-    return observeWindow(mainWindow);
+    return observeWindowInternal(mainWindow, GetForegroundWindow(),
+                                 reinterpret_cast<HWND>(activeOverlayHwnd()));
 }
 
 void TargetDisplayController::pruneIfExpired()
@@ -298,6 +297,9 @@ void TargetDisplayController::resetActiveRecord(bool recordExpired)
     m_timerGeneration = 0;
     m_active = false;
     m_record = {};
+    if (m_promptFrame) {
+        m_promptFrame->clearIfGeneration(clearedGeneration);
+    }
     emit displayCleared(clearedGeneration);
 }
 
@@ -347,6 +349,15 @@ bool TargetDisplayController::startDisplay(const TargetDisplayOwner &owner,
     m_timerGeneration = m_record.displayGeneration;
     m_expiryTimer.start(m_ttlMs);
 
+    QJsonObject promptFrameState = TargetPromptFrame::inactiveStateJson();
+    if (mainWindow) {
+        if (!m_promptFrame) {
+            m_promptFrame = std::make_unique<TargetPromptFrame>();
+        }
+        m_promptFrame->startForTarget(mainWindow, obs.targetWidget.data(), obs.targetHwnd, m_record.displayGeneration);
+        promptFrameState = m_promptFrame->stateJson();
+    }
+
     emit displayStarted(obs.targetWidget.data(), m_record.displayGeneration);
 
     payloadOut = {
@@ -366,7 +377,7 @@ bool TargetDisplayController::startDisplay(const TargetDisplayOwner &owner,
         {QStringLiteral("target_role"), obs.targetRole},
         {QStringLiteral("failure_reason"), obs.failureReason.isEmpty() ? QJsonValue(QJsonValue::Null)
                                                                        : QJsonValue(obs.failureReason)},
-        {QStringLiteral("prompt_frame"), promptFramePlaceholder()},
+        {QStringLiteral("prompt_frame"), promptFrameState},
         {QStringLiteral("observed_at_utc"), nowUtc.toString(Qt::ISODateWithMs)},
     };
     if (!currentConfiguration.isEmpty()) {
@@ -430,6 +441,12 @@ bool TargetDisplayController::observeDisplay(const TargetDisplayOwner &owner,
         displayState = QStringLiteral("other_owner");
     }
 
+    QJsonObject promptFrameState = TargetPromptFrame::inactiveStateJson();
+    if (displayActive && m_promptFrame) {
+        m_promptFrame->syncTarget(mainWindow, obs.targetWidget.data(), obs.targetHwnd);
+        promptFrameState = m_promptFrame->stateJson();
+    }
+
     payloadOut = {
         {QStringLiteral("display_active"), displayActive},
         {QStringLiteral("display_state"), displayState},
@@ -447,7 +464,7 @@ bool TargetDisplayController::observeDisplay(const TargetDisplayOwner &owner,
         {QStringLiteral("target_role"), obs.targetRole},
         {QStringLiteral("failure_reason"), obs.failureReason.isEmpty() ? QJsonValue(QJsonValue::Null)
                                                                        : QJsonValue(obs.failureReason)},
-        {QStringLiteral("prompt_frame"), promptFramePlaceholder()},
+        {QStringLiteral("prompt_frame"), promptFrameState},
         {QStringLiteral("observed_at_utc"), nowUtc.toString(Qt::ISODateWithMs)},
     };
     if (!currentConfiguration.isEmpty()) {
@@ -565,10 +582,17 @@ void TargetDisplayController::setTtlMsForTest(int ttlMs)
     m_ttlMs = ttlMs > 0 ? ttlMs : DefaultTtlMs;
 }
 
-TargetWindowObservation TargetDisplayController::observeWindowWithForegroundForTest(
-    QWidget *mainWindow, void *foregroundHwnd)
+void *TargetDisplayController::promptFrameHwndForTest() const
 {
-    return observeWindowInternal(mainWindow, reinterpret_cast<HWND>(foregroundHwnd));
+    return activeOverlayHwnd();
+}
+
+TargetWindowObservation TargetDisplayController::observeWindowWithForegroundForTest(
+    QWidget *mainWindow, void *foregroundHwnd, void *excludedOverlayHwnd)
+{
+    return observeWindowInternal(mainWindow,
+                                 reinterpret_cast<HWND>(foregroundHwnd),
+                                 reinterpret_cast<HWND>(excludedOverlayHwnd));
 }
 #endif
 
@@ -589,7 +613,7 @@ QJsonObject targetWindowShowCapability()
             QStringLiteral("single_active_display_per_instance"),
             QStringLiteral("absolute_5_minute_ttl"),
             QStringLiteral("foreground_verified_uses_os_observation_only"),
-            QStringLiteral("prompt_frame_pending_design_58"),
+            QStringLiteral("prompt_frame_not_foreground_proof"),
         }},
     };
 }

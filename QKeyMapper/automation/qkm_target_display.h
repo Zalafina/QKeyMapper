@@ -11,10 +11,13 @@
 #include <QString>
 #include <QTimer>
 #include <functional>
+#include <memory>
 
 class QWidget;
 
 namespace QkmAutomation {
+
+class TargetPromptFrame;
 
 struct TargetDisplayOwner {
     QString connectionId;
@@ -39,6 +42,7 @@ struct TargetWindowObservation {
     QString targetRole = QStringLiteral("main_window");
     QString failureReason;
     QPointer<QWidget> targetWidget;
+    void *targetHwnd = nullptr;
 };
 
 class TargetDisplayController : public QObject {
@@ -86,7 +90,10 @@ public:
     using WindowObserver = std::function<TargetWindowObservation(QWidget *)>;
     void setWindowObserverForTest(WindowObserver observer);
     void setTtlMsForTest(int ttlMs);
-    static TargetWindowObservation observeWindowWithForegroundForTest(QWidget *mainWindow, void *foregroundHwnd);
+    void *promptFrameHwndForTest() const;
+    TargetPromptFrame *promptFrameForTest() const { return m_promptFrame.get(); }
+    static TargetWindowObservation observeWindowWithForegroundForTest(
+        QWidget *mainWindow, void *foregroundHwnd, void *excludedOverlayHwnd = nullptr);
 #endif
 
 signals:
@@ -105,6 +112,7 @@ private:
     };
 
     TargetWindowObservation runObservation(QWidget *mainWindow) const;
+    void *activeOverlayHwnd() const;
     void pruneIfExpired();
     void onExpiryTimeout();
     void resetActiveRecord(bool recordExpired);
@@ -117,6 +125,7 @@ private:
     QTimer m_expiryTimer;
     QString m_lastExpiredDisplayId;
     TargetDisplayOwner m_lastExpiredOwner;
+    std::unique_ptr<TargetPromptFrame> m_promptFrame;
 #ifdef QKM_AUTOMATION_TESTING
     WindowObserver m_testObserver;
 #endif

@@ -11,6 +11,7 @@
 #include "../../automation/qkm_safe_image_asset.h"
 #include "../../automation/qkm_diagnostic_events.h"
 #include "../../automation/qkm_target_display.h"
+#include "../../automation/qkm_target_prompt_frame.h"
 #include "../../qkm_mapping_source_access.h"
 #include "../../qkeymapper_qt_compat.h"
 #include "../../qkeymapper_constants.h"
@@ -19,12 +20,14 @@
 
 #include <QApplication>
 #include <QBuffer>
+#include <QClipboard>
 #include <QCloseEvent>
 #include <QCheckBox>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFileInfo>
 #include <QFile>
+#include <QGroupBox>
 #include <QImage>
 #include <QListWidget>
 #include <QSpinBox>
@@ -46,6 +49,7 @@
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QStyleOptionButton>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -237,6 +241,8 @@ private slots:
     void safeImageAssetAndTrayScanSecurity();
     void diagnosticEventLogAndArtifacts();
     void targetDisplayControllerLifecycle();
+    void targetPromptFrameLifecycle();
+    void controlDialogUxRefinements();
 };
 
 void McpControlTest::ibInputChangeArguments()
@@ -7833,8 +7839,14 @@ void McpControlTest::targetDisplayControllerLifecycle()
     QCOMPARE(showPayload.value(QStringLiteral("foreground_verified")).toBool(), false);
     QCOMPARE(showPayload.value(QStringLiteral("display_foreground_verified")).toBool(), false);
     QCOMPARE(showPayload.value(QStringLiteral("failure_reason")).toString(), QStringLiteral("not_foreground"));
-    QCOMPARE(showPayload.value(QStringLiteral("prompt_frame")).toObject().value(QStringLiteral("reason")).toString(),
-        QStringLiteral("design_58_pending"));
+    const QJsonObject pf = showPayload.value(QStringLiteral("prompt_frame")).toObject();
+    QCOMPARE(pf.value(QStringLiteral("supported")).toBool(), true);
+    QCOMPARE(pf.value(QStringLiteral("active")).toBool(), true);
+    QCOMPARE(pf.value(QStringLiteral("visible")).toBool(), false);
+    QCOMPARE(pf.value(QStringLiteral("phase")).toString(), QStringLiteral("hidden_target"));
+    QCOMPARE(pf.value(QStringLiteral("color")).toString(), QStringLiteral("#FFD400"));
+    QCOMPARE(pf.value(QStringLiteral("border_width_logical_px")).toInt(), 4);
+    QCOMPARE(pf.value(QStringLiteral("blink_interval_ms")).toInt(), 500);
     const QString gen1Id = showPayload.value(QStringLiteral("display_id")).toString();
     const QString gen1Expires = showPayload.value(QStringLiteral("expires_at_utc")).toString();
     QVERIFY(isValidTargetDisplayId(gen1Id));
@@ -7994,6 +8006,268 @@ void McpControlTest::targetDisplayControllerLifecycle()
     QCOMPARE(targetWindowShowCapability().value(QStringLiteral("required_scopes")).toInt(), int(Read | ShowWindows));
     QCOMPARE(targetWindowObserveCapability().value(QStringLiteral("id")).toString(), QStringLiteral("target.window.observe"));
     QCOMPARE(targetWindowObserveCapability().value(QStringLiteral("read_only")).toBool(), true);
+}
+
+void McpControlTest::targetPromptFrameLifecycle()
+{
+    QWidget target;
+    target.setWindowTitle(QStringLiteral("Design58Target"));
+    target.resize(340, 220);
+    target.move(120, 100);
+    target.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&target));
+
+    const HWND targetHwnd = reinterpret_cast<HWND>(target.internalWinId());
+    QVERIFY(targetHwnd != nullptr && IsWindow(targetHwnd));
+
+    TargetDisplayController controller(nullptr, 5000);
+    const TargetDisplayOwner owner{QStringLiteral("conn-58"), QString(32, QLatin1Char('9')), 1};
+    QJsonObject payload;
+    QString errCode;
+    QString errMsg;
+    QVERIFY(controller.startDisplay(owner, &target, {}, {}, payload, errCode, errMsg));
+
+    const QJsonObject pf = payload.value(QStringLiteral("prompt_frame")).toObject();
+    QCOMPARE(pf.value(QStringLiteral("supported")).toBool(), true);
+    QCOMPARE(pf.value(QStringLiteral("active")).toBool(), true);
+    QCOMPARE(pf.value(QStringLiteral("visible")).toBool(), true);
+    QCOMPARE(pf.value(QStringLiteral("phase")).toString(), QStringLiteral("lit"));
+    QCOMPARE(pf.value(QStringLiteral("color")).toString(), QStringLiteral("#FFD400"));
+    QCOMPARE(pf.value(QStringLiteral("border_width_logical_px")).toInt(), 4);
+    QCOMPARE(pf.value(QStringLiteral("blink_interval_ms")).toInt(), 500);
+    QCOMPARE(pf.value(QStringLiteral("display_generation")).toInt(), 1);
+    QVERIFY(pf.value(QStringLiteral("reason")).isNull());
+
+    auto *frame = controller.promptFrameForTest();
+    QVERIFY(frame != nullptr);
+    QVERIFY(frame->isFrameVisible());
+    const HWND overlayHwnd = reinterpret_cast<HWND>(controller.promptFrameHwndForTest());
+    QVERIFY(overlayHwnd != nullptr && overlayHwnd != targetHwnd && IsWindow(overlayHwnd));
+
+    // Verify native Win32 transparent click-through, non-activating, non-taskbar, non-topmost styles.
+    const LONG_PTR exStyle = GetWindowLongPtrW(overlayHwnd, GWL_EXSTYLE);
+    QVERIFY((exStyle & WS_EX_LAYERED) != 0);
+    QVERIFY((exStyle & WS_EX_TRANSPARENT) != 0);
+    QVERIFY((exStyle & WS_EX_NOACTIVATE) != 0);
+    QVERIFY((exStyle & WS_EX_TOOLWINDOW) != 0);
+    QVERIFY((exStyle & WS_EX_APPWINDOW) == 0);
+    QVERIFY((exStyle & WS_EX_TOPMOST) == 0);
+    QCOMPARE(reinterpret_cast<HWND>(GetWindowLongPtrW(overlayHwnd, GWLP_HWNDPARENT)), targetHwnd);
+
+    // Overlay HWND must never satisfy target foreground verification.
+    const auto overlayFgObs = TargetDisplayController::observeWindowWithForegroundForTest(
+        &target, reinterpret_cast<void *>(overlayHwnd), reinterpret_cast<void *>(overlayHwnd));
+    QVERIFY(!overlayFgObs.foregroundVerified);
+    QVERIFY(!overlayFgObs.foregroundBelongsToInstance);
+
+    // Blink must toggle lit -> dim within ~500ms without stealing foreground or changing generation.
+    QTRY_VERIFY_WITH_TIMEOUT(frame->isActive() && !frame->isLit(), 1200);
+    QJsonObject obsDim;
+    QVERIFY(controller.observeDisplay(owner, &target, QString(), {}, obsDim, errCode, errMsg));
+    QCOMPARE(obsDim.value(QStringLiteral("prompt_frame")).toObject().value(QStringLiteral("phase")).toString(),
+             QStringLiteral("dim"));
+
+    // Move and resize tracking keeps overlay aligned with target bounds.
+    const QRect beforeGeom = frame->geometry();
+    target.move(210, 170);
+    target.resize(420, 280);
+    QCoreApplication::processEvents();
+    QTRY_VERIFY_WITH_TIMEOUT(frame->geometry() != beforeGeom, 1000);
+    QVERIFY(frame->geometry().x() > beforeGeom.x());
+    QVERIFY(frame->geometry().width() > beforeGeom.width());
+
+    // Hiding target hides the overlay immediately (zero floating orphan frame); showing restores it within TTL.
+    target.hide();
+    QCoreApplication::processEvents();
+    QTRY_VERIFY_WITH_TIMEOUT(!frame->isFrameVisible(), 1000);
+    QJsonObject obsHidden;
+    QVERIFY(controller.observeDisplay(owner, &target, QString(), {}, obsHidden, errCode, errMsg));
+    QCOMPARE(obsHidden.value(QStringLiteral("prompt_frame")).toObject().value(QStringLiteral("visible")).toBool(), false);
+    QCOMPARE(obsHidden.value(QStringLiteral("prompt_frame")).toObject().value(QStringLiteral("phase")).toString(),
+             QStringLiteral("hidden_target"));
+
+    target.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&target));
+    QTRY_VERIFY_WITH_TIMEOUT(frame->isFrameVisible(), 1200);
+
+    // Stale generation clear must not disturb active generation.
+    frame->clearIfGeneration(999);
+    QVERIFY(frame->isActive());
+    QVERIFY(frame->isFrameVisible());
+
+    // Session close clears frame immediately and detaches Win32 owner.
+    controller.clearForSessionClosed();
+    QVERIFY(!frame->isActive());
+    QVERIFY(!frame->isFrameVisible());
+    QCOMPARE(GetWindowLongPtrW(overlayHwnd, GWLP_HWNDPARENT), LONG_PTR(0));
+
+    // Short TTL expiry clears frame automatically.
+    controller.setTtlMsForTest(220);
+    QJsonObject shortPayload;
+    QVERIFY(controller.startDisplay(owner, &target, {}, {}, shortPayload, errCode, errMsg));
+    QVERIFY(frame->isActive());
+    QVERIFY(frame->isFrameVisible());
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.isActive() && !frame->isActive() && !frame->isFrameVisible(), 1200);
+    target.close();
+}
+
+void McpControlTest::controlDialogUxRefinements()
+{
+    // 1. Verify all 10 newly approved EN/ZH/JA translations resolve from the compiled QM files.
+    struct TranslationRow {
+        const char *source;
+        const char *zh;
+        const char *en;
+        const char *ja;
+    };
+    const TranslationRow rows[] = {
+        {"MCP Interface and Startup",
+         "MCP 接口与启动",
+         "MCP Interface and Startup",
+         "MCP インターフェイスと起動設定"},
+        {"Connection info file:",
+         "连接信息文件：",
+         "Connection info file:",
+         "接続情報ファイル："},
+        {"Copy path",
+         "复制路径",
+         "Copy path",
+         "パスをコピー"},
+        {"Copied",
+         "已复制",
+         "Copied",
+         "コピー済み"},
+        {"MCP is enabled — Connected: %1",
+         "MCP 接口已启用 — 已连接：%1",
+         "MCP is enabled — Connected: %1",
+         "MCP は有効です — 接続中：%1"},
+        {"%1 [Connected]",
+         "%1 [已连接]",
+         "%1 [Connected]",
+         "%1 [接続中]"},
+        {"No paired clients yet.\nEnable MCP, then connect from your AI / Agent tool to approve pairing here.",
+         "尚无已配对客户端。\n启用 MCP 接口后，在 AI / Agent 工具中发起连接即可在此批准配对。",
+         "No paired clients yet.\nEnable MCP, then connect from your AI / Agent tool to approve pairing here.",
+         "ペアリング済みのクライアントはまだありません。\nMCP を有効にして AI / Agent ツールから接続すると、ここで承認できます。"},
+        {"Approve a new client (%1 s remaining)",
+         "批准新的客户端（剩余 %1 秒）",
+         "Approve a new client (%1 s remaining)",
+         "新しいクライアントを承認（残り %1 秒）"},
+        {"Pair ID: %1",
+         "配对 ID：%1",
+         "Pair ID: %1",
+         "ペア ID：%1"},
+        {"A new MCP client is requesting pairing approval. Open Agent / MCP Control within 60 seconds.",
+         "有新的 MCP 客户端请求配对批准，请在 60 秒内打开“Agent / MCP 控制”处理。",
+         "A new MCP client is requesting pairing approval. Open Agent / MCP Control within 60 seconds.",
+         "新しい MCP クライアントがペアリング承認を要求しています。60 秒以内に「Agent / MCP コントロール」を開いて確認してください。"},
+    };
+    for (int lang : {0, 1, 2}) {
+        QTranslator trObj;
+        QVERIFY(installUiTranslation(trObj, lang));
+        for (const auto &row : rows) {
+            const QString actual = trObj.translate("QkmAutomation::ControlDialog", row.source);
+            const char *expectedUtf8 = (lang == 0) ? row.zh : (lang == 1 ? row.en : row.ja);
+            QCOMPARE(actual, QString::fromUtf8(expectedUtf8));
+        }
+    }
+
+    // 2. Test copy button, cursorPosition(0), live connection status, and pairingPromptReady/countdown/time formatting.
+    QTranslator zhTranslator;
+    QVERIFY(installUiTranslation(zhTranslator, 0));
+    QTemporaryDir root(QDir::currentPath() + QStringLiteral("/ux-refine-XXXXXX"));
+    QVERIFY(root.isValid());
+    const QString directory = root.path() + QStringLiteral("/server");
+    PairCredentialStore store(directory, "test-ux-refine");
+    const PairCredential cred{
+        QString(32, QLatin1Char('c')),
+        QStringLiteral("QKeyMapper MCP bridge"),
+        1,
+        Read | Configure,
+        QByteArray(AuthSecretBytes, 'z')
+    };
+    PairStoreError storeError;
+    QVERIFY(store.save({cred}, storeError));
+
+    ControlDialog dialog(directory, "test-ux-refine");
+    fixture(dialog.server());
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+
+    auto *copyBtn = widget<QPushButton>(dialog, "mcpCopyConnection");
+    auto *connEdit = widget<QLineEdit>(dialog, "mcpConnection");
+    auto *statusLbl = widget<QLabel>(dialog, "mcpStatus");
+    auto *pairList = widget<QListWidget>(dialog, "mcpPairings");
+    QCOMPARE(copyBtn->focusPolicy(), Qt::NoFocus);
+    QVERIFY(!copyBtn->autoDefault());
+    QVERIFY(!copyBtn->isDefault());
+    QVERIFY(!copyBtn->isEnabled());
+    QVERIFY(!dialog.hasPendingPairing());
+
+    // Enable MCP and verify copy button + cursor position at start.
+    clickCheckBox(dialog, "mcpEnabled");
+    QVERIFY(dialog.server().isEnabled());
+    QVERIFY(copyBtn->isEnabled());
+    QCOMPARE(connEdit->cursorPosition(), 0);
+    QTest::mouseClick(copyBtn, Qt::LeftButton);
+    QCOMPARE(QApplication::clipboard()->text(), dialog.server().discoveryPath());
+    QCOMPARE(copyBtn->text(), ControlDialog::tr("Copied"));
+
+    // Live connected status via authenticated / sessionClosed signals.
+    emit dialog.server().authenticated(QStringLiteral("conn-ux-1"),
+        PairingInfo{cred.pairId, cred.clientName, cred.permissionEpoch, cred.scopes});
+    QCOMPARE(statusLbl->text(), ControlDialog::tr("MCP is enabled — Connected: %1").arg(cred.clientName));
+    QCOMPARE(pairList->count(), 1);
+    QVERIFY(pairList->item(0)->text().startsWith(ControlDialog::tr("%1 [Connected]").arg(cred.clientName)));
+    QCOMPARE(pairList->item(0)->toolTip(), ControlDialog::tr("Pair ID: %1").arg(cred.pairId));
+
+    emit dialog.server().sessionClosed();
+    QCOMPARE(statusLbl->text(), ControlDialog::tr("MCP is enabled"));
+    QVERIFY(!pairList->item(0)->text().contains(QStringLiteral("[已连接]")));
+
+    // Invalid peer executable must NOT emit pairingPromptReady.
+    QSignalSpy promptReadySpy(&dialog, &ControlDialog::pairingPromptReady);
+    ProcessIdentity invalidPeer{};
+    invalidPeer.processId = 0;
+    invalidPeer.creationTime = 0;
+    emit dialog.server().pairingRequested(PairingRequest{
+        QStringLiteral("invalid-req"), QStringLiteral("conn-invalid"), QStringLiteral("Bogus"), invalidPeer});
+    QCOMPARE(promptReadySpy.count(), 0);
+    QVERIFY(!dialog.hasPendingPairing());
+
+    // Valid peer emits pairingPromptReady, formats modern FILETIME cleanly, and starts countdown.
+    const auto own = queryProcessIdentity(GetCurrentProcessId());
+    QVERIFY(own.ok());
+    emit dialog.server().pairingRequested(PairingRequest{
+        QStringLiteral("valid-req"), QStringLiteral("conn-valid"), QStringLiteral("QKeyMapper MCP bridge"), own.identity});
+    QCOMPARE(promptReadySpy.count(), 1);
+    QVERIFY(dialog.hasPendingPairing());
+    const QString reqText = widget<QLabel>(dialog, "mcpPairRequest")->text();
+    QVERIFY(reqText.contains(QString::number(own.identity.processId)));
+    // Modern FILETIME should be formatted as YYYY-MM-DD HH:MM:SS rather than raw 18-digit integer.
+    QVERIFY(!reqText.contains(QString::number(own.identity.creationTime)));
+    QVERIFY(reqText.contains(QRegularExpression(QStringLiteral("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}"))));
+    QGroupBox *approvalBox = nullptr;
+    for (auto *box : dialog.findChildren<QGroupBox *>()) {
+        if (box->findChild<QPushButton *>(QStringLiteral("mcpApprove"))) {
+            approvalBox = box;
+            break;
+        }
+    }
+    QVERIFY(approvalBox != nullptr);
+    QVERIFY(approvalBox->isVisible());
+    QVERIFY(approvalBox->title().contains(QStringLiteral("剩余")));
+
+    // Rejecting clears pending state and resets approval box.
+    QTest::mouseClick(widget<QPushButton>(dialog, "mcpReject"), Qt::LeftButton);
+    QVERIFY(!dialog.hasPendingPairing());
+    QVERIFY(!approvalBox->isVisible());
+
+    // Disabling MCP resets copy feedback button back to "Copy path" and disables it.
+    clickCheckBox(dialog, "mcpEnabled");
+    QVERIFY(!dialog.server().isEnabled());
+    QVERIFY(!copyBtn->isEnabled());
+    QCOMPARE(copyBtn->text(), ControlDialog::tr("Copy path"));
 }
 
 #include "test_mcp_control.moc"
