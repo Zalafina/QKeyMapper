@@ -2,17 +2,22 @@
 #include "qkm_demo_mode.h"
 #include "qkm_ipc_frame.h"
 
+#include <QApplication>
 #include <QBuffer>
+#include <QClipboard>
 #include <QCoreApplication>
 #include <QCheckBox>
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
+#include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QPainter>
 #include <QPushButton>
 #include <QSaveFile>
 #include <QScopeGuard>
@@ -159,6 +164,60 @@ QLabel *plainLabel(QWidget *parent)
     return label;
 }
 
+QString formatFileTimeLocal(quint64 fileTime100ns)
+{
+    // Windows FILETIME counts 100ns ticks since 1601-01-01T00:00:00Z.
+    // Convert valid modern timestamps (2000..2100) to readable local time;
+    // fall back to the raw value for synthetic or out-of-range timestamps.
+    constexpr quint64 kWindowsToUnixEpoch100ns = Q_UINT64_C(116444736000000000);
+    constexpr quint64 kMinUnixMs = Q_UINT64_C(946684800000);   // 2000-01-01T00:00:00Z
+    constexpr quint64 kMaxUnixMs = Q_UINT64_C(4102444800000);  // 2100-01-01T00:00:00Z
+    if (fileTime100ns < kWindowsToUnixEpoch100ns) {
+        return QString::number(fileTime100ns);
+    }
+    const quint64 unixMs = (fileTime100ns - kWindowsToUnixEpoch100ns) / Q_UINT64_C(10000);
+    if (unixMs < kMinUnixMs || unixMs > kMaxUnixMs) {
+        return QString::number(fileTime100ns);
+    }
+    const QDateTime dt = QDateTime::fromMSecsSinceEpoch(static_cast<qint64>(unixMs));
+    if (!dt.isValid()) {
+        return QString::number(fileTime100ns);
+    }
+    return dt.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+}
+
+class PairingsListWidget final : public QListWidget {
+public:
+    explicit PairingsListWidget(QWidget *parent = nullptr)
+        : QListWidget(parent)
+    {
+    }
+
+    void setEmptyPlaceholder(QString text)
+    {
+        m_emptyPlaceholder = std::move(text);
+        if (viewport()) viewport()->update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *event) override
+    {
+        QListWidget::paintEvent(event);
+        if (count() != 0 || m_emptyPlaceholder.isEmpty() || !viewport()) return;
+        QPainter painter(viewport());
+        QColor hintColor = palette().color(QPalette::PlaceholderText);
+        if (!hintColor.isValid() || hintColor == palette().color(QPalette::Base)) {
+            hintColor = palette().color(QPalette::Disabled, QPalette::Text);
+        }
+        painter.setPen(hintColor);
+        const QRect area = viewport()->rect().adjusted(16, 12, -16, -12);
+        painter.drawText(area, Qt::AlignCenter | Qt::TextWordWrap, m_emptyPlaceholder);
+    }
+
+private:
+    QString m_emptyPlaceholder;
+};
+
 } // namespace
 
 ControlDialog::ControlDialog(QWidget *parent)
@@ -180,40 +239,69 @@ ControlDialog::ControlDialog(QString storeDirectory, QByteArray binding, QWidget
 {
     setObjectName(QStringLiteral("mcpControlDialog"));
     setMinimumWidth(540);
-    resize(650, 560);
+    resize(600, 440);
     auto *layout = new QVBoxLayout(this);
-    m_enabled = new QCheckBox(this);
+    layout->setContentsMargins(12, 12, 12, 12);
+    layout->setSpacing(10);
+
+    m_interfaceGroup = new QGroupBox(this);
+    auto *interfaceLayout = new QVBoxLayout(m_interfaceGroup);
+    interfaceLayout->setSpacing(6);
+    m_enabled = new QCheckBox(m_interfaceGroup);
     m_enabled->setObjectName(QStringLiteral("mcpEnabled"));
-    m_notice = plainLabel(this);
-    m_status = plainLabel(this);
+    m_status = plainLabel(m_interfaceGroup);
     m_status->setObjectName(QStringLiteral("mcpStatus"));
-    m_connection = new QLineEdit(this);
-    m_connection->setObjectName(QStringLiteral("mcpConnection"));
-    m_connection->setReadOnly(true);
-    layout->addWidget(m_enabled);
-    layout->addWidget(m_notice);
+    interfaceLayout->addWidget(m_enabled);
+    interfaceLayout->addWidget(m_status);
     auto *startupRow = new QHBoxLayout;
-    m_startupStatus = plainLabel(this);
+    startupRow->setSpacing(8);
+    m_startupStatus = plainLabel(m_interfaceGroup);
     m_startupStatus->setObjectName(QStringLiteral("mcpStartupStatus"));
-    m_saveStartup = new QPushButton(this);
+    m_saveStartup = new QPushButton(m_interfaceGroup);
     m_saveStartup->setObjectName(QStringLiteral("mcpSaveStartup"));
     m_saveStartup->setEnabled(!m_startupDirectory.isEmpty());
     startupRow->addWidget(m_startupStatus, 1);
     startupRow->addWidget(m_saveStartup);
-    layout->addLayout(startupRow);
-    layout->addWidget(m_status);
-    layout->addWidget(m_connection);
-    m_pairings = new QListWidget(this);
+    interfaceLayout->addLayout(startupRow);
+    m_notice = plainLabel(m_interfaceGroup);
+    interfaceLayout->addWidget(m_notice);
+    auto *connectionRow = new QHBoxLayout;
+    connectionRow->setSpacing(6);
+    m_connectionLabel = plainLabel(m_interfaceGroup);
+    m_connectionLabel->setWordWrap(false);
+    m_connection = new QLineEdit(m_interfaceGroup);
+    m_connection->setObjectName(QStringLiteral("mcpConnection"));
+    m_connection->setReadOnly(true);
+    m_copyConnection = new QPushButton(m_interfaceGroup);
+    m_copyConnection->setObjectName(QStringLiteral("mcpCopyConnection"));
+    m_copyConnection->setEnabled(false);
+    connectionRow->addWidget(m_connectionLabel);
+    connectionRow->addWidget(m_connection, 1);
+    connectionRow->addWidget(m_copyConnection);
+    interfaceLayout->addLayout(connectionRow);
+    layout->addWidget(m_interfaceGroup);
+
+    m_pairingsGroup = new QGroupBox(this);
+    auto *pairingsLayout = new QVBoxLayout(m_pairingsGroup);
+    pairingsLayout->setSpacing(8);
+    m_pairings = new PairingsListWidget(m_pairingsGroup);
     m_pairings->setObjectName(QStringLiteral("mcpPairings"));
     m_pairings->setWordWrap(true);
-    m_pairings->setMinimumHeight(85);
-    layout->addWidget(m_pairings);
-    m_revoke = new QPushButton(this);
-    m_revoke->setObjectName(QStringLiteral("mcpRevoke"));
-    m_windowPermissions = new QPushButton(this);
+    m_pairings->setMinimumHeight(110);
+    m_pairings->setSpacing(2);
+    pairingsLayout->addWidget(m_pairings, 1);
+    auto *pairActions = new QHBoxLayout;
+    pairActions->setSpacing(8);
+    m_windowPermissions = new QPushButton(m_pairingsGroup);
     m_windowPermissions->setObjectName(QStringLiteral("mcpWindowPermissions"));
-    layout->addWidget(m_windowPermissions);
-    layout->addWidget(m_revoke);
+    m_revoke = new QPushButton(m_pairingsGroup);
+    m_revoke->setObjectName(QStringLiteral("mcpRevoke"));
+    pairActions->addWidget(m_windowPermissions);
+    pairActions->addWidget(m_revoke);
+    pairActions->addStretch();
+    pairingsLayout->addLayout(pairActions);
+    layout->addWidget(m_pairingsGroup, 1);
+
     m_windowApproval = new QDialog(this);
     m_windowApproval->setObjectName(QStringLiteral("mcpWindowApproval"));
     m_windowApproval->setMinimumWidth(500);
@@ -239,8 +327,10 @@ ControlDialog::ControlDialog(QString storeDirectory, QByteArray binding, QWidget
     windowButtons->addWidget(m_windowClose);
     windowLayout->addLayout(windowButtons);
     connect(m_windowClose, &QPushButton::clicked, m_windowApproval, &QDialog::reject);
+
     m_approval = new QGroupBox(this);
     auto *approvalLayout = new QVBoxLayout(m_approval);
+    approvalLayout->setSpacing(6);
     m_request = plainLabel(m_approval);
     m_request->setObjectName(QStringLiteral("mcpPairRequest"));
     approvalLayout->addWidget(m_request);
@@ -260,10 +350,15 @@ ControlDialog::ControlDialog(QString storeDirectory, QByteArray binding, QWidget
     m_captureWindows = new QCheckBox(m_approval);
     m_captureWindows->setObjectName(QStringLiteral("mcpCaptureWindows"));
     approvalLayout->addWidget(m_read);
-    approvalLayout->addWidget(m_configure);
-    approvalLayout->addWidget(m_run);
-    approvalLayout->addWidget(m_showWindows);
-    approvalLayout->addWidget(m_captureWindows);
+    auto *permGrid = new QGridLayout;
+    permGrid->setContentsMargins(0, 0, 0, 0);
+    permGrid->setHorizontalSpacing(16);
+    permGrid->setVerticalSpacing(4);
+    permGrid->addWidget(m_configure, 0, 0);
+    permGrid->addWidget(m_run, 0, 1);
+    permGrid->addWidget(m_showWindows, 1, 0);
+    permGrid->addWidget(m_captureWindows, 1, 1);
+    approvalLayout->addLayout(permGrid);
     auto *buttons = new QHBoxLayout;
     m_approve = new QPushButton(m_approval);
     m_approve->setObjectName(QStringLiteral("mcpApprove"));
@@ -278,7 +373,7 @@ ControlDialog::ControlDialog(QString storeDirectory, QByteArray binding, QWidget
     m_close->setObjectName(QStringLiteral("mcpClose"));
     layout->addWidget(m_close, 0, Qt::AlignRight);
     // Use mouse-driven actions; keep selection and copying available by click.
-    for (QPushButton *button : {m_approve, m_reject, m_revoke, m_close, m_saveStartup, m_windowPermissions, m_windowApprove, m_windowClose}) {
+    for (QPushButton *button : {m_approve, m_reject, m_revoke, m_close, m_saveStartup, m_copyConnection, m_windowPermissions, m_windowApprove, m_windowClose}) {
         button->setAutoDefault(false);
         button->setFocusPolicy(Qt::NoFocus);
     }
@@ -286,8 +381,19 @@ ControlDialog::ControlDialog(QString storeDirectory, QByteArray binding, QWidget
         check->setFocusPolicy(Qt::NoFocus);
     for (QLineEdit *edit : {m_connection, m_executable}) edit->setFocusPolicy(Qt::ClickFocus);
     m_pairings->setFocusPolicy(Qt::ClickFocus);
+
+    m_pairingCountdownTimer.setInterval(1000);
+    connect(&m_pairingCountdownTimer, &QTimer::timeout, this, &ControlDialog::updateApprovalTitle);
+    m_copyFeedbackTimer.setSingleShot(true);
+    m_copyFeedbackTimer.setInterval(1500);
+    connect(&m_copyFeedbackTimer, &QTimer::timeout, this, [this]() {
+        m_copyFeedbackActive = false;
+        m_copyConnection->setText(tr("Copy path"));
+    });
+
     connect(m_enabled, &QCheckBox::toggled, this, &ControlDialog::setEnabledByUser);
     connect(m_saveStartup, &QPushButton::clicked, this, &ControlDialog::saveStartupChoice);
+    connect(m_copyConnection, &QPushButton::clicked, this, &ControlDialog::copyConnectionPath);
     connect(m_close, &QPushButton::clicked, this, &QDialog::close);
     connect(m_pairings, &QListWidget::itemSelectionChanged, this, [this]() {
         m_revoke->setEnabled(m_pairings->selectedItems().size() == 1);
@@ -316,6 +422,9 @@ ControlDialog::ControlDialog(QString storeDirectory, QByteArray binding, QWidget
             m_server.rejectPairing(m_pending.requestId);
             finishPending();
         } else {
+            // Stop the 60-second approval countdown once entering the proof/handshake stage.
+            stopPairingCountdown();
+            updateApprovalTitle();
             m_approve->setEnabled(false);
             m_configure->setEnabled(false);
             m_run->setEnabled(false);
@@ -341,15 +450,38 @@ ControlDialog::ControlDialog(QString storeDirectory, QByteArray binding, QWidget
         m_showWindows->setEnabled(true);
         m_captureWindows->setEnabled(true);
         m_approve->setEnabled(true);
+        m_pairingDeadline = QDeadlineTimer(60000);
+        m_pairingCountdownTimer.start();
         showPending();
         m_windowPermissions->setEnabled(false);
+        emit pairingPromptReady();
     });
     connect(&m_server, &AutomationSessionServer::pairingFinished, this,
         [this](const QString &id, bool, const QString &) {
             if (id == m_pending.requestId) finishPending();
             refresh();
         });
-    connect(&m_server, &AutomationSessionServer::enabledChanged, this, [this]() { refresh(); });
+    connect(&m_server, &AutomationSessionServer::authenticated, this,
+        [this](const QString &, const PairingInfo &pair) {
+            m_activePairId = pair.pairId;
+            m_activeClientName = pair.clientName;
+            refresh();
+        });
+    connect(&m_server, &AutomationSessionServer::sessionClosed, this, [this]() {
+        if (!m_activePairId.isEmpty() || !m_activeClientName.isEmpty()) {
+            m_activePairId.clear();
+            m_activeClientName.clear();
+            refresh();
+        }
+    });
+    connect(&m_server, &AutomationSessionServer::enabledChanged, this, [this](bool enabled) {
+        if (!enabled) {
+            m_activePairId.clear();
+            m_activeClientName.clear();
+            stopPairingCountdown();
+        }
+        refresh();
+    });
     connect(&m_server, &AutomationSessionServer::failed, this, [this](const QString &code) {
         m_failureCode = code; m_failed = true; refresh();
     });
@@ -357,24 +489,41 @@ ControlDialog::ControlDialog(QString storeDirectory, QByteArray binding, QWidget
     finishPending();
 }
 
+ControlDialog::~ControlDialog()
+{
+    m_pairingCountdownTimer.stop();
+    m_copyFeedbackTimer.stop();
+}
+
 QString ControlDialog::title()
 {
     return tr("Agent / MCP Control");
 }
 
+QString ControlDialog::pairingNotificationText()
+{
+    return tr("A new MCP client is requesting pairing approval. Open Agent / MCP Control within 60 seconds.");
+}
+
 void ControlDialog::retranslateUi()
 {
     setWindowTitle(title());
+    m_interfaceGroup->setTitle(tr("MCP Interface and Startup"));
     m_enabled->setText(tr("Enable MCP interface"));
     m_notice->setText(tr("Use the switch for this run. Save its current state for this user and executable.\nNormal and demo mode have separate startup choices.\nClosing this window does not disable MCP or change pairing permissions."));
     m_saveStartup->setText(tr("Save startup choice"));
     m_saveStartup->setToolTip(tr("Enable MCP before saving an enabled startup choice."));
+    m_connectionLabel->setText(tr("Connection info file:"));
     m_connection->setPlaceholderText(tr("MCP is disabled"));
     m_connection->setAccessibleName(tr("Connection information file"));
     m_connection->setToolTip(tr("Copy this path when configuring the MCP bridge. It contains no pairing key."));
+    m_copyConnection->setText(m_copyFeedbackActive ? tr("Copied") : tr("Copy path"));
+    m_pairingsGroup->setTitle(tr("Paired clients and permissions"));
     m_pairings->setAccessibleName(tr("Paired clients and permissions"));
+    static_cast<PairingsListWidget *>(m_pairings)->setEmptyPlaceholder(
+        tr("No paired clients yet.\nEnable MCP, then connect from your AI / Agent tool to approve pairing here."));
     m_revoke->setText(tr("Revoke selected pairing"));
-    m_approval->setTitle(tr("Approve a new client (within 60 seconds)"));
+    updateApprovalTitle();
     m_executable->setAccessibleName(tr("Verified client executable path"));
     m_read->setText(tr("Read state and configuration (required)"));
     m_configure->setText(tr("Change mappings and settings"));
@@ -453,12 +602,51 @@ void ControlDialog::saveStartupChoice()
     refresh();
 }
 
+void ControlDialog::copyConnectionPath()
+{
+    const QString path = m_connection->text();
+    if (path.isEmpty()) return;
+    if (QClipboard *clipboard = QApplication::clipboard()) {
+        clipboard->setText(path);
+    }
+    m_copyFeedbackActive = true;
+    m_copyConnection->setText(tr("Copied"));
+    m_copyFeedbackTimer.start();
+}
+
+void ControlDialog::updateApprovalTitle()
+{
+    if (!m_pending.requestId.isEmpty() && m_pairingCountdownTimer.isActive()) {
+        const qint64 remainingMs = m_pairingDeadline.remainingTime();
+        if (remainingMs <= 0) {
+            m_pairingCountdownTimer.stop();
+            m_approval->setTitle(tr("Approve a new client (%1 s remaining)").arg(0));
+            return;
+        }
+        const qint64 remainingSecs = (remainingMs + 999) / 1000;
+        m_approval->setTitle(tr("Approve a new client (%1 s remaining)").arg(remainingSecs));
+    } else {
+        m_approval->setTitle(tr("Approve a new client (within 60 seconds)"));
+    }
+}
+
+void ControlDialog::stopPairingCountdown()
+{
+    m_pairingCountdownTimer.stop();
+    m_pairingDeadline = QDeadlineTimer();
+}
+
 void ControlDialog::refresh()
 {
     const QSignalBlocker block(m_enabled);
     m_enabled->setChecked(m_server.isEnabled());
-    QString status = m_server.isEnabled() ? tr("MCP is enabled")
-                                         : tr("MCP is disabled");
+    QString status;
+    if (m_server.isEnabled() && !m_failed && !m_windowFailed && !m_activeClientName.isEmpty()) {
+        status = tr("MCP is enabled — Connected: %1").arg(m_activeClientName);
+    } else {
+        status = m_server.isEnabled() ? tr("MCP is enabled")
+                                      : tr("MCP is disabled");
+    }
     if (m_windowFailed) status += QStringLiteral("\n") + tr("The window permission update did not complete. MCP is disabled if saving failed.");
     else if (m_failed) status += tr("; the last operation failed. A revocation that was not saved did not succeed.");
     if (m_failed && (m_server.lastStoreError() == PairStoreError::Busy || m_failureCode == QStringLiteral("pair_store_busy")))
@@ -471,7 +659,18 @@ void ControlDialog::refresh()
         + tr("MCP could not be restored at startup.\nThe saved choice remains enabled. Check the current status.");
     m_startupStatus->setText(startup);
     m_status->setText(status);
-    m_connection->setText(m_server.isEnabled() ? m_server.discoveryPath() : QString());
+    const QString discoveryPath = m_server.isEnabled() ? m_server.discoveryPath() : QString();
+    m_connection->setText(discoveryPath);
+    m_connection->setCursorPosition(0);
+    m_connection->setToolTip(discoveryPath.isEmpty()
+        ? tr("Copy this path when configuring the MCP bridge. It contains no pairing key.")
+        : discoveryPath);
+    m_copyConnection->setEnabled(!discoveryPath.isEmpty());
+    if (discoveryPath.isEmpty() && m_copyFeedbackActive) {
+        m_copyFeedbackTimer.stop();
+        m_copyFeedbackActive = false;
+        m_copyConnection->setText(tr("Copy path"));
+    }
     const auto selectedItems = m_pairings->selectedItems();
     const QString selected = selectedItems.size() == 1 ? selectedItems.first()->data(Qt::UserRole).toString() : QString();
     m_pairings->clear();
@@ -486,11 +685,14 @@ void ControlDialog::refresh()
         if (pair.scopes & ExecuteCommands) scopes << tr("Execute commands");
         if (pair.scopes & ShowWindows) scopes << tr("Show windows");
         if (pair.scopes & CaptureWindows) scopes << tr("Capture windows");
-        auto *item = new QListWidgetItem(pair.clientName + QStringLiteral("\n") + scopes.join(QStringLiteral(", ")), m_pairings);
+        const bool isConnected = m_server.isEnabled() && !m_activePairId.isEmpty() && pair.pairId == m_activePairId;
+        const QString displayName = isConnected ? tr("%1 [Connected]").arg(pair.clientName) : pair.clientName;
+        auto *item = new QListWidgetItem(displayName + QStringLiteral("\n") + scopes.join(QStringLiteral(", ")), m_pairings);
         item->setData(Qt::UserRole, pair.pairId);
-        item->setToolTip(pair.pairId);
+        item->setToolTip(tr("Pair ID: %1").arg(pair.pairId));
         if (pair.pairId == selected) m_pairings->setCurrentItem(item);
     }
+    if (m_pairings->viewport()) m_pairings->viewport()->update();
     m_revoke->setEnabled(m_pairings->selectedItems().size() == 1);
     m_windowPermissions->setEnabled(m_server.isEnabled() && m_pending.requestId.isEmpty()
         && m_pairings->selectedItems().size() == 1);
@@ -541,17 +743,27 @@ void ControlDialog::showEvent(QShowEvent *event)
 
 void ControlDialog::showPending()
 {
-    m_approval->setVisible(!m_pending.requestId.isEmpty());
-    if (m_pending.requestId.isEmpty()) { m_request->clear(); m_executable->clear(); return; }
+    const bool hasPending = !m_pending.requestId.isEmpty();
+    m_approval->setVisible(hasPending);
+    updateApprovalTitle();
+    if (!hasPending) { m_request->clear(); m_executable->clear(); return; }
     m_request->setText(tr("Client name (self-reported): %1\nPID: %2; creation time: %3\nVerified executable:")
-        .arg(m_pending.clientName, QString::number(m_pending.peer.processId), QString::number(m_pending.peer.creationTime)));
+        .arg(m_pending.clientName, QString::number(m_pending.peer.processId), formatFileTimeLocal(m_pending.peer.creationTime)));
     // Keep even a long executable path selectable without pushing approval controls off screen.
     m_executable->setText(m_peerExecutable);
     m_executable->setCursorPosition(0);
+    if (layout()) {
+        layout()->activate();
+        const int neededHeight = minimumSizeHint().height();
+        if (height() < neededHeight) {
+            resize(width(), neededHeight);
+        }
+    }
 }
 
 void ControlDialog::finishPending()
 {
+    stopPairingCountdown();
     m_pending = {};
     m_peerExecutable.clear();
     showPending();

@@ -7289,6 +7289,62 @@ The saved choice remains enabled. Check the current status.</translation>
         <source>Enable MCP before saving an enabled startup choice.</source>
         <translation>Enable MCP before saving an enabled startup choice.</translation>
     </message>
+    <message>
+        <location filename="../automation/qkm_control_dialog.cpp" line="511"/>
+        <source>MCP Interface and Startup</source>
+        <translation>MCP Interface and Startup</translation>
+    </message>
+    <message>
+        <location filename="../automation/qkm_control_dialog.cpp" line="516"/>
+        <source>Connection info file:</source>
+        <translation>Connection info file:</translation>
+    </message>
+    <message>
+        <location filename="../automation/qkm_control_dialog.cpp" line="391"/>
+        <location filename="../automation/qkm_control_dialog.cpp" line="520"/>
+        <location filename="../automation/qkm_control_dialog.cpp" line="672"/>
+        <source>Copy path</source>
+        <translation>Copy path</translation>
+    </message>
+    <message>
+        <location filename="../automation/qkm_control_dialog.cpp" line="520"/>
+        <location filename="../automation/qkm_control_dialog.cpp" line="613"/>
+        <source>Copied</source>
+        <translation>Copied</translation>
+    </message>
+    <message>
+        <location filename="../automation/qkm_control_dialog.cpp" line="645"/>
+        <source>MCP is enabled — Connected: %1</source>
+        <translation>MCP is enabled — Connected: %1</translation>
+    </message>
+    <message>
+        <location filename="../automation/qkm_control_dialog.cpp" line="689"/>
+        <source>%1 [Connected]</source>
+        <translation>%1 [Connected]</translation>
+    </message>
+    <message>
+        <location filename="../automation/qkm_control_dialog.cpp" line="524"/>
+        <source>No paired clients yet.
+Enable MCP, then connect from your AI / Agent tool to approve pairing here.</source>
+        <translation>No paired clients yet.
+Enable MCP, then connect from your AI / Agent tool to approve pairing here.</translation>
+    </message>
+    <message>
+        <location filename="../automation/qkm_control_dialog.cpp" line="623"/>
+        <location filename="../automation/qkm_control_dialog.cpp" line="627"/>
+        <source>Approve a new client (%1 s remaining)</source>
+        <translation>Approve a new client (%1 s remaining)</translation>
+    </message>
+    <message>
+        <location filename="../automation/qkm_control_dialog.cpp" line="692"/>
+        <source>Pair ID: %1</source>
+        <translation>Pair ID: %1</translation>
+    </message>
+    <message>
+        <location filename="../automation/qkm_control_dialog.cpp" line="505"/>
+        <source>A new MCP client is requesting pairing approval. Open Agent / MCP Control within 60 seconds.</source>
+        <translation>A new MCP client is requesting pairing approval. Open Agent / MCP Control within 60 seconds.</translation>
+    </message>
 </context>
 <context>
     <name>QkmCrashMonitor</name>

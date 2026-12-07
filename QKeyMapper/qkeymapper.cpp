@@ -3824,6 +3824,8 @@ QKeyMapper::QKeyMapper(QWidget *parent) :
     m_CustomNotificationSetupDialog = new QNotificationSetupDialog(this);
     m_GeneralAdvancedDialog = new QGeneralAdvancedDialog(this);
     m_McpControlDialog = new QkmAutomation::ControlDialog(this);
+    connect(m_McpControlDialog, &QkmAutomation::ControlDialog::pairingPromptReady,
+        this, &QKeyMapper::presentMcpPairingPrompt);
     m_AutomationDiagnosticEvents = std::make_unique<QkmAutomation::DiagnosticEventLog>();
     m_AutomationTargetDisplay = std::make_unique<QkmAutomation::TargetDisplayController>(nullptr);
     m_McpControlDialog->server().setRequestHandler([this](QkmAutomation::AutomationRequest request) {
@@ -34769,9 +34771,45 @@ bool QKeyMapper::showMcpControlDialog()
     return m_McpControlDialog->isVisible();
 }
 
+void QKeyMapper::presentMcpPairingPrompt()
+{
+    if (!m_McpControlDialog || QkmAutomation::configurationOnlyDemo()) return;
+    if (m_McpControlDialog->isHidden()) {
+        const bool previousNoActivate = m_McpControlDialog->testAttribute(Qt::WA_ShowWithoutActivating);
+        const QPointer<QkmAutomation::ControlDialog> dialog = m_McpControlDialog;
+        const auto restoreNoActivate = qScopeGuard([dialog, previousNoActivate]() {
+            if (dialog) dialog->setAttribute(Qt::WA_ShowWithoutActivating, previousNoActivate);
+        });
+        m_McpControlDialog->setAttribute(Qt::WA_ShowWithoutActivating, true);
+        m_McpControlDialog->show();
+        m_McpControlDialog->raise();
+        QApplication::alert(m_McpControlDialog, 0);
+    } else if (m_McpControlDialog->isMinimized()) {
+        // Never call showNormal() here: Qt's Windows backend invokes SW_SHOWNORMAL which steals foreground focus.
+        QApplication::alert(m_McpControlDialog, 0);
+    } else if (!m_McpControlDialog->isActiveWindow()) {
+        QApplication::alert(m_McpControlDialog, 0);
+    }
+
+    // Owned QDialog shares its parent's taskbar entry; when the main window is hidden in the tray,
+    // also send a non-activating tray notification so the user has a visible cue and click target.
+    if (isHidden() && m_SysTrayIcon && m_SysTrayIcon->isVisible() && QSystemTrayIcon::supportsMessages()) {
+        m_SysTrayIcon->showMessage(
+            QkmAutomation::ControlDialog::title(),
+            QkmAutomation::ControlDialog::pairingNotificationText(),
+            QSystemTrayIcon::Information,
+            10000);
+    }
+}
+
 void QKeyMapper::initSysTrayIcon()
 {
     m_SysTrayIcon = new QSystemTrayIcon(this);
+    connect(m_SysTrayIcon, &QSystemTrayIcon::messageClicked, this, [this]() {
+        if (m_McpControlDialog && m_McpControlDialog->hasPendingPairing()) {
+            showMcpControlDialog();
+        }
+    });
     // m_SysTrayIcon->setIcon(QIcon(":/Blue1.ico"));
     // m_SysTrayIcon->setToolTip("QKeyMapper(" + tr("Idle") + ")");
 

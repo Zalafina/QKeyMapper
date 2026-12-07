@@ -7289,6 +7289,62 @@ The saved choice remains enabled. Check the current status.</source>
         <source>Enable MCP before saving an enabled startup choice.</source>
         <translation>起動時に有効にする設定を保存するには、先に MCP を有効にしてください。</translation>
     </message>
+    <message>
+        <location filename="../automation/qkm_control_dialog.cpp" line="511"/>
+        <source>MCP Interface and Startup</source>
+        <translation>MCP インターフェイスと起動設定</translation>
+    </message>
+    <message>
+        <location filename="../automation/qkm_control_dialog.cpp" line="516"/>
+        <source>Connection info file:</source>
+        <translation>接続情報ファイル：</translation>
+    </message>
+    <message>
+        <location filename="../automation/qkm_control_dialog.cpp" line="391"/>
+        <location filename="../automation/qkm_control_dialog.cpp" line="520"/>
+        <location filename="../automation/qkm_control_dialog.cpp" line="672"/>
+        <source>Copy path</source>
+        <translation>パスをコピー</translation>
+    </message>
+    <message>
+        <location filename="../automation/qkm_control_dialog.cpp" line="520"/>
+        <location filename="../automation/qkm_control_dialog.cpp" line="613"/>
+        <source>Copied</source>
+        <translation>コピー済み</translation>
+    </message>
+    <message>
+        <location filename="../automation/qkm_control_dialog.cpp" line="645"/>
+        <source>MCP is enabled — Connected: %1</source>
+        <translation>MCP は有効です — 接続中：%1</translation>
+    </message>
+    <message>
+        <location filename="../automation/qkm_control_dialog.cpp" line="689"/>
+        <source>%1 [Connected]</source>
+        <translation>%1 [接続中]</translation>
+    </message>
+    <message>
+        <location filename="../automation/qkm_control_dialog.cpp" line="524"/>
+        <source>No paired clients yet.
+Enable MCP, then connect from your AI / Agent tool to approve pairing here.</source>
+        <translation>ペアリング済みのクライアントはまだありません。
+MCP を有効にして AI / Agent ツールから接続すると、ここで承認できます。</translation>
+    </message>
+    <message>
+        <location filename="../automation/qkm_control_dialog.cpp" line="623"/>
+        <location filename="../automation/qkm_control_dialog.cpp" line="627"/>
+        <source>Approve a new client (%1 s remaining)</source>
+        <translation>新しいクライアントを承認（残り %1 秒）</translation>
+    </message>
+    <message>
+        <location filename="../automation/qkm_control_dialog.cpp" line="692"/>
+        <source>Pair ID: %1</source>
+        <translation>ペア ID：%1</translation>
+    </message>
+    <message>
+        <location filename="../automation/qkm_control_dialog.cpp" line="505"/>
+        <source>A new MCP client is requesting pairing approval. Open Agent / MCP Control within 60 seconds.</source>
+        <translation>新しい MCP クライアントがペアリング承認を要求しています。60 秒以内に「Agent / MCP コントロール」を開いて確認してください。</translation>
+    </message>
 </context>
 <context>
     <name>QkmCrashMonitor</name>

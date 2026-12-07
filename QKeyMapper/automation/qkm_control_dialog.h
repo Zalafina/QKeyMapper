@@ -2,7 +2,9 @@
 #define QKEYMAPPER_AUTOMATION_CONTROL_DIALOG_H
 
 #include "qkm_session_server.h"
+#include <QDeadlineTimer>
 #include <QDialog>
+#include <QTimer>
 #include <optional>
 
 class QCheckBox;
@@ -20,10 +22,16 @@ public:
     explicit ControlDialog(QWidget *parent = nullptr);
     ControlDialog(QString storeDirectory, QByteArray applicationBinding, QWidget *parent = nullptr,
                   QString startupDirectory = {}, QString pairDirectory = {});
+    ~ControlDialog() override;
     void restoreStartupChoice();
     void retranslateUi();
+    bool hasPendingPairing() const { return !m_pending.requestId.isEmpty(); }
     static QString title();
+    static QString pairingNotificationText();
     AutomationSessionServer &server() { return m_server; }
+
+signals:
+    void pairingPromptReady();
 
 protected:
     void done(int result) override;
@@ -37,6 +45,9 @@ private:
     void setEnabledByUser(bool enabled);
     void approveWindowPermissions();
     void saveStartupChoice();
+    void copyConnectionPath();
+    void updateApprovalTitle();
+    void stopPairingCountdown();
 
     QString m_storeDirectory;
     QString m_pairDirectory;
@@ -51,14 +62,24 @@ private:
     PairingRequest m_pending;
     QString m_peerExecutable;
     QString m_windowPairId;
+    QString m_activePairId;
+    QString m_activeClientName;
+    QDeadlineTimer m_pairingDeadline;
+    QTimer m_pairingCountdownTimer;
+    QTimer m_copyFeedbackTimer;
+    bool m_copyFeedbackActive = false;
     bool m_failed = false;
     bool m_windowFailed = false;
+    QGroupBox *m_interfaceGroup;
     QCheckBox *m_enabled;
     QLabel *m_notice;
     QLabel *m_startupStatus;
     QPushButton *m_saveStartup;
     QLabel *m_status;
+    QLabel *m_connectionLabel;
     QLineEdit *m_connection;
+    QPushButton *m_copyConnection;
+    QGroupBox *m_pairingsGroup;
     QListWidget *m_pairings;
     QPushButton *m_revoke;
     QPushButton *m_windowPermissions;

@@ -1431,6 +1431,7 @@ public:
     explicit QKeyMapper(QWidget *parent = Q_NULLPTR);
     ~QKeyMapper();
     bool showMcpControlDialog();
+    void presentMcpPairingPrompt();
     void recordExternalDiagnosticUnavailable(quint32 error);
     void recordExternalDiagnosticResult(const QkmDiagnostics::Result &result);
 
