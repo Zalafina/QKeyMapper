@@ -4,7 +4,7 @@
 
 ## 当前状态与填写规则
 
-> **最新基线（`DESIGN-58-B` ＋ Phase 1 MCP UI 优化 ＋ `REVIEW-FIX-58B-R1 [Gemini]`，基于已推远端 `b0dac253`，`2026-12-07`）**：当前源码已实现 **`31` 个 Rust MCP 工具（无 demo/backup 时 `26` 个）、`182` 项标准 / `174` 项演示映射变更能力（`qkm_get_capabilities` 总 `business_capabilities` 上轮标准实测 `193` / 演示静态口径 `184`）**；远端 `origin/codex/qkeymapper-mcp-control` 已推进至经 Codex r2 `PASS` 的 `b0dac253`（含 `TARGET-47-A`）；当前本地未推批次 `20261207_mcp_design_58b`（`472646ba` Phase 1 UI＋10 条三语 `.ts`/`.qm` → `ea0ae4f5` Phase 2 `DESIGN-58-B` `#FFD400` 4px 整窗提示框 → **`a6ddd697`** `code_head` r1 修复动态模态跟随、置顶邻窗 Z 序、普通窗跨屏不裁边、共享服务端审批期限与托盘点击门禁及 2 项低风险 P3 → 本纯文档交接尾段）已完成双 Qt 构建（Qt6 零警告，正式 Qt5 含 1 条既有批准 `qtmain.lib LNK4099` 豁免）与私有桌面组件测试（Qt6 全量 `94/94`、Qt5 定向 `13/13`），并保留 `ea0ae4f5`（`CB30095B`，禁用 FakerInput 连接）的深色 `Default` 实屏原件（5 个具名检查对象全通，6 张深色候选原图含本机路径／真实标题仅作本机证据），正报 Codex r1 复审（`post_review_action=pause_for_user`，未推送）。下方早期 `2026-10` 段落保留为历史演进记录；当前已交付能力与验收状态以[唯一主计划顶部卡片](qkeymapper_mcp_automation_plan_codex.md)及下表逐项标注为准。
+> **最新基线（`HELP-SYNC-289 [Gemini]`，基于已推远端 `ea32a1c9`，`2026-12-07`）**：当前源码已实现 **`31` 个 Rust MCP 工具（无 demo/backup 时 `26` 个）、`182` 项标准 / `174` 项演示映射变更能力（`qkm_get_capabilities` 总 `business_capabilities` 上轮标准实测 `193` / 演示静态口径 `184`）**；远端 `origin/codex/qkeymapper-mcp-control` 已推进至 `ea32a1c9`（含经 Codex r2 `PASS` 的 `61945002` `DESIGN-58-B` 与 `ea32a1c9` 中文离线手册 v1.2）；`HELP-SYNC-289` 在零新增工具／能力／权限／UI／翻译前提下将 `qkm_get_help`（`help.read`）由 3 个基础主题扩展为 **7 个结构化离线参考主题**（`topics_index`、`basic_mapping`、`extended_syntax`、`workflows_and_targets`、`diagnostics_and_ibinput`、`original_keys`、`mapping_keys`），100% 保持既有 3 主题响应与错误契约向后兼容，所有权限位／超时／外框／缓冲／排他上限常量均直接派生自 C++ 头文件，已通过静态 CRT Rust Sidecar（`60376E4C`、`cargo test` `84 passed`、`test_tool_contract.py` `8/8 PASS`）、正式 Qt 6.8.3 Release（`46362FEC`，0 warnings）、双 Qt 私有桌面组件测试（Qt6 全量 `94/94 PASS`、Qt5 定向 `4/4 PASS`）与 `test_ipc_interop.py`（保留 `transport_only` 拒接反例并新增 `enable-help` 7 主题双协议与 C++/Rust 枚举 1:1 校验），原件位于 `PC-W11` 被忽略目录 `out/mcp_help_289_20261207/`（不随 Git 同步，随仓测试脚本可重跑，本机日志向原机索取）。下方早期 `2026-10` 段落保留为历史演进记录；当前已交付能力与验收状态以[唯一主计划顶部卡片](qkeymapper_mcp_automation_plan_codex.md)及下表逐项标注为准。
 
 EDIT-COMMON-155 补充 Common 同表原键冲突：现有启用冲突行保持，当前行禁用或保持禁用，预览只列本行且没有连带确认。需要禁用其他表仍走 154 确认；独立 disabled 开关保持原守卫。[选定验收](mapping_edit_validation.md#edit-common-155common-同表原键冲突)。
 
@@ -111,11 +111,13 @@ QUERY-62-B：查询助手复用一次完整绑定编码，原完整哈希字节�
 
 WRITE-64-A／B：A 父源修复提交 7b188d5c；B 在真正空闲时短路源查找、保护按住原键，清理期间保留冻结源，明确 bypass／FakerInput 及虚拟键记账不变。B 三阶段前红／双 Qt 与 ASan 九绿、Default 标签和四原功能回归通过，详见 WRITE-20261024-64。仅为局部公共修复，原 CPU 波动／失败记录保留，不标记完整 R3、源写入安全或新增 MCP 能力。
 
-### 只读语法与键名帮助：HELP-66
+### 只读语法与键名帮助：HELP-66 ＋ HELP-SYNC-289
 
 qkm_get_help／help.read 使用既有 Read 权限。没有另造 GUI 编辑入口：original_keys／mapping_keys 直接读取 QItemSetupDialog 初始化并供现有校验器使用的有效列表；basic_mapping 复用现有常量，提供 A→B 示例、分隔符、等待／连发的毫秒范围／默认值及映射项重复含义。名称去空／去重、大小写敏感排序，offset／limit 严格校验，帧超限拒绝；不读取映射源、不写 dirty／INI、不产生输入。允许初始化后的只读查询，本轮实测停止态；运行态及完整语法／设备依赖后续补验。
 
 双 Qt 各两组功能边界（含 init／cleanup 各 4 passed）、正式 SDK 各 12 场景，Qt6 原 manifest 私有产品 12 场景及源查询 10 场景通过。实际键名数为原始 233／映射 244，仅描述该版本；分页与错误、状态及整份 INI 不变性已核对。reference_scope=parser_help_only，不把存在于解析器列表当作设备已连接或完整映射已校验，也不授编辑许可；M1／全部操作等价性仍未完成。详见 HELP-20261024-66。
+
+**`HELP-SYNC-289 [Gemini]`（2026-12-07）**：保持 `help.read` 能力 ID、`Read=1` 权限位、`31`（无 demo/backup `26`）工具数、`193` 标准 / `184` 演示总能力数以及旧 3 主题（`basic_mapping`／`original_keys`／`mapping_keys`）响应与错误契约 100% 兼容，将 `qkm_get_help` 扩展为按固定顺序排列的 **7 个离线参考主题**：`topics_index`（1 项目录索引与调用前置门禁）、`basic_mapping`（补充排他上限 `sequence_max_items_exclusive=1000000`）、`extended_syntax`（6 项分页：扩展键/宏/准星/鼠标/vJoy/VButton/`Run(...)` 与 `SendOnMapping*` 显式安全门禁及严格映射码）、`workflows_and_targets`（5 项分页：零参 `qkm_list_targets` 与 `qkm_import_target(discovery_file)`、受限显示/4px `#FFD400` 500ms 外框/300000ms TTL/60000ms 配对时限、权限位掩码、草稿预览应用与独立 `configuration.save` 流程、安全窗口角色）、`diagnostics_and_ibinput`（3 项分页：256 槽位 `diagnostic_events`、外部 `diagnostics` 只读快照及 `qkm_probe_ibinput` 空闲清理准入与 `(0,0)` 真实驱动报告提交说明）、`original_keys`、`mapping_keys`。所有数值直接派生自 C++ 头文件；已通过静态 CRT Sidecar（`60376E4C`、`cargo test` `84 passed`、`test_tool_contract.py` `8/8 PASS`）、正式 Qt6 Release（`46362FEC`，0 warnings）、双 Qt 私有桌面组件测试（Qt6 全量 `94/94 PASS`、Qt5 定向 `4/4 PASS`）与 `test_ipc_interop.py`（保留 `transport_only` `unsupported_capability` 反例并新增 `enable-help` 7 主题双协议＋C++/Rust 枚举 1:1 一致性验证）；真实 `QKeyMapper.exe` 端到端全量 7 主题复验留待后续产品综合收口。
 
 ### 逐项操作状态与拒绝保护：DESIGN-58（待实现／待验证）
 
@@ -243,7 +245,7 @@ ENV-38 保留为 PC-W10 的版本／漂移检查历史。ENV-39 已在 PC-W11 �
 
 | ID | 能力范围 | GUI／源码导航 | 共用链路与有效状态重点 | 阶段／拟定用例 |
 |---|---|---|---|---|
-| CAP-001 | 能力、实例、运行状态、目录／源快照及帮助 | [主窗口头文件](../../QKeyMapper/qkeymapper.h)、[主程序入口](../../QKeyMapper/main.cpp) | 摘要／目录／加载见 STATE-34／CAT-36／LOAD-37／41；初始静止源表／行见 SOURCE-42。其他配置／运行态／产品大结果待验，帮助及稳定编辑授权未接 | M1／API-STATUS-001 |
+| CAP-001 | 能力、实例、运行状态、目录／源快照及帮助 | [主窗口头文件](../../QKeyMapper/qkeymapper.h)、[主程序入口](../../QKeyMapper/main.cpp)、[帮助模块](../../QKeyMapper/automation/qkm_mapping_help.cpp) | 摘要／目录／加载见 STATE-34／CAT-36／LOAD-37／41；初始静止源表／行见 SOURCE-42；`HELP-66`＋`HELP-SYNC-289` 已交付 `qkm_get_help` 7 主题离线参考索引与双协议 C++/Rust 枚举一致校验。真产品 7 主题实跑与运行态大结果待综合收口 | M1／API-STATUS-001 |
 | MAP-001 | 普通映射新增／修改／删除 | [qkeymapper.cpp](../../QKeyMapper/qkeymapper.cpp)，`on_addmapdataButton_clicked()`；[映射项窗口](../../QKeyMapper/qitemsetupdialog.cpp) | 校验、数据来源、派生字段、冲突、刷新和 dirty。ROW-NOTE-182 选验当前可见源行单行备注、原字符保存及独立冷读 | M1／EQ-MAP-001 |
 | MAP-002 | 连发、锁定、长按／双击、时机、发送方式、抬起键 | [映射项窗口](../../QKeyMapper/qitemsetupdialog.cpp)、[映射引擎](../../QKeyMapper/qkeymapper_worker.cpp) | 所有参数与相互限制、实际有效数据、Worker 消费值、释放与保存 | M2-A／EQ-ITEM-001 |
 | MAP-003 | 映射码、浮动按钮样式码 | [qkeymapper.cpp](../../QKeyMapper/qkeymapper.cpp)，`applyMappingCodeToSourceRow()` | 解析不等于完整业务提交；运行状态、禁用保留、冲突及忽略字段 | M2-A／EQ-CODE-001 |

@@ -38,6 +38,52 @@ def new_discovery(output, name, user, value, *, private=True):
     return hint
 
 
+async def read_mapping_help(client, fixture):
+    fixture.command("enable-help")
+    await fixture.wait(lambda value: value.get("sequence") == fixture.sequence)
+
+    rust_help = next(tool for tool in (await client.list_tools()).tools if tool.name == "qkm_get_help")
+    rust_topics = rust_help.input_schema["properties"]["topic"]["enum"]
+
+    caps = (await call(client, "qkm_get_capabilities"))["result"]
+    assert caps["stage"] == "business"
+    help_cap = next(c for c in caps["business_capabilities"] if c["id"] == "help.read")
+    cpp_topics = help_cap["arguments_schema"]["properties"]["topic"]["enum"]
+    assert cpp_topics == rust_topics == [
+        "topics_index",
+        "basic_mapping",
+        "extended_syntax",
+        "workflows_and_targets",
+        "diagnostics_and_ibinput",
+        "original_keys",
+        "mapping_keys",
+    ], (cpp_topics, rust_topics)
+
+    index_page = (await call(client, "qkm_get_help", {"topic": "topics_index"}))["result"]
+    assert index_page["total"] == 1 and index_page["next_offset"] is None
+    assert [t["id"] for t in index_page["items"][0]["topics"]] == cpp_topics
+
+    basic_page = (await call(client, "qkm_get_help", {"topic": "basic_mapping"}))["result"]
+    assert basic_page["total"] == 1 and basic_page["items"][0]["sequence_max_items_exclusive"] == 1000000
+
+    ext_p1 = (await call(client, "qkm_get_help", {"topic": "extended_syntax", "offset": 0, "limit": 2}))["result"]
+    assert ext_p1["total"] == 6 and len(ext_p1["items"]) == 2 and ext_p1["next_offset"] == 2
+    ext_all = (await call(client, "qkm_get_help", {"topic": "extended_syntax"}))["result"]
+    assert len(ext_all["items"]) == 6 and ext_all["next_offset"] is None
+    await call(client, "qkm_get_help", {"topic": "extended_syntax", "offset": 7}, error="invalid_arguments")
+
+    wf_page = (await call(client, "qkm_get_help", {"topic": "workflows_and_targets"}))["result"]
+    assert wf_page["total"] == 5 and len(wf_page["items"]) == 5 and wf_page["next_offset"] is None
+
+    diag_page = (await call(client, "qkm_get_help", {"topic": "diagnostics_and_ibinput"}))["result"]
+    assert diag_page["total"] == 3 and len(diag_page["items"]) == 3 and diag_page["next_offset"] is None
+
+    orig_page = (await call(client, "qkm_get_help", {"topic": "original_keys", "offset": 0, "limit": 2}))["result"]
+    assert orig_page["total"] == 3 and len(orig_page["items"]) == 2 and orig_page["next_offset"] == 2
+    map_page = (await call(client, "qkm_get_help", {"topic": "mapping_keys"}))["result"]
+    assert map_page["total"] == 3 and map_page["next_offset"] is None
+
+
 async def read_wait_states(client, fixture, instance):
     async def set_observation(observation):
         fixture.command(observation)
@@ -250,8 +296,9 @@ async def exercise(args):
                 await call(client, "qkm_connect")
                 connected = await connection(client, "connected")
                 assert connected["scopes"] == 1
+                await read_mapping_help(client, fixture)
                 await read_wait_states(client, fixture, connected["instance"])
-            passed(f"{mode} bounded wait over private IPC, condition timeout, cancellation and transport timeout")
+            passed(f"{mode} bounded wait and 7-topic qkm_get_help enum parity over private IPC")
     finally:
         try:
             if store is not None and owns_credential:

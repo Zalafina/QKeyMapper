@@ -722,7 +722,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "读取基础映射语法、毫秒单位／范围／默认值和 A→B 示例，或分页查询产品解析器的真实按键名称。repeat 指映射项的重复设置，宏的 xN 语法另行校验。名称区分大小写；列表不证明设备可用，帮助不代替完整校验或编辑授权，实际可用操作仍以能力查询为准。offset 从 0 开始，limit 为 1–100；使用 next_offset 续页。只读，不停止映射。",
+      "description": "在已连接、完成目标绑定（多实例模式下）且具备 Read 权限后读取离线帮助：推荐先查 topics_index 获取全部分类与调用主线；另提供 basic_mapping（基础 A→B 与时间范围）、extended_syntax（序列／宏／文本／Tab／悬浮／手柄语法与安全门禁）、workflows_and_targets（多实例发现导入与绑定、五项权限、独立草稿编辑与 configuration.save 保存事务、启停与演示差异）、diagnostics_and_ibinput（诊断事件、外部诊断与受限 IbInput 探测规则），以及分页查询产品解析器的 original_keys／mapping_keys。名称区分大小写；列表不证明设备可用，帮助不代替完整校验、授权或 qkm_get_capabilities。offset 从 0 开始，limit 为 1–100；使用 next_offset 续页。只读，不停止映射。",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -742,7 +742,11 @@
           },
           "topic": {
             "enum": [
+              "topics_index",
               "basic_mapping",
+              "extended_syntax",
+              "workflows_and_targets",
+              "diagnostics_and_ibinput",
               "original_keys",
               "mapping_keys"
             ],

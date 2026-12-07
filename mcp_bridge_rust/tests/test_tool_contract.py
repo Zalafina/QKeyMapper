@@ -1369,6 +1369,19 @@ async def check_contract(exe):
             assert set(feature_rule["required"]) == set(common_feature)
             assert feature_rule["properties"]["common_feature_enabled"] == {"type": "boolean"}
             assert collapse_rule["properties"]["common_feature_enabled"] == {"type": "null"}
+            help_schema = next(tool.input_schema for tool in tools if tool.name == "qkm_get_help")
+            assert help_schema["properties"]["topic"]["enum"] == [
+                "topics_index",
+                "basic_mapping",
+                "extended_syntax",
+                "workflows_and_targets",
+                "diagnostics_and_ibinput",
+                "original_keys",
+                "mapping_keys",
+            ]
+            for topic in help_schema["properties"]["topic"]["enum"]:
+                Draft202012Validator(help_schema).validate({"topic": topic})
+                Draft202012Validator(help_schema).validate({"topic": topic, "offset": 0, "limit": 10})
             for name in ("qkm_unknown", DEMO_STATE, DEMO_MAPPING):
                 unknown = await client.call_tool(name)
                 assert unknown.is_error is True and unknown.structured_content is None
@@ -1376,7 +1389,12 @@ async def check_contract(exe):
                 ("qkm_get_help", {"topic": "basic_mapping"}, (
                     {}, {"topic": "unknown"}, {"topic": True}, {"topic": "mapping_keys", "offset": -1},
                     {"topic": "original_keys", "limit": 101}, {"topic": "original_keys", "offset": 1.0},
-                    {"topic": "original_keys", "limit": None}, {"topic": "basic_mapping", "extra": True})),
+                    {"topic": "original_keys", "limit": None}, {"topic": "basic_mapping", "extra": True},
+                    {"topic": "topics_index", "limit": 0}, {"topic": "extended_syntax", "offset": -1})),
+                ("qkm_get_help", {"topic": "topics_index"}, ()),
+                ("qkm_get_help", {"topic": "extended_syntax", "offset": 0, "limit": 2}, ()),
+                ("qkm_get_help", {"topic": "workflows_and_targets"}, ()),
+                ("qkm_get_help", {"topic": "diagnostics_and_ibinput"}, ()),
                 ("qkm_query", {"entity": "tabs"}, (
                     {"entity": "unknown"}, {"entity": "tabs", "offset": True},
                     {"entity": "tabs", "offset": 2147483648}, {"entity": "tabs", "limit": 0},

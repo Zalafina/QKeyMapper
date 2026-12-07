@@ -7,7 +7,11 @@ use serde_json::Value;
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Topic {
+    TopicsIndex,
     BasicMapping,
+    ExtendedSyntax,
+    WorkflowsAndTargets,
+    DiagnosticsAndIbinput,
     OriginalKeys,
     MappingKeys,
 }
@@ -5188,6 +5192,26 @@ mod tests {
                 "qkm_get_help",
                 json!({"topic": "basic_mapping"}),
                 json!({"topic": "basic_mapping", "offset": 0, "limit": 50}),
+            ),
+            (
+                "qkm_get_help",
+                json!({"topic": "topics_index"}),
+                json!({"topic": "topics_index", "offset": 0, "limit": 50}),
+            ),
+            (
+                "qkm_get_help",
+                json!({"topic": "extended_syntax", "offset": 2, "limit": 3}),
+                json!({"topic": "extended_syntax", "offset": 2, "limit": 3}),
+            ),
+            (
+                "qkm_get_help",
+                json!({"topic": "workflows_and_targets"}),
+                json!({"topic": "workflows_and_targets", "offset": 0, "limit": 50}),
+            ),
+            (
+                "qkm_get_help",
+                json!({"topic": "diagnostics_and_ibinput", "offset": 1, "limit": 2}),
+                json!({"topic": "diagnostics_and_ibinput", "offset": 1, "limit": 2}),
             ),
             (
                 "qkm_query",
