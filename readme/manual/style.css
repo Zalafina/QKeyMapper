@@ -69,6 +69,14 @@ main { margin-left: 324px; min-height: 100vh; }
 .copy-entry > a { min-width: 0; max-width: 100%; }
 .copy-code { flex-shrink: 0; min-width: 60px; padding: 1px 4px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); color: var(--text); font-size: 16px; line-height: 1.7; }
 .copy-code:hover { background: var(--hover); }
+.copy-block { margin: 18px 0 24px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--surface); }
+.copy-block-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 16px; background: var(--raised); border-bottom: 1px solid var(--line); }
+.copy-block-title { font-size: 16px; font-weight: 600; color: var(--heading); }
+.copy-block-btn { flex-shrink: 0; min-height: 36px; padding: 4px 14px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); color: var(--text); font-size: 16px; line-height: 1.5; }
+.copy-block-btn:hover { background: var(--hover); }
+.copy-block pre { margin: 0; padding: 14px 16px; background: var(--code); color: var(--text); overflow-x: auto; font: 16px/1.7 Consolas, "Microsoft YaHei", monospace; }
+.copy-block.prompt-block pre { white-space: pre-wrap; word-break: break-word; overflow-wrap: break-word; font-family: "Microsoft YaHei", "Segoe UI", sans-serif; }
+.copy-block pre code { display: block; border: 0; padding: 0; background: transparent; color: inherit; font: inherit; white-space: inherit; word-break: inherit; overflow-wrap: inherit; }
 .stop-link { color: var(--emergency-title); font-size: 16px; }
 .stop-link small { color: var(--secondary); font-size: 16px; margin-left: 4px; }
 .reader { max-width: 1080px; margin: auto; padding: 42px 46px 24px; }
@@ -183,7 +191,7 @@ footer a { margin-left: 12px; }
   .skip { left: 20px; }
 }
 @media print {
-  .sidebar, .topline, footer, .lightbox, .copy-code { display: none !important; }
+  .sidebar, .topline, footer, .lightbox, .copy-code, .copy-block-btn { display: none !important; }
   main { margin: 0; }
   body { background: #fff; color: #222; }
   .reader { max-width: none; padding: 0; }
@@ -195,7 +203,9 @@ footer a { margin-left: 12px; }
   .callout, .direction, .split > div { background: #f0f4f5; border-color: #a4acb4; }
   .emergency-card { background: #fff4dd; border-color: #a67a29; }
   .emergency-card strong { color: #714500 !important; }
-  th, kbd, code, figure, .image-button { background: #f4f4f4; color: #222; }
+  th, kbd, code, figure, .image-button, .copy-block pre { background: #f4f4f4; color: #222; }
+  .copy-block { break-inside: avoid; border-color: #aaa; }
+  .copy-block pre { white-space: pre-wrap; }
   .tag, .planned span { background: #eee; color: #444; }
   figure { break-inside: avoid; border-color: #aaa; }
   .image-button:after { display: none; }

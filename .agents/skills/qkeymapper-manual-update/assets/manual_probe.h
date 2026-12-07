@@ -25,8 +25,18 @@
 #include <QRegularExpression>
 #include <QHeaderView>
 #include <QCheckBox>
+#include <QLocalSocket>
+#include <QBuffer>
+#include <QEventLoop>
+#include <QImage>
+#include <QPainter>
 #include "qignorewindowinfolistdialog.h"
+#include "automation/qkm_control_dialog.h"
+#include "automation/qkm_ipc_frame.h"
+#include "automation/qkm_auth_proof.h"
+#include "automation/qkm_target_prompt_frame.h"
 #include <windows.h>
+#include <dwmapi.h>
 
 namespace ManualProbe {
 inline QString directory() { return qEnvironmentVariable("QKM_MANUAL_SESSION"); }
@@ -46,7 +56,39 @@ class Controller final:public QObject {
     QWidget demo;
     QJsonArray regexResults;
     QJsonArray mappingResults;
+    QJsonObject promptFrameInfo;
+    QkmAutomation::ControlDialog *mcpDialog=nullptr;
+    QLocalSocket *mcpSocket=nullptr;
+    QkmAutomation::TargetPromptFrame *promptFrame=nullptr;
+    QByteArray mcpClientNonce;
     bool busy=false;
+    static QString neutralMcpDiscoveryPath() {
+        return QString::fromUtf8("C:/Users/<用户名>/AppData/Local/QKeyMapper/MCP/targets-v2/85546c5304014de2acc41e5cd25a49fad0549be0d6917a267fb01b4808ef4241/sessions/1/instance.json");
+    }
+    static QString neutralMcpExecutablePath() {
+        return QStringLiteral("D:\\Tools\\QKeyMapper\\qkeymapper_mcp.exe");
+    }
+    void applyNeutralMcpPaths() {
+        if(!mcpDialog)return;
+        if(auto *conn=mcpDialog->findChild<QLineEdit *>("mcpConnection"); conn && !conn->text().isEmpty()) {
+            conn->setText(neutralMcpDiscoveryPath());
+            conn->setCursorPosition(0);
+        }
+        if(auto *exe=mcpDialog->findChild<QLineEdit *>("mcpClientExecutable"); exe && !exe->text().isEmpty()) {
+            exe->setText(neutralMcpExecutablePath());
+            exe->setCursorPosition(0);
+        }
+    }
+    void cleanupMcpDemo() {
+        if(promptFrame){promptFrame->clear();delete promptFrame;promptFrame=nullptr;}
+        if(mcpSocket){mcpSocket->abort();delete mcpSocket;mcpSocket=nullptr;}
+        if(mcpDialog){
+            if(auto *wa=mcpDialog->findChild<QDialog *>("mcpWindowApproval"); wa && wa->isVisible())wa->reject();
+            mcpDialog->close();
+            delete mcpDialog;
+            mcpDialog=nullptr;
+        }
+    }
     QWidget *root(const QJsonObject &c) {
         const QString name=c["root"].toString();
         if(name.isEmpty() || name=="main")return main;
@@ -80,6 +122,10 @@ class Controller final:public QObject {
         }
         if(auto *popup=QApplication::activePopupWidget())roots["popup"]=state(popup);
         if(auto *rules=QIgnoreWindowInfoListDialog::getInstance())roots["rules"]=state(rules);
+        if(mcpDialog && mcpDialog->isVisible()){
+            roots["mcp"]=state(mcpDialog);
+            if(auto *wa=mcpDialog->findChild<QDialog *>("mcpWindowApproval"); wa && wa->isVisible())roots["mcpWindowApproval"]=state(wa);
+        }
         QJsonArray processes;auto *processTable=main->findChild<QTableWidget *>("processinfoTable");
         for(int i=0;i<processTable->rowCount();++i){QJsonArray cells;for(int j=0;j<processTable->columnCount();++j)cells.append(processTable->item(i,j)->text());processes.append(cells);}
         QJsonObject fields;for(auto *line:main->findChildren<QLineEdit *>())fields[line->objectName()]=line->text();
@@ -88,7 +134,7 @@ class Controller final:public QObject {
             if(auto *b=qobject_cast<QAbstractButton *>(w))labels[w->objectName()]=b->text();
             if(auto *c=qobject_cast<QComboBox *>(w)) {QJsonArray options;for(int i=0;i<c->count();++i)options.append(c->itemText(i));labels[w->objectName()]=options;}
         }
-        QJsonObject result{{"id",id},{"roots",roots},{"extra",QJsonObject{{"error",error},{"rows",rows},{"labels",labels},{"tabs",tabs},{"widgets",widgets},{"processes",processes},{"fields",fields},{"regexResults",regexResults},{"mappingResults",mappingResults}}}};
+        QJsonObject result{{"id",id},{"roots",roots},{"extra",QJsonObject{{"error",error},{"rows",rows},{"labels",labels},{"tabs",tabs},{"widgets",widgets},{"processes",processes},{"fields",fields},{"regexResults",regexResults},{"mappingResults",mappingResults},{"promptFrame",promptFrameInfo}}}};
         QFile f(directory()+"/response_"+id+".json");if(!f.open(QIODevice::WriteOnly))qFatal("Cannot write manual observer state");f.write(QJsonDocument(result).toJson());
     }
     void command() {
@@ -100,7 +146,7 @@ class Controller final:public QObject {
         QFile f(directory()+"/request.json");if(!f.open(QIODevice::ReadOnly))return;
         const auto c=QJsonDocument::fromJson(f.readAll()).object();f.close();f.remove();
         const QString id=c["id"].toString(),action=c["action"].toString();QString error;
-        if(action=="quit") {if(auto *e=QItemSetupDialog::getInstance())e->hide();record(id);QTimer::singleShot(200,qApp,&QCoreApplication::quit);return;}
+        if(action=="quit") {cleanupMcpDemo();if(auto *e=QItemSetupDialog::getInstance())e->hide();record(id);QTimer::singleShot(200,qApp,&QCoreApplication::quit);return;}
         QWidget *r=root(c);const QString name=c["name"].toString();
         if(!r){record(id,"Requested root is missing or ambiguous");return;}
         // The observer is for editing/capture, never mapping, drivers or OS settings.
@@ -218,8 +264,150 @@ class Controller final:public QObject {
             if(!QMetaObject::invokeMethod(main,"openCurrentMappingItemSetupDialog",Qt::DirectConnection))error="Editor opener unavailable";
         } else if(action=="hide-editor")QItemSetupDialog::getInstance()->hide();
         else if(action=="menu") {auto *button=main->findChild<QToolButton *>("keymapButton");if(button && button->menu())button->menu()->popup(button->mapToGlobal(QPoint(0,0)));}
+        else if(action=="mcp-open-enabled") {
+            cleanupMcpDemo();
+            const QString mcpStore=QDir(directory()).filePath(QStringLiteral("mcp_demo/runtime"));
+            const QString mcpStartup=QDir(directory()).filePath(QStringLiteral("mcp_demo/startup"));
+            mcpDialog=new QkmAutomation::ControlDialog(mcpStore,QByteArray(32,'m'),main,mcpStartup,{});
+            mcpDialog->move(240,140);
+            mcpDialog->show();
+            if(auto *cb=mcpDialog->findChild<QCheckBox *>("mcpEnabled"))cb->click();
+            if(!mcpDialog->server().isEnabled())error="Failed to enable isolated MCP demo listener";
+            else applyNeutralMcpPaths();
+        } else if(action=="mcp-request-pairing") {
+            if(!mcpDialog || !mcpDialog->server().isEnabled()){error="Isolated MCP demo dialog is not enabled";}
+            else {
+                if(mcpSocket){mcpSocket->abort();delete mcpSocket;mcpSocket=nullptr;}
+                mcpSocket=new QLocalSocket(this);
+                mcpClientNonce=QkmAutomation::secureRandomSecret();
+                bool sent=false;
+                auto sendReq=[this,&sent](){
+                    if(sent || !mcpSocket)return;
+                    sent=true;
+                    QkmAutomation::FrameError fe=QkmAutomation::FrameError::None;
+                    const QByteArray frame=QkmAutomation::encodeFrame({
+                        {QStringLiteral("version"),QkmAutomation::HandshakeVersion},
+                        {QStringLiteral("type"),QStringLiteral("pair.request")},
+                        {QStringLiteral("instance"),mcpDialog->server().instanceId()},
+                        {QStringLiteral("client_name"),QStringLiteral("QKeyMapper MCP bridge")},
+                        {QStringLiteral("client_nonce"),QString::fromLatin1(mcpClientNonce.toHex())}
+                    },QkmAutomation::MaxHandshakePayload,fe);
+                    if(!frame.isEmpty()){mcpSocket->write(frame);mcpSocket->flush();}
+                };
+                QEventLoop loop;
+                bool ready=false;
+                auto connPrompt=connect(mcpDialog,&QkmAutomation::ControlDialog::pairingPromptReady,&loop,[&](){ready=true;loop.quit();});
+                connect(mcpSocket,&QLocalSocket::connected,this,sendReq);
+                QTimer timeout;timeout.setSingleShot(true);
+                connect(&timeout,&QTimer::timeout,&loop,&QEventLoop::quit);
+                timeout.start(4000);
+                mcpSocket->connectToServer(mcpDialog->server().pipeName());
+                if(mcpSocket->state()==QLocalSocket::ConnectedState)sendReq();
+                if(!ready)loop.exec();
+                disconnect(connPrompt);
+                if(!ready || !mcpDialog->hasPendingPairing())error="Timed out waiting for MCP pairing prompt";
+                else applyNeutralMcpPaths();
+            }
+        } else if(action=="mcp-approve-and-connect") {
+            if(!mcpDialog || !mcpSocket || !mcpDialog->hasPendingPairing()){error="No pending MCP pairing to approve";}
+            else {
+                if(auto *cfg=mcpDialog->findChild<QCheckBox *>("mcpConfigure"))cfg->setChecked(true);
+                if(auto *sw=mcpDialog->findChild<QCheckBox *>("mcpShowWindows"))sw->setChecked(true);
+                QByteArray rxBuf;
+                bool confirmed=false;
+                bool authed=false;
+                QEventLoop loop;
+                auto connAuth=connect(&mcpDialog->server(),&QkmAutomation::AutomationSessionServer::authenticated,&loop,[&](const QString &,const QkmAutomation::PairingInfo &){authed=true;loop.quit();});
+                auto connRead=connect(mcpSocket,&QLocalSocket::readyRead,&loop,[&](){
+                    rxBuf.append(mcpSocket->readAll());
+                    if(confirmed || rxBuf.size()<4)return;
+                    QBuffer buf(&rxBuf);buf.open(QIODevice::ReadOnly);
+                    QkmAutomation::FrameReader reader(QkmAutomation::MaxFramePayload);
+                    QJsonObject msg;
+                    if(reader.read(buf,msg)!=QkmAutomation::FrameReadResult::Message)return;
+                    rxBuf.remove(0,static_cast<int>(buf.pos()));
+                    if(msg.value(QStringLiteral("type")).toString()!=QStringLiteral("pair.grant"))return;
+                    const auto ownId=QkmAutomation::queryProcessIdentity(GetCurrentProcessId()).identity;
+                    QkmAutomation::AuthBinding binding;
+                    binding.instanceId=msg.value(QStringLiteral("instance")).toString();
+                    binding.pairId=msg.value(QStringLiteral("pair_id")).toString();
+                    binding.permissionEpoch=msg.value(QStringLiteral("epoch")).toString().toULongLong();
+                    binding.client=ownId;
+                    binding.server=ownId;
+                    binding.client.processId=msg.value(QStringLiteral("client_pid")).toString().toUInt();
+                    binding.client.creationTime=msg.value(QStringLiteral("client_created")).toString().toULongLong();
+                    binding.server.processId=msg.value(QStringLiteral("server_pid")).toString().toUInt();
+                    binding.server.creationTime=msg.value(QStringLiteral("server_created")).toString().toULongLong();
+                    binding.clientNonce=mcpClientNonce;
+                    const QByteArray serverNonce=QByteArray::fromHex(msg.value(QStringLiteral("server_nonce")).toString().toLatin1());
+                    const QByteArray secret=QByteArray::fromHex(msg.value(QStringLiteral("secret")).toString().toLatin1());
+                    const QByteArray proof=QkmAutomation::authenticationProof(binding,serverNonce,QkmAutomation::ProofRole::PairingConfirmation,secret);
+                    QkmAutomation::FrameError fe=QkmAutomation::FrameError::None;
+                    const QByteArray reply=QkmAutomation::encodeFrame({
+                        {QStringLiteral("type"),QStringLiteral("pair.confirm")},
+                        {QStringLiteral("proof"),QString::fromLatin1(proof.toHex())}
+                    },QkmAutomation::MaxFramePayload,fe);
+                    if(!reply.isEmpty()){confirmed=true;mcpSocket->write(reply);mcpSocket->flush();}
+                });
+                QTimer timeout;timeout.setSingleShot(true);
+                connect(&timeout,&QTimer::timeout,&loop,&QEventLoop::quit);
+                timeout.start(4000);
+                if(auto *approve=mcpDialog->findChild<QPushButton *>("mcpApprove"))approve->click();
+                if(!authed)loop.exec();
+                disconnect(connRead);
+                disconnect(connAuth);
+                if(!authed)error="Timed out completing isolated MCP pairing handshake";
+                else {
+                    if(auto *list=mcpDialog->findChild<QListWidget *>("mcpPairings"); list && list->count()>0){
+                        list->setCurrentRow(0);
+                        list->item(0)->setSelected(true);
+                    }
+                    applyNeutralMcpPaths();
+                }
+            }
+        } else if(action=="mcp-open-window-permissions") {
+            if(!mcpDialog){error="Isolated MCP demo dialog is not open";}
+            else if(auto *btn=mcpDialog->findChild<QPushButton *>("mcpWindowPermissions"); btn && btn->isEnabled()) {
+                QTimer::singleShot(0,btn,[btn]{btn->click();});
+            } else error="Window permissions button unavailable";
+        } else if(action=="mcp-close") {
+            cleanupMcpDemo();
+        } else if(action=="mcp-prompt-frame") {
+            if(promptFrame){promptFrame->clear();delete promptFrame;promptFrame=nullptr;}
+            main->show();
+            main->raise();
+            promptFrame=new QkmAutomation::TargetPromptFrame();
+            const HWND mainHwnd=reinterpret_cast<HWND>(main->winId());
+            if(!promptFrame->startForTarget(main,main,reinterpret_cast<void *>(mainHwnd),1) || !promptFrame->isFrameVisible()) {
+                error="Failed to start TargetPromptFrame on main window";
+            } else {
+                QEventLoop settle;
+                QTimer::singleShot(80,&settle,&QEventLoop::quit);
+                settle.exec();
+                const qreal dpr=promptFrame->devicePixelRatioF()>0.0?promptFrame->devicePixelRatioF():1.0;
+                QImage img(qRound(promptFrame->width()*dpr),qRound(promptFrame->height()*dpr),QImage::Format_ARGB32_Premultiplied);
+                img.setDevicePixelRatio(dpr);
+                img.fill(Qt::transparent);
+                promptFrame->render(&img);
+                const QString overlayPng=QDir(directory()).filePath(QStringLiteral("mcp_frame_overlay.png"));
+                img.save(overlayPng);
+                RECT mainWin{}, mainDwm{}, ovWin{};
+                GetWindowRect(mainHwnd,&mainWin);
+                if(FAILED(DwmGetWindowAttribute(mainHwnd,DWMWA_EXTENDED_FRAME_BOUNDS,&mainDwm,sizeof(mainDwm))))mainDwm=mainWin;
+                GetWindowRect(reinterpret_cast<HWND>(promptFrame->overlayHwnd()),&ovWin);
+                promptFrameInfo=QJsonObject{
+                    {"overlayPng",overlayPng},
+                    {"lit",promptFrame->isLit()},
+                    {"mainWin",QJsonArray{int(mainWin.left),int(mainWin.top),int(mainWin.right),int(mainWin.bottom)}},
+                    {"mainDwm",QJsonArray{int(mainDwm.left),int(mainDwm.top),int(mainDwm.right),int(mainDwm.bottom)}},
+                    {"overlayWin",QJsonArray{int(ovWin.left),int(ovWin.top),int(ovWin.right),int(ovWin.bottom)}}
+                };
+            }
+        } else if(action=="mcp-prompt-frame-clear") {
+            if(promptFrame){promptFrame->clear();delete promptFrame;promptFrame=nullptr;}
+        }
         else if(action!="state")error="Unknown observer action: "+action;
-        busy=true;QTimer::singleShot(250,this,[this,id,error]{record(id,error);busy=false;});
+        busy=true;QTimer::singleShot(250,this,[this,id,error]{applyNeutralMcpPaths();record(id,error);busy=false;});
     }
 public:
     explicit Controller(QKeyMapper *w):QObject(w),main(w) {

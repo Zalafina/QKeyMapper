@@ -50,7 +50,7 @@ $source = (Join-Path $observer 'main_manual_probe.cpp').Replace('\','/')
 $product = (Join-Path $repo 'QKeyMapper').Replace('\','/')
 Push-Location $build
 try {
-    & $qmake (Join-Path $repo 'QKeyMapper/QKeyMapper.pro') -spec win32-msvc 'CONFIG+=release' 'CONFIG-=debug' -after 'TARGET=QkmManualProbe' 'SOURCES-=main.cpp' ('SOURCES+=$$quote(' + $source + ')') ('INCLUDEPATH+=$$quote(' + $assets.Replace('\','/') + ')') ('INCLUDEPATH+=$$quote(' + $product + ')') 'DEFINES-=QKM_REQUIRE_ADMIN' 'DEFINES-=LOGOUT_TOFILE' 'DEFINES-=HOOKSTART_ONSTARTUP'
+    & $qmake (Join-Path $repo 'QKeyMapper/QKeyMapper.pro') -spec win32-msvc 'CONFIG+=release' 'CONFIG-=debug' 'QKM_BUILD_MCP_BRIDGE=0' -after 'TARGET=QkmManualProbe' 'SOURCES-=main.cpp' ('SOURCES+=$$quote(' + $source + ')') ('INCLUDEPATH+=$$quote(' + $assets.Replace('\','/') + ')') ('INCLUDEPATH+=$$quote(' + $product + ')') 'DEFINES-=QKM_REQUIRE_ADMIN' 'DEFINES-=LOGOUT_TOFILE' 'DEFINES-=HOOKSTART_ONSTARTUP'
     if ($LASTEXITCODE -ne 0) { throw 'qmake failed' }
     & $Jom "-j$Jobs"
     if ($LASTEXITCODE -ne 0) { throw 'Observer build failed' }

@@ -21,8 +21,9 @@ def derive(text):
         !QString::fromWCharArray(observerDesktop).startsWith(QStringLiteral("QkmManual_"))) {
         return 2;
     }''')
-    text = replace_once(text, '    SingleApplication app(argc, argv);',
-                        '    QApplication::setApplicationName(QStringLiteral("QkmManual_") + qEnvironmentVariable("QKM_MANUAL_SESSION"));\n    SingleApplication app(argc, argv);')
+    text = replace_once(text,
+                        '    if (QkmAutomation::configurationOnlyDemo()) application = std::make_unique<QApplication>(argc, argv);\n    else application = std::make_unique<SingleApplication>(argc, argv);',
+                        '    QApplication::setApplicationName(QStringLiteral("QkmManual_") + qEnvironmentVariable("QKM_MANUAL_SESSION"));\n    if (QkmAutomation::configurationOnlyDemo()) application = std::make_unique<QApplication>(argc, argv);\n    else application = std::make_unique<SingleApplication>(argc, argv);')
     for line in [
         '    QObject::connect(interceptionThread, &QThread::started, interception_worker, &Interception_Worker::InterceptionThreadStarted);',
         '    QObject::connect(hookprocThread, &QThread::started, keymapper_hook_proc, &QKeyMapper_Hook_Proc::HookProcThreadStarted);',

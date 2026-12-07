@@ -1,8 +1,18 @@
 # 中文使用手册维护说明
 
-当前手册：v1.1（正式版），2026-11-09。IbInput核对基线为功能分支源码 `e88daf6a16ea8dff9d1457539728f1b1265b1e6f`，软件仍显示v1.5.0.20261018；未提前修改为下一正式发行版本。用户已批准含集中驱动说明的完整修订稿、正式HTML生成及本地提交；发布副本已从同一维护源生成，不推送。
+当前手册：v1.2（正式版），2026-12-07。MCP 章节核对基线为功能分支源码 `61945002`（`v1.5.0.20261018 + IbInput + MCP`），软件仍显示 `v1.5.0.20261018`，未提前修改为下一正式发行版本。用户已审阅批准完整修订稿、正式发布 HTML 生成及本地提交；发布副本已从同一维护源生成，不推送。
 
-## IbInput完整说明（2026-11-09，已审阅通过）
+## AI / MCP 控制章节补充与 Playwright 工具固化（2026-12-07，已审阅通过）
+
+新增 `mcp` 一章八节（侧栏序号 22，原 22～25 顺延为 23～26，原有稳定 ID 全部保留），以 64 位 Windows 10／11 Release 包根目录单文件 `qkeymapper_mcp.exe` 为准（明确 `Qt5_x86`／Win7 不支持 MCP），正文不写死内部工具数或能力数。内容覆盖能力与人机安全分工、托盘／通用高级设定双入口启用、默认零参数多实例与固定单目标接入（每项可交 AI 的步骤均提供「可一键复制提示词让 AI Agent 自动配置」与「手动配置」双路径，手动示例涵盖 Codex、Antigravity／Claude Desktop／Cursor、Claude Code 与 DeepSeek Harness `dsh` `cordis.patch.yml`）、60 秒配对核验与五项权限、事后“授权窗口权限”与撤销、4 像素 `#FFD400` 黄色闪烁确认外框、8 条覆盖虚拟手柄／窗口匹配／连发锁定／序列多 Tab／IbInput 与悬浮准星等高频场景的实用提示词与保存规则、凭据存储／失效条件／安全边界及排错表；并同步 `#general-advanced`、`#startup-tray`、`#faq-first`、`#glossary` 与 `#whole-outline` 交叉入口。
+
+交互与技能维护同步更新：在 `style.css` 与 `manual.js` 新增多行提示词／配置块一键复制控件（`.copy-block` / `.copy-block-btn`，复用 Clipboard API 与 `window.prompt` 纯文本回退，打印自动隐藏按钮，不改动 `#keynames`／`#parameters` 既有行内复制逻辑）。同时固化仓库技能 `qkeymapper-manual-update`：`check_browser.cjs` 支持自动探测仓库被忽略路径 `out/tools/playwright/node_modules/playwright-core`、修复相对 `--module` 路径解析并新增 `.copy-block-btn` 隔离剪贴板检查；`SKILL.md` 与 `references/tools.md` 明确缺失时可按需在 `out/tools/playwright` 安装 `playwright-core`（不下载额外浏览器、不改全局环境，安装时向用户明确反馈）。
+
+6 张中文深色配图（更新 `stage4-general-advanced.png`，新增 `mcp-control-enabled.png`、`mcp-control-pairing.png`、`mcp-control-connected.png`、`mcp-window-permissions.png`、`mcp-target-frame.png`）全部在非提权私有桌面 `QkmManual_12426ee96af44a028315e294cef305e8`（2560×1440、DPR 1、中文、深色、默认缩放、隐藏真实办公进程）通过适配当前 `main.cpp` 的 UI-only 观察助手捕获并正常退出 `0`（不启 Hook／Interception／真实映射，不改产品源码与正式 manifest，零 `Default` 桌面打扰）。按用户确认的子方案 A，仅在观察副本内将 `连接信息文件` 与 `系统核实的程序` 两处只读文本框显示为中性 Release 示例路径并在图注明示示例；`mcp-target-frame.png` 按同一时点记录的 `DWMWA_EXTENDED_FRAME_BOUNDS` 与 `overlayWin` 坐标（`1132×754`）将真实 `TargetPromptFrame` 渲染外框叠加于真实主窗 `PrintWindow` 原图，未重绘控件或缩放像素。原图留 `out/user_manual/mcp_20261207/captures/`，6 张审阅后原像素 PNG 复制进 `images/`。
+
+正式发布核对：`readme/QKeyMapper使用手册.html` 与 `out/user_manual/mcp_20261207/final/QKeyMapper使用手册.html` 及 `out/user_manual/release/QKeyMapper使用手册.html` 逐字节一致（`1,964,105` 字节、`SHA256` 前 8 位 `B3CF46B6`，240 个唯一锚点、57 处内嵌 PNG、零外部脚本／样式）。与已审阅预览（`1,964,114` 字节）相比，仅 3 处“审阅预览”恢复为“正式版”；正文、图片、索引与脚本字节不变，复用上述双浏览器与编码核对结果。`prepare_probe.py --self-test` 通过。Chrome `158.0.8127.108` 与 Edge `158.0.4370.45` 通过 `out/tools/playwright/node_modules/playwright-core`（自动探测与相对 `--module` 双校验）离线回归 7 章（`mcp`、`advanced`、`interface`、`troubleshooting`、`glossary`、`roadmap`、`keynames`）及二轮 DeepSeek Harness／高频提示词补验、深浅主题、390px 窄屏、检索词精确落点、图片放大／Esc、返回按钮、`.copy-block-btn` 成功／拒绝／缺失 API 隔离剪贴板回退及 `#keynames` 既有行内复制无回归均通过（页面错误与外部请求均为 0），代表渲染图已自主审阅。未覆盖范围：第三方 AI 客户端（含 DeepSeek Harness）真实改写配置实操、真实系统剪贴板、未改章节全册逐节重测、Win10 正式三包与跨机运行。
+
+## 此前 v1.1 IbInput完整说明（2026-11-09，已正式发布）
 
 新增 `ibinput` 一章九节，统一说明G HUB／雷蛇驱动准备与安装、发送方式入口、A→B练习、全局后端／自动顺序及启动前回退、刷新与连接检查、键鼠能力、G HUB近似绝对定位、混用／回环／释放保护、雷蛇手动驱动包与排错。G HUB精度只在本章主要说明，鼠标、驱动、映射项、术语及排错入口链接引用；未为绝对定位单独制作另一份手册。
 

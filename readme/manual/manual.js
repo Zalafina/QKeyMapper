@@ -123,22 +123,24 @@
   }, true);
   window.addEventListener('scroll', function () { clearTimeout(scrollTimer); scrollTimer = setTimeout(rememberPosition, 150); });
   backButton.addEventListener('click', function () { if (!backButton.disabled) { rememberPosition(); history.back(); } });
+  function copyValue(button, value, label) {
+    function manualCopy() { window.prompt('请复制下面的文字（Ctrl+C），然后关闭：', value); }
+    function copied() {
+      button.textContent = '已复制';
+      document.getElementById('copy-status').textContent = '已复制：' + (label || value);
+      setTimeout(function () { button.textContent = '复制'; }, 1500);
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      try { navigator.clipboard.writeText(value).then(copied, manualCopy); } catch (e) { manualCopy(); }
+    } else manualCopy();
+  }
   function addCopy(link, value, destination) {
     var entry = document.createElement('span'), button = document.createElement('button');
     var name = link.cloneNode(false), code = document.createElement('code');
     entry.className = 'copy-entry'; code.textContent = value; name.appendChild(code); entry.appendChild(name);
     button.type = 'button'; button.className = 'copy-code'; button.textContent = '复制';
     button.setAttribute('aria-label', '复制 ' + value); button.title = '只复制文字，不跳转';
-    button.addEventListener('click', function () {
-      function manualCopy() { window.prompt('请复制下面的文字（Ctrl+C），然后关闭：', value); }
-      function copied() {
-        button.textContent = '已复制'; document.getElementById('copy-status').textContent = '已复制：' + value;
-        setTimeout(function () { button.textContent = '复制'; }, 1500);
-      }
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        try { navigator.clipboard.writeText(value).then(copied, manualCopy); } catch (e) { manualCopy(); }
-      } else manualCopy();
-    });
+    button.addEventListener('click', function () { copyValue(button, value, value); });
     entry.appendChild(button); destination.appendChild(entry);
   }
   var copyLinks = document.querySelectorAll('#keynames a, #parameters table a');
@@ -151,6 +153,20 @@
       addCopy(link, values[v], fragment);
     }
     link.parentNode.replaceChild(fragment, link);
+  }
+  var copyBlockButtons = document.querySelectorAll('.copy-block-btn');
+  for (var b = 0; b < copyBlockButtons.length; b++) {
+    (function (button) {
+      button.addEventListener('click', function () {
+        var block = button.parentNode;
+        while (block && block !== document.body && (' ' + block.className + ' ').indexOf(' copy-block ') < 0) block = block.parentNode;
+        if (!block || block === document.body) return;
+        var source = block.querySelector('pre code, pre');
+        if (!source) return;
+        var titleNode = block.querySelector('.copy-block-title');
+        copyValue(button, text(source), titleNode ? text(titleNode) : '代码或提示词');
+      });
+    }(copyBlockButtons[b]));
   }
   window.addEventListener('beforeprint', function () { for (var j = 0; j < articles.length; j++) loadImages(articles[j]); });
   route();
