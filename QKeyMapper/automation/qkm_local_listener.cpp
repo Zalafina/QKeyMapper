@@ -359,6 +359,17 @@ bool LocalPipeListener::matchesConnection(const QString &connectionId) const
     return current.ok() && sameProcess(current.identity, m_peer);
 }
 
+qint64 LocalPipeListener::remainingTimeoutMs(const QString &connectionId) const
+{
+    if (!isListening() || !m_socket || m_closing || connectionId.isEmpty()
+        || connectionId != m_connectionId || m_socket->state() != QLocalSocket::ConnectedState
+        || !m_frameStarted || !m_elapsed.isValid()) {
+        return 0;
+    }
+    const qint64 remaining = static_cast<qint64>(m_deadlineMs) - m_elapsed.elapsed();
+    return remaining > 0 ? remaining : 0;
+}
+
 bool LocalPipeListener::prepareMessage(const QString &connectionId, bool authorized,
                                       int timeoutMs, bool allowInput)
 {

@@ -3133,6 +3133,7 @@ private:
     bool m_CustomNotificationStyleInitialized = false;
     QGeneralAdvancedDialog *m_GeneralAdvancedDialog = Q_NULLPTR;
     QkmAutomation::ControlDialog *m_McpControlDialog = Q_NULLPTR;
+    QString m_McpTrayPairingRequestId;
     QkmAutomation::WindowAccess *m_AutomationWindows = Q_NULLPTR;
     std::unique_ptr<QkmAutomation::MappingChangeStore> m_AutomationMappingChanges;
     std::unique_ptr<QkmAutomation::DiagnosticEventLog> m_AutomationDiagnosticEvents;

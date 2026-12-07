@@ -2,7 +2,6 @@
 #define QKEYMAPPER_AUTOMATION_CONTROL_DIALOG_H
 
 #include "qkm_session_server.h"
-#include <QDeadlineTimer>
 #include <QDialog>
 #include <QTimer>
 #include <optional>
@@ -25,7 +24,9 @@ public:
     ~ControlDialog() override;
     void restoreStartupChoice();
     void retranslateUi();
-    bool hasPendingPairing() const { return !m_pending.requestId.isEmpty(); }
+    bool hasPendingPairing() const;
+    bool hasPendingPairingFor(const QString &requestId) const;
+    QString pendingPairingRequestId() const;
     static QString title();
     static QString pairingNotificationText();
     AutomationSessionServer &server() { return m_server; }
@@ -64,7 +65,8 @@ private:
     QString m_windowPairId;
     QString m_activePairId;
     QString m_activeClientName;
-    QDeadlineTimer m_pairingDeadline;
+    int m_preApprovalHeight = 0;
+    int m_expandedApprovalHeight = 0;
     QTimer m_pairingCountdownTimer;
     QTimer m_copyFeedbackTimer;
     bool m_copyFeedbackActive = false;

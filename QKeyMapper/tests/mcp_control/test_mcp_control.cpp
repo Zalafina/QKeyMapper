@@ -8108,7 +8108,193 @@ void McpControlTest::targetPromptFrameLifecycle()
     QVERIFY(frame->isActive());
     QVERIFY(frame->isFrameVisible());
     QTRY_VERIFY_WITH_TIMEOUT(!controller.isActive() && !frame->isActive() && !frame->isFrameVisible(), 1200);
+
+    // FRAME-58B-SPAN: Only maximized windows clamp to rcWork; normal cross-monitor windows keep full outer bounds.
+    const QRect workArea(0, 0, 1920, 1040);
+    QCOMPARE(TargetPromptFrame::clampOuterRectForState(QRect(-8, -8, 1936, 1056), true, workArea), workArea);
+    const QRect spanningNormal(1600, 100, 800, 500);
+    QCOMPARE(TargetPromptFrame::clampOuterRectForState(spanningNormal, false, workArea), spanningNormal);
+
+    // FRAME-58B-ZORDER: A topmost neighbor immediately above a normal target must NEVER promote overlay to TOPMOST,
+    // and a normal occluder brought over target must remain above overlay across blink ticks.
+    auto zOrderRank = [](HWND needle) -> int {
+        int rank = 0;
+        for (HWND cur = GetTopWindow(nullptr); cur != nullptr; cur = GetWindow(cur, GW_HWNDNEXT), ++rank) {
+            if (cur == needle) return rank;
+        }
+        return -1;
+    };
+    QWidget topmostWin(nullptr, Qt::Tool | Qt::WindowStaysOnTopHint);
+    topmostWin.setWindowTitle(QStringLiteral("Design58TopmostNeighbor"));
+    topmostWin.resize(120, 80);
+    topmostWin.move(40, 40);
+    topmostWin.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&topmostWin));
+    const HWND topmostHwnd = reinterpret_cast<HWND>(topmostWin.internalWinId());
+    QVERIFY((GetWindowLongPtrW(topmostHwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0);
+
+    // Place normal target at top of normal band (directly beneath topmostWin).
+    SetWindowPos(targetHwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    controller.setTtlMsForTest(15000);
+    QJsonObject zPayload;
+    QVERIFY(controller.startDisplay(owner, &target, {}, {}, zPayload, errCode, errMsg));
+    HWND curOverlay = reinterpret_cast<HWND>(controller.promptFrameHwndForTest());
+    QVERIFY(curOverlay != nullptr && IsWindow(curOverlay));
+    QCOMPARE(GetWindowLongPtrW(curOverlay, GWL_EXSTYLE) & WS_EX_TOPMOST, LONG_PTR(0));
+    QVERIFY(zOrderRank(topmostHwnd) >= 0 && zOrderRank(curOverlay) > zOrderRank(topmostHwnd));
+    QVERIFY(zOrderRank(curOverlay) < zOrderRank(targetHwnd));
+
+    // Wait for a blink tick while beneath topmost neighbor; overlay must stay non-topmost.
+    QTRY_VERIFY_WITH_TIMEOUT(frame->isActive() && !frame->isLit(), 1200);
+    QCOMPARE(GetWindowLongPtrW(curOverlay, GWL_EXSTYLE) & WS_EX_TOPMOST, LONG_PTR(0));
+
+    // Bring a normal non-topmost occluder above target; across another blink tick overlay must stay below occluder.
+    QWidget normalOccluder;
+    normalOccluder.setWindowTitle(QStringLiteral("Design58NormalOccluder"));
+    normalOccluder.resize(240, 160);
+    normalOccluder.move(230, 190);
+    normalOccluder.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&normalOccluder));
+    const HWND occluderHwnd = reinterpret_cast<HWND>(normalOccluder.internalWinId());
+    SetWindowPos(occluderHwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    QTRY_VERIFY_WITH_TIMEOUT(frame->isActive() && frame->isLit(), 1200);
+    QCOMPARE(GetWindowLongPtrW(curOverlay, GWL_EXSTYLE) & WS_EX_TOPMOST, LONG_PTR(0));
+    QVERIFY(zOrderRank(topmostHwnd) < zOrderRank(occluderHwnd));
+    QVERIFY(zOrderRank(occluderHwnd) < zOrderRank(curOverlay));
+    QVERIFY(zOrderRank(curOverlay) < zOrderRank(targetHwnd));
+    normalOccluder.close();
+
+    // Switching the reused overlay onto a TOPMOST target promotes it to TOPMOST;
+    // switching back onto a normal target (still beneath topmostWin) MUST demote it back to non-topmost.
+    QJsonObject topPayload;
+    QVERIFY(controller.startDisplay(owner, &topmostWin, {}, {}, topPayload, errCode, errMsg));
+    curOverlay = reinterpret_cast<HWND>(controller.promptFrameHwndForTest());
+    QVERIFY(curOverlay != nullptr && IsWindow(curOverlay));
+    QVERIFY((GetWindowLongPtrW(curOverlay, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0);
+    QVERIFY(zOrderRank(curOverlay) < zOrderRank(topmostHwnd));
+
+    SetWindowPos(targetHwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    QJsonObject demotePayload;
+    QVERIFY(controller.startDisplay(owner, &target, {}, {}, demotePayload, errCode, errMsg));
+    const quint64 modalGen = controller.activeGeneration();
+    curOverlay = reinterpret_cast<HWND>(controller.promptFrameHwndForTest());
+    QVERIFY(curOverlay != nullptr && IsWindow(curOverlay));
+    QCOMPARE(GetWindowLongPtrW(curOverlay, GWL_EXSTYLE) & WS_EX_TOPMOST, LONG_PTR(0));
+    QVERIFY(zOrderRank(topmostHwnd) < zOrderRank(curOverlay));
+    QVERIFY(zOrderRank(curOverlay) < zOrderRank(targetHwnd));
+    topmostWin.close();
+
+    // FRAME-58B-MODAL: Opening an owned modeless dialog must keep frame on main window;
+    // opening and closing/destroying an owned modal dialog must auto-switch and fall back
+    // WITHOUT any extra observeDisplay() call while keeping generation unchanged.
+    QDialog modelessOwned(&target);
+    modelessOwned.resize(160, 100);
+    modelessOwned.move(100, 100);
+    modelessOwned.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&modelessOwned));
+    QTest::qWait(80);
+    QCOMPARE(frame->trackedTargetHwnd(), reinterpret_cast<void *>(targetHwnd));
+    QCOMPARE(reinterpret_cast<HWND>(GetWindowLongPtrW(curOverlay, GWLP_HWNDPARENT)), targetHwnd);
+    modelessOwned.close();
+
+    auto *modal1 = new QDialog(&target);
+    modal1->setWindowTitle(QStringLiteral("Design58ModalExec"));
+    modal1->resize(220, 140);
+    modal1->move(320, 220);
+    bool modal1Followed = false;
+    bool modal1MoveFollowed = false;
+    QTimer::singleShot(40, modal1, [&]() {
+        const HWND modalHwnd = reinterpret_cast<HWND>(modal1->internalWinId());
+        QElapsedTimer wait;
+        wait.start();
+        while (wait.elapsed() < 1200) {
+            QCoreApplication::processEvents();
+            curOverlay = reinterpret_cast<HWND>(controller.promptFrameHwndForTest());
+            if (modalHwnd && curOverlay && IsWindow(curOverlay)
+                && frame->trackedTargetHwnd() == reinterpret_cast<void *>(modalHwnd)
+                && reinterpret_cast<HWND>(GetWindowLongPtrW(curOverlay, GWLP_HWNDPARENT)) == modalHwnd
+                && frame->isFrameVisible()
+                && controller.activeGeneration() == modalGen) {
+                modal1Followed = true;
+                break;
+            }
+            QTest::qWait(15);
+        }
+        if (modal1Followed) {
+            const QRect beforeModalGeom = frame->geometry();
+            modal1->move(390, 270);
+            wait.restart();
+            while (wait.elapsed() < 1000) {
+                QCoreApplication::processEvents();
+                if (frame->geometry().topLeft() != beforeModalGeom.topLeft()) {
+                    modal1MoveFollowed = true;
+                    break;
+                }
+                QTest::qWait(15);
+            }
+        }
+        modal1->accept();
+    });
+    modal1->exec();
+    delete modal1;
+    QVERIFY(modal1Followed);
+    QVERIFY(modal1MoveFollowed);
+
+    // Without calling observeDisplay(), overlay must survive modal deletion and fall back to main window.
+    QTRY_VERIFY_WITH_TIMEOUT(
+        frame->isActive() && frame->isFrameVisible()
+        && frame->trackedTargetHwnd() == reinterpret_cast<void *>(targetHwnd)
+        && controller.promptFrameHwndForTest() != nullptr
+        && IsWindow(reinterpret_cast<HWND>(controller.promptFrameHwndForTest()))
+        && reinterpret_cast<HWND>(GetWindowLongPtrW(
+            reinterpret_cast<HWND>(controller.promptFrameHwndForTest()), GWLP_HWNDPARENT)) == targetHwnd,
+        1500);
+    QCOMPARE(controller.activeGeneration(), modalGen);
+
+    // Destroying an owned modal directly while visible must detach owner safely and fall back to main window.
+    auto *modal2 = new QDialog(&target);
+    modal2->setWindowModality(Qt::WindowModal);
+    modal2->resize(200, 120);
+    modal2->move(260, 210);
+    modal2->open();
+    QVERIFY(QTest::qWaitForWindowExposed(modal2));
+    const HWND modal2Hwnd = reinterpret_cast<HWND>(modal2->internalWinId());
+    QTRY_VERIFY_WITH_TIMEOUT(
+        frame->trackedTargetHwnd() == reinterpret_cast<void *>(modal2Hwnd)
+        && frame->isFrameVisible(),
+        1200);
+    delete modal2;
+    QTRY_VERIFY_WITH_TIMEOUT(
+        frame->isActive() && frame->isFrameVisible()
+        && frame->trackedTargetHwnd() == reinterpret_cast<void *>(targetHwnd)
+        && controller.promptFrameHwndForTest() != nullptr
+        && IsWindow(reinterpret_cast<HWND>(controller.promptFrameHwndForTest()))
+        && reinterpret_cast<HWND>(GetWindowLongPtrW(
+            reinterpret_cast<HWND>(controller.promptFrameHwndForTest()), GWLP_HWNDPARENT)) == targetHwnd,
+        1500);
+    QCOMPARE(controller.activeGeneration(), modalGen);
+
+    controller.clearForSessionClosed();
     target.close();
+
+    // Destroying the tracked main window itself while active must clear cleanly with zero dangling owner/crash.
+    auto *dynMain = new QWidget();
+    dynMain->resize(240, 160);
+    dynMain->move(140, 140);
+    dynMain->show();
+    QVERIFY(QTest::qWaitForWindowExposed(dynMain));
+    QJsonObject dynPayload;
+    QVERIFY(controller.startDisplay(owner, dynMain, {}, {}, dynPayload, errCode, errMsg));
+    QVERIFY(frame->isActive() && frame->isFrameVisible());
+    delete dynMain;
+    QCoreApplication::processEvents();
+    QVERIFY(!frame->isActive());
+    QVERIFY(!frame->isFrameVisible());
+    if (HWND ovAfter = reinterpret_cast<HWND>(controller.promptFrameHwndForTest())) {
+        if (IsWindow(ovAfter)) {
+            QCOMPARE(GetWindowLongPtrW(ovAfter, GWLP_HWNDPARENT), LONG_PTR(0));
+        }
+    }
 }
 
 void McpControlTest::controlDialogUxRefinements()
@@ -8225,7 +8411,7 @@ void McpControlTest::controlDialogUxRefinements()
     QCOMPARE(statusLbl->text(), ControlDialog::tr("MCP is enabled"));
     QVERIFY(!pairList->item(0)->text().contains(QStringLiteral("[已连接]")));
 
-    // Invalid peer executable must NOT emit pairingPromptReady.
+    // Synthetic / inactive pairingRequested signals must NOT emit pairingPromptReady or arm tray clicks.
     QSignalSpy promptReadySpy(&dialog, &ControlDialog::pairingPromptReady);
     ProcessIdentity invalidPeer{};
     invalidPeer.processId = 0;
@@ -8234,19 +8420,15 @@ void McpControlTest::controlDialogUxRefinements()
         QStringLiteral("invalid-req"), QStringLiteral("conn-invalid"), QStringLiteral("Bogus"), invalidPeer});
     QCOMPARE(promptReadySpy.count(), 0);
     QVERIFY(!dialog.hasPendingPairing());
+    QVERIFY(dialog.pendingPairingRequestId().isEmpty());
 
-    // Valid peer emits pairingPromptReady, formats modern FILETIME cleanly, and starts countdown.
     const auto own = queryProcessIdentity(GetCurrentProcessId());
     QVERIFY(own.ok());
     emit dialog.server().pairingRequested(PairingRequest{
-        QStringLiteral("valid-req"), QStringLiteral("conn-valid"), QStringLiteral("QKeyMapper MCP bridge"), own.identity});
-    QCOMPARE(promptReadySpy.count(), 1);
-    QVERIFY(dialog.hasPendingPairing());
-    const QString reqText = widget<QLabel>(dialog, "mcpPairRequest")->text();
-    QVERIFY(reqText.contains(QString::number(own.identity.processId)));
-    // Modern FILETIME should be formatted as YYYY-MM-DD HH:MM:SS rather than raw 18-digit integer.
-    QVERIFY(!reqText.contains(QString::number(own.identity.creationTime)));
-    QVERIFY(reqText.contains(QRegularExpression(QStringLiteral("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}"))));
+        QStringLiteral("stale-req"), QStringLiteral("conn-stale"), QStringLiteral("Stale"), own.identity});
+    QCOMPARE(promptReadySpy.count(), 0);
+    QVERIFY(!dialog.hasPendingPairing());
+
     QGroupBox *approvalBox = nullptr;
     for (auto *box : dialog.findChildren<QGroupBox *>()) {
         if (box->findChild<QPushButton *>(QStringLiteral("mcpApprove"))) {
@@ -8255,13 +8437,77 @@ void McpControlTest::controlDialogUxRefinements()
         }
     }
     QVERIFY(approvalBox != nullptr);
-    QVERIFY(approvalBox->isVisible());
-    QVERIFY(approvalBox->title().contains(QStringLiteral("剩余")));
-
-    // Rejecting clears pending state and resets approval box.
-    QTest::mouseClick(widget<QPushButton>(dialog, "mcpReject"), Qt::LeftButton);
-    QVERIFY(!dialog.hasPendingPairing());
     QVERIFY(!approvalBox->isVisible());
+
+    // UI-58B-APPROVAL + UI-58B-LAYOUT: Real local-pipe pairing uses the authoritative server deadline,
+    // closes the tray-click gate immediately on entering PairConfirmation, and restores auto-expanded height.
+    const int preApprovalHeight = dialog.height();
+    dialog.server().setPairingApprovalTimeoutMsForTest(3000);
+    Client pairClient1;
+    QVERIFY(pairClient1.launch(dialog.server(), root.path() + QStringLiteral("/client1"), QStringLiteral("pair")));
+    QTRY_COMPARE_WITH_TIMEOUT(promptReadySpy.count(), 1, 3000);
+
+    const QString req1 = dialog.pendingPairingRequestId();
+    QVERIFY(!req1.isEmpty());
+    QVERIFY(dialog.hasPendingPairing());
+    QVERIFY(dialog.hasPendingPairingFor(req1));
+    QVERIFY(!dialog.hasPendingPairingFor(QStringLiteral("wrong-request-id")));
+    QVERIFY(!dialog.server().approvePairing(QString(), Read));
+    const qint64 rem1 = dialog.server().pairingApprovalRemainingMs(req1);
+    QVERIFY(rem1 > 0 && rem1 <= 3000);
+
+    const QString reqText = widget<QLabel>(dialog, "mcpPairRequest")->text();
+    QVERIFY(reqText.contains(QString::number(pairClient1.processId())));
+    // Modern FILETIME should be formatted as YYYY-MM-DD HH:MM:SS rather than raw 18-digit integer.
+    QVERIFY(reqText.contains(QRegularExpression(QStringLiteral("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}"))));
+    QVERIFY(!reqText.contains(QRegularExpression(QStringLiteral("\\b13\\d{16}\\b"))));
+    QVERIFY(approvalBox->isVisible());
+    // Shared server countdown must reflect the 3 s test deadline (<= 3 s), not a fresh 60 s GUI timer.
+    const QRegularExpressionMatch secMatch = QRegularExpression(QStringLiteral("剩余\\s*(\\d+)\\s*秒")).match(approvalBox->title());
+    QVERIFY2(secMatch.hasMatch(), qPrintable(approvalBox->title()));
+    const int shownSecs = secMatch.captured(1).toInt();
+    QVERIFY2(shownSecs >= 1 && shownSecs <= 3, qPrintable(approvalBox->title()));
+    QVERIFY(dialog.height() >= preApprovalHeight);
+
+    // Click Approve: server immediately enters PairConfirmation; tray-click gate MUST close right away
+    // even before the async pair.confirm / pairingFinished signal arrives!
+    QTest::mouseClick(widget<QPushButton>(dialog, "mcpApprove"), Qt::LeftButton);
+    QVERIFY(!widget<QPushButton>(dialog, "mcpApprove")->isEnabled());
+    QVERIFY(!dialog.server().isPairingApprovalActive(req1));
+    QVERIFY(!dialog.hasPendingPairing());
+    QVERIFY(!dialog.hasPendingPairingFor(req1));
+    QVERIFY(dialog.pendingPairingRequestId().isEmpty());
+
+    QTRY_COMPARE_WITH_TIMEOUT(pairClient1.state(), QProcess::NotRunning, 3000);
+    QCOMPARE(pairClient1.exitCode(), 0);
+    QTRY_VERIFY_WITH_TIMEOUT(!approvalBox->isVisible(), 2000);
+    QCOMPARE(dialog.height(), preApprovalHeight);
+
+    // Wait past the 1 s server rate limit, then verify real server approval timeout clears the tray-click gate
+    // AND preserves user-driven manual dialog resize height (UI-58B-LAYOUT).
+    QTest::qWait(1100);
+    dialog.server().setPairingApprovalTimeoutMsForTest(450);
+    Client pairClient2;
+    QVERIFY(pairClient2.launch(dialog.server(), root.path() + QStringLiteral("/client2"), QStringLiteral("pair")));
+    QTRY_COMPARE_WITH_TIMEOUT(promptReadySpy.count(), 2, 3000);
+    const QString req2 = dialog.pendingPairingRequestId();
+    QVERIFY(!req2.isEmpty());
+    QVERIFY(req2 != req1);
+    QVERIFY(dialog.hasPendingPairingFor(req2));
+    QVERIFY(!dialog.hasPendingPairingFor(req1));
+
+    const int manualHeight = dialog.height() + 42;
+    dialog.resize(dialog.width(), manualHeight);
+    QCoreApplication::processEvents();
+
+    QTRY_VERIFY_WITH_TIMEOUT(
+        !dialog.server().isPairingApprovalActive(req2)
+        && !dialog.hasPendingPairing()
+        && !dialog.hasPendingPairingFor(req2)
+        && !approvalBox->isVisible(),
+        2500);
+    QTRY_COMPARE_WITH_TIMEOUT(pairClient2.state(), QProcess::NotRunning, 3000);
+    QCOMPARE(dialog.height(), manualHeight);
 
     // Disabling MCP resets copy feedback button back to "Copy path" and disables it.
     clickCheckBox(dialog, "mcpEnabled");

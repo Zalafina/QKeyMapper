@@ -34774,6 +34774,8 @@ bool QKeyMapper::showMcpControlDialog()
 void QKeyMapper::presentMcpPairingPrompt()
 {
     if (!m_McpControlDialog || QkmAutomation::configurationOnlyDemo()) return;
+    const QString requestId = m_McpControlDialog->pendingPairingRequestId();
+    if (requestId.isEmpty()) return;
     if (m_McpControlDialog->isHidden()) {
         const bool previousNoActivate = m_McpControlDialog->testAttribute(Qt::WA_ShowWithoutActivating);
         const QPointer<QkmAutomation::ControlDialog> dialog = m_McpControlDialog;
@@ -34794,6 +34796,7 @@ void QKeyMapper::presentMcpPairingPrompt()
     // Owned QDialog shares its parent's taskbar entry; when the main window is hidden in the tray,
     // also send a non-activating tray notification so the user has a visible cue and click target.
     if (isHidden() && m_SysTrayIcon && m_SysTrayIcon->isVisible() && QSystemTrayIcon::supportsMessages()) {
+        m_McpTrayPairingRequestId = requestId;
         m_SysTrayIcon->showMessage(
             QkmAutomation::ControlDialog::title(),
             QkmAutomation::ControlDialog::pairingNotificationText(),
@@ -34806,7 +34809,9 @@ void QKeyMapper::initSysTrayIcon()
 {
     m_SysTrayIcon = new QSystemTrayIcon(this);
     connect(m_SysTrayIcon, &QSystemTrayIcon::messageClicked, this, [this]() {
-        if (m_McpControlDialog && m_McpControlDialog->hasPendingPairing()) {
+        const QString clickedRequestId = m_McpTrayPairingRequestId;
+        m_McpTrayPairingRequestId.clear();
+        if (m_McpControlDialog && m_McpControlDialog->hasPendingPairingFor(clickedRequestId)) {
             showMcpControlDialog();
         }
     });

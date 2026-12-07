@@ -382,7 +382,7 @@ ControlDialog::ControlDialog(QString storeDirectory, QByteArray binding, QWidget
     for (QLineEdit *edit : {m_connection, m_executable}) edit->setFocusPolicy(Qt::ClickFocus);
     m_pairings->setFocusPolicy(Qt::ClickFocus);
 
-    m_pairingCountdownTimer.setInterval(1000);
+    m_pairingCountdownTimer.setInterval(250);
     connect(&m_pairingCountdownTimer, &QTimer::timeout, this, &ControlDialog::updateApprovalTitle);
     m_copyFeedbackTimer.setSingleShot(true);
     m_copyFeedbackTimer.setInterval(1500);
@@ -438,8 +438,10 @@ ControlDialog::ControlDialog(QString storeDirectory, QByteArray binding, QWidget
         finishPending();
     });
     connect(&m_server, &AutomationSessionServer::pairingRequested, this, [this](const PairingRequest &request) {
+        if (request.requestId.isEmpty() || !m_server.isPairingApprovalActive(request.requestId)) return;
         m_peerExecutable = queryProcessExecutable(request.peer);
         if (m_peerExecutable.isEmpty()) { m_server.rejectPairing(request.requestId); return; }
+        if (!m_server.isPairingApprovalActive(request.requestId)) { m_peerExecutable.clear(); return; }
         m_pending = request;
         m_configure->setChecked(false);
         m_run->setChecked(false);
@@ -450,7 +452,6 @@ ControlDialog::ControlDialog(QString storeDirectory, QByteArray binding, QWidget
         m_showWindows->setEnabled(true);
         m_captureWindows->setEnabled(true);
         m_approve->setEnabled(true);
-        m_pairingDeadline = QDeadlineTimer(60000);
         m_pairingCountdownTimer.start();
         showPending();
         m_windowPermissions->setEnabled(false);
@@ -614,12 +615,31 @@ void ControlDialog::copyConnectionPath()
     m_copyFeedbackTimer.start();
 }
 
+bool ControlDialog::hasPendingPairing() const
+{
+    return !m_pending.requestId.isEmpty()
+        && m_server.isPairingApprovalActive(m_pending.requestId);
+}
+
+bool ControlDialog::hasPendingPairingFor(const QString &requestId) const
+{
+    return !requestId.isEmpty()
+        && requestId == m_pending.requestId
+        && m_server.isPairingApprovalActive(requestId);
+}
+
+QString ControlDialog::pendingPairingRequestId() const
+{
+    return hasPendingPairing() ? m_pending.requestId : QString();
+}
+
 void ControlDialog::updateApprovalTitle()
 {
     if (!m_pending.requestId.isEmpty() && m_pairingCountdownTimer.isActive()) {
-        const qint64 remainingMs = m_pairingDeadline.remainingTime();
+        const qint64 remainingMs = m_server.pairingApprovalRemainingMs(m_pending.requestId);
         if (remainingMs <= 0) {
             m_pairingCountdownTimer.stop();
+            m_approve->setEnabled(false);
             m_approval->setTitle(tr("Approve a new client (%1 s remaining)").arg(0));
             return;
         }
@@ -633,7 +653,6 @@ void ControlDialog::updateApprovalTitle()
 void ControlDialog::stopPairingCountdown()
 {
     m_pairingCountdownTimer.stop();
-    m_pairingDeadline = QDeadlineTimer();
 }
 
 void ControlDialog::refresh()
@@ -744,6 +763,8 @@ void ControlDialog::showEvent(QShowEvent *event)
 void ControlDialog::showPending()
 {
     const bool hasPending = !m_pending.requestId.isEmpty();
+    const bool wasApprovalVisible = m_approval->isVisible();
+    const int beforeHeight = height();
     m_approval->setVisible(hasPending);
     updateApprovalTitle();
     if (!hasPending) { m_request->clear(); m_executable->clear(); return; }
@@ -759,6 +780,10 @@ void ControlDialog::showPending()
             resize(width(), neededHeight);
         }
     }
+    if (!wasApprovalVisible && m_preApprovalHeight == 0 && height() > beforeHeight) {
+        m_preApprovalHeight = beforeHeight;
+        m_expandedApprovalHeight = height();
+    }
 }
 
 void ControlDialog::finishPending()
@@ -766,7 +791,18 @@ void ControlDialog::finishPending()
     stopPairingCountdown();
     m_pending = {};
     m_peerExecutable.clear();
+    const int restoreHeight = (m_preApprovalHeight > 0 && height() == m_expandedApprovalHeight)
+        ? m_preApprovalHeight : 0;
+    m_preApprovalHeight = 0;
+    m_expandedApprovalHeight = 0;
     showPending();
+    if (restoreHeight > 0) {
+        if (layout()) layout()->activate();
+        const int clamped = qMax(restoreHeight, minimumSizeHint().height());
+        if (height() != clamped) {
+            resize(width(), clamped);
+        }
+    }
 }
 
 void ControlDialog::done(int result)

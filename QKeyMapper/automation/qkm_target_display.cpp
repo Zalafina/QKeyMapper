@@ -56,6 +56,57 @@ QString generateDisplayId()
 
 } // namespace
 
+bool isWindowOwnedByMainWindow(void *candidateHwnd, void *mainHwnd)
+{
+    return isOwnedByMainWindow(reinterpret_cast<HWND>(candidateHwnd),
+                               reinterpret_cast<HWND>(mainHwnd));
+}
+
+void resolveEffectiveTargetWindow(QWidget *mainWindow, void *excludedOverlayHwnd,
+                                  QWidget *&widgetOut, void *&hwndOut, QString *roleOut)
+{
+    widgetOut = mainWindow;
+    hwndOut = nullptr;
+    if (roleOut) *roleOut = QStringLiteral("main_window");
+    if (!mainWindow) return;
+
+    const HWND mainHwnd = reinterpret_cast<HWND>(mainWindow->internalWinId());
+    if (!mainHwnd || !IsWindow(mainHwnd)) return;
+
+    const HWND excludedHwnd = reinterpret_cast<HWND>(excludedOverlayHwnd);
+    QWidget *modal = activeOwnedModal(mainWindow);
+    HWND effectiveHwnd = mainHwnd;
+    if (modal) {
+        widgetOut = modal;
+        if (roleOut) *roleOut = QStringLiteral("modal_dialog");
+        effectiveHwnd = reinterpret_cast<HWND>(modal->internalWinId());
+    }
+
+    const DWORD currentPid = GetCurrentProcessId();
+    // Only treat an owned popup as a native modal when it actually disables mainHwnd.
+    // Modeless owned windows (e.g. show()-opened dialogs) and the prompt overlay must
+    // never satisfy foreground confirmation or be mislabeled as modal_dialog.
+    if (!modal && !IsWindowEnabled(mainHwnd)) {
+        const HWND popup = GetLastActivePopup(mainHwnd);
+        if (popup && popup != mainHwnd && popup != excludedHwnd && IsWindow(popup)
+            && IsWindowVisible(popup) && IsWindowEnabled(popup)) {
+            DWORD popupPid = 0;
+            GetWindowThreadProcessId(popup, &popupPid);
+            if (popupPid == currentPid && isOwnedByMainWindow(popup, mainHwnd)) {
+                effectiveHwnd = popup;
+                if (roleOut) *roleOut = QStringLiteral("modal_dialog");
+                if (QWidget *popupWidget = QWidget::find(reinterpret_cast<WId>(popup))) {
+                    widgetOut = popupWidget;
+                } else {
+                    widgetOut = nullptr;
+                }
+            }
+        }
+    }
+
+    hwndOut = reinterpret_cast<void *>(effectiveHwnd);
+}
+
 bool isValidTargetDisplayId(const QString &displayId)
 {
     if (displayId.size() != 32) return false;
@@ -191,38 +242,15 @@ TargetWindowObservation observeWindowInternal(QWidget *mainWindow, HWND foregrou
         return obs;
     }
 
-    QWidget *modal = activeOwnedModal(mainWindow);
-    HWND effectiveHwnd = mainHwnd;
-    if (modal) {
-        obs.targetWidget = modal;
-        obs.targetRole = QStringLiteral("modal_dialog");
-        effectiveHwnd = reinterpret_cast<HWND>(modal->internalWinId());
-    } else {
-        obs.targetWidget = mainWindow;
-        obs.targetRole = QStringLiteral("main_window");
-    }
-
+    QWidget *resolvedWidget = mainWindow;
+    void *resolvedHwndPtr = nullptr;
+    resolveEffectiveTargetWindow(mainWindow, reinterpret_cast<void *>(excludedOverlayHwnd),
+                                 resolvedWidget, resolvedHwndPtr, &obs.targetRole);
+    obs.targetWidget = resolvedWidget;
+    const HWND effectiveHwnd = reinterpret_cast<HWND>(resolvedHwndPtr);
     const DWORD currentPid = GetCurrentProcessId();
-    // Only treat an owned popup as a native modal when it actually disables mainHwnd.
-    // Modeless owned windows (e.g. show()-opened dialogs) and the prompt overlay must
-    // never satisfy foreground confirmation or be mislabeled as modal_dialog.
-    if (!modal && !IsWindowEnabled(mainHwnd)) {
-        const HWND popup = GetLastActivePopup(mainHwnd);
-        if (popup && popup != mainHwnd && popup != excludedOverlayHwnd && IsWindow(popup)
-            && IsWindowVisible(popup) && IsWindowEnabled(popup)) {
-            DWORD popupPid = 0;
-            GetWindowThreadProcessId(popup, &popupPid);
-            if (popupPid == currentPid && isOwnedByMainWindow(popup, mainHwnd)) {
-                effectiveHwnd = popup;
-                obs.targetRole = QStringLiteral("modal_dialog");
-                if (QWidget *popupWidget = QWidget::find(reinterpret_cast<WId>(popup))) {
-                    obs.targetWidget = popupWidget;
-                }
-            }
-        }
-    }
 
-    obs.targetHwnd = reinterpret_cast<void *>(effectiveHwnd);
+    obs.targetHwnd = resolvedHwndPtr;
     obs.windowVisible = effectiveHwnd != nullptr && IsWindow(effectiveHwnd) && IsWindowVisible(effectiveHwnd) != FALSE;
     obs.windowMinimized = IsIconic(mainHwnd) != FALSE
         || (effectiveHwnd != nullptr && effectiveHwnd != mainHwnd && IsIconic(effectiveHwnd) != FALSE);

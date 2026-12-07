@@ -329,7 +329,7 @@ void AutomationSessionServer::onHello(const QJsonObject &message, const ProcessI
         m_pair.clientName = message.value(QStringLiteral("client_name")).toString();
         m_pairingRequest = QUuid::createUuid().toString(QUuid::Id128);
         m_stage = Stage::Approval;
-        if (!m_listener.prepareMessage(m_connection, false, 60000, false)) {
+        if (!m_listener.prepareMessage(m_connection, false, m_pairingApprovalTimeoutMs, false)) {
             closeSession();
             return;
         }
@@ -348,9 +348,21 @@ void AutomationSessionServer::onHello(const QJsonObject &message, const ProcessI
     if (!beginChallenge(false)) closeSession();
 }
 
+bool AutomationSessionServer::isPairingApprovalActive(const QString &requestId) const
+{
+    return pairingApprovalRemainingMs(requestId) > 0;
+}
+
+qint64 AutomationSessionServer::pairingApprovalRemainingMs(const QString &requestId) const
+{
+    if (!m_enabled || m_stage != Stage::Approval || m_pairingRequest.isEmpty()) return 0;
+    if (!requestId.isEmpty() && requestId != m_pairingRequest) return 0;
+    return m_listener.remainingTimeoutMs(m_connection);
+}
+
 bool AutomationSessionServer::approvePairing(const QString &requestId, quint32 scopes)
 {
-    if (m_stage != Stage::Approval || requestId.isEmpty() || requestId != m_pairingRequest
+    if (requestId.isEmpty() || !isPairingApprovalActive(requestId)
         || !(scopes & Read) || (scopes & ~startupAllowedScopes()) || !m_listener.matchesConnection(m_connection))
         return false;
     m_pair.pairId = QUuid::createUuid().toString(QUuid::Id128);

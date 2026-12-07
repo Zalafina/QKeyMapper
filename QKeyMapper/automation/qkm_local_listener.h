@@ -16,6 +16,7 @@ class QLocalSocket;
 namespace QkmAutomation {
 
 constexpr int PreauthTimeoutMs = 3000;
+constexpr int PairingApprovalTimeoutMs = 60000;
 constexpr int AuthorizedFrameTimeoutMs = 10000;
 
 class AutomationSessionServer;
@@ -48,6 +49,7 @@ signals:
 private:
     friend class AutomationSessionServer;
     bool matchesConnection(const QString &connectionId) const;
+    qint64 remainingTimeoutMs(const QString &connectionId) const;
     bool prepareMessage(const QString &connectionId, bool authorized, int timeoutMs, bool allowInput);
     bool sendMessage(const QString &connectionId, const QJsonObject &message);
     bool armAccept();

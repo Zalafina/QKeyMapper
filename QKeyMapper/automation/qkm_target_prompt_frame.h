@@ -31,9 +31,13 @@ public:
     bool isLit() const { return m_lit; }
     quint64 activeGeneration() const { return m_active ? m_generation : 0; }
     void *overlayHwnd() const;
+    void *trackedTargetHwnd() const { return m_targetHwnd; }
     QJsonObject stateJson() const;
 
     static QJsonObject inactiveStateJson();
+    static QRect clampOuterRectForState(const QRect &rawPhysRect,
+                                        bool maximized,
+                                        const QRect &monitorWorkRect);
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -44,6 +48,9 @@ protected:
 private:
     void installTrackingHooks();
     void uninstallTrackingHooks();
+    void detachOverlayOwner();
+    void rebindTarget(QWidget *nextMain, QWidget *nextTarget, void *nextHwnd);
+    void scheduleSync();
     void applyNativeOverlayStyles(void *targetHwnd);
     void syncGeometryAndVisibility(bool allowRepaint);
     void onBlinkTimeout();
@@ -56,12 +63,16 @@ private:
     bool m_active = false;
     bool m_frameVisible = false;
     bool m_lit = true;
+    bool m_syncing = false;
+    bool m_syncScheduled = false;
     quint64 m_generation = 0;
     QString m_reason;
     QPointer<QWidget> m_mainWindow;
     QPointer<QWidget> m_targetWidget;
     void *m_targetHwnd = nullptr;
     void *m_winEventHook = nullptr;
+    QMetaObject::Connection m_mainDestroyedConn;
+    QMetaObject::Connection m_targetDestroyedConn;
     QTimer m_blinkTimer;
 };
 

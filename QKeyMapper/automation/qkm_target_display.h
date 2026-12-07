@@ -131,6 +131,10 @@ private:
 #endif
 };
 
+bool isWindowOwnedByMainWindow(void *candidateHwnd, void *mainHwnd);
+void resolveEffectiveTargetWindow(QWidget *mainWindow, void *excludedOverlayHwnd,
+                                  QWidget *&widgetOut, void *&hwndOut, QString *roleOut = nullptr);
+
 bool isValidTargetDisplayId(const QString &displayId);
 bool validateShowTargetWindowArguments(const QJsonObject &arguments, QString &errorCodeOut, QString &messageOut);
 bool validateObserveTargetWindowArguments(const QJsonObject &arguments, QString &displayIdOut,

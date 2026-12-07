@@ -35,7 +35,13 @@ $privateTabName = $DesktopName -cmatch '^QkmProduct_[a-f0-9]{32}$' -and
     [IO.Path]::GetFileName($expected) -ceq 'QKeyMapperMcpAcceptance_TabName.exe'
 $privateTarget47a = $DesktopName -cmatch '^QkmProduct_[a-f0-9]{32}$' -and
     [IO.Path]::GetFileName($expected) -cmatch '^QKeyMapperMcpAcceptance_Target[AB]\.exe$'
+$design58bRoot = [IO.Path]::GetFullPath((Join-Path $repo 'out/mcp_product/design_58b_20261204')) + [IO.Path]::DirectorySeparatorChar
+$design58bActions = @('OpenAdvanced','OpenMcp','Enable','SaveStartup','ApproveRead','ApproveConfigure',
+    'ApproveShowWindows','MinimizeMainWindow','CloseMcp','Revoke','Disable')
 $design58bDefault = $AllowDefaultDesktop -and $DesktopName -eq 'Default' -and
+    $expected.StartsWith($design58bRoot, [StringComparison]::OrdinalIgnoreCase) -and
+    $resultPath.StartsWith($design58bRoot, [StringComparison]::OrdinalIgnoreCase) -and
+    $Action -in $design58bActions -and
     [IO.Path]::GetFileName($expected) -cmatch '^QKeyMapperMcpAcceptance_Target[AB]\.exe$'
 if (($Action -in 'StartPrivateMonitoring','StopPrivateMonitoring','ApproveRunMapping','ApproveConfigureRunMapping' -and -not $privateMonitoring) -or
     ($Action -in 'ApproveShowWindows','MinimizeMainWindow' -and -not ($privateTarget47a -or $design58bDefault)) -or

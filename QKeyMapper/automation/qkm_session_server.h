@@ -56,6 +56,11 @@ public:
     bool refreshPairings();
     bool approvePairing(const QString &requestId, quint32 scopes);
     bool rejectPairing(const QString &requestId);
+    bool isPairingApprovalActive(const QString &requestId = {}) const;
+    qint64 pairingApprovalRemainingMs(const QString &requestId = {}) const;
+#ifdef QKM_AUTOMATION_TESTING
+    void setPairingApprovalTimeoutMsForTest(int timeoutMs) { m_pairingApprovalTimeoutMs = timeoutMs > 0 ? timeoutMs : PairingApprovalTimeoutMs; }
+#endif
     bool revoke(const QString &pairId);
     bool updatePermissions(const QString &pairId, quint32 scopes);
     void setRequestHandler(std::function<void(AutomationRequest)> handler);
@@ -114,6 +119,7 @@ private:
     QString m_request;
     Stage m_stage = Stage::Idle;
     bool m_enabled = false;
+    int m_pairingApprovalTimeoutMs = PairingApprovalTimeoutMs;
     QElapsedTimer m_lastPairingRequest;
     std::function<void(AutomationRequest)> m_handler;
 };
