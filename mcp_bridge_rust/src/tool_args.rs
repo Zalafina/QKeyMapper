@@ -29,6 +29,7 @@ enum Entity {
     IgnoreRules,
     DiagnosticEvents,
     Diagnostics,
+    Devices,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -1798,6 +1799,7 @@ pub fn parse(tool: &str, arguments: Object) -> Result<Object, InvalidMessage> {
                 || has_key("window_role")
                 || has_key("offset");
             let has_diag_event_only = has_key("since_seq") || has_key("category");
+            let has_extra_keys = arguments.len() != 1;
             let value: Query =
                 serde_json::from_value(Value::Object(arguments)).map_err(|_| InvalidMessage)?;
             let mut out = Object::new();
@@ -1836,6 +1838,12 @@ pub fn parse(tool: &str, arguments: Object) -> Result<Object, InvalidMessage> {
                     }
                     if let Some(limit) = value.limit {
                         out.insert("limit".into(), limit.into());
+                    }
+                    Ok(out)
+                }
+                Entity::Devices => {
+                    if has_extra_keys {
+                        return Err(InvalidMessage);
                     }
                     Ok(out)
                 }
@@ -5265,6 +5273,11 @@ mod tests {
                 json!({"entity": "diagnostics", "limit": 10}),
                 json!({"entity": "diagnostics", "limit": 10}),
             ),
+            (
+                "qkm_query",
+                json!({"entity": "devices"}),
+                json!({"entity": "devices"}),
+            ),
             ("qkm_probe_ibinput", json!({}), json!({})),
             (
                 "qkm_probe_ibinput",
@@ -5301,6 +5314,15 @@ mod tests {
             ("qkm_query", json!({"entity": "diagnostics", "limit": 21})),
             ("qkm_query", json!({"entity": "diagnostics", "limit": 50})),
             ("qkm_query", json!({"entity": "diagnostics", "since_seq": 0})),
+            ("qkm_query", json!({"entity": "devices", "offset": 0})),
+            ("qkm_query", json!({"entity": "devices", "offset": null})),
+            ("qkm_query", json!({"entity": "devices", "limit": 10})),
+            ("qkm_query", json!({"entity": "devices", "limit": null})),
+            ("qkm_query", json!({"entity": "devices", "since_seq": 0})),
+            ("qkm_query", json!({"entity": "devices", "category": "ibinput"})),
+            ("qkm_query", json!({"entity": "devices", "window_role": "main"})),
+            ("qkm_query", json!({"entity": "devices", "catalog_revision": null})),
+            ("qkm_query", json!({"entity": "devices", "unknown": true})),
             ("qkm_query", json!({"entity": "windows", "offset": null})),
             ("qkm_query", json!({"entity": "windows", "limit": null})),
             ("qkm_query", json!({"entity": "windows", "since_seq": 0})),

@@ -75,6 +75,7 @@ signals:
 
 public:
    static QJoysticks *getInstance();
+   static QJoysticks *peekInstance();
 
    int count() const;
    int nonBlacklistedCount();

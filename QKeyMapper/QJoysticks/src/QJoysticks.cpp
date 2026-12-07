@@ -24,9 +24,14 @@
 #include <QSettings>
 #include <QJoysticks.h>
 #include <QJoysticks/SDL_Joysticks.h>
+#include <atomic>
 #ifdef VIRTUALJOYSTICK
 #include <QJoysticks/VirtualJoystick.h>
 #endif
+
+namespace {
+std::atomic<QJoysticks *> g_qjoysticksInstance{nullptr};
+}
 
 QJoysticks::QJoysticks()
 {
@@ -66,10 +71,13 @@ QJoysticks::QJoysticks()
    m_sortJoyticks = 0;
    // m_settings = new QSettings(qApp->organizationName(), qApp->applicationName());
    // m_settings->beginGroup("Blacklisted Joysticks");
+   g_qjoysticksInstance.store(this, std::memory_order_release);
 }
 
 QJoysticks::~QJoysticks()
 {
+   QJoysticks *expected = this;
+   g_qjoysticksInstance.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
    // delete m_settings;
    delete m_sdlJoysticks;
 #ifdef VIRTUALJOYSTICK
@@ -84,6 +92,11 @@ QJoysticks *QJoysticks::getInstance()
 {
    static QJoysticks joysticks;
    return &joysticks;
+}
+
+QJoysticks *QJoysticks::peekInstance()
+{
+   return g_qjoysticksInstance.load(std::memory_order_acquire);
 }
 
 /**

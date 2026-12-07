@@ -9,6 +9,7 @@
 #include "automation/qkm_window_image.h"
 #include "automation/qkm_safe_image_asset.h"
 #include "automation/qkm_diagnostic_events.h"
+#include "automation/qkm_device_observation.h"
 #include "automation/qkm_target_display.h"
 #include "diagnostics/crash_client.h"
 #include <QtMath>
@@ -48085,6 +48086,211 @@ void QKeyMapper::handleAutomationDiagnosticsQuery(const QkmAutomation::Automatio
     server.reply(request.connectionId, request.requestId, payload);
 }
 
+void QKeyMapper::handleAutomationDevicesQuery(const QkmAutomation::AutomationRequest &request)
+{
+    auto &server = m_McpControlDialog->server();
+    if (!server.isRequestCurrent(request)) return;
+    QString errorCode;
+    QString errorMessage;
+    if (!QkmAutomation::validateDevicesQueryArguments(request.arguments, errorCode, errorMessage)) {
+        server.replyError(request.connectionId, request.requestId, errorCode, errorMessage);
+        return;
+    }
+
+    QkmAutomation::DeviceObservationInput base;
+#ifdef VIGEM_CLIENT_SUPPORT
+    base.vigem.compiledSupport = true;
+    base.vigem.maxSlots = VIRTUAL_GAMEPAD_NUMBER_MAX;
+    base.vigem.virtualGamepadEnabled = ui && ui->enableVirtualJoystickCheckBox && ui->enableVirtualJoystickCheckBox->isChecked();
+    base.vigem.enableControlAvailable = ui && ui->enableVirtualJoystickCheckBox && ui->enableVirtualJoystickCheckBox->isEnabled();
+    base.vigem.acceptVirtualGamepadInput = m_MappingAdvancedDialog && m_MappingAdvancedDialog->getAcceptVirtualGamepadInput();
+    for (int i = 0; i < QKeyMapper_Worker::s_VirtualGamepadList.size(); ++i) {
+        QkmAutomation::VirtualGamepadSlotSnapshot slot;
+        slot.index = i;
+        slot.type = QKeyMapper_Worker::s_VirtualGamepadList.at(i);
+        slot.attached = false;
+        base.vigem.configuredSlots.append(slot);
+    }
+#else
+    base.vigem.compiledSupport = false;
+    base.vigem.maxSlots = VIRTUAL_GAMEPAD_NUMBER_MAX;
+#endif
+
+#ifdef FAKERINPUT_SUPPORT
+    base.fakerInput.compiledSupport = true;
+#else
+    base.fakerInput.compiledSupport = false;
+#endif
+
+#ifdef IBINPUT_SUPPORT
+    {
+        const auto &ibClient = QkmIbInputClient::instance();
+        const auto ibPrefs = ibClient.preferences();
+        const auto ibStatus = ibClient.statusSnapshot();
+        base.ibInput.compiledSupport = true;
+        base.ibInput.preferredBackend = ibPrefs.backend;
+        base.ibInput.unavailablePolicy = ibPrefs.unavailablePolicy;
+        base.ibInput.connected = ibStatus.connected;
+        base.ibInput.actualBackend = ibStatus.connected ? ibStatus.backend : QString();
+        base.ibInput.releaseIncomplete = ibStatus.releaseIncomplete;
+        base.ibInput.probeActive = m_IbInputProbePending || ibClient.probeActive();
+    }
+#else
+    base.ibInput.compiledSupport = false;
+#endif
+
+    base.interception.multiInputEnabled = ui && ui->multiInputEnableCheckBox && ui->multiInputEnableCheckBox->isChecked();
+    base.interception.filterKeysEnabled = bool(Interception_Worker::s_FilterKeys);
+    base.interception.keyboardSlotCapacity = INTERCEPTION_MAX_KEYBOARD;
+    base.interception.mouseSlotCapacity = INTERCEPTION_MAX_MOUSE;
+    base.interception.disabledKeyboardConfigCount = int(Interception_Worker::disabledKeyboardList.size());
+    base.interception.disabledMouseConfigCount = int(Interception_Worker::disabledMouseList.size());
+    if (ui && ui->keyboardSelectComboBox && ui->keyboardSelectComboBox->currentIndex() > 0) {
+        base.interception.selectedKeyboardIndex = ui->keyboardSelectComboBox->currentIndex() - 1;
+    }
+    if (ui && ui->mouseSelectComboBox && ui->mouseSelectComboBox->currentIndex() > 0) {
+        base.interception.selectedMouseIndex = ui->mouseSelectComboBox->currentIndex() - 1;
+    }
+
+    QkmAutomation::DeviceObservationCollectors collectors;
+    collectors.collectGamepads = [](QkmAutomation::DeviceObservationInput &out) {
+        QJoysticks *joysticks = QJoysticks::peekInstance();
+        out.gamepads.sdlInitialized = (joysticks != Q_NULLPTR);
+        if (!joysticks) return;
+        const QList<QJoystickDevice *> devices = joysticks->inputDevices();
+        for (int i = 0; i < devices.size(); ++i) {
+            const QJoystickDevice *joystick = devices.at(i);
+            if (!joystick) continue;
+            QkmAutomation::PhysicalGamepadSnapshot gp;
+            gp.index = i;
+            gp.instanceId = joystick->instanceID;
+            gp.playerIndex = joystick->playerindex;
+            gp.name = joystick->name;
+            gp.vendorId = joystick->vendorid;
+            gp.productId = joystick->productid;
+            gp.hasSerial = !joystick->serial.isEmpty();
+            gp.axesCount = int(joystick->axes.size());
+            gp.buttonsCount = joystick->numbuttons > 0 ? joystick->numbuttons : int(joystick->buttons.size());
+            gp.povsCount = int(joystick->povs.size());
+            if (joystick->powerlevel == SDL_JOYSTICK_POWER_WIRED) gp.powerLevel = QStringLiteral("wired");
+            else if (joystick->powerlevel == SDL_JOYSTICK_POWER_FULL) gp.powerLevel = QStringLiteral("full");
+            else if (joystick->powerlevel == SDL_JOYSTICK_POWER_MEDIUM) gp.powerLevel = QStringLiteral("medium");
+            else if (joystick->powerlevel == SDL_JOYSTICK_POWER_LOW) gp.powerLevel = QStringLiteral("low");
+            else if (joystick->powerlevel == SDL_JOYSTICK_POWER_EMPTY) gp.powerLevel = QStringLiteral("empty");
+            else gp.powerLevel = QStringLiteral("unknown");
+            gp.hasGyro = bool(joystick->has_gyro);
+            gp.hasAccel = bool(joystick->has_accel);
+            gp.sensorDisabled = bool(joystick->sensor_disabled);
+            gp.isVirtualBlacklisted = bool(joystick->blacklisted);
+            out.gamepads.items.append(gp);
+        }
+    };
+
+    collectors.collectVirtualBackends = [](QkmAutomation::DeviceObservationInput &out) {
+#ifdef VIGEM_CLIENT_SUPPORT
+        out.vigem.driverInstalled = QKeyMapper::isViGEmBusInstalled();
+        QKeyMapper_Worker::ViGEmClient_ConnectState vigemState = QKeyMapper_Worker::VIGEMCLIENT_DISCONNECTED;
+        QList<bool> attachedSlots;
+        QKeyMapper_Worker::ViGEmClient_readObservationSnapshot(vigemState, attachedSlots);
+        if (vigemState == QKeyMapper_Worker::VIGEMCLIENT_CONNECT_SUCCESS) {
+            out.vigem.connectState = QStringLiteral("connected");
+            out.vigem.available = true;
+        } else if (vigemState == QKeyMapper_Worker::VIGEMCLIENT_CONNECTING) {
+            out.vigem.connectState = QStringLiteral("connecting");
+            out.vigem.available = false;
+        } else if (vigemState == QKeyMapper_Worker::VIGEMCLIENT_CONNECT_FAILED) {
+            out.vigem.connectState = QStringLiteral("connect_failed");
+            out.vigem.available = false;
+        } else {
+            out.vigem.connectState = QStringLiteral("disconnected");
+            out.vigem.available = false;
+        }
+        for (int i = 0; i < out.vigem.configuredSlots.size(); ++i) {
+            out.vigem.configuredSlots[i].attached = (i < attachedSlots.size()) ? attachedSlots.at(i) : false;
+        }
+#endif
+#ifdef FAKERINPUT_SUPPORT
+        out.fakerInput.driverInstalled = QKeyMapper::isFakerInputInstalled();
+        const auto fakerState = QKeyMapper_Worker::FakerInputClient_getConnectState();
+        if (fakerState == QKeyMapper_Worker::FAKERINPUT_CONNECT_SUCCESS) {
+            out.fakerInput.connectState = QStringLiteral("connected");
+            out.fakerInput.available = true;
+        } else if (fakerState == QKeyMapper_Worker::FAKERINPUT_CONNECTING) {
+            out.fakerInput.connectState = QStringLiteral("connecting");
+            out.fakerInput.available = false;
+        } else if (fakerState == QKeyMapper_Worker::FAKERINPUT_CONNECT_FAILED) {
+            out.fakerInput.connectState = QStringLiteral("connect_failed");
+            out.fakerInput.available = false;
+        } else {
+            out.fakerInput.connectState = QStringLiteral("disconnected");
+            out.fakerInput.available = false;
+        }
+#endif
+    };
+
+    collectors.collectInterception = [](QkmAutomation::DeviceObservationInput &out) {
+        const bool contextLoaded = (Interception_Worker::s_InterceptionContext != Q_NULLPTR);
+        const bool rebootRequired = bool(Interception_Worker::s_RebootRequired);
+        const bool driverFilePresent = Interception_Worker::isInterceptionDriverFileExist();
+        out.interception.contextLoaded = contextLoaded;
+        out.interception.rebootRequired = rebootRequired;
+        out.interception.driverFilePresent = driverFilePresent;
+        out.interception.interceptActive = bool(Interception_Worker::s_InterceptStart);
+        out.interception.libusbAvailable = Interception_Worker::s_libusb_available;
+        if (rebootRequired) {
+            out.interception.driverState = QStringLiteral("reboot_required");
+        } else if (contextLoaded) {
+            out.interception.driverState = QStringLiteral("available");
+        } else if (driverFilePresent) {
+            out.interception.driverState = QStringLiteral("reboot_required");
+        } else {
+            out.interception.driverState = QStringLiteral("unavailable");
+        }
+
+        const QList<InputDevice> keyboards = Interception_Worker::getKeyboardDeviceList();
+        for (const InputDevice &dev : keyboards) {
+            QkmAutomation::InterceptionDeviceSnapshot item;
+            item.slotIndex = int(dev.device) - INTERCEPTION_KEYBOARD(0);
+            item.interceptionDeviceId = int(dev.device);
+            item.rawHardwareId = dev.deviceinfo.hardwareid;
+            item.description = dev.deviceinfo.devicedesc;
+            item.vendorId = dev.deviceinfo.vendorid;
+            item.productId = dev.deviceinfo.productid;
+            item.vendorName = dev.deviceinfo.VendorStr;
+            item.manufacturer = dev.deviceinfo.ManufacturerStr;
+            item.productName = dev.deviceinfo.ProductStr;
+            item.disabled = bool(dev.disabled);
+            item.isLastOperated = (dev.device == Interception_Worker::lastOperateKeyboardDevice);
+            out.interception.keyboards.append(item);
+        }
+        const QList<InputDevice> mice = Interception_Worker::getMouseDeviceList();
+        for (const InputDevice &dev : mice) {
+            QkmAutomation::InterceptionDeviceSnapshot item;
+            item.slotIndex = int(dev.device) - INTERCEPTION_MOUSE(0);
+            item.interceptionDeviceId = int(dev.device);
+            item.rawHardwareId = dev.deviceinfo.hardwareid;
+            item.description = dev.deviceinfo.devicedesc;
+            item.vendorId = dev.deviceinfo.vendorid;
+            item.productId = dev.deviceinfo.productid;
+            item.vendorName = dev.deviceinfo.VendorStr;
+            item.manufacturer = dev.deviceinfo.ManufacturerStr;
+            item.productName = dev.deviceinfo.ProductStr;
+            item.disabled = bool(dev.disabled);
+            item.isLastOperated = (dev.device == Interception_Worker::lastOperateMouseDevice);
+            out.interception.mice.append(item);
+        }
+    };
+
+    const QkmAutomation::DeviceObservationInput observed = QkmAutomation::collectDeviceObservationInput(
+        QkmAutomation::configurationOnlyDemo(), automationRunGuiState(), base, collectors);
+    const auto built = QkmAutomation::buildDevicesSnapshot(observed);
+    if (!built.ok()) {
+        server.replyError(request.connectionId, request.requestId, built.errorCode, built.message);
+        return;
+    }
+    server.reply(request.connectionId, request.requestId, built.payload);
+}
+
 void QKeyMapper::handleAutomationIbInputProbe(const QkmAutomation::AutomationRequest &request)
 {
     auto &server = m_McpControlDialog->server();
@@ -48439,6 +48645,8 @@ void QKeyMapper::handleAutomationRequest(const QkmAutomation::AutomationRequest 
             handleAutomationDiagnosticEventsQuery(request);
         else if (entity == QStringLiteral("diagnostics"))
             handleAutomationDiagnosticsQuery(request);
+        else if (entity == QStringLiteral("devices"))
+            handleAutomationDevicesQuery(request);
         else if (entity == QStringLiteral("mapping_sources") || entity == QStringLiteral("mappings"))
             handleAutomationSourceQuery(request);
         else
@@ -48551,6 +48759,7 @@ void QKeyMapper::handleAutomationRequest(const QkmAutomation::AutomationRequest 
         for (const auto &capability : mappingCapabilities) businessCapabilities.append(capability);
         businessCapabilities.append(QkmAutomation::diagnosticEventsCapability());
         businessCapabilities.append(QkmAutomation::diagnosticsSnapshotCapability());
+        businessCapabilities.append(QkmAutomation::devicesSnapshotCapability());
         businessCapabilities.append(QkmAutomation::targetWindowShowCapability());
         businessCapabilities.append(QkmAutomation::targetWindowObserveCapability());
         if (!QkmAutomation::configurationOnlyDemo()) {

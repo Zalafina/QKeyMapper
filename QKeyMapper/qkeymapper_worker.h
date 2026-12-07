@@ -1308,6 +1308,7 @@ public:
     static void updateLockStatus(void);
 
     static ViGEmClient_ConnectState ViGEmClient_getConnectState(void);
+    static void ViGEmClient_readObservationSnapshot(ViGEmClient_ConnectState &connectStateOut, QList<bool> &targetAttachedOut);
     static void ViGEmClient_setConnectState(ViGEmClient_ConnectState connectstate);
 
     static void ViGEmClient_PressButton(const QString &joystickButton, int autoAdjust, int gamepad_index, int player_index, QJoystickEventType event_type = GameControllerEvent);

@@ -86,9 +86,10 @@ async def read_mapping_help(client, fixture):
     assert len(wf_by_id["window_observation_and_capture"]["explicit_settings_window_roles"]) == 10
 
     diag_p1 = (await call(client, "qkm_get_help", {"topic": "diagnostics_and_ibinput", "offset": 0, "limit": 2}))["result"]
-    assert diag_p1["total"] == 3 and len(diag_p1["items"]) == 2 and diag_p1["next_offset"] == 2
+    assert diag_p1["total"] == 4 and len(diag_p1["items"]) == 2 and diag_p1["next_offset"] == 2
     diag_page = (await call(client, "qkm_get_help", {"topic": "diagnostics_and_ibinput"}))["result"]
-    assert diag_page["total"] == 3 and len(diag_page["items"]) == 3 and diag_page["next_offset"] is None
+    assert diag_page["total"] == 4 and len(diag_page["items"]) == 4 and diag_page["next_offset"] is None
+    assert any(item["id"] == "device_and_backend_observation" and item["entity"] == "devices" for item in diag_page["items"])
 
     orig_page = (await call(client, "qkm_get_help", {"topic": "original_keys", "offset": 0, "limit": 2}))["result"]
     assert orig_page["total"] == 3 and len(orig_page["items"]) == 2 and orig_page["next_offset"] == 2
@@ -102,13 +103,49 @@ async def read_mapping_help(client, fixture):
         ("basic_mapping", 1),
         ("extended_syntax", 6),
         ("workflows_and_targets", 6),
-        ("diagnostics_and_ibinput", 3),
+        ("diagnostics_and_ibinput", 4),
         ("original_keys", 3),
         ("mapping_keys", 3),
     ):
         empty_end = (await call(client, "qkm_get_help", {"topic": topic, "offset": total}))["result"]
         assert empty_end["total"] == total and empty_end["items"] == [] and empty_end["next_offset"] is None
         await call(client, "qkm_get_help", {"topic": topic, "offset": total + 1}, error="invalid_arguments")
+
+
+async def read_device_observation(client, fixture):
+    fixture.command("enable-devices-standard")
+    await fixture.wait(lambda value: value.get("sequence") == fixture.sequence)
+
+    caps = (await call(client, "qkm_get_capabilities"))["result"]
+    dev_cap = next(c for c in caps["business_capabilities"] if c["id"] == "devices.read")
+    assert dev_cap["method"] == "qkm_query" and dev_cap["required_scopes"] == 1 and dev_cap["read_only"] is True
+    assert dev_cap["max_snapshot_bytes"] == 12288 and dev_cap["max_gamepads"] == 16
+
+    std = (await call(client, "qkm_query", {"entity": "devices"}))["result"]
+    assert std["entity"] == "devices" and std["runtime"]["demo_mode"] is False
+    assert std["runtime"]["observation_scope"] == "standard"
+    assert std["gamepads"]["sdl_initialized"] is True and std["gamepads"]["physical_count"] == 1
+    assert std["gamepads"]["items"][0]["has_serial"] is True and "serial" not in std["gamepads"]["items"][0]
+    assert std["virtual_backends"]["vigem"]["available"] is True and std["virtual_backends"]["vigem"]["active_target_count"] == 1
+    kbs = std["interception"]["keyboards"]
+    assert len(kbs) == 2 and kbs[0]["hardware_model_id"] == "HID\\VID_046D&PID_C539&MI_00"
+    assert kbs[1]["hardware_model_id"] is None and kbs[1]["disabled"] is True
+    raw_std = json.dumps(std)
+    assert "INTEROPSECRET" not in raw_std and "PRIVATE_TOKEN" not in raw_std and "hardware_id_sha256_prefix" not in raw_std
+
+    for bad_args in ({"entity": "devices", "offset": 0}, {"entity": "devices", "limit": 10}):
+        denied = await client.call_tool("qkm_query", bad_args)
+        assert denied.is_error is True and denied.structured_content is None
+
+    fixture.command("enable-devices-demo")
+    await fixture.wait(lambda value: value.get("sequence") == fixture.sequence)
+    demo = (await call(client, "qkm_query", {"entity": "devices"}))["result"]
+    assert demo["runtime"]["demo_mode"] is True and demo["runtime"]["observation_scope"] == "configuration_only_demo"
+    assert demo["gamepads"]["sdl_initialized"] is False and demo["gamepads"]["items"] == []
+    assert demo["virtual_backends"]["vigem"]["driver_installed"] is None
+    assert demo["virtual_backends"]["fakerinput"]["driver_installed"] is None
+    assert demo["interception"]["driver_state"] == "unavailable_in_demo"
+    assert demo["interception"]["driver_file_present"] is None and demo["interception"]["keyboards"] == []
 
 
 async def read_wait_states(client, fixture, instance):
@@ -324,8 +361,9 @@ async def exercise(args):
                 connected = await connection(client, "connected")
                 assert connected["scopes"] == 1
                 await read_mapping_help(client, fixture)
+                await read_device_observation(client, fixture)
                 await read_wait_states(client, fixture, connected["instance"])
-            passed(f"{mode} bounded wait and 7-topic qkm_get_help enum parity over private IPC")
+            passed(f"{mode} bounded wait, 7-topic qkm_get_help and devices.read over private IPC")
     finally:
         try:
             if store is not None and owns_credential:

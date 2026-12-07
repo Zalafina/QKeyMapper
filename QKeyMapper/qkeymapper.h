@@ -2496,6 +2496,7 @@ private:
     void handleAutomationCatalogQuery(const QkmAutomation::AutomationRequest &request);
     void handleAutomationDiagnosticEventsQuery(const QkmAutomation::AutomationRequest &request);
     void handleAutomationDiagnosticsQuery(const QkmAutomation::AutomationRequest &request);
+    void handleAutomationDevicesQuery(const QkmAutomation::AutomationRequest &request);
     void handleAutomationIbInputProbe(const QkmAutomation::AutomationRequest &request);
     void cancelPendingAutomationIbInputProbe();
     QJsonObject collectAutomationCurrentConfigurationSummary() const;

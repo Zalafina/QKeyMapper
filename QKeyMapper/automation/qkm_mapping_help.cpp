@@ -1,5 +1,6 @@
 #include "qkm_mapping_help.h"
 #include "qkm_demo_mode.h"
+#include "qkm_device_observation.h"
 #include "qkm_diagnostic_events.h"
 #include "qkm_ipc_frame.h"
 #include "qkm_local_listener.h"
@@ -56,7 +57,7 @@ QJsonObject topicsIndexHelp()
             {QStringLiteral("summary"), QStringLiteral("Multi-target discovery/import/binding, scopes, separate draft vs save transactions, run/stop chaining, safe window roles and demo differences.")},
             {QStringLiteral("paginated"), true}},
         QJsonObject{{QStringLiteral("id"), QStringLiteral("diagnostics_and_ibinput")},
-            {QStringLiteral("summary"), QStringLiteral("On-demand diagnostic_events, external diagnostics snapshot and restricted qkm_probe_ibinput rules.")},
+            {QStringLiteral("summary"), QStringLiteral("On-demand diagnostic_events, external diagnostics snapshot, read-only device/backend observation and restricted qkm_probe_ibinput rules.")},
             {QStringLiteral("paginated"), true}},
         QJsonObject{{QStringLiteral("id"), QStringLiteral("original_keys")},
             {QStringLiteral("summary"), QStringLiteral("Paginated parser-valid original key names (case-sensitive).")},
@@ -434,6 +435,22 @@ QJsonArray diagnosticsAndIbInputHelp()
             {QStringLiteral("timeouts_ms"), QJsonObject{
                 {QStringLiteral("product_deadline"), 10000},
                 {QStringLiteral("bridge_transport"), 15000}}}},
+        QJsonObject{
+            {QStringLiteral("id"), QStringLiteral("device_and_backend_observation")},
+            {QStringLiteral("tool"), QStringLiteral("qkm_query")},
+            {QStringLiteral("entity"), QStringLiteral("devices")},
+            {QStringLiteral("required_scopes"), int(Read)},
+            {QStringLiteral("extra_arguments_disallowed"), true},
+            {QStringLiteral("max_snapshot_bytes"), MaxDevicesSnapshotBytes},
+            {QStringLiteral("max_gamepads"), MaxObservedGamepads},
+            {QStringLiteral("sections"), QJsonArray{
+                QStringLiteral("gamepads"),
+                QStringLiteral("virtual_backends"),
+                QStringLiteral("interception")}},
+            {QStringLiteral("demo_mode_behavior"), QStringLiteral("skips_all_hardware_sdl_and_driver_probes_returns_memory_config_only")},
+            {QStringLiteral("privacy"), QJsonArray{
+                QStringLiteral("gamepad_serial_redacted_to_has_serial"),
+                QStringLiteral("interception_hardware_model_id_whitelist_only_no_cross_session_hash")}}},
     };
 }
 

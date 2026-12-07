@@ -375,6 +375,34 @@ A repeated ID returns the retained result for the same instance, pairing
 and permission epoch. Verify current state if the history is unavailable.
 `tests/test_product_stop.py` covers the selected private GUI and Rust flow.
 
+## Read-only device and backend observation
+
+With `Read` (`1`) permission, call `qkm_query` with `{"entity":"devices"}`
+(no extra parameters, no pagination, and no `null` keys) to inspect a
+read-only snapshot of:
+
+- `gamepads`: whether `QJoysticks` is already initialized plus already-known
+  physical/virtual gamepad metadata (`index`, `name`, `is_virtual`,
+  `has_serial`, `axes_count`, `buttons_count`, `povs_count`,
+  `has_gyro_support`, `player_index`, `device_type`, `device_subtype`). Raw
+  device serial numbers are never exposed. Up to 16 gamepads are returned
+  (`truncated` reports overflow).
+- `virtual_backends`: ViGEmBus connection/target-attached status (copied under
+  a short mutex snapshot, with JSON built outside the lock) and FakerInput
+  connection/version/driver-feature status.
+- `interception`: driver-loaded and active-filtering flags, keyboard/mouse slot
+  limits, and currently cached keyboard/mouse devices. Hardware identifiers are
+  redacted via a strict whitelist (`HID`/`USB`/`BTHENUM`/`BTHLEDEVICE`
+  `VID/PID[/MI]` or `ACPI\PNP*`; unknown formats return `null`, with no
+  cross-session hash), and devices are distinguished within a snapshot by
+  category and `slot_index` (`0..9`).
+
+This query never lazy-initializes SDL/QJoysticks, ViGEm, FakerInput, or
+Interception and never mutates configuration or `dirty` state. Serialized
+responses are bounded at 12 KiB (`result_too_large` on overflow). In
+configuration-only demo mode, the unified collector short-circuits before
+calling any hardware probe and returns explicit unavailable/disabled flags.
+
 ## Offline help and topic index
 
 Once connected, bound to an authenticated target, and granted `Read` (`1`)
@@ -410,12 +438,14 @@ files:
   excluding `mcp_control` and native file/color dialogs), and configuration-only
   demo policy (run/stop/probe/system-side-effects disabled; authorized
   `configuration.save` still writes the isolated demo instance INI).
-- `diagnostics_and_ibinput`: 3 paginated reference items covering
+- `diagnostics_and_ibinput`: 4 paginated reference items covering
   `diagnostic_events` (256-slot ring buffer, `limit 1..100`), external
   `diagnostics` snapshots (`QKM_Diag_v1_*` metadata, `limit 1..20`, default 10),
-  and `qkm_probe_ibinput` (`Read | RunMapping`, standard mode only, idle +
+  `qkm_probe_ibinput` (`Read | RunMapping`, standard mode only, idle +
   cleanup-complete admission, and `probe_send` real-driver `(0, 0)` submission
-  semantics).
+  semantics), and read-only `devices` snapshots (`qkm_query({"entity":"devices"})`,
+  `has_serial`-only gamepad redaction, strict whitelist Interception model IDs,
+  16-gamepad / 12 KiB caps, zero lazy init, and demo zero-hardware-probe guard).
 - `original_keys` / `mapping_keys`: paginated parser key lists from
   `QItemSetupDialog` (`reference_scope=parser_help_only`).
 

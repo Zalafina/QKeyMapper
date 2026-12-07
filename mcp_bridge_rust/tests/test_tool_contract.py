@@ -118,7 +118,7 @@ async def check_contract(exe):
             query = next(tool.input_schema for tool in tools if tool.name == "qkm_query")
             assert set(query["properties"]["entity"]["enum"]) == {
                 "configurations", "tabs", "mapping_sources", "mappings", "windows", "demo_context", "macros", "ignore_rules",
-                "diagnostic_events", "diagnostics"}
+                "diagnostic_events", "diagnostics", "devices"}
             assert "default" not in query["properties"]["offset"] and "default" not in query["properties"]["limit"]
             query_validator = Draft202012Validator(query)
             for valid_query in (
@@ -128,6 +128,7 @@ async def check_contract(exe):
                 {"entity": "diagnostics"},
                 {"entity": "diagnostics", "limit": 10},
                 {"entity": "diagnostics", "limit": 20},
+                {"entity": "devices"},
             ):
                 query_validator.validate(valid_query)
             expect_not_connected(await client.call_tool(
@@ -138,6 +139,8 @@ async def check_contract(exe):
                 "qkm_query", {"entity": "diagnostic_events", "since_seq": 0, "limit": 50, "category": "ibinput"}))
             expect_not_connected(await client.call_tool(
                 "qkm_query", {"entity": "diagnostics", "limit": 10}))
+            expect_not_connected(await client.call_tool(
+                "qkm_query", {"entity": "devices"}))
             for bad_query in (
                 {"entity": "diagnostic_events", "offset": 0},
                 {"entity": "diagnostic_events", "limit": 101},
@@ -148,6 +151,14 @@ async def check_contract(exe):
                 {"entity": "diagnostics", "limit": 50},
                 {"entity": "diagnostics", "limit": None},
                 {"entity": "diagnostics", "since_seq": 0},
+                {"entity": "devices", "offset": 0},
+                {"entity": "devices", "offset": None},
+                {"entity": "devices", "limit": 10},
+                {"entity": "devices", "limit": None},
+                {"entity": "devices", "since_seq": 0},
+                {"entity": "devices", "category": "ibinput"},
+                {"entity": "devices", "window_role": "main"},
+                {"entity": "devices", "catalog_revision": None},
                 {"entity": "windows", "offset": None},
                 {"entity": "windows", "limit": None},
                 {"entity": "windows", "category": "ibinput"},

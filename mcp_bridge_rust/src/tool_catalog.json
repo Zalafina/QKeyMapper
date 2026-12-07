@@ -773,7 +773,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "只读查询，目录／源分页，demo_context、diagnostic_events 与 diagnostics 分别用于只读观察。configurations、tabs、macros、ignore_rules 使用各自查询返回的 catalog_revision，catalog_ref 不能作为编辑目标。macros 和 ignore_rules 需要已加载且静止的当前配置，分别依序返回普通宏／通用宏与全局忽略窗口规则（含诊断信息及受控文本截断摘要）；不读取未加载配置。mapping_sources 返回当前实际普通/共通源表的不透明引用；mappings 必须同时传该 source_revision 和 source_tab_ref，返回源行及完整字段。源查询要求加载成功、GUI 空闲且 Worker 停止，并且是初始静止或已有仍有效的完整清理读取许可；新运行活动使许可失效，运行中和停止清理中拒绝，不主动停止。completed_cleanup 及清理代次仅证明只读上下文，不授予编辑权限或替代异步操作结果。来源只证明当前内存源，不证明磁盘保存或共通备份加载自哪组。源修订不是完整业务修订，引用不授予写入权限；变化后重新查询。windows 仅需 Read，观察本实例 main/item_setup 的身份、可见／最小化／前台采样和不透明窗口生命周期引用；不创建、显示或截取窗口，不证明映射源／场景未变。默认返回main／item_setup；显式window_role=mapping_advanced或ibinput_settings只观察对应固定窗口，不创建、显示或激活。windows仅接收entity/offset/limit及此可选角色，目录／源参数须省略；其他实体不接受window_role。demo_context另须Read+Configure及实际后台私有桌面，观察当前普通配置的非行保存足迹签名和GUI保存名；仅排除74项源行存储键，须另用完整源修订核验行，不能作写入许可、场景租约或完整重置证明。只接受entity/offset/limit，offset须0；不创建保存预览、不写配置或重载。diagnostic_events 仅需 Read（标准与演示模式均可用），按单调 seq 从有界256条环形事件缓冲读取按需离散运行时诊断事件，支持可选 since_seq、limit（1..100）及 category（mapping_run/mapping_change/diagnostics/ibinput/mcp_session），不接受 offset 或目录／源参数；operation_id 仅向归属实例＋配对＋权限代次的会话返回。diagnostics 仅需 Read（标准与演示模式均可用），只读汇总外部崩溃／卡死监视器心跳与最后结果、应用目录与 log/ 下的有限诊断文件元数据（无主机绝对路径，单目录上限256项／最多64次头校验，支持可选 limit 1..20，默认10）及 IbInput 驱动被动观察状态。崩溃或 GUI 卡死时仍以外部报告器落盘文件为准。未加载配置内容尚未接入。",
+      "description": "只读查询，目录／源分页，demo_context、diagnostic_events、diagnostics 与 devices 分别用于只读观察。configurations、tabs、macros、ignore_rules 使用各自查询返回的 catalog_revision，catalog_ref 不能作为编辑目标。macros 和 ignore_rules 需要已加载且静止的当前配置，分别依序返回普通宏／通用宏与全局忽略窗口规则（含诊断信息及受控文本截断摘要）；不读取未加载配置。mapping_sources 返回当前实际普通/共通源表的不透明引用；mappings 必须同时传该 source_revision 和 source_tab_ref，返回源行及完整字段。源查询要求加载成功、GUI 空闲且 Worker 停止，并且是初始静止或已有仍有效的完整清理读取许可；新运行活动使许可失效，运行中和停止清理中拒绝，不主动停止。completed_cleanup 及清理代次仅证明只读上下文，不授予编辑权限或替代异步操作结果。来源只证明当前内存源，不证明磁盘保存或共通备份加载自哪组。源修订不是完整业务修订，引用不授予写入权限；变化后重新查询。windows 仅需 Read，观察本实例 main/item_setup 的身份、可见／最小化／前台采样和不透明窗口生命周期引用；不创建、显示或截取窗口，不证明映射源／场景未变。默认返回main／item_setup；显式window_role=mapping_advanced或ibinput_settings等安全设置角色只观察对应固定窗口，不创建、显示或激活。windows仅接收entity/offset/limit及此可选角色，目录／源参数须省略；其他实体不接受window_role。demo_context另须Read+Configure及实际后台私有桌面，观察当前普通配置的非行保存足迹签名和GUI保存名；仅排除74项源行存储键，须另用完整源修订核验行，不能作写入许可、场景租约或完整重置证明。只接受entity/offset/limit，offset须0；不创建保存预览、不写配置或重载。diagnostic_events 仅需 Read（标准与演示模式均可用），按单调 seq 从有界256条环形事件缓冲读取按需离散运行时诊断事件，支持可选 since_seq、limit（1..100）及 category（mapping_run/mapping_change/diagnostics/ibinput/mcp_session），不接受 offset 或目录／源参数；operation_id 仅向归属实例＋配对＋权限代次的会话返回。diagnostics 仅需 Read（标准与演示模式均可用），只读汇总外部崩溃／卡死监视器心跳与最后结果、应用目录与 log/ 下的有限诊断文件元数据（无主机绝对路径，单目录上限256项／最多64次头校验，支持可选 limit 1..20，默认10）及 IbInput 驱动被动观察状态。崩溃或 GUI 卡死时仍以外部报告器落盘文件为准。devices 仅需 Read（标准与演示模式均可用），仅接受 entity=devices（禁用 offset/limit 及其他参数），以 12 KiB 预算只读返回物理／虚拟手柄（最多16条并标注 truncated，序列号脱敏为 has_serial）、ViGEmBus／FakerInput／IbInput 后端与 Interception 缓存设备列表（白名单提取总线与 VID/PID/MI，未知格式返回 null，无跨会话哈希）；演示模式跳过全部硬件／SDL／驱动探测，不触发任何驱动安装、连接或设备初始化。未加载配置内容尚未接入。",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -822,7 +822,8 @@
               "macros",
               "ignore_rules",
               "diagnostic_events",
-              "diagnostics"
+              "diagnostics",
+              "devices"
             ],
             "title": "Entity",
             "type": "string"
@@ -984,6 +985,18 @@
               "enum": [
                 "entity",
                 "limit"
+              ]
+            }
+          },
+          {
+            "properties": {
+              "entity": {
+                "const": "devices"
+              }
+            },
+            "propertyNames": {
+              "enum": [
+                "entity"
               ]
             }
           }

@@ -10,6 +10,7 @@
 #include "../../automation/qkm_window_image.h"
 #include "../../automation/qkm_safe_image_asset.h"
 #include "../../automation/qkm_diagnostic_events.h"
+#include "../../automation/qkm_device_observation.h"
 #include "../../automation/qkm_target_display.h"
 #include "../../automation/qkm_target_prompt_frame.h"
 #include "../../qkm_mapping_source_access.h"
@@ -216,6 +217,8 @@ private slots:
     void sourceReadAdmission();
     void mappingHelpReference();
     void mappingHelpBoundaries();
+    void deviceObservationContract();
+    void deviceObservationRedactionAndDemo();
     void mappingChangeArguments();
     void macroBackupDecodesQtExports();
     void macroBackupChecksLimitsAndFormat();
@@ -4572,7 +4575,7 @@ void McpControlTest::mappingHelpReference()
 
     const auto diagHelp = queryMappingHelp({{QStringLiteral("topic"), QStringLiteral("diagnostics_and_ibinput")}}, {}, {});
     QVERIFY(diagHelp.ok());
-    QCOMPARE(diagHelp.page.value(QStringLiteral("total")).toInt(), 3);
+    QCOMPARE(diagHelp.page.value(QStringLiteral("total")).toInt(), 4);
     const auto diagItems = diagHelp.page.value(QStringLiteral("items")).toArray();
     QCOMPARE(findById(diagItems, QStringLiteral("diagnostic_events")).value(QStringLiteral("ring_buffer_capacity")).toInt(), 256);
     const auto extDiag = findById(diagItems, QStringLiteral("external_diagnostics"));
@@ -4581,6 +4584,10 @@ void McpControlTest::mappingHelpReference()
     const auto probeInfo = findById(diagItems, QStringLiteral("ibinput_probe"));
     QVERIFY(probeInfo.value(QStringLiteral("submits_real_driver_report_on_probe_send")).toBool());
     QVERIFY(probeInfo.value(QStringLiteral("prerequisites")).toArray().contains(QStringLiteral("stop_cleanup_completed")));
+    const auto devObsInfo = findById(diagItems, QStringLiteral("device_and_backend_observation"));
+    QCOMPARE(devObsInfo.value(QStringLiteral("entity")).toString(), QStringLiteral("devices"));
+    QCOMPARE(devObsInfo.value(QStringLiteral("max_snapshot_bytes")).toInt(), MaxDevicesSnapshotBytes);
+    QCOMPARE(devObsInfo.value(QStringLiteral("max_gamepads")).toInt(), MaxObservedGamepads);
 }
 
 void McpControlTest::mappingHelpBoundaries()
@@ -4644,8 +4651,202 @@ void McpControlTest::mappingHelpBoundaries()
     QVERIFY(wfEnd.ok() && wfEnd.page.value(QStringLiteral("items")).toArray().isEmpty());
     QCOMPARE(queryMappingHelp({{QStringLiteral("topic"), QStringLiteral("workflows_and_targets")},
         {QStringLiteral("offset"), 7}}, {}, {}).errorCode, QStringLiteral("invalid_arguments"));
+    const auto diagEnd = queryMappingHelp({{QStringLiteral("topic"), QStringLiteral("diagnostics_and_ibinput")},
+        {QStringLiteral("offset"), 4}}, {}, {});
+    QVERIFY(diagEnd.ok() && diagEnd.page.value(QStringLiteral("items")).toArray().isEmpty());
     QCOMPARE(queryMappingHelp({{QStringLiteral("topic"), QStringLiteral("diagnostics_and_ibinput")},
-        {QStringLiteral("offset"), 4}}, {}, {}).errorCode, QStringLiteral("invalid_arguments"));
+        {QStringLiteral("offset"), 5}}, {}, {}).errorCode, QStringLiteral("invalid_arguments"));
+}
+
+void McpControlTest::deviceObservationContract()
+{
+    const auto cap = devicesSnapshotCapability();
+    QCOMPARE(cap.value(QStringLiteral("id")).toString(), QStringLiteral("devices.read"));
+    QCOMPARE(cap.value(QStringLiteral("method")).toString(), QStringLiteral("qkm_query"));
+    QCOMPARE(cap.value(QStringLiteral("required_scopes")).toInt(), int(Read));
+    QVERIFY(cap.value(QStringLiteral("read_only")).toBool());
+    QCOMPARE(cap.value(QStringLiteral("max_snapshot_bytes")).toInt(), MaxDevicesSnapshotBytes);
+    QCOMPARE(cap.value(QStringLiteral("max_gamepads")).toInt(), MaxObservedGamepads);
+    QCOMPARE(cap.value(QStringLiteral("arguments_schema")).toObject()
+        .value(QStringLiteral("properties")).toObject()
+        .value(QStringLiteral("entity")).toObject()
+        .value(QStringLiteral("const")).toString(), QStringLiteral("devices"));
+
+    QString errCode, errMsg;
+    QVERIFY(validateDevicesQueryArguments({{QStringLiteral("entity"), QStringLiteral("devices")}}, errCode, errMsg));
+    for (const QJsonObject &bad : QList<QJsonObject>{
+        {},
+        {{QStringLiteral("entity"), QStringLiteral("diagnostics")}},
+        {{QStringLiteral("entity"), QStringLiteral("devices")}, {QStringLiteral("offset"), 0}},
+        {{QStringLiteral("entity"), QStringLiteral("devices")}, {QStringLiteral("limit"), 10}},
+        {{QStringLiteral("entity"), QStringLiteral("devices")}, {QStringLiteral("since_seq"), 0}},
+        {{QStringLiteral("entity"), QStringLiteral("devices")}, {QStringLiteral("extra"), true}},
+    }) {
+        QVERIFY(!validateDevicesQueryArguments(bad, errCode, errMsg));
+        QCOMPARE(errCode, QStringLiteral("invalid_arguments"));
+    }
+
+    DeviceObservationInput base;
+    base.vigem.compiledSupport = true;
+    base.vigem.virtualGamepadEnabled = true;
+    base.vigem.enableControlAvailable = true;
+    base.vigem.configuredSlots = {{0, QStringLiteral("X360"), false}, {1, QStringLiteral("DS4"), false}};
+    base.fakerInput.compiledSupport = true;
+    base.ibInput.compiledSupport = true;
+    base.ibInput.preferredBackend = QStringLiteral("logitech_ghub");
+    base.interception.multiInputEnabled = true;
+    base.interception.filterKeysEnabled = true;
+    base.interception.selectedKeyboardIndex = 0;
+
+    int gpCalls = 0, vbCalls = 0, icCalls = 0;
+    DeviceObservationCollectors collectors;
+    collectors.collectGamepads = [&](DeviceObservationInput &out) {
+        ++gpCalls;
+        out.gamepads.sdlInitialized = true;
+        out.gamepads.items.append({0, 10, 0, QStringLiteral("DualSense\tController"), 0x054C, 0x0CE6, true, 6, 17, 1,
+            QStringLiteral("full"), true, true, false, false});
+        out.gamepads.items.append({1, 11, 1, QStringLiteral("X360 Virtual"), 0x045E, 0x028E, false, 6, 15, 1,
+            QStringLiteral("wired"), false, false, false, true});
+    };
+    collectors.collectVirtualBackends = [&](DeviceObservationInput &out) {
+        ++vbCalls;
+        out.vigem.driverInstalled = true;
+        out.vigem.connectState = QStringLiteral("connected");
+        out.vigem.available = true;
+        out.vigem.configuredSlots[0].attached = true;
+        out.fakerInput.driverInstalled = false;
+        out.fakerInput.connectState = QStringLiteral("disconnected");
+        out.fakerInput.available = false;
+    };
+    collectors.collectInterception = [&](DeviceObservationInput &out) {
+        ++icCalls;
+        out.interception.driverState = QStringLiteral("available");
+        out.interception.driverFilePresent = true;
+        out.interception.contextLoaded = true;
+        out.interception.keyboards.append({0, 1, QStringLiteral("HID\\VID_046D&PID_C539&REV_3906&MI_00\\7&SECRET99&0&0000"),
+            QStringLiteral("USB Keyboard"), 0x046D, 0xC539, QStringLiteral("Logitech"), QStringLiteral("Logitech"),
+            QStringLiteral("Pro X"), true, true});
+        out.interception.keyboards.append({1, 2, QString(), QString(), 0, 0, {}, {}, {}, false, false});
+    };
+
+    const auto observed = collectDeviceObservationInput(false, QStringLiteral("idle"), base, collectors);
+    QCOMPARE(gpCalls, 1);
+    QCOMPARE(vbCalls, 1);
+    QCOMPARE(icCalls, 1);
+
+    const auto built = buildDevicesSnapshot(observed, QStringLiteral("2026-12-07T08:00:00.000Z"));
+    QVERIFY(built.ok());
+    const auto &payload = built.payload;
+    QCOMPARE(payload.value(QStringLiteral("entity")).toString(), QStringLiteral("devices"));
+    QCOMPARE(payload.value(QStringLiteral("runtime")).toObject().value(QStringLiteral("demo_mode")).toBool(), false);
+    QCOMPARE(payload.value(QStringLiteral("runtime")).toObject().value(QStringLiteral("observation_scope")).toString(),
+        QStringLiteral("standard"));
+    const auto gp = payload.value(QStringLiteral("gamepads")).toObject();
+    QCOMPARE(gp.value(QStringLiteral("total_count")).toInt(), 2);
+    QCOMPARE(gp.value(QStringLiteral("physical_count")).toInt(), 1);
+    QCOMPARE(gp.value(QStringLiteral("virtual_blacklisted_count")).toInt(), 1);
+    QCOMPARE(gp.value(QStringLiteral("truncated")).toBool(), false);
+    const auto gp0 = gp.value(QStringLiteral("items")).toArray().first().toObject();
+    QCOMPARE(gp0.value(QStringLiteral("player_suffix")).toString(), QStringLiteral("@0"));
+    QCOMPARE(gp0.value(QStringLiteral("gyro_state")).toString(), QStringLiteral("enabled"));
+    QCOMPARE(gp0.value(QStringLiteral("has_serial")).toBool(), true);
+    QVERIFY(!gp0.contains(QStringLiteral("serial")));
+    const auto vigem = payload.value(QStringLiteral("virtual_backends")).toObject().value(QStringLiteral("vigem")).toObject();
+    QCOMPARE(vigem.value(QStringLiteral("available")).toBool(), true);
+    QCOMPARE(vigem.value(QStringLiteral("configured_count")).toInt(), 2);
+    QCOMPARE(vigem.value(QStringLiteral("active_target_count")).toInt(), 1);
+    const auto ic = payload.value(QStringLiteral("interception")).toObject();
+    QCOMPARE(ic.value(QStringLiteral("populated_keyboard_count")).toInt(), 1);
+    QCOMPARE(ic.value(QStringLiteral("disabled_keyboard_count")).toInt(), 1);
+    const auto kb0 = ic.value(QStringLiteral("keyboards")).toArray().first().toObject();
+    QCOMPARE(kb0.value(QStringLiteral("slot_index")).toInt(), 0);
+    QCOMPARE(kb0.value(QStringLiteral("hardware_model_id")).toString(), QStringLiteral("HID\\VID_046D&PID_C539&MI_00"));
+    QVERIFY(!kb0.contains(QStringLiteral("hardware_id_sha256_prefix")));
+    QVERIFY(!QJsonDocument(payload).toJson(QJsonDocument::Compact).contains("SECRET99"));
+}
+
+void McpControlTest::deviceObservationRedactionAndDemo()
+{
+    // Whitelist-only Interception hardware model extraction: unknown formats must return empty.
+    QCOMPARE(extractSafeHardwareModelId(QStringLiteral("hid\\vid_046d&pid_c539&rev_3906&mi_00\\7&1234abcd&0&0000")),
+        QStringLiteral("HID\\VID_046D&PID_C539&MI_00"));
+    QCOMPARE(extractSafeHardwareModelId(QStringLiteral("USB\\VID_1234&PID_ABCD\\SN_PRIVATE_999")),
+        QStringLiteral("USB\\VID_1234&PID_ABCD"));
+    QCOMPARE(extractSafeHardwareModelId(QStringLiteral("ACPI\\PNP0303\\4&11223344&0")),
+        QStringLiteral("ACPI\\PNP0303"));
+    QCOMPARE(extractSafeHardwareModelId(QStringLiteral("ROOT\\CUSTOM_BUS\\SECRET_SERIAL")), QString());
+    QCOMPARE(extractSafeHardwareModelId(QStringLiteral("HID\\NO_VID_OR_PID")), QString());
+    QCOMPARE(extractSafeHardwareModelId(QStringLiteral("USB\\VID_ZZZZ&PID_1234")), QString());
+    QCOMPARE(extractSafeHardwareModelId(QStringLiteral("NOT_A_PNP_ID")), QString());
+
+    // Demo guard at the real collection entry must invoke zero hardware callbacks.
+    DeviceObservationInput base;
+    base.vigem.compiledSupport = true;
+    base.vigem.configuredSlots = {{0, QStringLiteral("X360"), true}};
+    base.ibInput.compiledSupport = true;
+    base.ibInput.preferredBackend = QStringLiteral("razer");
+
+    int gpCalls = 0, vbCalls = 0, icCalls = 0;
+    DeviceObservationCollectors collectors;
+    collectors.collectGamepads = [&](DeviceObservationInput &) { ++gpCalls; };
+    collectors.collectVirtualBackends = [&](DeviceObservationInput &) { ++vbCalls; };
+    collectors.collectInterception = [&](DeviceObservationInput &) { ++icCalls; };
+
+    const auto demoObserved = collectDeviceObservationInput(true, QStringLiteral("idle"), base, collectors);
+    QCOMPARE(gpCalls, 0);
+    QCOMPARE(vbCalls, 0);
+    QCOMPARE(icCalls, 0);
+    const auto demoBuilt = buildDevicesSnapshot(demoObserved, QStringLiteral("2026-12-07T08:00:00.000Z"));
+    QVERIFY(demoBuilt.ok());
+    const auto &dp = demoBuilt.payload;
+    QCOMPARE(dp.value(QStringLiteral("runtime")).toObject().value(QStringLiteral("demo_mode")).toBool(), true);
+    QCOMPARE(dp.value(QStringLiteral("runtime")).toObject().value(QStringLiteral("observation_scope")).toString(),
+        QStringLiteral("configuration_only_demo"));
+    QCOMPARE(dp.value(QStringLiteral("gamepads")).toObject().value(QStringLiteral("sdl_initialized")).toBool(), false);
+    QVERIFY(dp.value(QStringLiteral("virtual_backends")).toObject().value(QStringLiteral("vigem")).toObject()
+        .value(QStringLiteral("driver_installed")).isNull());
+    QCOMPARE(dp.value(QStringLiteral("virtual_backends")).toObject().value(QStringLiteral("vigem")).toObject()
+        .value(QStringLiteral("active_target_count")).toInt(), 0);
+    QCOMPARE(dp.value(QStringLiteral("virtual_backends")).toObject().value(QStringLiteral("vigem")).toObject()
+        .value(QStringLiteral("configured_count")).toInt(), 1);
+    QVERIFY(dp.value(QStringLiteral("virtual_backends")).toObject().value(QStringLiteral("fakerinput")).toObject()
+        .value(QStringLiteral("driver_installed")).isNull());
+    QCOMPARE(dp.value(QStringLiteral("virtual_backends")).toObject().value(QStringLiteral("ibinput")).toObject()
+        .value(QStringLiteral("preferred_backend")).toString(), QStringLiteral("razer"));
+    const auto demoIc = dp.value(QStringLiteral("interception")).toObject();
+    QCOMPARE(demoIc.value(QStringLiteral("driver_state")).toString(), QStringLiteral("unavailable_in_demo"));
+    QVERIFY(demoIc.value(QStringLiteral("driver_file_present")).isNull());
+
+    // Gamepad truncation cap (MaxObservedGamepads = 16).
+    DeviceObservationInput truncInput;
+    truncInput.gamepads.sdlInitialized = true;
+    for (int i = 0; i < MaxObservedGamepads + 4; ++i) {
+        truncInput.gamepads.items.append({i, i + 100, i % 10, QStringLiteral("Pad %1").arg(i),
+            0x045E, 0x02FD, false, 6, 16, 1, QStringLiteral("wired"), false, false, false, i >= MaxObservedGamepads + 2});
+    }
+    const auto truncBuilt = buildDevicesSnapshot(truncInput, QStringLiteral("2026-12-07T08:00:00.000Z"));
+    QVERIFY(truncBuilt.ok());
+    const auto truncGp = truncBuilt.payload.value(QStringLiteral("gamepads")).toObject();
+    QCOMPARE(truncGp.value(QStringLiteral("total_count")).toInt(), MaxObservedGamepads + 4);
+    QCOMPARE(truncGp.value(QStringLiteral("physical_count")).toInt(), MaxObservedGamepads + 2);
+    QCOMPARE(truncGp.value(QStringLiteral("virtual_blacklisted_count")).toInt(), 2);
+    QCOMPARE(truncGp.value(QStringLiteral("truncated")).toBool(), true);
+    QCOMPARE(truncGp.value(QStringLiteral("items")).toArray().size(), MaxObservedGamepads);
+    QVERIFY(QJsonDocument(truncBuilt.payload).toJson(QJsonDocument::Compact).size() <= MaxDevicesSnapshotBytes);
+
+    // 12 KiB output budget enforcement (result_too_large).
+    DeviceObservationInput hugeInput = truncInput;
+    const QString longText(MaxDeviceTextCodeUnits, QLatin1Char('A'));
+    for (auto &gpItem : hugeInput.gamepads.items) gpItem.name = longText;
+    for (int i = 0; i < 10; ++i) {
+        hugeInput.interception.keyboards.append({i, i + 1, QStringLiteral("HID\\VID_046D&PID_C539&MI_00"),
+            longText, 0x046D, 0xC539, longText, longText, longText, false, false});
+        hugeInput.interception.mice.append({i, i + 11, QStringLiteral("HID\\VID_046D&PID_C08B&MI_01"),
+            longText, 0x046D, 0xC08B, longText, longText, longText, false, false});
+    }
+    const auto hugeBuilt = buildDevicesSnapshot(hugeInput, QStringLiteral("2026-12-07T08:00:00.000Z"));
+    QVERIFY(!hugeBuilt.ok());
+    QCOMPARE(hugeBuilt.errorCode, QStringLiteral("result_too_large"));
 }
 
 void McpControlTest::sourceReadAdmission()
@@ -6880,6 +7081,68 @@ int runInteropFixture(QApplication &app, const QString &statePath)
                         }
                         server.replyError(request.connectionId, request.requestId,
                             QStringLiteral("unsupported_capability"), QStringLiteral("Help fixture only."));
+                    });
+                } else if (action == QStringLiteral("enable-devices-standard")
+                    || action == QStringLiteral("enable-devices-demo")) {
+                    const bool demoFixture = (action == QStringLiteral("enable-devices-demo"));
+                    dialog.server().setRequestHandler([&, demoFixture](const AutomationRequest &request) {
+                        auto &server = dialog.server();
+                        if (request.method == QStringLiteral("qkm_get_capabilities")) {
+                            if (!request.arguments.isEmpty()) {
+                                server.replyError(request.connectionId, request.requestId,
+                                    QStringLiteral("invalid_arguments"), QStringLiteral("No arguments are accepted."));
+                                return;
+                            }
+                            server.replyCapabilities(request.connectionId, request.requestId,
+                                QJsonArray{devicesSnapshotCapability()});
+                            return;
+                        }
+                        if (request.method == QStringLiteral("qkm_query")) {
+                            QString errCode, errMsg;
+                            if (!validateDevicesQueryArguments(request.arguments, errCode, errMsg)) {
+                                server.replyError(request.connectionId, request.requestId, errCode, errMsg);
+                                return;
+                            }
+                            DeviceObservationInput base;
+                            base.vigem.compiledSupport = true;
+                            base.vigem.configuredSlots = {{0, QStringLiteral("X360"), false}};
+                            base.fakerInput.compiledSupport = true;
+                            base.ibInput.compiledSupport = true;
+                            DeviceObservationCollectors collectors;
+                            collectors.collectGamepads = [](DeviceObservationInput &out) {
+                                out.gamepads.sdlInitialized = true;
+                                out.gamepads.items.append({0, 1, 0, QStringLiteral("Fixture Controller"), 0x054C, 0x0CE6, true,
+                                    6, 16, 1, QStringLiteral("wired"), true, false, false, false});
+                            };
+                            collectors.collectVirtualBackends = [](DeviceObservationInput &out) {
+                                out.vigem.driverInstalled = true;
+                                out.vigem.connectState = QStringLiteral("connected");
+                                out.vigem.available = true;
+                                out.vigem.configuredSlots[0].attached = true;
+                                out.fakerInput.driverInstalled = false;
+                            };
+                            collectors.collectInterception = [](DeviceObservationInput &out) {
+                                out.interception.driverState = QStringLiteral("available");
+                                out.interception.driverFilePresent = true;
+                                out.interception.contextLoaded = true;
+                                out.interception.keyboards.append({0, 1,
+                                    QStringLiteral("HID\\VID_046D&PID_C539&REV_3906&MI_00\\7&INTEROPSECRET&0&0000"),
+                                    QStringLiteral("Fixture Keyboard"), 0x046D, 0xC539,
+                                    QStringLiteral("Logitech"), QStringLiteral("Logitech"), QStringLiteral("KB"),
+                                    false, true});
+                                out.interception.keyboards.append({1, 2,
+                                    QStringLiteral("ROOT\\UNKNOWN_BUS\\PRIVATE_TOKEN"),
+                                    QStringLiteral("Unknown Keyboard"), 0, 0, {}, {}, {}, true, false});
+                            };
+                            const auto observed = collectDeviceObservationInput(
+                                demoFixture, QStringLiteral("idle"), base, collectors);
+                            const auto built = buildDevicesSnapshot(observed);
+                            if (built.ok()) server.reply(request.connectionId, request.requestId, built.payload);
+                            else server.replyError(request.connectionId, request.requestId, built.errorCode, built.message);
+                            return;
+                        }
+                        server.replyError(request.connectionId, request.requestId,
+                            QStringLiteral("unsupported_capability"), QStringLiteral("Device observation fixture only."));
                     });
                 } else if (action == QStringLiteral("quit")) app.quit();
                 else { qWarning("Unexpected interop fixture command"); app.exit(26); return; }

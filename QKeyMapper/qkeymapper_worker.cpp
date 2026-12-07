@@ -7821,6 +7821,23 @@ QKeyMapper_Worker::ViGEmClient_ConnectState QKeyMapper_Worker::ViGEmClient_getCo
     return s_ViGEmClient_ConnectState;
 }
 
+void QKeyMapper_Worker::ViGEmClient_readObservationSnapshot(
+    ViGEmClient_ConnectState &connectStateOut,
+    QList<bool> &targetAttachedOut)
+{
+    targetAttachedOut.clear();
+    QMutexLocker locker(&s_ViGEmClient_Mutex);
+    connectStateOut = s_ViGEmClient_ConnectState;
+    targetAttachedOut.reserve(s_ViGEmTargetList.size());
+    for (const PVIGEM_TARGET target : std::as_const(s_ViGEmTargetList)) {
+        const bool attached = (s_ViGEmClient != Q_NULLPTR
+            && s_ViGEmClient_ConnectState == VIGEMCLIENT_CONNECT_SUCCESS
+            && target != Q_NULLPTR
+            && vigem_target_is_attached(target) != FALSE);
+        targetAttachedOut.append(attached);
+    }
+}
+
 void QKeyMapper_Worker::ViGEmClient_setConnectState(ViGEmClient_ConnectState connectstate)
 {
     QMutexLocker locker(&s_ViGEmClient_Mutex);
