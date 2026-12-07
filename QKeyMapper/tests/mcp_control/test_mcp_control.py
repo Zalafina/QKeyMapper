@@ -155,7 +155,11 @@ try:
                     record = json.loads(statefile.read_text(encoding='utf-8'))
                     assert record['desktop'] == name and record['pid'] == pi.dwProcessId
                     assert record['native_visible'] and record['native_dpi'] > 0 and record['qt_dpr'] > 0
-                    assert record['interface_enabled'] == (state == 'window-approval')
+                    assert record['interface_enabled'] == (state in ('window-approval', 'pending'))
+                    if state == 'pending':
+                        assert record['has_pending_pairing'] and record['approval_visible'], record
+                    else:
+                        assert not record['has_pending_pairing'] and not record['approval_visible'], record
                     if state in ('paired-off', 'busy-off'):
                         assert record['pair_count'] == 1 and record['revoke_enabled']
                         assert record['store_busy'] == (state == 'busy-off')

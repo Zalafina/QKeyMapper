@@ -22,7 +22,7 @@
 
 覆盖默认关闭／不创建凭据目录、启用时发布并核实发现文件、中英日标题及明文标签、Enter 不默认批准、只读默认值、额外配置／启停授权、配对批准、拒绝、撤销、关闭窗口保留接口、关闭／Escape 时拒绝待批准请求和启用失败回显。关闭接口时通过真实控件查看／撤销，核对实际持久化和重新打开结果；只读保存失败与另一活跃实例占用不得假报成功。可见选中项与键盘导航 currentRow 不同时须撤销选中客户端，无选中不得撤销；通过独立读取存储核对剩余 pair ID。`queryProcessExecutable` 还检查真实自身路径、错误创建时间及无效身份拒绝。
 
-`--preview <language:0|1|2> <off|pending|paired-off|busy-off> <absolute-state-json>` 仅用于维护目标的静态截图：真实显示同一控件，原子报告 PID／HWND／实际桌面、原生可见性、Qt／原生 DPI、样式／字体及接口／配对状态；20 秒后自动退出，也可从该私有桌面发送 WM_CLOSE。pending 含 `<b>` 和实际自身进程身份，用于检查纯文本；paired-off 使用假配对记录，busy-off 再取得真实租约并点击撤销制造占用提示。四种预览均不启用接口、批准或认证客户端，截图不能证明配对安全。使用仓库 `scripts/capture_ui_snapshots.ps1 -ProcessId ... -WindowHandle ... -PrintWindow` 后自主审阅。
+`--preview <language:0|1|2> <off|pending|paired-off|busy-off> <absolute-state-json>` 仅用于维护目标的静态截图：真实显示同一控件，原子报告 PID／HWND／实际桌面、原生可见性、Qt／原生 DPI、样式／字体及接口／配对／审批区状态；20 秒后自动退出，也可从该私有桌面发送 WM_CLOSE。pending 会在隔离夹具中启用接口并通过本地管道发送含 `<b>` 标记与实际自身进程身份的 `pair.request`，以经过真实审批门禁进入待审批态且不批准或认证任何客户端；paired-off 使用假配对记录，busy-off 再取得真实租约并点击撤销制造占用提示；off／paired-off／busy-off 保持接口关闭，截图不能证明配对安全。使用仓库 `scripts/capture_ui_snapshots.ps1 -ProcessId ... -WindowHandle ... -PrintWindow` 后自主审阅。
 
 已验证范围按[验证记录](../../../handoff/qkeymapper_mcp_control/validation.md)的版本／场景分别列明，不能将旧通信结果当作全部业务验收。B1另覆盖Read+Configure及基本内存添加；Default实际输入和性能由独立input_regression入口验证。本目录私有High产品的普通PrintWindow未算视觉通过，不能拿Default屏幕复制替代这一缺口。
 

@@ -30,6 +30,7 @@
 #include <QGroupBox>
 #include <QImage>
 #include <QListWidget>
+#include <QLocalSocket>
 #include <QSpinBox>
 #include <QTableWidget>
 #include <QSaveFile>
@@ -6918,14 +6919,80 @@ int main(int argc, char **argv)
             if (configurationOnlyDemo() && !dialog.server().setDemoConfiguration(QStringLiteral("Demo136Seed"))) return 33;
             dialog.restoreStartupChoice();
         }
-        if (mode == QStringLiteral("pending")) {
-            const auto own = queryProcessIdentity(GetCurrentProcessId());
-            if (!own.ok()) return 21;
-            // A UI-only fixture deliberately includes markup; no client is approved or authenticated.
-            emit dialog.server().pairingRequested({QStringLiteral("preview"), QStringLiteral("preview"),
-                QStringLiteral("<b>测试客户端</b> 日本語"), own.identity});
-        }
+        QLocalSocket previewClient(&dialog);
+        bool previewStateWritten = false;
+        auto writePreviewState = [&]() {
+            if (previewStateWritten) return;
+            previewStateWritten = true;
+            QWidget *target = mode == QStringLiteral("window-approval")
+                ? widget<QDialog>(dialog, "mcpWindowApproval") : &dialog;
+            const bool approvalVisible = widget<QPushButton>(dialog, "mcpApprove")->isVisible();
+            const bool hasPendingPairing = dialog.hasPendingPairing();
+            if (mode == QStringLiteral("pending") && (!hasPendingPairing || !approvalVisible)) {
+                app.exit(24);
+                return;
+            }
+            wchar_t desktop[256]{};
+            DWORD needed = 0;
+            if (!GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), UOI_NAME, desktop, sizeof(desktop), &needed)) { app.exit(22); return; }
+            const QJsonObject state{{QStringLiteral("pid"), int(GetCurrentProcessId())},
+                {QStringLiteral("hwnd"), QString::number(quintptr(target->winId()))},
+                {QStringLiteral("qt_dpr"), target->devicePixelRatioF()},
+                {QStringLiteral("qt_logical_dpi"), target->logicalDpiX()},
+                {QStringLiteral("native_dpi"), int(GetDpiForWindow(reinterpret_cast<HWND>(target->winId())))},
+                {QStringLiteral("native_visible"), bool(IsWindowVisible(reinterpret_cast<HWND>(target->winId())))},
+                {QStringLiteral("style"), dialog.style()->objectName()},
+                {QStringLiteral("font"), dialog.font().family()},
+                {QStringLiteral("font_points"), dialog.font().pointSizeF()},
+                {QStringLiteral("interface_enabled"), dialog.server().isEnabled()},
+                {QStringLiteral("has_pending_pairing"), hasPendingPairing},
+                {QStringLiteral("approval_visible"), approvalVisible},
+                {QStringLiteral("pair_count"), dialog.server().pairings().size()},
+                {QStringLiteral("revoke_enabled"), widget<QPushButton>(dialog, "mcpRevoke")->isEnabled()},
+                {QStringLiteral("store_busy"), dialog.server().lastStoreError() == PairStoreError::Busy},
+                {QStringLiteral("desktop"), QString::fromWCharArray(desktop)}};
+            QSaveFile output(app.arguments().at(4));
+            output.setDirectWriteFallback(false);
+            const QByteArray bytes = QJsonDocument(state).toJson();
+            if (!output.open(QIODevice::WriteOnly) || output.write(bytes) != bytes.size() || !output.commit()) app.exit(23);
+        };
         dialog.show();
+        if (mode == QStringLiteral("pending")) {
+            // Enable the isolated preview listener and submit a real local-pipe pair.request so
+            // ControlDialog exercises the real product approval gate without approving or authenticating.
+            clickCheckBox(dialog, "mcpEnabled");
+            if (!dialog.server().isEnabled()) return 21;
+            bool previewRequestSent = false;
+            auto sendPreviewPairRequest = [&]() {
+                if (previewRequestSent) return;
+                previewRequestSent = true;
+                const QJsonObject hello{
+                    {QStringLiteral("type"), QStringLiteral("pair.request")},
+                    {QStringLiteral("version"), HandshakeVersion},
+                    {QStringLiteral("instance"), dialog.server().instanceId()},
+                    {QStringLiteral("client_nonce"), QString(64, QLatin1Char('a'))},
+                    {QStringLiteral("client_name"), QStringLiteral("<b>测试客户端</b> 日本語")},
+                };
+                FrameError frameErr = FrameError::None;
+                const QByteArray encoded = encodeFrame(hello, MaxHandshakePayload, frameErr);
+                if (frameErr != FrameError::None || previewClient.write(encoded) != encoded.size()) {
+                    app.exit(21);
+                    return;
+                }
+                previewClient.flush();
+            };
+            QObject::connect(&previewClient, &QLocalSocket::connected, &dialog, sendPreviewPairRequest);
+            QObject::connect(&dialog, &ControlDialog::pairingPromptReady, &dialog, [&]() {
+                QTimer::singleShot(100, &dialog, writePreviewState);
+            });
+            previewClient.connectToServer(dialog.server().pipeName(), QIODevice::ReadWrite);
+            if (previewClient.state() == QLocalSocket::ConnectedState) {
+                sendPreviewPairRequest();
+            }
+            QTimer::singleShot(5000, &dialog, [&]() {
+                if (!previewStateWritten) app.exit(24);
+            });
+        }
         if (mode == QStringLiteral("startup-write-failed")) {
             const auto own = queryProcessIdentity(GetCurrentProcessId());
             if (!own.ok() || !previewLease.acquire(startup, own.identity.userSid, false)) return 34;
@@ -6950,33 +7017,17 @@ int main(int argc, char **argv)
                 QTest::mouseClick(widget<QPushButton>(dialog, "mcpRevoke"), Qt::LeftButton);
             }
         }
-        QObject::connect(&dialog, &QDialog::finished, &app, &QCoreApplication::quit);
-        QTimer::singleShot(300, &dialog, [&]() {
-            QWidget *target = mode == QStringLiteral("window-approval")
-                ? widget<QDialog>(dialog, "mcpWindowApproval") : &dialog;
-            wchar_t desktop[256]{};
-            DWORD needed = 0;
-            if (!GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), UOI_NAME, desktop, sizeof(desktop), &needed)) { app.exit(22); return; }
-            const QJsonObject state{{QStringLiteral("pid"), int(GetCurrentProcessId())},
-                {QStringLiteral("hwnd"), QString::number(quintptr(target->winId()))},
-                {QStringLiteral("qt_dpr"), target->devicePixelRatioF()},
-                {QStringLiteral("qt_logical_dpi"), target->logicalDpiX()},
-                {QStringLiteral("native_dpi"), int(GetDpiForWindow(reinterpret_cast<HWND>(target->winId())))},
-                {QStringLiteral("native_visible"), bool(IsWindowVisible(reinterpret_cast<HWND>(target->winId())))},
-                {QStringLiteral("style"), dialog.style()->objectName()},
-                {QStringLiteral("font"), dialog.font().family()},
-                {QStringLiteral("font_points"), dialog.font().pointSizeF()},
-                {QStringLiteral("interface_enabled"), dialog.server().isEnabled()},
-                {QStringLiteral("pair_count"), dialog.server().pairings().size()},
-                {QStringLiteral("revoke_enabled"), widget<QPushButton>(dialog, "mcpRevoke")->isEnabled()},
-                {QStringLiteral("store_busy"), dialog.server().lastStoreError() == PairStoreError::Busy},
-                {QStringLiteral("desktop"), QString::fromWCharArray(desktop)}};
-            QSaveFile output(app.arguments().at(4));
-            output.setDirectWriteFallback(false);
-            const QByteArray bytes = QJsonDocument(state).toJson();
-            if (!output.open(QIODevice::WriteOnly) || output.write(bytes) != bytes.size() || !output.commit()) app.exit(23);
+        QObject::connect(&dialog, &QDialog::finished, &app, [&]() {
+            previewClient.abort();
+            app.quit();
         });
-        QTimer::singleShot(20000, &app, &QCoreApplication::quit);
+        if (mode != QStringLiteral("pending")) {
+            QTimer::singleShot(300, &dialog, writePreviewState);
+        }
+        QTimer::singleShot(20000, &app, [&]() {
+            previewClient.abort();
+            app.quit();
+        });
         return app.exec();
     }
     McpControlTest test;
