@@ -447,10 +447,16 @@ QJsonArray diagnosticsAndIbInputHelp()
                 QStringLiteral("gamepads"),
                 QStringLiteral("virtual_backends"),
                 QStringLiteral("interception")}},
-            {QStringLiteral("demo_mode_behavior"), QStringLiteral("skips_all_hardware_sdl_and_driver_probes_returns_memory_config_only")},
+            {QStringLiteral("standard_mode_probes"), QJsonArray{
+                QStringLiteral("read_only_setupdi_driver_install_checks_for_vigem_and_fakerinput"),
+                QStringLiteral("read_only_keyboard_sys_file_version_check_for_interception"),
+                QStringLiteral("already_initialized_qjoysticks_and_cached_interception_device_lists_only")}},
+            {QStringLiteral("demo_mode_behavior"), QStringLiteral("skips_all_hardware_sdl_setupdi_and_file_version_probes_returns_memory_config_only")},
             {QStringLiteral("privacy"), QJsonArray{
-                QStringLiteral("gamepad_serial_redacted_to_has_serial"),
-                QStringLiteral("interception_hardware_model_id_whitelist_only_no_cross_session_hash")}}},
+                QStringLiteral("gamepad_serial_and_raw_name_redacted_to_has_serial_and_has_name"),
+                QStringLiteral("interception_raw_os_and_usb_labels_omitted_static_usb_ids_catalog_only"),
+                QStringLiteral("interception_hardware_model_id_whitelist_only_no_cross_session_hash"),
+                QStringLiteral("gamepad_counts_report_known_vigem_blacklist_vs_non_blacklisted_only")}}},
     };
 }
 

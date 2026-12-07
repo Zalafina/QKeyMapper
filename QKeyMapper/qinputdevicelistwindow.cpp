@@ -209,7 +209,7 @@ void QInputDeviceListWindow::updateKeyboardDeviceListInfo()
     // Restore the signal emit
     ui->keyboardDeviceTable->blockSignals(false);
 
-    InterceptionDevice lastkeyboard = Interception_Worker::lastOperateKeyboardDevice;
+    InterceptionDevice lastkeyboard = Interception_Worker::lastOperateKeyboardDevice.load(std::memory_order_relaxed);
     if (interception_is_keyboard(lastkeyboard)) {
         int select_index = lastkeyboard - INTERCEPTION_KEYBOARD(0);
         selectKeyboardDeviceListRow(select_index);
@@ -285,7 +285,7 @@ void QInputDeviceListWindow::updateMouseDeviceListInfo()
     // Restore the signal emit
     ui->mouseDeviceTable->blockSignals(false);
 
-    InterceptionDevice lastmouse = Interception_Worker::lastOperateMouseDevice;
+    InterceptionDevice lastmouse = Interception_Worker::lastOperateMouseDevice.load(std::memory_order_relaxed);
     if (interception_is_mouse(lastmouse)) {
         int select_index = lastmouse - INTERCEPTION_MOUSE(0);
         selectMouseDeviceListRow(select_index);

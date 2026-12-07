@@ -4703,10 +4703,38 @@ void McpControlTest::deviceObservationContract()
     collectors.collectGamepads = [&](DeviceObservationInput &out) {
         ++gpCalls;
         out.gamepads.sdlInitialized = true;
-        out.gamepads.items.append({0, 10, 0, QStringLiteral("DualSense\tController"), 0x054C, 0x0CE6, true, 6, 17, 1,
-            QStringLiteral("full"), true, true, false, false});
-        out.gamepads.items.append({1, 11, 1, QStringLiteral("X360 Virtual"), 0x045E, 0x028E, false, 6, 15, 1,
-            QStringLiteral("wired"), false, false, false, true});
+        GamepadDeviceSnapshot pad0;
+        pad0.index = 0;
+        pad0.instanceId = 10;
+        pad0.playerIndex = 0;
+        pad0.rawName = QStringLiteral("DualSense\tSN-PAD-SECRET-111");
+        pad0.vendorId = 0x054C;
+        pad0.productId = 0x0CE6;
+        pad0.catalogVendorName = QStringLiteral("Sony Corp.");
+        pad0.catalogProductName = QStringLiteral("DualSense wireless controller");
+        pad0.hasSerial = true;
+        pad0.axesCount = 6;
+        pad0.buttonsCount = 17;
+        pad0.povsCount = 1;
+        pad0.powerLevel = QStringLiteral("full");
+        pad0.hasGyro = true;
+        pad0.hasAccel = true;
+        out.gamepads.items.append(pad0);
+
+        GamepadDeviceSnapshot pad1;
+        pad1.index = 1;
+        pad1.instanceId = 11;
+        pad1.playerIndex = 1;
+        pad1.rawName = QStringLiteral("X360 Virtual");
+        pad1.vendorId = 0x045E;
+        pad1.productId = 0x028E;
+        pad1.hasSerial = false;
+        pad1.axesCount = 6;
+        pad1.buttonsCount = 15;
+        pad1.povsCount = 1;
+        pad1.powerLevel = QStringLiteral("wired");
+        pad1.isVirtualBlacklisted = true;
+        out.gamepads.items.append(pad1);
     };
     collectors.collectVirtualBackends = [&](DeviceObservationInput &out) {
         ++vbCalls;
@@ -4720,13 +4748,37 @@ void McpControlTest::deviceObservationContract()
     };
     collectors.collectInterception = [&](DeviceObservationInput &out) {
         ++icCalls;
-        out.interception.driverState = QStringLiteral("available");
         out.interception.driverFilePresent = true;
         out.interception.contextLoaded = true;
-        out.interception.keyboards.append({0, 1, QStringLiteral("HID\\VID_046D&PID_C539&REV_3906&MI_00\\7&SECRET99&0&0000"),
-            QStringLiteral("USB Keyboard"), 0x046D, 0xC539, QStringLiteral("Logitech"), QStringLiteral("Logitech"),
-            QStringLiteral("Pro X"), true, true});
-        out.interception.keyboards.append({1, 2, QString(), QString(), 0, 0, {}, {}, {}, false, false});
+        out.interception.rebootRequiredFlag = false;
+        out.interception.lastOperatedKeyboardDevice = 1;
+
+        InterceptionDeviceSnapshot kb0;
+        kb0.slotIndex = 0;
+        kb0.interceptionDeviceId = 1;
+        kb0.populated = true;
+        kb0.rawHardwareId = QStringLiteral("HID\\VID_046D&PID_C539&REV_3906&MI_00\\7&SECRET99&0&0000");
+        kb0.rawDescription = QStringLiteral("USB Keyboard DESC-SECRET-222");
+        kb0.rawManufacturer = QStringLiteral("MFG-SECRET-333");
+        kb0.rawProductName = QStringLiteral("PROD-SECRET-444");
+        kb0.vendorId = 0x046D;
+        kb0.productId = 0xC539;
+        kb0.catalogVendorName = QStringLiteral("Logitech, Inc.");
+        kb0.catalogProductName = QStringLiteral("Lightspeed Receiver");
+        kb0.disabled = true;
+        out.interception.keyboards.append(kb0);
+
+        InterceptionDeviceSnapshot kb1;
+        kb1.slotIndex = 1;
+        kb1.interceptionDeviceId = 2;
+        kb1.populated = true;
+        kb1.rawHardwareId = QStringLiteral("ACPI\\PNP0303\\4&INSTANCE_TAIL&0");
+        out.interception.keyboards.append(kb1);
+
+        InterceptionDeviceSnapshot kbEmpty;
+        kbEmpty.slotIndex = 2;
+        kbEmpty.interceptionDeviceId = 3;
+        out.interception.keyboards.append(kbEmpty);
     };
 
     const auto observed = collectDeviceObservationInput(false, QStringLiteral("idle"), base, collectors);
@@ -4742,27 +4794,49 @@ void McpControlTest::deviceObservationContract()
     QCOMPARE(payload.value(QStringLiteral("runtime")).toObject().value(QStringLiteral("observation_scope")).toString(),
         QStringLiteral("standard"));
     const auto gp = payload.value(QStringLiteral("gamepads")).toObject();
+    QCOMPARE(gp.value(QStringLiteral("classification_scope")).toString(), QStringLiteral("known_vigem_blacklist_only"));
     QCOMPARE(gp.value(QStringLiteral("total_count")).toInt(), 2);
-    QCOMPARE(gp.value(QStringLiteral("physical_count")).toInt(), 1);
+    QCOMPARE(gp.value(QStringLiteral("non_blacklisted_count")).toInt(), 1);
     QCOMPARE(gp.value(QStringLiteral("virtual_blacklisted_count")).toInt(), 1);
+    QVERIFY(!gp.contains(QStringLiteral("physical_count")));
     QCOMPARE(gp.value(QStringLiteral("truncated")).toBool(), false);
     const auto gp0 = gp.value(QStringLiteral("items")).toArray().first().toObject();
     QCOMPARE(gp0.value(QStringLiteral("player_suffix")).toString(), QStringLiteral("@0"));
     QCOMPARE(gp0.value(QStringLiteral("gyro_state")).toString(), QStringLiteral("enabled"));
+    QCOMPARE(gp0.value(QStringLiteral("has_name")).toBool(), true);
     QCOMPARE(gp0.value(QStringLiteral("has_serial")).toBool(), true);
+    QCOMPARE(gp0.value(QStringLiteral("catalog_vendor_name")).toString(), QStringLiteral("Sony Corp."));
+    QVERIFY(!gp0.contains(QStringLiteral("name")));
     QVERIFY(!gp0.contains(QStringLiteral("serial")));
     const auto vigem = payload.value(QStringLiteral("virtual_backends")).toObject().value(QStringLiteral("vigem")).toObject();
     QCOMPARE(vigem.value(QStringLiteral("available")).toBool(), true);
     QCOMPARE(vigem.value(QStringLiteral("configured_count")).toInt(), 2);
     QCOMPARE(vigem.value(QStringLiteral("active_target_count")).toInt(), 1);
     const auto ic = payload.value(QStringLiteral("interception")).toObject();
-    QCOMPARE(ic.value(QStringLiteral("populated_keyboard_count")).toInt(), 1);
+    QCOMPARE(ic.value(QStringLiteral("driver_state")).toString(), QStringLiteral("available"));
+    QCOMPARE(ic.value(QStringLiteral("reboot_required")).toBool(), false);
+    QCOMPARE(ic.value(QStringLiteral("reboot_flag_set")).toBool(), false);
+    QCOMPARE(ic.value(QStringLiteral("populated_keyboard_count")).toInt(), 2);
     QCOMPARE(ic.value(QStringLiteral("disabled_keyboard_count")).toInt(), 1);
-    const auto kb0 = ic.value(QStringLiteral("keyboards")).toArray().first().toObject();
+    const auto kbArr = ic.value(QStringLiteral("keyboards")).toArray();
+    QCOMPARE(kbArr.size(), 2);
+    const auto kb0 = kbArr.at(0).toObject();
+    const auto kb1 = kbArr.at(1).toObject();
     QCOMPARE(kb0.value(QStringLiteral("slot_index")).toInt(), 0);
     QCOMPARE(kb0.value(QStringLiteral("hardware_model_id")).toString(), QStringLiteral("HID\\VID_046D&PID_C539&MI_00"));
+    QCOMPARE(kb0.value(QStringLiteral("catalog_vendor_name")).toString(), QStringLiteral("Logitech, Inc."));
+    QCOMPARE(kb0.value(QStringLiteral("catalog_product_name")).toString(), QStringLiteral("Lightspeed Receiver"));
+    QCOMPARE(kb0.value(QStringLiteral("is_last_operated")).toBool(), true);
+    QCOMPARE(kb1.value(QStringLiteral("hardware_model_id")).toString(), QStringLiteral("ACPI\\PNP0303"));
+    QCOMPARE(kb1.value(QStringLiteral("is_last_operated")).toBool(), false);
+    QVERIFY(!kb0.contains(QStringLiteral("description")));
+    QVERIFY(!kb0.contains(QStringLiteral("manufacturer")));
+    QVERIFY(!kb0.contains(QStringLiteral("product_name")));
     QVERIFY(!kb0.contains(QStringLiteral("hardware_id_sha256_prefix")));
-    QVERIFY(!QJsonDocument(payload).toJson(QJsonDocument::Compact).contains("SECRET99"));
+    const QByteArray compactJson = QJsonDocument(payload).toJson(QJsonDocument::Compact);
+    for (const char *secret : {"SECRET99", "PAD-SECRET-111", "DESC-SECRET-222", "MFG-SECRET-333", "PROD-SECRET-444", "INSTANCE_TAIL"}) {
+        QVERIFY2(!compactJson.contains(secret), secret);
+    }
 }
 
 void McpControlTest::deviceObservationRedactionAndDemo()
@@ -4778,6 +4852,66 @@ void McpControlTest::deviceObservationRedactionAndDemo()
     QCOMPARE(extractSafeHardwareModelId(QStringLiteral("HID\\NO_VID_OR_PID")), QString());
     QCOMPARE(extractSafeHardwareModelId(QStringLiteral("USB\\VID_ZZZZ&PID_1234")), QString());
     QCOMPARE(extractSafeHardwareModelId(QStringLiteral("NOT_A_PNP_ID")), QString());
+
+    // UTF-16 surrogate-pair-safe truncation and lone-surrogate stripping at MaxDeviceTextCodeUnits (128).
+    const QString emoji = QString::fromUcs4(U"\U0001F3AE", 1);
+    QCOMPARE(emoji.size(), 2);
+    const QString boundarySplit = QString(MaxDeviceTextCodeUnits - 1, QLatin1Char('A')) + emoji;
+    const QString sanitizedSplit = sanitizeDeviceText(boundarySplit);
+    QCOMPARE(int(sanitizedSplit.size()), MaxDeviceTextCodeUnits - 1);
+    QCOMPARE(sanitizedSplit, QString(MaxDeviceTextCodeUnits - 1, QLatin1Char('A')));
+    QVERIFY(!sanitizedSplit.back().isSurrogate());
+
+    const QString boundaryFit = QString(MaxDeviceTextCodeUnits - 2, QLatin1Char('B')) + emoji + QLatin1Char('Z');
+    const QString sanitizedFit = sanitizeDeviceText(boundaryFit);
+    QCOMPARE(int(sanitizedFit.size()), MaxDeviceTextCodeUnits);
+    QCOMPARE(sanitizedFit, QString(MaxDeviceTextCodeUnits - 2, QLatin1Char('B')) + emoji);
+
+    const QString loneHigh = QStringLiteral("ab") + QString(1, QChar(0xD83D)) + QStringLiteral("cd");
+    QCOMPARE(sanitizeDeviceText(loneHigh), QStringLiteral("abcd"));
+    const QString loneLow = QStringLiteral("ef") + QString(1, QChar(0xDCAE)) + QStringLiteral("gh");
+    QCOMPARE(sanitizeDeviceText(loneLow), QStringLiteral("efgh"));
+
+    // Interception state classification consistency (driver_state vs reboot_required vs reboot_flag_set).
+    {
+        // File exists, context missing, raw s_RebootRequired=false => driver_state=reboot_required AND reboot_required=true.
+        DeviceObservationInput rebootInferred;
+        rebootInferred.interception.driverFilePresent = true;
+        rebootInferred.interception.contextLoaded = false;
+        rebootInferred.interception.rebootRequiredFlag = false;
+        const auto res = buildDevicesSnapshot(rebootInferred, QStringLiteral("2026-12-07T08:00:00.000Z"));
+        QVERIFY(res.ok());
+        const auto ic = res.payload.value(QStringLiteral("interception")).toObject();
+        QCOMPARE(ic.value(QStringLiteral("driver_state")).toString(), QStringLiteral("reboot_required"));
+        QCOMPARE(ic.value(QStringLiteral("reboot_required")).toBool(), true);
+        QCOMPARE(ic.value(QStringLiteral("reboot_flag_set")).toBool(), false);
+    }
+    {
+        // Raw s_RebootRequired=true takes precedence even when context is still loaded.
+        DeviceObservationInput rebootExplicit;
+        rebootExplicit.interception.driverFilePresent = true;
+        rebootExplicit.interception.contextLoaded = true;
+        rebootExplicit.interception.rebootRequiredFlag = true;
+        const auto res = buildDevicesSnapshot(rebootExplicit, QStringLiteral("2026-12-07T08:00:00.000Z"));
+        QVERIFY(res.ok());
+        const auto ic = res.payload.value(QStringLiteral("interception")).toObject();
+        QCOMPARE(ic.value(QStringLiteral("driver_state")).toString(), QStringLiteral("reboot_required"));
+        QCOMPARE(ic.value(QStringLiteral("reboot_required")).toBool(), true);
+        QCOMPARE(ic.value(QStringLiteral("reboot_flag_set")).toBool(), true);
+    }
+    {
+        // File missing, context missing, raw flag false => unavailable.
+        DeviceObservationInput unavailable;
+        unavailable.interception.driverFilePresent = false;
+        unavailable.interception.contextLoaded = false;
+        unavailable.interception.rebootRequiredFlag = false;
+        const auto res = buildDevicesSnapshot(unavailable, QStringLiteral("2026-12-07T08:00:00.000Z"));
+        QVERIFY(res.ok());
+        const auto ic = res.payload.value(QStringLiteral("interception")).toObject();
+        QCOMPARE(ic.value(QStringLiteral("driver_state")).toString(), QStringLiteral("unavailable"));
+        QCOMPARE(ic.value(QStringLiteral("reboot_required")).toBool(), false);
+        QCOMPARE(ic.value(QStringLiteral("reboot_flag_set")).toBool(), false);
+    }
 
     // Demo guard at the real collection entry must invoke zero hardware callbacks.
     DeviceObservationInput base;
@@ -4815,34 +4949,70 @@ void McpControlTest::deviceObservationRedactionAndDemo()
         .value(QStringLiteral("preferred_backend")).toString(), QStringLiteral("razer"));
     const auto demoIc = dp.value(QStringLiteral("interception")).toObject();
     QCOMPARE(demoIc.value(QStringLiteral("driver_state")).toString(), QStringLiteral("unavailable_in_demo"));
+    QCOMPARE(demoIc.value(QStringLiteral("reboot_required")).toBool(), false);
+    QCOMPARE(demoIc.value(QStringLiteral("reboot_flag_set")).toBool(), false);
     QVERIFY(demoIc.value(QStringLiteral("driver_file_present")).isNull());
 
     // Gamepad truncation cap (MaxObservedGamepads = 16).
     DeviceObservationInput truncInput;
     truncInput.gamepads.sdlInitialized = true;
     for (int i = 0; i < MaxObservedGamepads + 4; ++i) {
-        truncInput.gamepads.items.append({i, i + 100, i % 10, QStringLiteral("Pad %1").arg(i),
-            0x045E, 0x02FD, false, 6, 16, 1, QStringLiteral("wired"), false, false, false, i >= MaxObservedGamepads + 2});
+        GamepadDeviceSnapshot pad;
+        pad.index = i;
+        pad.instanceId = i + 100;
+        pad.playerIndex = i % 10;
+        pad.rawName = QStringLiteral("Pad %1 SECRET_PAD_TOKEN_%1").arg(i);
+        pad.vendorId = 0x045E;
+        pad.productId = 0x02FD;
+        pad.axesCount = 6;
+        pad.buttonsCount = 16;
+        pad.povsCount = 1;
+        pad.powerLevel = QStringLiteral("wired");
+        pad.isVirtualBlacklisted = (i >= MaxObservedGamepads + 2);
+        truncInput.gamepads.items.append(pad);
     }
     const auto truncBuilt = buildDevicesSnapshot(truncInput, QStringLiteral("2026-12-07T08:00:00.000Z"));
     QVERIFY(truncBuilt.ok());
     const auto truncGp = truncBuilt.payload.value(QStringLiteral("gamepads")).toObject();
     QCOMPARE(truncGp.value(QStringLiteral("total_count")).toInt(), MaxObservedGamepads + 4);
-    QCOMPARE(truncGp.value(QStringLiteral("physical_count")).toInt(), MaxObservedGamepads + 2);
+    QCOMPARE(truncGp.value(QStringLiteral("non_blacklisted_count")).toInt(), MaxObservedGamepads + 2);
     QCOMPARE(truncGp.value(QStringLiteral("virtual_blacklisted_count")).toInt(), 2);
+    QVERIFY(!truncGp.contains(QStringLiteral("physical_count")));
     QCOMPARE(truncGp.value(QStringLiteral("truncated")).toBool(), true);
     QCOMPARE(truncGp.value(QStringLiteral("items")).toArray().size(), MaxObservedGamepads);
-    QVERIFY(QJsonDocument(truncBuilt.payload).toJson(QJsonDocument::Compact).size() <= MaxDevicesSnapshotBytes);
+    const QByteArray truncCompact = QJsonDocument(truncBuilt.payload).toJson(QJsonDocument::Compact);
+    QVERIFY(truncCompact.size() <= MaxDevicesSnapshotBytes);
+    QVERIFY(!truncCompact.contains("SECRET_PAD_TOKEN"));
 
     // 12 KiB output budget enforcement (result_too_large).
     DeviceObservationInput hugeInput = truncInput;
     const QString longText(MaxDeviceTextCodeUnits, QLatin1Char('A'));
-    for (auto &gpItem : hugeInput.gamepads.items) gpItem.name = longText;
+    for (auto &gpItem : hugeInput.gamepads.items) {
+        gpItem.catalogVendorName = longText;
+        gpItem.catalogProductName = longText;
+    }
     for (int i = 0; i < 10; ++i) {
-        hugeInput.interception.keyboards.append({i, i + 1, QStringLiteral("HID\\VID_046D&PID_C539&MI_00"),
-            longText, 0x046D, 0xC539, longText, longText, longText, false, false});
-        hugeInput.interception.mice.append({i, i + 11, QStringLiteral("HID\\VID_046D&PID_C08B&MI_01"),
-            longText, 0x046D, 0xC08B, longText, longText, longText, false, false});
+        InterceptionDeviceSnapshot kb;
+        kb.slotIndex = i;
+        kb.interceptionDeviceId = i + 1;
+        kb.populated = true;
+        kb.rawHardwareId = QStringLiteral("HID\\VID_046D&PID_C539&MI_00");
+        kb.vendorId = 0x046D;
+        kb.productId = 0xC539;
+        kb.catalogVendorName = longText;
+        kb.catalogProductName = longText;
+        hugeInput.interception.keyboards.append(kb);
+
+        InterceptionDeviceSnapshot mouse;
+        mouse.slotIndex = i;
+        mouse.interceptionDeviceId = i + 11;
+        mouse.populated = true;
+        mouse.rawHardwareId = QStringLiteral("HID\\VID_046D&PID_C08B&MI_01");
+        mouse.vendorId = 0x046D;
+        mouse.productId = 0xC08B;
+        mouse.catalogVendorName = longText;
+        mouse.catalogProductName = longText;
+        hugeInput.interception.mice.append(mouse);
     }
     const auto hugeBuilt = buildDevicesSnapshot(hugeInput, QStringLiteral("2026-12-07T08:00:00.000Z"));
     QVERIFY(!hugeBuilt.ok());
@@ -7111,8 +7281,22 @@ int runInteropFixture(QApplication &app, const QString &statePath)
                             DeviceObservationCollectors collectors;
                             collectors.collectGamepads = [](DeviceObservationInput &out) {
                                 out.gamepads.sdlInitialized = true;
-                                out.gamepads.items.append({0, 1, 0, QStringLiteral("Fixture Controller"), 0x054C, 0x0CE6, true,
-                                    6, 16, 1, QStringLiteral("wired"), true, false, false, false});
+                                GamepadDeviceSnapshot pad;
+                                pad.index = 0;
+                                pad.instanceId = 1;
+                                pad.playerIndex = 0;
+                                pad.rawName = QStringLiteral("Fixture Controller INTEROP_PAD_SECRET");
+                                pad.vendorId = 0x054C;
+                                pad.productId = 0x0CE6;
+                                pad.catalogVendorName = QStringLiteral("Sony Corp.");
+                                pad.catalogProductName = QStringLiteral("DualSense") + QString(1, QChar(0xD83D)) + QStringLiteral("Pad");
+                                pad.hasSerial = true;
+                                pad.axesCount = 6;
+                                pad.buttonsCount = 16;
+                                pad.povsCount = 1;
+                                pad.powerLevel = QStringLiteral("wired");
+                                pad.hasGyro = true;
+                                out.gamepads.items.append(pad);
                             };
                             collectors.collectVirtualBackends = [](DeviceObservationInput &out) {
                                 out.vigem.driverInstalled = true;
@@ -7122,17 +7306,34 @@ int runInteropFixture(QApplication &app, const QString &statePath)
                                 out.fakerInput.driverInstalled = false;
                             };
                             collectors.collectInterception = [](DeviceObservationInput &out) {
-                                out.interception.driverState = QStringLiteral("available");
                                 out.interception.driverFilePresent = true;
                                 out.interception.contextLoaded = true;
-                                out.interception.keyboards.append({0, 1,
-                                    QStringLiteral("HID\\VID_046D&PID_C539&REV_3906&MI_00\\7&INTEROPSECRET&0&0000"),
-                                    QStringLiteral("Fixture Keyboard"), 0x046D, 0xC539,
-                                    QStringLiteral("Logitech"), QStringLiteral("Logitech"), QStringLiteral("KB"),
-                                    false, true});
-                                out.interception.keyboards.append({1, 2,
-                                    QStringLiteral("ROOT\\UNKNOWN_BUS\\PRIVATE_TOKEN"),
-                                    QStringLiteral("Unknown Keyboard"), 0, 0, {}, {}, {}, true, false});
+                                out.interception.rebootRequiredFlag = false;
+                                out.interception.lastOperatedKeyboardDevice = 1;
+
+                                const QString emoji = QString::fromUcs4(U"\U0001F3AE", 1);
+                                InterceptionDeviceSnapshot kb0;
+                                kb0.slotIndex = 0;
+                                kb0.interceptionDeviceId = 1;
+                                kb0.populated = true;
+                                kb0.rawHardwareId = QStringLiteral("HID\\VID_046D&PID_C539&REV_3906&MI_00\\7&INTEROPSECRET&0&0000");
+                                kb0.rawDescription = QStringLiteral("Fixture Keyboard INTEROP_DESC_SECRET");
+                                kb0.rawManufacturer = QStringLiteral("INTEROP_MFG_SECRET");
+                                kb0.rawProductName = QStringLiteral("INTEROP_PROD_SECRET");
+                                kb0.vendorId = 0x046D;
+                                kb0.productId = 0xC539;
+                                kb0.catalogVendorName = QString(MaxDeviceTextCodeUnits - 1, QLatin1Char('U')) + emoji;
+                                kb0.catalogProductName = QString(MaxDeviceTextCodeUnits - 2, QLatin1Char('V')) + emoji + QLatin1Char('Z');
+                                out.interception.keyboards.append(kb0);
+
+                                InterceptionDeviceSnapshot kb1;
+                                kb1.slotIndex = 1;
+                                kb1.interceptionDeviceId = 2;
+                                kb1.populated = true;
+                                kb1.rawHardwareId = QStringLiteral("ROOT\\UNKNOWN_BUS\\PRIVATE_TOKEN");
+                                kb1.rawDescription = QStringLiteral("Unknown Keyboard");
+                                kb1.disabled = true;
+                                out.interception.keyboards.append(kb1);
                             };
                             const auto observed = collectDeviceObservationInput(
                                 demoFixture, QStringLiteral("idle"), base, collectors);

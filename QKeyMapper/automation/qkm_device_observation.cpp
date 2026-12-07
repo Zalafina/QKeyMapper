@@ -35,8 +35,10 @@ QJsonArray deviceLimitations()
 {
     return {
         QStringLiteral("read_only_observation_no_driver_install_or_reconnect"),
-        QStringLiteral("no_device_initialization_in_demo_mode"),
-        QStringLiteral("hardware_serials_and_unknown_hardware_ids_redacted"),
+        QStringLiteral("standard_mode_performs_read_only_setupdi_and_driver_file_version_checks"),
+        QStringLiteral("no_device_initialization_or_driver_checks_in_demo_mode"),
+        QStringLiteral("device_serials_raw_labels_and_unknown_hardware_ids_redacted"),
+        QStringLiteral("gamepad_classification_identifies_known_vigem_blacklist_only"),
         QStringLiteral("cached_interception_device_list_not_live_refreshed"),
         QStringLiteral("device_availability_does_not_authorize_run_or_device_mutation"),
     };
@@ -60,42 +62,62 @@ QString normalizeConnectState(const QString &state)
     return known.contains(state) ? state : QStringLiteral("disconnected");
 }
 
-QString normalizeInterceptionState(const QString &state)
+struct InterceptionDriverClassification {
+    QString driverState;
+    bool rebootRequired = false;
+    bool rebootFlagSet = false;
+};
+
+InterceptionDriverClassification classifyInterceptionDriverState(
+    bool demoMode,
+    bool rebootRequiredFlag,
+    bool contextLoaded,
+    const std::optional<bool> &driverFilePresent)
 {
-    static const QStringList known{
-        QStringLiteral("init"), QStringLiteral("unavailable"),
-        QStringLiteral("reboot_required"), QStringLiteral("available"),
-        QStringLiteral("unavailable_in_demo")
-    };
-    return known.contains(state) ? state : QStringLiteral("unavailable");
+    if (demoMode) {
+        return {QStringLiteral("unavailable_in_demo"), false, false};
+    }
+    if (rebootRequiredFlag) {
+        return {QStringLiteral("reboot_required"), true, true};
+    }
+    if (contextLoaded) {
+        return {QStringLiteral("available"), false, false};
+    }
+    if (driverFilePresent.value_or(false)) {
+        return {QStringLiteral("reboot_required"), true, false};
+    }
+    return {QStringLiteral("unavailable"), false, false};
 }
 
 QJsonArray serializeInterceptionDevices(
     const QList<InterceptionDeviceSnapshot> &devices,
+    const std::optional<int> &lastOperatedDevice,
     int &populatedCountOut,
     int &disabledCountOut)
 {
     populatedCountOut = 0;
     disabledCountOut = 0;
     QJsonArray out;
+    const int lastOpId = (lastOperatedDevice.has_value() && *lastOperatedDevice > 0) ? *lastOperatedDevice : 0;
     for (const auto &dev : devices) {
-        const bool populated = !dev.rawHardwareId.trimmed().isEmpty() || !dev.description.trimmed().isEmpty();
+        const bool populated = dev.populated
+            || !dev.rawHardwareId.trimmed().isEmpty()
+            || !dev.rawDescription.trimmed().isEmpty();
         if (!populated) continue;
         ++populatedCountOut;
         if (dev.disabled) ++disabledCountOut;
         const QString modelId = extractSafeHardwareModelId(dev.rawHardwareId);
+        // Never emit raw OS/USB descriptor strings (rawDescription/rawManufacturer/rawProductName).
         out.append(QJsonObject{
             {QStringLiteral("slot_index"), dev.slotIndex},
             {QStringLiteral("interception_device_id"), dev.interceptionDeviceId},
             {QStringLiteral("hardware_model_id"), modelId.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(modelId)},
-            {QStringLiteral("description"), nonEmptySanitizedOrNull(dev.description)},
             {QStringLiteral("vendor_id_hex"), hex16OrNull(dev.vendorId)},
             {QStringLiteral("product_id_hex"), hex16OrNull(dev.productId)},
-            {QStringLiteral("vendor_name"), nonEmptySanitizedOrNull(dev.vendorName)},
-            {QStringLiteral("manufacturer"), nonEmptySanitizedOrNull(dev.manufacturer)},
-            {QStringLiteral("product_name"), nonEmptySanitizedOrNull(dev.productName)},
+            {QStringLiteral("catalog_vendor_name"), nonEmptySanitizedOrNull(dev.catalogVendorName)},
+            {QStringLiteral("catalog_product_name"), nonEmptySanitizedOrNull(dev.catalogProductName)},
             {QStringLiteral("disabled"), dev.disabled},
-            {QStringLiteral("is_last_operated"), dev.isLastOperated},
+            {QStringLiteral("is_last_operated"), lastOpId > 0 && dev.interceptionDeviceId == lastOpId},
         });
     }
     return out;
@@ -144,18 +166,39 @@ bool validateDevicesQueryArguments(const QJsonObject &arguments, QString &errorC
 
 QString sanitizeDeviceText(const QString &value, int maxCodeUnits)
 {
+    if (maxCodeUnits <= 0) return {};
     QString cleaned;
-    cleaned.reserve(qMin(value.size(), maxCodeUnits));
-    for (const QChar ch : value) {
+    cleaned.reserve(qMin(int(value.size()), maxCodeUnits));
+    const int len = int(value.size());
+    for (int i = 0; i < len; ++i) {
+        const QChar ch = value.at(i);
+        if (ch.isHighSurrogate()) {
+            if (i + 1 < len && value.at(i + 1).isLowSurrogate()) {
+                if (int(cleaned.size()) + 2 > maxCodeUnits) {
+                    break;
+                }
+                cleaned.append(ch);
+                cleaned.append(value.at(i + 1));
+                ++i;
+            }
+            // Drop unpaired high surrogates so Qt JSON never emits lone \uD800..\uDBFF.
+            continue;
+        }
+        if (ch.isLowSurrogate()) {
+            // Drop unpaired low surrogates so Qt JSON never emits lone \uDC00..\uDFFF.
+            continue;
+        }
         const ushort code = ch.unicode();
         if (code == '\r' || code == '\n' || code == '\t') {
+            if (int(cleaned.size()) + 1 > maxCodeUnits) break;
             cleaned.append(QLatin1Char(' '));
         } else if (code < 0x20 || code == 0x7F) {
             continue;
         } else {
+            if (int(cleaned.size()) + 1 > maxCodeUnits) break;
             cleaned.append(ch);
         }
-        if (cleaned.size() >= maxCodeUnits) break;
+        if (int(cleaned.size()) >= maxCodeUnits) break;
     }
     return cleaned.trimmed();
 }
@@ -226,12 +269,13 @@ DeviceObservationInput collectDeviceObservationInput(
         result.fakerInput.connectState = QStringLiteral("disconnected");
         result.fakerInput.available = false;
 
-        result.interception.driverState = QStringLiteral("unavailable_in_demo");
         result.interception.driverFilePresent.reset();
         result.interception.contextLoaded = false;
-        result.interception.rebootRequired = false;
+        result.interception.rebootRequiredFlag = false;
         result.interception.interceptActive = false;
         result.interception.libusbAvailable = false;
+        result.interception.lastOperatedKeyboardDevice.reset();
+        result.interception.lastOperatedMouseDevice.reset();
         result.interception.keyboards.clear();
         result.interception.mice.clear();
         return result;
@@ -251,14 +295,14 @@ DeviceObservationResult buildDevicesSnapshot(
         ? QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)
         : sampledAtUtc;
 
-    int physicalCount = 0;
+    int nonBlacklistedCount = 0;
     int virtualBlacklistedCount = 0;
     QJsonArray gamepadItems;
     const int totalGamepads = int(input.gamepads.items.size());
     for (int i = 0; i < totalGamepads; ++i) {
         const auto &gp = input.gamepads.items.at(i);
         if (gp.isVirtualBlacklisted) ++virtualBlacklistedCount;
-        else ++physicalCount;
+        else ++nonBlacklistedCount;
         if (i >= MaxObservedGamepads) continue;
 
         const bool validPlayer = gp.playerIndex >= QKeyMapperConstants::JOYSTICK_PLAYER_INDEX_MIN
@@ -267,6 +311,8 @@ DeviceObservationResult buildDevicesSnapshot(
         if (gp.hasGyro && !gp.isVirtualBlacklisted) {
             gyroState = gp.sensorDisabled ? QStringLiteral("disabled") : QStringLiteral("enabled");
         }
+        const bool hasName = gp.hasName || !gp.rawName.trimmed().isEmpty();
+        // Raw SDL device name and raw serial are never emitted.
         gamepadItems.append(QJsonObject{
             {QStringLiteral("index"), gp.index},
             {QStringLiteral("instance_id"), gp.instanceId},
@@ -274,10 +320,12 @@ DeviceObservationResult buildDevicesSnapshot(
             {QStringLiteral("player_suffix"), validPlayer
                 ? QJsonValue(QStringLiteral("@") + QString::number(gp.playerIndex))
                 : QJsonValue(QJsonValue::Null)},
-            {QStringLiteral("name"), sanitizeDeviceText(gp.name)},
             {QStringLiteral("vendor_id_hex"), hex16OrNull(gp.vendorId)},
             {QStringLiteral("product_id_hex"), hex16OrNull(gp.productId)},
+            {QStringLiteral("has_name"), hasName},
             {QStringLiteral("has_serial"), gp.hasSerial},
+            {QStringLiteral("catalog_vendor_name"), nonEmptySanitizedOrNull(gp.catalogVendorName)},
+            {QStringLiteral("catalog_product_name"), nonEmptySanitizedOrNull(gp.catalogProductName)},
             {QStringLiteral("axes_count"), qMax(0, gp.axesCount)},
             {QStringLiteral("buttons_count"), qMax(0, gp.buttonsCount)},
             {QStringLiteral("povs_count"), qMax(0, gp.povsCount)},
@@ -291,8 +339,9 @@ DeviceObservationResult buildDevicesSnapshot(
     }
     const QJsonObject gamepadsJson{
         {QStringLiteral("sdl_initialized"), input.gamepads.sdlInitialized},
+        {QStringLiteral("classification_scope"), QStringLiteral("known_vigem_blacklist_only")},
         {QStringLiteral("total_count"), totalGamepads},
-        {QStringLiteral("physical_count"), physicalCount},
+        {QStringLiteral("non_blacklisted_count"), nonBlacklistedCount},
         {QStringLiteral("virtual_blacklisted_count"), virtualBlacklistedCount},
         {QStringLiteral("max_items"), MaxObservedGamepads},
         {QStringLiteral("truncated"), totalGamepads > MaxObservedGamepads},
@@ -349,17 +398,24 @@ DeviceObservationResult buildDevicesSnapshot(
     int populatedKeyboardCount = 0;
     int disabledKeyboardCount = 0;
     const QJsonArray keyboardsJson = serializeInterceptionDevices(
-        input.interception.keyboards, populatedKeyboardCount, disabledKeyboardCount);
+        input.interception.keyboards, input.interception.lastOperatedKeyboardDevice,
+        populatedKeyboardCount, disabledKeyboardCount);
     int populatedMouseCount = 0;
     int disabledMouseCount = 0;
     const QJsonArray miceJson = serializeInterceptionDevices(
-        input.interception.mice, populatedMouseCount, disabledMouseCount);
+        input.interception.mice, input.interception.lastOperatedMouseDevice,
+        populatedMouseCount, disabledMouseCount);
+
+    const InterceptionDriverClassification icClass = classifyInterceptionDriverState(
+        input.demoMode, input.interception.rebootRequiredFlag,
+        input.interception.contextLoaded, input.interception.driverFilePresent);
 
     const QJsonObject interceptionJson{
-        {QStringLiteral("driver_state"), normalizeInterceptionState(input.interception.driverState)},
+        {QStringLiteral("driver_state"), icClass.driverState},
         {QStringLiteral("driver_file_present"), optionalBoolJson(input.interception.driverFilePresent)},
         {QStringLiteral("context_loaded"), input.interception.contextLoaded},
-        {QStringLiteral("reboot_required"), input.interception.rebootRequired},
+        {QStringLiteral("reboot_required"), icClass.rebootRequired},
+        {QStringLiteral("reboot_flag_set"), icClass.rebootFlagSet},
         {QStringLiteral("intercept_active"), input.interception.interceptActive},
         {QStringLiteral("multi_input_enabled"), input.interception.multiInputEnabled},
         {QStringLiteral("filter_keys_enabled"), input.interception.filterKeysEnabled},

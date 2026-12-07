@@ -124,14 +124,34 @@ async def read_device_observation(client, fixture):
     std = (await call(client, "qkm_query", {"entity": "devices"}))["result"]
     assert std["entity"] == "devices" and std["runtime"]["demo_mode"] is False
     assert std["runtime"]["observation_scope"] == "standard"
-    assert std["gamepads"]["sdl_initialized"] is True and std["gamepads"]["physical_count"] == 1
-    assert std["gamepads"]["items"][0]["has_serial"] is True and "serial" not in std["gamepads"]["items"][0]
+    assert std["gamepads"]["sdl_initialized"] is True
+    assert std["gamepads"]["classification_scope"] == "known_vigem_blacklist_only"
+    assert std["gamepads"]["non_blacklisted_count"] == 1 and "physical_count" not in std["gamepads"]
+    gp0 = std["gamepads"]["items"][0]
+    assert gp0["has_name"] is True and gp0["has_serial"] is True
+    assert "name" not in gp0 and "serial" not in gp0
+    assert gp0["catalog_product_name"] == "DualSensePad"
     assert std["virtual_backends"]["vigem"]["available"] is True and std["virtual_backends"]["vigem"]["active_target_count"] == 1
+    assert std["interception"]["driver_state"] == "available"
+    assert std["interception"]["reboot_required"] is False and std["interception"]["reboot_flag_set"] is False
     kbs = std["interception"]["keyboards"]
     assert len(kbs) == 2 and kbs[0]["hardware_model_id"] == "HID\\VID_046D&PID_C539&MI_00"
+    assert kbs[0]["is_last_operated"] is True and kbs[1]["is_last_operated"] is False
+    assert kbs[0]["catalog_vendor_name"] == "U" * 127
+    assert kbs[0]["catalog_product_name"] == ("V" * 126) + "\U0001F3AE"
+    assert "description" not in kbs[0] and "manufacturer" not in kbs[0] and "product_name" not in kbs[0]
     assert kbs[1]["hardware_model_id"] is None and kbs[1]["disabled"] is True
     raw_std = json.dumps(std)
-    assert "INTEROPSECRET" not in raw_std and "PRIVATE_TOKEN" not in raw_std and "hardware_id_sha256_prefix" not in raw_std
+    for secret in (
+        "INTEROPSECRET",
+        "PRIVATE_TOKEN",
+        "INTEROP_PAD_SECRET",
+        "INTEROP_DESC_SECRET",
+        "INTEROP_MFG_SECRET",
+        "INTEROP_PROD_SECRET",
+        "hardware_id_sha256_prefix",
+    ):
+        assert secret not in raw_std, f"Unexpected secret token leaked: {secret}"
 
     for bad_args in ({"entity": "devices", "offset": 0}, {"entity": "devices", "limit": 10}):
         denied = await client.call_tool("qkm_query", bad_args)

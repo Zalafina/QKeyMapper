@@ -48152,8 +48152,25 @@ void QKeyMapper::handleAutomationDevicesQuery(const QkmAutomation::AutomationReq
         base.interception.selectedMouseIndex = ui->mouseSelectComboBox->currentIndex() - 1;
     }
 
+    auto lookupUsbCatalogNames = [](quint16 vendorId, quint16 productId, QString &vendorOut, QString &productOut) {
+        vendorOut.clear();
+        productOut.clear();
+        if (vendorId == 0 || Interception_Worker::s_USBIDsMap.isEmpty()) return;
+        const QString vidHex = QString::number(vendorId, 16).toLower().rightJustified(4, QLatin1Char('0'));
+        const auto vendorIt = Interception_Worker::s_USBIDsMap.constFind(vidHex + QStringLiteral("0000"));
+        if (vendorIt != Interception_Worker::s_USBIDsMap.constEnd()) {
+            vendorOut = vendorIt.value().vendorName;
+        }
+        if (productId == 0) return;
+        const QString pidHex = QString::number(productId, 16).toLower().rightJustified(4, QLatin1Char('0'));
+        const auto productIt = Interception_Worker::s_USBIDsMap.constFind(vidHex + pidHex);
+        if (productIt != Interception_Worker::s_USBIDsMap.constEnd()) {
+            productOut = productIt.value().productName;
+        }
+    };
+
     QkmAutomation::DeviceObservationCollectors collectors;
-    collectors.collectGamepads = [](QkmAutomation::DeviceObservationInput &out) {
+    collectors.collectGamepads = [&lookupUsbCatalogNames](QkmAutomation::DeviceObservationInput &out) {
         QJoysticks *joysticks = QJoysticks::peekInstance();
         out.gamepads.sdlInitialized = (joysticks != Q_NULLPTR);
         if (!joysticks) return;
@@ -48161,13 +48178,14 @@ void QKeyMapper::handleAutomationDevicesQuery(const QkmAutomation::AutomationReq
         for (int i = 0; i < devices.size(); ++i) {
             const QJoystickDevice *joystick = devices.at(i);
             if (!joystick) continue;
-            QkmAutomation::PhysicalGamepadSnapshot gp;
+            QkmAutomation::GamepadDeviceSnapshot gp;
             gp.index = i;
             gp.instanceId = joystick->instanceID;
             gp.playerIndex = joystick->playerindex;
-            gp.name = joystick->name;
+            gp.hasName = !joystick->name.trimmed().isEmpty();
             gp.vendorId = joystick->vendorid;
             gp.productId = joystick->productid;
+            lookupUsbCatalogNames(gp.vendorId, gp.productId, gp.catalogVendorName, gp.catalogProductName);
             gp.hasSerial = !joystick->serial.isEmpty();
             gp.axesCount = int(joystick->axes.size());
             gp.buttonsCount = joystick->numbuttons > 0 ? joystick->numbuttons : int(joystick->buttons.size());
@@ -48228,39 +48246,30 @@ void QKeyMapper::handleAutomationDevicesQuery(const QkmAutomation::AutomationReq
 #endif
     };
 
-    collectors.collectInterception = [](QkmAutomation::DeviceObservationInput &out) {
-        const bool contextLoaded = (Interception_Worker::s_InterceptionContext != Q_NULLPTR);
-        const bool rebootRequired = bool(Interception_Worker::s_RebootRequired);
-        const bool driverFilePresent = Interception_Worker::isInterceptionDriverFileExist();
-        out.interception.contextLoaded = contextLoaded;
-        out.interception.rebootRequired = rebootRequired;
-        out.interception.driverFilePresent = driverFilePresent;
+    collectors.collectInterception = [&lookupUsbCatalogNames](QkmAutomation::DeviceObservationInput &out) {
+        out.interception.contextLoaded = (Interception_Worker::s_InterceptionContext != Q_NULLPTR);
+        out.interception.rebootRequiredFlag = bool(Interception_Worker::s_RebootRequired);
+        out.interception.driverFilePresent = Interception_Worker::isInterceptionDriverFileExist();
         out.interception.interceptActive = bool(Interception_Worker::s_InterceptStart);
         out.interception.libusbAvailable = Interception_Worker::s_libusb_available;
-        if (rebootRequired) {
-            out.interception.driverState = QStringLiteral("reboot_required");
-        } else if (contextLoaded) {
-            out.interception.driverState = QStringLiteral("available");
-        } else if (driverFilePresent) {
-            out.interception.driverState = QStringLiteral("reboot_required");
-        } else {
-            out.interception.driverState = QStringLiteral("unavailable");
-        }
+
+        const InterceptionDevice lastKeyboard = Interception_Worker::lastOperateKeyboardDevice.load(std::memory_order_relaxed);
+        const InterceptionDevice lastMouse = Interception_Worker::lastOperateMouseDevice.load(std::memory_order_relaxed);
+        if (lastKeyboard > 0) out.interception.lastOperatedKeyboardDevice = int(lastKeyboard);
+        if (lastMouse > 0) out.interception.lastOperatedMouseDevice = int(lastMouse);
 
         const QList<InputDevice> keyboards = Interception_Worker::getKeyboardDeviceList();
         for (const InputDevice &dev : keyboards) {
             QkmAutomation::InterceptionDeviceSnapshot item;
             item.slotIndex = int(dev.device) - INTERCEPTION_KEYBOARD(0);
             item.interceptionDeviceId = int(dev.device);
+            item.populated = !dev.deviceinfo.hardwareid.trimmed().isEmpty()
+                || !dev.deviceinfo.devicedesc.trimmed().isEmpty();
             item.rawHardwareId = dev.deviceinfo.hardwareid;
-            item.description = dev.deviceinfo.devicedesc;
             item.vendorId = dev.deviceinfo.vendorid;
             item.productId = dev.deviceinfo.productid;
-            item.vendorName = dev.deviceinfo.VendorStr;
-            item.manufacturer = dev.deviceinfo.ManufacturerStr;
-            item.productName = dev.deviceinfo.ProductStr;
+            lookupUsbCatalogNames(item.vendorId, item.productId, item.catalogVendorName, item.catalogProductName);
             item.disabled = bool(dev.disabled);
-            item.isLastOperated = (dev.device == Interception_Worker::lastOperateKeyboardDevice);
             out.interception.keyboards.append(item);
         }
         const QList<InputDevice> mice = Interception_Worker::getMouseDeviceList();
@@ -48268,15 +48277,13 @@ void QKeyMapper::handleAutomationDevicesQuery(const QkmAutomation::AutomationReq
             QkmAutomation::InterceptionDeviceSnapshot item;
             item.slotIndex = int(dev.device) - INTERCEPTION_MOUSE(0);
             item.interceptionDeviceId = int(dev.device);
+            item.populated = !dev.deviceinfo.hardwareid.trimmed().isEmpty()
+                || !dev.deviceinfo.devicedesc.trimmed().isEmpty();
             item.rawHardwareId = dev.deviceinfo.hardwareid;
-            item.description = dev.deviceinfo.devicedesc;
             item.vendorId = dev.deviceinfo.vendorid;
             item.productId = dev.deviceinfo.productid;
-            item.vendorName = dev.deviceinfo.VendorStr;
-            item.manufacturer = dev.deviceinfo.ManufacturerStr;
-            item.productName = dev.deviceinfo.ProductStr;
+            lookupUsbCatalogNames(item.vendorId, item.productId, item.catalogVendorName, item.catalogProductName);
             item.disabled = bool(dev.disabled);
-            item.isLastOperated = (dev.device == Interception_Worker::lastOperateMouseDevice);
             out.interception.mice.append(item);
         }
     };

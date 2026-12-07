@@ -14,13 +14,18 @@ inline constexpr int MaxDevicesSnapshotBytes = 12 * 1024;
 inline constexpr int MaxObservedGamepads = 16;
 inline constexpr int MaxDeviceTextCodeUnits = 128;
 
-struct PhysicalGamepadSnapshot {
+struct GamepadDeviceSnapshot {
     int index = -1;
     int instanceId = -1;
     int playerIndex = -1;
-    QString name;
+    // Raw SDL device name is never emitted; only its presence is reported as has_name.
+    QString rawName;
+    bool hasName = false;
     quint16 vendorId = 0;
     quint16 productId = 0;
+    // Static catalog labels looked up strictly by 16-bit VID/PID from bundled usb.ids.
+    QString catalogVendorName;
+    QString catalogProductName;
     bool hasSerial = false;
     int axesCount = 0;
     int buttonsCount = 0;
@@ -34,7 +39,7 @@ struct PhysicalGamepadSnapshot {
 
 struct GamepadsSnapshot {
     bool sdlInitialized = false;
-    QList<PhysicalGamepadSnapshot> items;
+    QList<GamepadDeviceSnapshot> items;
 };
 
 struct VirtualGamepadSlotSnapshot {
@@ -75,22 +80,24 @@ struct IbInputSummarySnapshot {
 struct InterceptionDeviceSnapshot {
     int slotIndex = 0;
     int interceptionDeviceId = 0;
+    bool populated = false;
     QString rawHardwareId;
-    QString description;
+    // Untrusted OS/USB descriptors are never emitted; kept only so tests can verify full-payload redaction.
+    QString rawDescription;
+    QString rawManufacturer;
+    QString rawProductName;
     quint16 vendorId = 0;
     quint16 productId = 0;
-    QString vendorName;
-    QString manufacturer;
-    QString productName;
+    // Static catalog labels looked up strictly by 16-bit VID/PID from bundled usb.ids.
+    QString catalogVendorName;
+    QString catalogProductName;
     bool disabled = false;
-    bool isLastOperated = false;
 };
 
 struct InterceptionSnapshot {
-    QString driverState = QStringLiteral("unavailable");
     std::optional<bool> driverFilePresent;
     bool contextLoaded = false;
-    bool rebootRequired = false;
+    bool rebootRequiredFlag = false;
     bool interceptActive = false;
     bool multiInputEnabled = false;
     bool filterKeysEnabled = false;
@@ -101,6 +108,8 @@ struct InterceptionSnapshot {
     int disabledMouseConfigCount = 0;
     std::optional<int> selectedKeyboardIndex;
     std::optional<int> selectedMouseIndex;
+    std::optional<int> lastOperatedKeyboardDevice;
+    std::optional<int> lastOperatedMouseDevice;
     QList<InterceptionDeviceSnapshot> keyboards;
     QList<InterceptionDeviceSnapshot> mice;
 };

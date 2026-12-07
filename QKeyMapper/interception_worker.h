@@ -2,6 +2,7 @@
 #define INTERCEPTION_WORKER_H
 
 #include <QObject>
+#include <atomic>
 #include <interception.h>
 
 #include "qkeymapper_input_device_types.h"
@@ -79,8 +80,8 @@ public:
     static QAtomicBool s_FilterKeys;
     static QList<InputDevice> KeyboardDeviceList;
     static QList<InputDevice> MouseDeviceList;
-    static InterceptionDevice lastOperateKeyboardDevice;
-    static InterceptionDevice lastOperateMouseDevice;
+    static std::atomic<InterceptionDevice> lastOperateKeyboardDevice;
+    static std::atomic<InterceptionDevice> lastOperateMouseDevice;
     static QHash<QString, USBDeviceInfo> s_USBIDsMap;
     static QStringList disabledKeyboardList;
     static QStringList disabledMouseList;

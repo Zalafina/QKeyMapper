@@ -381,27 +381,58 @@ With `Read` (`1`) permission, call `qkm_query` with `{"entity":"devices"}`
 (no extra parameters, no pagination, and no `null` keys) to inspect a
 read-only snapshot of:
 
-- `gamepads`: whether `QJoysticks` is already initialized plus already-known
-  physical/virtual gamepad metadata (`index`, `name`, `is_virtual`,
-  `has_serial`, `axes_count`, `buttons_count`, `povs_count`,
-  `has_gyro_support`, `player_index`, `device_type`, `device_subtype`). Raw
-  device serial numbers are never exposed. Up to 16 gamepads are returned
-  (`truncated` reports overflow).
-- `virtual_backends`: ViGEmBus connection/target-attached status (copied under
-  a short mutex snapshot, with JSON built outside the lock) and FakerInput
-  connection/version/driver-feature status.
-- `interception`: driver-loaded and active-filtering flags, keyboard/mouse slot
-  limits, and currently cached keyboard/mouse devices. Hardware identifiers are
-  redacted via a strict whitelist (`HID`/`USB`/`BTHENUM`/`BTHLEDEVICE`
-  `VID/PID[/MI]` or `ACPI\PNP*`; unknown formats return `null`, with no
-  cross-session hash), and devices are distinguished within a snapshot by
-  category and `slot_index` (`0..9`).
+- `gamepads`: `sdl_initialized`, `classification_scope`
+  (`"known_vigem_blacklist_only"`), `total_count`, `non_blacklisted_count`
+  (controllers not matching QKeyMapper's known ViGEm X360/DS4 virtual
+  blacklist; does not prove physical hardware when third-party virtual
+  controllers are present), `virtual_blacklisted_count`, `max_items` (`16`),
+  `truncated`, and `items[]` (`index`, `instance_id`, `player_index`,
+  `player_suffix`, `vendor_id_hex`, `product_id_hex`, `has_name`,
+  `has_serial`, `catalog_vendor_name`, `catalog_product_name`, `axes_count`,
+  `buttons_count`, `povs_count`, `power_level`, `has_gyro`, `has_accel`,
+  `sensor_disabled`, `gyro_state`, `is_virtual_blacklisted`). Raw SDL device
+  names and raw serial strings are never emitted; optional catalog names come
+  solely from the static bundled `usb.ids` table by 16-bit VID/PID.
+- `virtual_backends`:
+  - `vigem`: `compiled_support`, `driver_installed`, `connect_state`,
+    `available`, `virtual_gamepad_enabled`, `enable_control_available`,
+    `accept_virtual_gamepad_input`, `configured_count`, `active_target_count`,
+    `max_slots`, `configured_slots[]` (`index`, `type`, `attached`), and
+    `manual_install_required_when_unavailable`. Standard mode checks
+    installation via read-only SetupDi and copies connection/target state
+    under a short lock on `s_ViGEmClient_Mutex` (shared with the ViGEm input
+    send path), building JSON outside the lock.
+  - `fakerinput`: `compiled_support`, `driver_installed`, `connect_state`,
+    `available`, `mcp_start_mapping_blocked`, and
+    `manual_install_required_when_unavailable` (standard mode checks
+    installation via read-only SetupDi and reads cached connection state).
+  - `ibinput`: `compiled_support`, `preferred_backend`, `unavailable_policy`,
+    `connected`, `actual_backend`, `release_incomplete`, `probe_active`, and
+    `detailed_diagnostics_entity` (`"diagnostics"`).
+- `interception`: `driver_state` (`available` / `reboot_required` /
+  `unavailable` / `unavailable_in_demo`), `driver_file_present`,
+  `context_loaded`, `reboot_required` (derived from the same classification as
+  `driver_state`), `reboot_flag_set` (raw `s_RebootRequired` flag),
+  `intercept_active`, `multi_input_enabled`, `filter_keys_enabled`,
+  `libusb_available`, slot capacities, populated/disabled/configured counts,
+  selected keyboard/mouse indices, and cached `keyboards[]` / `mice[]`
+  (`slot_index`, `interception_device_id`, `hardware_model_id`,
+  `vendor_id_hex`, `product_id_hex`, `catalog_vendor_name`,
+  `catalog_product_name`, `disabled`, `is_last_operated`). Standard mode
+  performs a read-only `keyboard.sys` file-version check, reads only the
+  already-cached device lists and atomic last-operated device IDs (no live
+  Interception/libusb re-enumeration), omits raw OS/USB descriptor strings,
+  and redacts `hardware_model_id` via a strict whitelist
+  (`HID`/`USB`/`BTHENUM`/`BTHLEDEVICE` `VID/PID[/MI]` or `ACPI\PNP*`; unknown
+  formats return `null`, with no cross-session hash).
 
 This query never lazy-initializes SDL/QJoysticks, ViGEm, FakerInput, or
-Interception and never mutates configuration or `dirty` state. Serialized
-responses are bounded at 12 KiB (`result_too_large` on overflow). In
-configuration-only demo mode, the unified collector short-circuits before
-calling any hardware probe and returns explicit unavailable/disabled flags.
+Interception, never installs or reconnects drivers, and never mutates
+configuration or `dirty` state. Serialized responses are bounded at 12 KiB
+(`result_too_large` on overflow) with surrogate-pair-safe text sanitization.
+In configuration-only demo mode, the unified collector short-circuits before
+calling any hardware, SetupDi, or file-version probe and returns memory
+configuration with explicit unavailable/disabled flags.
 
 ## Offline help and topic index
 
@@ -444,8 +475,10 @@ files:
   `qkm_probe_ibinput` (`Read | RunMapping`, standard mode only, idle +
   cleanup-complete admission, and `probe_send` real-driver `(0, 0)` submission
   semantics), and read-only `devices` snapshots (`qkm_query({"entity":"devices"})`,
-  `has_serial`-only gamepad redaction, strict whitelist Interception model IDs,
-  16-gamepad / 12 KiB caps, zero lazy init, and demo zero-hardware-probe guard).
+  `has_serial`/`has_name` & static `usb.ids`-only redaction, known-ViGEm-blacklist
+  gamepad counts, strict whitelist Interception model IDs, 16-gamepad / 12 KiB
+  caps, standard read-only install/file-version checks on cached device lists,
+  and demo zero-probe guard).
 - `original_keys` / `mapping_keys`: paginated parser key lists from
   `QItemSetupDialog` (`reference_scope=parser_help_only`).
 

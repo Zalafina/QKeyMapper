@@ -29,8 +29,8 @@ QAtomicBool Interception_Worker::s_InterceptLoopbreak = QAtomicBool();
 QAtomicBool Interception_Worker::s_FilterKeys = QAtomicBool(true);
 QList<InputDevice> Interception_Worker::KeyboardDeviceList = QList<InputDevice>();
 QList<InputDevice> Interception_Worker::MouseDeviceList = QList<InputDevice>();
-InterceptionDevice Interception_Worker::lastOperateKeyboardDevice = INITIAL_KEYBOARD_INDEX;
-InterceptionDevice Interception_Worker::lastOperateMouseDevice = INITIAL_MOUSE_INDEX;
+std::atomic<InterceptionDevice> Interception_Worker::lastOperateKeyboardDevice{INITIAL_KEYBOARD_INDEX};
+std::atomic<InterceptionDevice> Interception_Worker::lastOperateMouseDevice{INITIAL_MOUSE_INDEX};
 QHash<QString, USBDeviceInfo> Interception_Worker::s_USBIDsMap;
 QStringList Interception_Worker::disabledKeyboardList;
 QStringList Interception_Worker::disabledMouseList;
@@ -111,10 +111,10 @@ void Interception_Worker::InterceptionThreadStarted()
         if (!s_InterceptStart) {
             if(interception_is_mouse(device))
             {
-                lastOperateMouseDevice = device;
+                lastOperateMouseDevice.store(device, std::memory_order_relaxed);
             }
             else {
-                lastOperateKeyboardDevice = device;
+                lastOperateKeyboardDevice.store(device, std::memory_order_relaxed);
             }
 #ifdef DEBUG_LOGOUT_ON
             qDebug().nospace() << "[KeyInterceptionWorker] Intercept is stopped!";
@@ -125,7 +125,7 @@ void Interception_Worker::InterceptionThreadStarted()
 
         if(interception_is_mouse(device))
         {
-            lastOperateMouseDevice = device;
+            lastOperateMouseDevice.store(device, std::memory_order_relaxed);
             int index = device - INTERCEPTION_MOUSE(0);
             if (MouseDeviceList.at(index).disabled) {
 #ifdef DEBUG_LOGOUT_ON
@@ -215,7 +215,7 @@ void Interception_Worker::InterceptionThreadStarted()
         }
         else
         {
-            lastOperateKeyboardDevice = device;
+            lastOperateKeyboardDevice.store(device, std::memory_order_relaxed);
             int index = device - INTERCEPTION_KEYBOARD(0);
             if (KeyboardDeviceList.at(index).disabled) {
 #ifdef DEBUG_LOGOUT_ON
