@@ -382,27 +382,40 @@ permission, call `qkm_get_help` to retrieve offline syntax, workflow, and
 diagnostic reference pages without touching mappings, `dirty` state, or INI
 files:
 
-- `topics_index`: directory of all 7 topics, descriptions, recommended reading
-  order, and pagination rules (`offset` / `limit` `1..100`).
-- `basic_mapping`: A→B example, separators, wait/burst ranges, repeat modes,
-  and exclusive `KEY_SEQUENCE_MAX` (`1,000,000`) upper bound.
-- `extended_syntax`: 6 paginated reference items covering `SendText`,
-  `KeySequenceBreak`, `Run(...)` (with explicit `allow_process_launch` gate),
-  `SendOnMappingStart/Stop` (with explicit `allow_lifecycle_send` gate),
-  `Unlock`, `SwitchTab`, `Macro(...)`, `Crosshair`, `MouseMove`/`Wheel`,
-  `vJoy`/`Gyro`, `VButton`, and strict mapping-code rules.
-- `workflows_and_targets`: 5 paginated workflow contracts covering zero-argument
-  discovery (`qkm_list_targets`) and explicit import (`qkm_import_target`),
-  display/observe/confirm binding (`#FFD400` 4 px 500 ms prompt frame,
-  300,000 ms TTL, 60,000 ms pairing timeout), permission bitmask (`Read=1`,
-  `Configure=2`, `RunMapping=4`, `ShowWindows=128`, `CaptureWindows=256`),
-  separate draft preview/apply vs `configuration.save` preview/confirm flow,
-  and safe window roles.
+- `topics_index`: directory of all 7 topics, descriptions, current execution
+  mode, prerequisites, and recommended MCP call order (`offset` / `limit`
+  `1..100`).
+- `basic_mapping`: A→B example, separators, wait/burst/repeat ranges and
+  defaults, and existing exclusive `KEY_SEQUENCE_MAX` (`1,000,000`) upper bound.
+- `extended_syntax`: 6 paginated reference items covering sequence/repeat/wait
+  and sequence-control commands (`KeySequenceBreak`, `KeySequenceToggle`,
+  `KeySequencePause`, `KeySequenceContinue`, `Unlock(Key)`), `Macro` /
+  `UniversalMacro` / `SendText` / `PasteText`, `SwitchTab` / `ShowFButton` /
+  `VButton{Name}` / `Crosshair-*`, parser-valid mouse (`Mouse-L(x,y)`,
+  `Mouse-Move(x,y)`, `Mouse-Move:R(dx,dy)`, `Mouse-Wheel*`, `Key2Mouse-*`,
+  `Gyro2Mouse-*`) and `Joy-` / `vJoy-` syntax, send methods/timings/triggers,
+  and MCP safety gates (`Run(...)` direct or transitive via macro and
+  `SendOnMappingStart` / `SendOnMappingStop` / `SendOnSwitchTab` are blocked in
+  MCP edit/import and `qkm_start_mapping` with no override flags, plus
+  `mapping.apply_mapping_code` rules).
+- `workflows_and_targets`: 6 paginated workflow contracts covering zero-argument
+  discovery (`qkm_list_targets`) and explicit import (`qkm_import_target` with
+  `discovery_file`), display/observe/confirm binding (`#FFD400` 4 px 500 ms
+  prompt frame, 300,000 ms TTL, 60,000 ms pairing timeout), permission bitmask
+  (`Read=1`, `Configure=2`, `RunMapping=4`, `ShowWindows=128`,
+  `CaptureWindows=256`), separate draft preview/apply vs `configuration.save`
+  preview/confirm flow, `qkm_start_mapping` / `qkm_wait_state` /
+  `qkm_stop_mapping` and follow-up `qkm_preview_changes(after_stop_operation_id)`
+  chaining conditions, safe window roles (2 default + 10 explicit settings roles,
+  excluding `mcp_control` and native file/color dialogs), and configuration-only
+  demo policy (run/stop/probe/system-side-effects disabled; authorized
+  `configuration.save` still writes the isolated demo instance INI).
 - `diagnostics_and_ibinput`: 3 paginated reference items covering
   `diagnostic_events` (256-slot ring buffer, `limit 1..100`), external
-  `diagnostics` snapshots (`QKM_Diag_v1_*` metadata, `limit 1..20`), and
-  `qkm_probe_ibinput` (`Read | RunMapping`, idle + cleanup-complete admission,
-  and `probe_send` real-driver `(0, 0)` submission semantics).
+  `diagnostics` snapshots (`QKM_Diag_v1_*` metadata, `limit 1..20`, default 10),
+  and `qkm_probe_ibinput` (`Read | RunMapping`, standard mode only, idle +
+  cleanup-complete admission, and `probe_send` real-driver `(0, 0)` submission
+  semantics).
 - `original_keys` / `mapping_keys`: paginated parser key lists from
   `QItemSetupDialog` (`reference_scope=parser_help_only`).
 

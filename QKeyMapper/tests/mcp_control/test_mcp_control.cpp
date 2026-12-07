@@ -4499,13 +4499,37 @@ void McpControlTest::mappingHelpReference()
     const auto seqInfo = findById(extItems, QStringLiteral("sequences_and_repeat"));
     QCOMPARE(seqInfo.value(QStringLiteral("sequence_max_items_exclusive")).toInt(), 1000000);
     QVERIFY(seqInfo.value(QStringLiteral("exclusive_upper_bound")).toBool());
+    QVERIFY(seqInfo.value(QStringLiteral("sequence_control_commands")).toArray().contains(QStringLiteral("KeySequenceBreak")));
+    QCOMPARE(seqInfo.value(QStringLiteral("unlock_syntax")).toString(), QStringLiteral("Unlock(Key)"));
+    const auto overlayInfo = findById(extItems, QStringLiteral("tabs_and_overlays"));
+    QCOMPARE(overlayInfo.value(QStringLiteral("vbutton_original_syntax")).toString(), QStringLiteral("VButton{Name}"));
+    const auto mouseInfo = findById(extItems, QStringLiteral("mouse_and_gamepad"));
+    QVERIFY(!QJsonDocument(mouseInfo).toJson(QJsonDocument::Compact).contains("Mouse-Click"));
+    QVERIFY(mouseInfo.value(QStringLiteral("mouse_point_click")).toObject()
+        .value(QStringLiteral("templates")).toArray().contains(QStringLiteral("Mouse-L(x,y)")));
+    QVERIFY(mouseInfo.value(QStringLiteral("mouse_move")).toObject()
+        .value(QStringLiteral("templates")).toArray().contains(QStringLiteral("Mouse-Move:R(dx,dy)")));
+    const auto sendInfo = findById(extItems, QStringLiteral("send_methods_and_triggers"));
+    QCOMPARE(sendInfo.value(QStringLiteral("trigger_duration_ms_range")).toArray(), (QJsonArray{1, 9999}));
+    QCOMPARE(sendInfo.value(QStringLiteral("trigger_duration_default_ms")).toInt(), 500);
     const auto gatesInfo = findById(extItems, QStringLiteral("mcp_safety_gates"));
-    QVERIFY(gatesInfo.value(QStringLiteral("blocked_in_mcp_edit_and_import")).toArray().contains(QStringLiteral("SendOnMappingStart")));
+    const auto editBlocked = gatesInfo.value(QStringLiteral("blocked_in_mcp_edit_and_import")).toArray();
+    QVERIFY(editBlocked.contains(QStringLiteral("SendOnMappingStart")));
+    QVERIFY(editBlocked.contains(QStringLiteral("SendOnMappingStop")));
+    QVERIFY(editBlocked.contains(QStringLiteral("SendOnSwitchTab")));
+    const auto startBlocked = gatesInfo.value(QStringLiteral("blocked_in_qkm_start_mapping")).toArray();
+    QVERIFY(startBlocked.contains(QStringLiteral("SendOnMappingStart")));
+    QVERIFY(startBlocked.contains(QStringLiteral("SendOnMappingStop")));
+    QVERIFY(startBlocked.contains(QStringLiteral("SendOnSwitchTab")));
+    QVERIFY(!startBlocked.contains(QStringLiteral("SendOnMapping*")));
+    QCOMPARE(gatesInfo.value(QStringLiteral("override_flags_supported")).toBool(), false);
+    QCOMPARE(gatesInfo.value(QStringLiteral("strict_mapping_code")).toObject().value(QStringLiteral("action")).toString(),
+        QStringLiteral("mapping.apply_mapping_code"));
     QCOMPARE(gatesInfo.value(QStringLiteral("apply_confirmation_flags")).toArray().size(), 4);
 
     const auto wfHelp = queryMappingHelp({{QStringLiteral("topic"), QStringLiteral("workflows_and_targets")}}, {}, {});
     QVERIFY(wfHelp.ok());
-    QCOMPARE(wfHelp.page.value(QStringLiteral("total")).toInt(), 5);
+    QCOMPARE(wfHelp.page.value(QStringLiteral("total")).toInt(), 6);
     const auto wfItems = wfHelp.page.value(QStringLiteral("items")).toArray();
     const auto targetInfo = findById(wfItems, QStringLiteral("multi_target_and_binding"));
     QCOMPARE(targetInfo.value(QStringLiteral("zero_arg_discovery")).toObject().value(QStringLiteral("tool")).toString(),
@@ -4527,12 +4551,33 @@ void McpControlTest::mappingHelpReference()
     QVERIFY(editSaveInfo.value(QStringLiteral("separate_transactions_required")).toBool());
     QVERIFY(editSaveInfo.value(QStringLiteral("save_transaction")).toObject()
         .value(QStringLiteral("required_apply_arguments")).toArray().contains(QStringLiteral("confirm_scope=true")));
+    const auto runStopInfo = findById(wfItems, QStringLiteral("run_and_stop_lifecycle"));
+    const auto stopTool = runStopInfo.value(QStringLiteral("stop_tool")).toObject();
+    QVERIFY(!stopTool.contains(QStringLiteral("post_stop_chaining_argument")));
+    QCOMPARE(stopTool.value(QStringLiteral("required_arguments")).toArray(),
+        (QJsonArray{QStringLiteral("instance"), QStringLiteral("request_id")}));
+    const auto chaining = runStopInfo.value(QStringLiteral("post_stop_preview_chaining")).toObject();
+    QCOMPARE(chaining.value(QStringLiteral("consumer_tool")).toString(), QStringLiteral("qkm_preview_changes"));
+    QCOMPARE(chaining.value(QStringLiteral("argument")).toString(), QStringLiteral("after_stop_operation_id"));
+    QCOMPARE(chaining.value(QStringLiteral("requirements")).toArray().size(), 5);
+    const auto windowRolesInfo = findById(wfItems, QStringLiteral("window_observation_and_capture"));
+    QCOMPARE(windowRolesInfo.value(QStringLiteral("explicit_settings_window_roles")).toArray(), supportedSettingsWindowRoles());
+    QVERIFY(windowRolesInfo.value(QStringLiteral("excluded_window_roles")).toArray().contains(QStringLiteral("mcp_control")));
+    const auto demoInfo = findById(wfItems, QStringLiteral("demo_mode_differences"));
+    QVERIFY(!demoInfo.contains(QStringLiteral("disk_ini_writes_disabled_in_demo")));
+    QCOMPARE(demoInfo.value(QStringLiteral("demo_allowed_scopes")).toInt(), int(Read | Configure | ShowWindows | CaptureWindows));
+    QCOMPARE(demoInfo.value(QStringLiteral("demo_policy")).toObject(), configurationOnlyPolicy());
+    QCOMPARE(demoInfo.value(QStringLiteral("configuration_save_in_demo")).toString(),
+        QStringLiteral("allowed_with_configure_scope_writes_isolated_demo_instance_ini"));
 
     const auto diagHelp = queryMappingHelp({{QStringLiteral("topic"), QStringLiteral("diagnostics_and_ibinput")}}, {}, {});
     QVERIFY(diagHelp.ok());
     QCOMPARE(diagHelp.page.value(QStringLiteral("total")).toInt(), 3);
     const auto diagItems = diagHelp.page.value(QStringLiteral("items")).toArray();
     QCOMPARE(findById(diagItems, QStringLiteral("diagnostic_events")).value(QStringLiteral("ring_buffer_capacity")).toInt(), 256);
+    const auto extDiag = findById(diagItems, QStringLiteral("external_diagnostics"));
+    QCOMPARE(extDiag.value(QStringLiteral("default_limit")).toInt(), DiagnosticArtifactScanResult::DefaultLimit);
+    QCOMPARE(extDiag.value(QStringLiteral("limit_range")).toArray(), (QJsonArray{1, DiagnosticArtifactScanResult::MaxLimit}));
     const auto probeInfo = findById(diagItems, QStringLiteral("ibinput_probe"));
     QVERIFY(probeInfo.value(QStringLiteral("submits_real_driver_report_on_probe_send")).toBool());
     QVERIFY(probeInfo.value(QStringLiteral("prerequisites")).toArray().contains(QStringLiteral("stop_cleanup_completed")));
@@ -4594,8 +4639,11 @@ void McpControlTest::mappingHelpBoundaries()
         {QStringLiteral("offset"), 7}}, {}, {}).errorCode, QStringLiteral("invalid_arguments"));
     QCOMPARE(queryMappingHelp({{QStringLiteral("topic"), QStringLiteral("topics_index")},
         {QStringLiteral("offset"), 2}}, {}, {}).errorCode, QStringLiteral("invalid_arguments"));
+    const auto wfEnd = queryMappingHelp({{QStringLiteral("topic"), QStringLiteral("workflows_and_targets")},
+        {QStringLiteral("offset"), 6}}, {}, {});
+    QVERIFY(wfEnd.ok() && wfEnd.page.value(QStringLiteral("items")).toArray().isEmpty());
     QCOMPARE(queryMappingHelp({{QStringLiteral("topic"), QStringLiteral("workflows_and_targets")},
-        {QStringLiteral("offset"), 6}}, {}, {}).errorCode, QStringLiteral("invalid_arguments"));
+        {QStringLiteral("offset"), 7}}, {}, {}).errorCode, QStringLiteral("invalid_arguments"));
     QCOMPARE(queryMappingHelp({{QStringLiteral("topic"), QStringLiteral("diagnostics_and_ibinput")},
         {QStringLiteral("offset"), 4}}, {}, {}).errorCode, QStringLiteral("invalid_arguments"));
 }

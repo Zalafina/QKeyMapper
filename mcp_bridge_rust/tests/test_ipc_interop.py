@@ -70,18 +70,45 @@ async def read_mapping_help(client, fixture):
     assert ext_p1["total"] == 6 and len(ext_p1["items"]) == 2 and ext_p1["next_offset"] == 2
     ext_all = (await call(client, "qkm_get_help", {"topic": "extended_syntax"}))["result"]
     assert len(ext_all["items"]) == 6 and ext_all["next_offset"] is None
-    await call(client, "qkm_get_help", {"topic": "extended_syntax", "offset": 7}, error="invalid_arguments")
+    ext_by_id = {entry["id"]: entry for entry in ext_all["items"]}
+    assert "Mouse-Click" not in json.dumps(ext_by_id["mouse_and_gamepad"])
+    assert "SendOnSwitchTab" in ext_by_id["mcp_safety_gates"]["blocked_in_qkm_start_mapping"]
+    assert ext_by_id["mcp_safety_gates"]["override_flags_supported"] is False
 
+    wf_p1 = (await call(client, "qkm_get_help", {"topic": "workflows_and_targets", "offset": 0, "limit": 2}))["result"]
+    assert wf_p1["total"] == 6 and len(wf_p1["items"]) == 2 and wf_p1["next_offset"] == 2
     wf_page = (await call(client, "qkm_get_help", {"topic": "workflows_and_targets"}))["result"]
-    assert wf_page["total"] == 5 and len(wf_page["items"]) == 5 and wf_page["next_offset"] is None
+    assert wf_page["total"] == 6 and len(wf_page["items"]) == 6 and wf_page["next_offset"] is None
+    wf_by_id = {entry["id"]: entry for entry in wf_page["items"]}
+    assert "post_stop_chaining_argument" not in wf_by_id["run_and_stop_lifecycle"]["stop_tool"]
+    assert wf_by_id["run_and_stop_lifecycle"]["post_stop_preview_chaining"]["consumer_tool"] == "qkm_preview_changes"
+    assert "disk_ini_writes_disabled_in_demo" not in wf_by_id["demo_mode_differences"]
+    assert len(wf_by_id["window_observation_and_capture"]["explicit_settings_window_roles"]) == 10
 
+    diag_p1 = (await call(client, "qkm_get_help", {"topic": "diagnostics_and_ibinput", "offset": 0, "limit": 2}))["result"]
+    assert diag_p1["total"] == 3 and len(diag_p1["items"]) == 2 and diag_p1["next_offset"] == 2
     diag_page = (await call(client, "qkm_get_help", {"topic": "diagnostics_and_ibinput"}))["result"]
     assert diag_page["total"] == 3 and len(diag_page["items"]) == 3 and diag_page["next_offset"] is None
 
     orig_page = (await call(client, "qkm_get_help", {"topic": "original_keys", "offset": 0, "limit": 2}))["result"]
     assert orig_page["total"] == 3 and len(orig_page["items"]) == 2 and orig_page["next_offset"] == 2
+    map_p1 = (await call(client, "qkm_get_help", {"topic": "mapping_keys", "offset": 0, "limit": 2}))["result"]
+    assert map_p1["total"] == 3 and len(map_p1["items"]) == 2 and map_p1["next_offset"] == 2
     map_page = (await call(client, "qkm_get_help", {"topic": "mapping_keys"}))["result"]
     assert map_page["total"] == 3 and map_page["next_offset"] is None
+
+    for topic, total in (
+        ("topics_index", 1),
+        ("basic_mapping", 1),
+        ("extended_syntax", 6),
+        ("workflows_and_targets", 6),
+        ("diagnostics_and_ibinput", 3),
+        ("original_keys", 3),
+        ("mapping_keys", 3),
+    ):
+        empty_end = (await call(client, "qkm_get_help", {"topic": topic, "offset": total}))["result"]
+        assert empty_end["total"] == total and empty_end["items"] == [] and empty_end["next_offset"] is None
+        await call(client, "qkm_get_help", {"topic": topic, "offset": total + 1}, error="invalid_arguments")
 
 
 async def read_wait_states(client, fixture, instance):

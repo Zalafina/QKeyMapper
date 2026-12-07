@@ -6,6 +6,7 @@
 #include "qkm_pair_store.h"
 #include "qkm_target_display.h"
 #include "qkm_target_prompt_frame.h"
+#include "qkm_window_access.h"
 #include "../qkeymapper_constants.h"
 
 #include <QJsonArray>
@@ -52,7 +53,7 @@ QJsonObject topicsIndexHelp()
             {QStringLiteral("summary"), QStringLiteral("Extended key/sequence/macro/text/tab/overlay/gamepad syntax, send methods and MCP safety gates.")},
             {QStringLiteral("paginated"), true}},
         QJsonObject{{QStringLiteral("id"), QStringLiteral("workflows_and_targets")},
-            {QStringLiteral("summary"), QStringLiteral("Multi-target discovery/import/binding, scopes, separate draft vs save transactions, run/stop and demo differences.")},
+            {QStringLiteral("summary"), QStringLiteral("Multi-target discovery/import/binding, scopes, separate draft vs save transactions, run/stop chaining, safe window roles and demo differences.")},
             {QStringLiteral("paginated"), true}},
         QJsonObject{{QStringLiteral("id"), QStringLiteral("diagnostics_and_ibinput")},
             {QStringLiteral("summary"), QStringLiteral("On-demand diagnostic_events, external diagnostics snapshot and restricted qkm_probe_ibinput rules.")},
@@ -118,6 +119,9 @@ QJsonArray extendedSyntaxHelp()
     using namespace QKeyMapperConstants;
     const QString seqSep = QString::fromUtf8(SEPARATOR_NEXTARROW);
     const QString waitSuffix = QString::fromUtf8(SEPARATOR_WAITTIME);
+    const QString mouseMovePrefix = QString::fromLatin1(MOUSE_MOVE_PREFIX);
+    const QString mouseL = QString::fromLatin1(MOUSE_L_STR);
+    const QString mouseR = QString::fromLatin1(MOUSE_R_STR);
     return {
         QJsonObject{
             {QStringLiteral("id"), QStringLiteral("sequences_and_repeat")},
@@ -126,32 +130,86 @@ QJsonArray extendedSyntaxHelp()
             {QStringLiteral("exclusive_upper_bound"), true},
             {QStringLiteral("wait_suffix"), waitSuffix},
             {QStringLiteral("wait_literal_range_ms"), QJsonArray{1, MAPPING_WAITTIME_MAX}},
-            {QStringLiteral("pure_wait_example"), QStringLiteral("NONE") + waitSuffix + QStringLiteral("200")},
-            {QStringLiteral("repeat_block_syntax"), QStringLiteral("Repeat{A") + seqSep + QStringLiteral("B}x3")},
-            {QStringLiteral("only_once_syntax"), QStringLiteral("OnlyOnce{A}[xN]")},
+            {QStringLiteral("pure_wait_example"), QString::fromLatin1(KEY_NONE_STR) + waitSuffix + QStringLiteral("200")},
+            {QStringLiteral("repeat_block_syntax"), QString::fromLatin1(REPEAT_STR) + QStringLiteral("{A") + seqSep + QStringLiteral("B}x3")},
+            {QStringLiteral("repeat_block_count_range"), QJsonArray{REPEAT_COUNT_MIN, REPEAT_COUNT_MAX}},
+            {QStringLiteral("only_once_syntax"), QString::fromLatin1(ONLYONCE_STR) + QStringLiteral("{A}[xN]")},
+            {QStringLiteral("wrapper_nesting_level_max"), WRAPPER_NESTING_LEVEL_MAX},
+            {QStringLiteral("sequence_control_commands"), QJsonArray{
+                QString::fromLatin1(KEYSEQUENCEBREAK_STR),
+                QString::fromLatin1(KEYSEQUENCETOGGLE_STR),
+                QString::fromLatin1(KEYSEQUENCEPAUSE_STR),
+                QString::fromLatin1(KEYSEQUENCECONTINUE_STR)}},
+            {QStringLiteral("targeted_sequence_control_example"), QString::fromLatin1(KEYSEQUENCEBREAK_STR) + QStringLiteral("(F3)")},
+            {QStringLiteral("unlock_syntax"), QString::fromLatin1(UNLOCK_STR) + QStringLiteral("(Key)")},
             {QStringLiteral("note"), QStringLiteral("Expanded sequence item count must stay strictly below sequence_max_items_exclusive.")}},
         QJsonObject{
             {QStringLiteral("id"), QStringLiteral("macros_and_text")},
-            {QStringLiteral("macro_syntax"), QStringLiteral("Macro(Name)[xN]")},
-            {QStringLiteral("universal_macro_syntax"), QStringLiteral("UniversalMacro(Name)[xN]")},
-            {QStringLiteral("send_text_syntax"), QStringLiteral("SendText(text)")},
-            {QStringLiteral("paste_text_syntax"), QStringLiteral("PasteText(text)")},
+            {QStringLiteral("macro_syntax"), QString::fromLatin1(MACRO_STR) + QStringLiteral("(Name)[xN]")},
+            {QStringLiteral("universal_macro_syntax"), QString::fromLatin1(UNIVERSAL_MACRO_STR) + QStringLiteral("(Name)[xN]")},
+            {QStringLiteral("send_text_syntax"), QString::fromLatin1(SENDTEXT_STR) + QStringLiteral("(text)")},
+            {QStringLiteral("paste_text_syntax"), QString::fromLatin1(PASTETEXT_STR) + QStringLiteral("(text)")},
             {QStringLiteral("paste_text_modes"), QJsonObject{
-                {QStringLiteral("shift_insert"), 0}, {QStringLiteral("ctrl_v"), 1}}},
+                {QStringLiteral("shift_insert"), PASTETEXT_MODE_SHIFTINSERT},
+                {QStringLiteral("ctrl_v"), PASTETEXT_MODE_CTRLV}}},
             {QStringLiteral("note"), QStringLiteral("Valid syntax does not prove the referenced macro exists; verify with qkm_query(entity=macros).")}},
         QJsonObject{
             {QStringLiteral("id"), QStringLiteral("tabs_and_overlays")},
-            {QStringLiteral("switch_tab_syntax"), QStringLiteral("SwitchTab(TabName)")},
+            {QStringLiteral("switch_tab_syntax"), QString::fromLatin1(SWITCHTAB_STR) + QStringLiteral("(TabName)")},
             {QStringLiteral("switch_tab_remember_syntax"), QString::fromUtf8(SWITCHTAB_SAVE_STR) + QStringLiteral("(TabName)")},
             {QStringLiteral("floating_button_commands"), QJsonArray{
-                QStringLiteral("ShowFButton(Key)"), QStringLiteral("HideFButton(Key)")}},
-            {QStringLiteral("vbutton_original_prefix"), QStringLiteral("VButton-")},
-            {QStringLiteral("crosshair_prefix"), QStringLiteral("Crosshair-")}},
+                QString::fromLatin1(SHOWFBUTTON_STR) + QStringLiteral("(Key)"),
+                QString::fromLatin1(HIDEFBUTTON_STR) + QStringLiteral("(Key)"),
+                QString::fromLatin1(SHOWALLFBUTTONS_STR),
+                QString::fromLatin1(HIDEALLFBUTTONS_STR)}},
+            {QStringLiteral("vbutton_original_syntax"), QString::fromLatin1(VBUTTON_ORIKEY_STR) + QStringLiteral("{Name}")},
+            {QStringLiteral("vbutton_panel_commands"), QJsonArray{
+                QString::fromLatin1(SHOWVBUTTONPANEL_STR),
+                QString::fromLatin1(HIDEVBUTTONPANEL_STR)}},
+            {QStringLiteral("crosshair_prefix"), QString::fromLatin1(CROSSHAIR_PREFIX)},
+            {QStringLiteral("crosshair_keys"), QJsonArray{
+                QString::fromLatin1(CROSSHAIR_NORMAL_STR),
+                QString::fromLatin1(CROSSHAIR_TYPEA_STR)}}},
         QJsonObject{
             {QStringLiteral("id"), QStringLiteral("mouse_and_gamepad")},
-            {QStringLiteral("mouse_commands"), QJsonArray{
-                QStringLiteral("Mouse-Move"), QStringLiteral("Mouse-Click"), QStringLiteral("Key2Mouse-*")}},
-            {QStringLiteral("physical_gamepad_prefix"), QStringLiteral("Joy-")},
+            {QStringLiteral("mouse_button_keys"), QJsonArray{
+                mouseL, mouseR, QString::fromLatin1(MOUSE_M_STR),
+                QString::fromLatin1(MOUSE_X1_STR), QString::fromLatin1(MOUSE_X2_STR)}},
+            {QStringLiteral("mouse_wheel_keys"), QJsonArray{
+                QString::fromLatin1(MOUSE_WHEEL_UP_STR), QString::fromLatin1(MOUSE_WHEEL_DOWN_STR),
+                QString::fromLatin1(MOUSE_WHEEL_LEFT_STR), QString::fromLatin1(MOUSE_WHEEL_RIGHT_STR)}},
+            {QStringLiteral("mouse_point_click"), QJsonObject{
+                {QStringLiteral("button_prefixes"), QJsonArray{
+                    mouseL, mouseR, QString::fromLatin1(MOUSE_M_STR),
+                    QString::fromLatin1(MOUSE_X1_STR), QString::fromLatin1(MOUSE_X2_STR)}},
+                {QStringLiteral("templates"), QJsonArray{
+                    mouseL + QStringLiteral("(x,y)"),
+                    mouseL + QStringLiteral(":W(x,y)"),
+                    mouseL + QStringLiteral(":BG(x,y)")}},
+                {QStringLiteral("examples"), QJsonArray{
+                    mouseL + QStringLiteral("(100,200)"),
+                    mouseR + QStringLiteral(":W(50,80)")}}}},
+            {QStringLiteral("mouse_move"), QJsonObject{
+                {QStringLiteral("prefix"), mouseMovePrefix},
+                {QStringLiteral("templates"), QJsonArray{
+                    mouseMovePrefix + QStringLiteral("(x,y)"),
+                    mouseMovePrefix + QStringLiteral(":W(x,y)"),
+                    mouseMovePrefix + QStringLiteral(":BG(x,y)"),
+                    mouseMovePrefix + QStringLiteral(":R(dx,dy)")}},
+                {QStringLiteral("examples"), QJsonArray{
+                    mouseMovePrefix + QStringLiteral("(100,200)"),
+                    mouseMovePrefix + QStringLiteral(":R(10,-5)")}}}},
+            {QStringLiteral("mouse_position_keys"), QJsonArray{
+                QString::fromLatin1(MOUSE_POS_SAVE_STR),
+                QString::fromLatin1(MOUSE_POS_RESTORE_STR)}},
+            {QStringLiteral("key2mouse_prefix"), QString::fromLatin1(KEY2MOUSE_PREFIX)},
+            {QStringLiteral("key2mouse_keys"), QJsonArray{
+                QString::fromLatin1(KEY2MOUSE_UP_STR), QString::fromLatin1(KEY2MOUSE_DOWN_STR),
+                QString::fromLatin1(KEY2MOUSE_LEFT_STR), QString::fromLatin1(KEY2MOUSE_RIGHT_STR)}},
+            {QStringLiteral("gyro2mouse_prefix"), QString::fromLatin1(GYRO2MOUSE_PREFIX)},
+            {QStringLiteral("gyro2mouse_keys"), QJsonArray{
+                QString::fromLatin1(GYRO2MOUSE_HOLD_KEY_STR), QString::fromLatin1(GYRO2MOUSE_MOVE_KEY_STR)}},
+            {QStringLiteral("physical_gamepad_prefix"), QString::fromLatin1(JOY_KEY_PREFIX)},
             {QStringLiteral("player_suffix_range"), QStringLiteral("@0..@9")},
             {QStringLiteral("virtual_gamepad_prefix"), QString::fromLatin1(VJOY_KEY_PREFIX)},
             {QStringLiteral("mouse_to_vjoy_keys"), QJsonArray{
@@ -159,27 +217,28 @@ QJsonArray extendedSyntaxHelp()
                 QString::fromLatin1(VJOY_MOUSE2RS_STR),
                 QString::fromLatin1(MOUSE2VJOY_HOLD_KEY_STR)}},
             {QStringLiteral("forza_auto_trigger_examples"), QJsonArray{
-                QStringLiteral("vJoy-Key11(LT)_BRAKE[INIT=150,THR=1]"),
-                QStringLiteral("vJoy-Key12(RT)_ACCEL[INIT=100,THR=7]")}},
+                QString::fromLatin1(VJOY_LT_BRAKE_STR) + QStringLiteral("[INIT=150,THR=1]"),
+                QString::fromLatin1(VJOY_RT_ACCEL_STR) + QStringLiteral("[INIT=100,THR=7]")}},
             {QStringLiteral("manual_prerequisites"), QJsonArray{
                 QStringLiteral("install_vigembus_driver_manually"),
                 QStringLiteral("enable_virtual_gamepad_in_gui_manually")}}},
         QJsonObject{
             {QStringLiteral("id"), QStringLiteral("send_methods_and_triggers")},
             {QStringLiteral("send_methods"), QJsonObject{
-                {QStringLiteral("send_input"), 0},
-                {QStringLiteral("send_message"), 1},
-                {QStringLiteral("faker_input"), 2},
-                {QStringLiteral("ibinput"), 3}}},
+                {QStringLiteral("send_input"), SENDMAPPINGKEY_METHOD_SENDINPUT},
+                {QStringLiteral("send_message"), SENDMAPPINGKEY_METHOD_SENDMESSAGE},
+                {QStringLiteral("faker_input"), SENDMAPPINGKEY_METHOD_FAKERINPUT},
+                {QStringLiteral("ibinput"), SENDMAPPINGKEY_METHOD_IBINPUT}}},
             {QStringLiteral("send_timings"), QJsonObject{
-                {QStringLiteral("normal"), 0},
-                {QStringLiteral("key_down"), 1},
-                {QStringLiteral("key_up"), 2},
-                {QStringLiteral("key_down_and_up"), 3},
-                {QStringLiteral("normal_and_key_up"), 4}}},
+                {QStringLiteral("normal"), SENDTIMING_NORMAL},
+                {QStringLiteral("key_down"), SENDTIMING_KEYDOWN},
+                {QStringLiteral("key_up"), SENDTIMING_KEYUP},
+                {QStringLiteral("key_down_and_up"), SENDTIMING_KEYDOWN_AND_KEYUP},
+                {QStringLiteral("normal_and_key_up"), SENDTIMING_NORMAL_AND_KEYUP}}},
             {QStringLiteral("original_triggers"), QJsonArray{
                 QStringLiteral("normal"), QStringLiteral("long_press"), QStringLiteral("double_press")}},
-            {QStringLiteral("trigger_duration_ms_range"), QJsonArray{1, 9999}},
+            {QStringLiteral("trigger_duration_ms_range"), QJsonArray{PRESSTIME_MIN, PRESSTIME_MAX}},
+            {QStringLiteral("trigger_duration_default_ms"), PRESSTIME_DEFAULT},
             {QStringLiteral("row_mode_flags"), QJsonArray{
                 QStringLiteral("burst"), QStringLiteral("lock"), QStringLiteral("pass_through"),
                 QStringLiteral("check_combo_order"), QStringLiteral("unbreakable"), QStringLiteral("sequence_hold_down")}}},
@@ -187,15 +246,22 @@ QJsonArray extendedSyntaxHelp()
             {QStringLiteral("id"), QStringLiteral("mcp_safety_gates")},
             {QStringLiteral("blocked_in_mcp_edit_and_import"), QJsonArray{
                 QStringLiteral("Run(...) (direct or transitive via macro)"),
-                QStringLiteral("SendOnMappingStart"),
-                QStringLiteral("SendOnMappingStop"),
-                QStringLiteral("SendOnSwitchTab")}},
+                QString::fromLatin1(SENDON_MAPPINGSTART_STR),
+                QString::fromLatin1(SENDON_MAPPINGSTOP_STR),
+                QString::fromLatin1(SENDON_SWITCHTAB_STR)}},
             {QStringLiteral("blocked_in_qkm_start_mapping"), QJsonArray{
-                QStringLiteral("Run(...)"),
-                QStringLiteral("SendOnMapping*"),
+                QStringLiteral("Run(...) (direct or transitive via macro)"),
+                QString::fromLatin1(SENDON_MAPPINGSTART_STR),
+                QString::fromLatin1(SENDON_MAPPINGSTOP_STR),
+                QString::fromLatin1(SENDON_SWITCHTAB_STR),
                 QStringLiteral("FakerInput"),
                 QStringLiteral("auto_match_foreground"),
                 QStringLiteral("system_filter_keys_changes")}},
+            {QStringLiteral("override_flags_supported"), false},
+            {QStringLiteral("strict_mapping_code"), QJsonObject{
+                {QStringLiteral("action"), QStringLiteral("mapping.apply_mapping_code")},
+                {QStringLiteral("preserves_disabled_unless_conflict"), true},
+                {QStringLiteral("rejects_run_and_sendon"), true}}},
             {QStringLiteral("apply_confirmation_flags"), QJsonArray{
                 QStringLiteral("confirm_conflicts"),
                 QStringLiteral("confirm_scope"),
@@ -246,7 +312,7 @@ QJsonArray workflowsAndTargetsHelp()
             {QStringLiteral("draft_edit_transaction"), QJsonObject{
                 {QStringLiteral("steps"), QJsonArray{
                     QStringLiteral("qkm_query for fresh catalog_revision, source_revision, source_tab_ref or source_ref"),
-                    QStringLiteral("qkm_preview_changes -> edit preview_id"),
+                    QStringLiteral("qkm_preview_changes -> edit preview_id (optional after_stop_operation_id when chaining after a verified stop)"),
                     QStringLiteral("qkm_apply_changes(preview_id, required confirmation flags)")}},
                 {QStringLiteral("persistence"), QStringLiteral("memory_draft_only_sets_dirty")}}},
             {QStringLiteral("save_transaction"), QJsonObject{
@@ -275,16 +341,46 @@ QJsonArray workflowsAndTargetsHelp()
                 {QStringLiteral("timeout_ms_range"), QJsonArray{100, 5000}}}},
             {QStringLiteral("stop_tool"), QJsonObject{
                 {QStringLiteral("tool"), QStringLiteral("qkm_stop_mapping")},
-                {QStringLiteral("post_stop_chaining_argument"), QStringLiteral("after_stop_operation_id")}}},
+                {QStringLiteral("required_arguments"), QJsonArray{
+                    QStringLiteral("instance"), QStringLiteral("request_id")}},
+                {QStringLiteral("required_scopes"), int(Read | RunMapping)},
+                {QStringLiteral("returns_operation_id_from"), QStringLiteral("request_id")}}},
+            {QStringLiteral("post_stop_preview_chaining"), QJsonObject{
+                {QStringLiteral("consumer_tool"), QStringLiteral("qkm_preview_changes")},
+                {QStringLiteral("argument"), QStringLiteral("after_stop_operation_id")},
+                {QStringLiteral("value_source"), QStringLiteral("operation_id_from_qkm_stop_mapping")},
+                {QStringLiteral("requirements"), QJsonArray{
+                    QStringLiteral("same_session_owner_instance_pair_permission_epoch"),
+                    QStringLiteral("retained_mapping_stop_operation"),
+                    QStringLiteral("status_completed_and_stop_completion_observed_not_already_idle"),
+                    QStringLiteral("cleanup_timed_out_false"),
+                    QStringLiteral("product_still_idle_and_no_subsequent_mapping_activity")}}}},
             {QStringLiteral("runtime_window_geometry_note"), QStringLiteral("general.set_window_geometry omits source_tab_ref while monitoring or active.")}},
+        QJsonObject{
+            {QStringLiteral("id"), QStringLiteral("window_observation_and_capture")},
+            {QStringLiteral("default_query_roles"), QJsonArray{
+                QStringLiteral("main"), QStringLiteral("item_setup")}},
+            {QStringLiteral("explicit_settings_window_roles"), supportedSettingsWindowRoles()},
+            {QStringLiteral("excluded_window_roles"), QJsonArray{
+                QStringLiteral("mcp_control"), QStringLiteral("native_file_or_color_dialogs")}},
+            {QStringLiteral("tools"), QJsonArray{
+                QStringLiteral("qkm_query(entity=windows)"),
+                QStringLiteral("qkm_open_mapping_editor"),
+                QStringLiteral("qkm_close_mapping_editor"),
+                QStringLiteral("qkm_open_mapping_settings"),
+                QStringLiteral("qkm_close_mapping_settings"),
+                QStringLiteral("qkm_capture_window")}},
+            {QStringLiteral("capture_required_scopes"), int(Read | CaptureWindows)}},
         QJsonObject{
             {QStringLiteral("id"), QStringLiteral("demo_mode_differences")},
             {QStringLiteral("current_mode"), currentExecutionMode()},
+            {QStringLiteral("demo_allowed_scopes"), int(Read | Configure | ShowWindows | CaptureWindows)},
+            {QStringLiteral("demo_policy"), configurationOnlyPolicy()},
+            {QStringLiteral("configuration_save_in_demo"), QStringLiteral("allowed_with_configure_scope_writes_isolated_demo_instance_ini")},
             {QStringLiteral("unavailable_in_demo"), QJsonArray{
                 QStringLiteral("qkm_start_mapping"),
                 QStringLiteral("qkm_stop_mapping"),
-                QStringLiteral("qkm_probe_ibinput")}},
-            {QStringLiteral("disk_ini_writes_disabled_in_demo"), true}},
+                QStringLiteral("qkm_probe_ibinput")}}},
     };
 }
 
@@ -310,7 +406,8 @@ QJsonArray diagnosticsAndIbInputHelp()
             {QStringLiteral("tool"), QStringLiteral("qkm_query")},
             {QStringLiteral("entity"), QStringLiteral("diagnostics")},
             {QStringLiteral("required_scopes"), int(Read)},
-            {QStringLiteral("limit_range"), QJsonArray{1, 20}},
+            {QStringLiteral("default_limit"), DiagnosticArtifactScanResult::DefaultLimit},
+            {QStringLiteral("limit_range"), QJsonArray{1, DiagnosticArtifactScanResult::MaxLimit}},
             {QStringLiteral("offset_disallowed"), true},
             {QStringLiteral("includes"), QJsonArray{
                 QStringLiteral("lock_free_heartbeats(ui,hook,worker,interception)"),
