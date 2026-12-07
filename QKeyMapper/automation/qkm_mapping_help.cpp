@@ -326,7 +326,14 @@ QJsonArray workflowsAndTargetsHelp()
                 {QStringLiteral("persistence"), QStringLiteral("writes_keymapdata_ini_and_reloads")}}},
             {QStringLiteral("recovery_and_cancel"), QJsonObject{
                 {QStringLiteral("after_disconnect"), QStringLiteral("qkm_get_operation")},
-                {QStringLiteral("discard_unapplied_preview"), QStringLiteral("qkm_cancel_changes")}}}},
+                {QStringLiteral("discard_unapplied_preview"), QStringLiteral("qkm_cancel_changes")}}},
+            {QStringLiteral("gui_only_interactive_helpers"), QJsonObject{
+                {QStringLiteral("scope"), QStringLiteral("INPUT-001")},
+                {QStringLiteral("dialogs"), QJsonArray{
+                    QStringLiteral("QKeyRecord"),
+                    QStringLiteral("QMappingSequenceEdit"),
+                    QStringLiteral("QPointPickerDialog")}},
+                {QStringLiteral("mcp_boundary"), QStringLiteral("declarative_mapping_and_macro_apis_cover_supported_persistent_outputs_without_simulating_interactive_capture")}}}},
         QJsonObject{
             {QStringLiteral("id"), QStringLiteral("run_and_stop_lifecycle")},
             {QStringLiteral("start_tool"), QJsonObject{
@@ -456,7 +463,14 @@ QJsonArray diagnosticsAndIbInputHelp()
                 QStringLiteral("gamepad_serial_and_raw_name_redacted_to_has_serial_and_has_name"),
                 QStringLiteral("interception_raw_os_and_usb_labels_omitted_static_usb_ids_catalog_only"),
                 QStringLiteral("interception_hardware_model_id_whitelist_only_no_cross_session_hash"),
-                QStringLiteral("gamepad_counts_report_known_vigem_blacklist_vs_non_blacklisted_only")}}},
+                QStringLiteral("gamepad_counts_report_known_vigem_blacklist_vs_non_blacklisted_only")}},
+            {QStringLiteral("gui_only_actions"), QJsonArray{
+                QStringLiteral("auto_startup_schtasks"),
+                QStringLiteral("online_update_check"),
+                QStringLiteral("driver_install_or_uninstall"),
+                QStringLiteral("vigem_virtual_gamepad_hotplug"),
+                QStringLiteral("interception_enable_or_device_disable"),
+                QStringLiteral("fakerinput_mapping_start")}}},
     };
 }
 

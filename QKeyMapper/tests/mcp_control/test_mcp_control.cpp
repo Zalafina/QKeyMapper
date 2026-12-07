@@ -4554,6 +4554,9 @@ void McpControlTest::mappingHelpReference()
     QVERIFY(editSaveInfo.value(QStringLiteral("separate_transactions_required")).toBool());
     QVERIFY(editSaveInfo.value(QStringLiteral("save_transaction")).toObject()
         .value(QStringLiteral("required_apply_arguments")).toArray().contains(QStringLiteral("confirm_scope=true")));
+    const auto inputGuiOnly = editSaveInfo.value(QStringLiteral("gui_only_interactive_helpers")).toObject();
+    QCOMPARE(inputGuiOnly.value(QStringLiteral("scope")).toString(), QStringLiteral("INPUT-001"));
+    QVERIFY(inputGuiOnly.value(QStringLiteral("dialogs")).toArray().contains(QStringLiteral("QMappingSequenceEdit")));
     const auto runStopInfo = findById(wfItems, QStringLiteral("run_and_stop_lifecycle"));
     const auto stopTool = runStopInfo.value(QStringLiteral("stop_tool")).toObject();
     QVERIFY(!stopTool.contains(QStringLiteral("post_stop_chaining_argument")));
@@ -4588,6 +4591,11 @@ void McpControlTest::mappingHelpReference()
     QCOMPARE(devObsInfo.value(QStringLiteral("entity")).toString(), QStringLiteral("devices"));
     QCOMPARE(devObsInfo.value(QStringLiteral("max_snapshot_bytes")).toInt(), MaxDevicesSnapshotBytes);
     QCOMPARE(devObsInfo.value(QStringLiteral("max_gamepads")).toInt(), MaxObservedGamepads);
+    const auto guiOnlyActions = devObsInfo.value(QStringLiteral("gui_only_actions")).toArray();
+    QVERIFY(guiOnlyActions.contains(QStringLiteral("auto_startup_schtasks")));
+    QVERIFY(guiOnlyActions.contains(QStringLiteral("driver_install_or_uninstall")));
+    QVERIFY(guiOnlyActions.contains(QStringLiteral("vigem_virtual_gamepad_hotplug")));
+    QVERIFY(guiOnlyActions.contains(QStringLiteral("interception_enable_or_device_disable")));
 }
 
 void McpControlTest::mappingHelpBoundaries()
