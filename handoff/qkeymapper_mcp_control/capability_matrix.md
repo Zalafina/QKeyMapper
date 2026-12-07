@@ -4,7 +4,7 @@
 
 ## 当前状态与填写规则
 
-> **最新基线（`DESIGN-58-B` ＋ Phase 1 MCP UI 优化 `[Gemini]`，基于已推远端 `b0dac253`，`2026-12-07`）**：当前源码已实现 **`31` 个 Rust MCP 工具（无 demo/backup 时 `26` 个）、`182` 项标准 / `174` 项演示映射变更能力（`qkm_get_capabilities` 总 `business_capabilities` 标准实测 `193` / 演示静态口径 `184`）**；远端 `origin/codex/qkeymapper-mcp-control` 已推进至经 Codex r2 `PASS` 的 `b0dac253`（含 `TARGET-47-A`）；当前本地工作区在 `b0dac253` 之上已完成 **Phase 1 MCP 主程序 UI 体验优化（U1–U4 ＋ 10 条正式三语 `.ts`/`.qm`）** 与 **Phase 2 `DESIGN-58-B` 整窗 `#FFD400` 4 逻辑像素 500ms 透明穿透黄色闪烁外框（`TargetPromptFrame`）**，通过双 Qt 构建、Qt 6.8.3 全量 `94/94` ＋ Qt 5.15.2 定向 `5/5`（前序 `26/26`）私有桌面组件测试及深色主题（`ThemeColor=2`）集中 `Default` 桌面实屏验收 `DESIGN_58B_DEFAULT_VERIFICATION_PASS`（D1–D4 涵盖无抢焦隐藏／托盘配对提醒、最小化恢复前台与切离锁存确认、4 边 4px 亮灭实屏像素＋穿透＋跨进程遮挡 Z 序＋移动缩放贴合、同多目标 Sidecar `A→B` 从托盘恢复切换＋活体 `previous_target`＋INI 隔离，并采集 6 张符合手册深色契约的中文实屏图），单屏硬件限制下混合 DPI 跨屏拖拽、开启 FakerInput 连接、Qt5 整体产品与 Win10 实屏／三包仍留待后续；当前**未提交、未推送**。下方早期 `2026-10` 段落保留为历史演进记录；当前已交付能力与验收状态以[唯一主计划顶部卡片](qkeymapper_mcp_automation_plan_codex.md)及下表逐项标注为准。
+> **最新基线（`DESIGN-58-B` ＋ Phase 1 MCP UI 优化 ＋ `REVIEW-FIX-58B-R1 [Gemini]`，基于已推远端 `b0dac253`，`2026-12-07`）**：当前源码已实现 **`31` 个 Rust MCP 工具（无 demo/backup 时 `26` 个）、`182` 项标准 / `174` 项演示映射变更能力（`qkm_get_capabilities` 总 `business_capabilities` 上轮标准实测 `193` / 演示静态口径 `184`）**；远端 `origin/codex/qkeymapper-mcp-control` 已推进至经 Codex r2 `PASS` 的 `b0dac253`（含 `TARGET-47-A`）；当前本地未推批次 `20261207_mcp_design_58b`（`472646ba` Phase 1 UI＋10 条三语 `.ts`/`.qm` → `ea0ae4f5` Phase 2 `DESIGN-58-B` `#FFD400` 4px 整窗提示框 → **`a6ddd697`** `code_head` r1 修复动态模态跟随、置顶邻窗 Z 序、普通窗跨屏不裁边、共享服务端审批期限与托盘点击门禁及 2 项低风险 P3 → 本纯文档交接尾段）已完成双 Qt 构建（Qt6 零警告，正式 Qt5 含 1 条既有批准 `qtmain.lib LNK4099` 豁免）与私有桌面组件测试（Qt6 全量 `94/94`、Qt5 定向 `13/13`），并保留 `ea0ae4f5`（`CB30095B`，禁用 FakerInput 连接）的深色 `Default` 实屏原件（5 个具名检查对象全通，6 张深色候选原图含本机路径／真实标题仅作本机证据），正报 Codex r1 复审（`post_review_action=pause_for_user`，未推送）。下方早期 `2026-10` 段落保留为历史演进记录；当前已交付能力与验收状态以[唯一主计划顶部卡片](qkeymapper_mcp_automation_plan_codex.md)及下表逐项标注为准。
 
 EDIT-COMMON-155 补充 Common 同表原键冲突：现有启用冲突行保持，当前行禁用或保持禁用，预览只列本行且没有连带确认。需要禁用其他表仍走 154 确认；独立 disabled 开关保持原守卫。[选定验收](mapping_edit_validation.md#edit-common-155common-同表原键冲突)。
 
@@ -201,7 +201,7 @@ STOP-56 运行历史由不回绕活动修订推导；任务每次构造及非空
 
 | 新增操作 | 入口／允许状态及共用守卫 | 副作用／存续及验收 |
 |---|---|---|
-| TARGET-HIGHLIGHT／M1，**PC-W11 已实现并完成集中 Default 选验（2026-12-07）** | 已认证且独立显示授权（`Read \| ShowWindows`）的待绑定展示，复用 `showQKeyMapperWindowToTop`；遵循原 GUI 显示限制，不为画框停止映射；只作用本实例主窗口或有效所属模态窗；提示窗 HWND 已从 `observeWindowInternal()` 前台判据中排除 | 整窗含标题栏，`TargetPromptFrame` 透明提示窗非全局置顶、点击穿透、不抢焦、不进任务栏；`#FFD400`、4 逻辑像素、500ms 亮灭重绘，跟随几何变化、最小化隐藏无残留；不修改映射、dirty 或 INI。PC-W11 深色主题集中 `Default` 实屏已验 `TARGET-03/05/06/07`（单屏硬件限制下混合 DPI 跨屏与 Win10 实屏待验） |
+| TARGET-HIGHLIGHT／M1，**PC-W11 已实现并完成组件＋前序单屏 Default 选验（2026-12-07，待 r1 复审）** | 已认证且独立显示授权（`Read \| ShowWindows`）的待绑定展示，复用 `showQKeyMapperWindowToTop`；遵循原 GUI 显示限制，不为画框停止映射；共用 `resolveEffectiveTargetWindow()` 自动跟随主窗与所属模态窗，提示窗 HWND 已从 `observeWindowInternal()` 前台判据中排除 | 整窗含标题栏，`TargetPromptFrame` 透明提示窗经 `SetWindowPos` 严格守层不误升置顶、点击穿透、不抢焦、不进任务栏；`#FFD400`、4 逻辑像素、500ms 亮灭重绘，仅最大化按 `rcWork` 裁边（普通窗跨屏保留完整外框），最小化／销毁 owner 安全摘除无残留；不修改映射、dirty 或 INI。保留 `ea0ae4f5` 深色单屏 `Default` 5 项具名检查原件＋`a6ddd697` 双 Qt 组件回归（实鼠标拖动、最大化／动态模态／置顶邻窗实屏、跨屏混合 DPI、`9E60188B` 复验及 Win10 实屏待验） |
 
 展示记录按实例／会话／代次绑定，每实例同时仅一条待确认记录，其他会话不得覆盖或清除；五分钟到期及确认／否认／取消、断线、撤权、关闭／退出清理，旧回调不清新提示。提示框状态／失败原因与实际前台观测分别报告，提示窗 HWND 不充当前台证明。完整规则以唯一主计划为准；出现黄色框不授予绑定或业务权限，不启动窗口捕获。
 
