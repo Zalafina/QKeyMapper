@@ -121,6 +121,11 @@ async def check_contract(exe):
                 "diagnostic_events", "diagnostics", "devices"}
             assert "default" not in query["properties"]["offset"] and "default" not in query["properties"]["limit"]
             query_validator = Draft202012Validator(query)
+            # Verify Antigravity-style top-level toolSummary injection is compatible with qkm_query oneOf
+            query_with_summary = json.loads(json.dumps(query))
+            query_with_summary["properties"]["toolSummary"] = {"type": "string"}
+            query_with_summary["required"] = [*query_with_summary["required"], "toolSummary"]
+            query_summary_validator = Draft202012Validator(query_with_summary)
             for valid_query in (
                 {"entity": "windows", "offset": 0, "limit": 50},
                 {"entity": "diagnostic_events"},
@@ -131,6 +136,9 @@ async def check_contract(exe):
                 {"entity": "devices"},
             ):
                 query_validator.validate(valid_query)
+                assert not query_validator.is_valid({**valid_query, "toolSummary": "uninjected"}), valid_query
+                query_summary_validator.validate({**valid_query, "toolSummary": "Query QKeyMapper"})
+                assert not query_summary_validator.is_valid({**valid_query, "toolSummary": "Query", "unknown_extra": 1})
             expect_not_connected(await client.call_tool(
                 "qkm_query", {"entity": "macros", "offset": 1, "catalog_revision": "a" * 64}))
             expect_not_connected(await client.call_tool(
@@ -165,6 +173,7 @@ async def check_contract(exe):
                 {"entity": "windows", "since_seq": None},
             ):
                 assert not query_validator.is_valid(bad_query), bad_query
+                assert not query_summary_validator.is_valid({**bad_query, "toolSummary": "Query"}), bad_query
                 denied = await client.call_tool("qkm_query", bad_query)
                 assert denied.is_error is True and denied.structured_content is None, bad_query
             probe_tool = next(tool for tool in tools if tool.name == "qkm_probe_ibinput")
@@ -231,10 +240,36 @@ async def check_contract(exe):
             no_disp = await client.call_tool("qkm_confirm_target_binding", {"action": "confirm", "target_id": tid, "display_id": did})
             assert no_disp.is_error is True and no_disp.structured_content["error"] == "display_not_active"
             previews = next(tool.input_schema for tool in tools if tool.name == "qkm_preview_changes")
+            assert previews["additionalProperties"] is False
+            preview_top_keys = set(previews["properties"])
+            for branch in previews["oneOf"]:
+                assert branch.get("additionalProperties") is not False
+                if "propertyNames" in branch:
+                    assert set(branch["propertyNames"]) == {"not"}
+                    assert set(branch["propertyNames"]["not"]) == {"enum"}
+            previews_with_summary = json.loads(json.dumps(previews))
+            previews_with_summary["properties"]["toolSummary"] = {"type": "string"}
+            previews_with_summary["required"] = ["toolSummary"]
+            previews_summary_validator = Draft202012Validator(previews_with_summary)
+            for preview_sample in (
+                {"action": "macro.upsert", "macro": {"catalog_revision": revision, "scope": "configuration", "name": "M", "content": "A"}},
+                {"action": "mapping.duplicate", "source_ref": row, "copy_to": {"position": "bottom"}},
+                {"action": "general.set_table_insert_mode", "source_tab_ref": tab, "table_insert_mode": 0},
+                {"action": "general.set_table_edit_trigger", "source_tab_ref": tab, "table_edit_trigger": 1},
+                {"action": "configuration.set_window_display_mode", "source_tab_ref": tab, "window_display_mode": 0},
+                {"action": "configuration.save", "setting_name": "Demo"},
+            ):
+                previews_summary_validator.validate({**preview_sample, "toolSummary": "Preview change"})
+                assert not previews_summary_validator.is_valid({**preview_sample, "toolSummary": "Preview", "unknown_extra": 1})
+            assert not previews_summary_validator.is_valid({
+                "action": "mapping.duplicate", "source_ref": row, "copy_to": {"position": "bottom"},
+                "setting_name": "Disallowed", "toolSummary": "Bad preview",
+            })
             macro_rule, = (rule for rule in previews["oneOf"]
                            if rule["properties"]["action"].get("const") == "macro.upsert")
             assert macro_rule["required"] == ["action", "macro"]
-            assert macro_rule["propertyNames"] == {"enum": ["action", "macro", "after_stop_operation_id"]}
+            assert macro_rule["propertyNames"] == {
+                "not": {"enum": sorted(preview_top_keys - {"action", "macro", "after_stop_operation_id"})}}
             macro_fields = previews["properties"]["macro"]
             assert not macro_fields["additionalProperties"]
             assert macro_fields["required"] == ["catalog_revision", "scope"]

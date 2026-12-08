@@ -936,17 +936,7 @@
                 "type": "integer"
               }
             },
-            "propertyNames": {
-              "enum": [
-                "entity",
-                "catalog_revision",
-                "source_revision",
-                "source_tab_ref",
-                "window_role",
-                "offset",
-                "limit"
-              ]
-            }
+            "propertyNames": {"not": {"enum": ["category", "since_seq"]}}
           },
           {
             "properties": {
@@ -960,14 +950,7 @@
                 "type": "integer"
               }
             },
-            "propertyNames": {
-              "enum": [
-                "entity",
-                "since_seq",
-                "category",
-                "limit"
-              ]
-            }
+            "propertyNames": {"not": {"enum": ["catalog_revision", "offset", "source_revision", "source_tab_ref", "window_role"]}}
           },
           {
             "properties": {
@@ -981,12 +964,7 @@
                 "type": "integer"
               }
             },
-            "propertyNames": {
-              "enum": [
-                "entity",
-                "limit"
-              ]
-            }
+            "propertyNames": {"not": {"enum": ["catalog_revision", "category", "offset", "since_seq", "source_revision", "source_tab_ref", "window_role"]}}
           },
           {
             "properties": {
@@ -994,11 +972,7 @@
                 "const": "devices"
               }
             },
-            "propertyNames": {
-              "enum": [
-                "entity"
-              ]
-            }
+            "propertyNames": {"not": {"enum": ["catalog_revision", "category", "limit", "offset", "since_seq", "source_revision", "source_tab_ref", "window_role"]}}
           }
         ],
         "required": [
@@ -1429,42 +1403,36 @@
               "action": {"const": "configuration.import"}
             },
             "required": ["action", "catalog_revision", "groups", "file_name", "on_conflict"],
-            "propertyNames": {
-              "enum": ["action", "catalog_revision", "groups", "file_name", "on_conflict", "after_stop_operation_id"]
-            }
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "source_tab_ref", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
               "action": {"const": "configuration.save_import"}
             },
             "required": ["action", "import_draft_id"],
-            "propertyNames": {
-              "enum": ["action", "import_draft_id", "after_stop_operation_id"]
-            }
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "source_tab_ref", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {"action": {"const": "configuration.move"}},
             "required": ["action", "catalog_revision", "group", "target_group"],
-            "propertyNames": {"enum": ["action", "catalog_revision", "group", "target_group", "after_stop_operation_id"]}
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "source_tab_ref", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {"action": {"enum": ["configuration.reset_order", "configuration.load_empty"]}},
             "required": ["action", "catalog_revision"],
-            "propertyNames": {"enum": ["action", "catalog_revision", "after_stop_operation_id"]}
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "source_tab_ref", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {"action": {"enum": ["configuration.remove", "configuration.load"]}},
             "required": ["action", "catalog_revision", "group"],
-            "propertyNames": {"enum": ["action", "catalog_revision", "group", "after_stop_operation_id"]}
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "source_tab_ref", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
               "action": {"const": "general.set_startup_position"}
             },
             "required": ["action", "source_tab_ref", "startup_position"],
-            "propertyNames": {
-              "enum": ["action", "source_tab_ref", "startup_position", "after_stop_operation_id"]
-            }
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1472,18 +1440,14 @@
               "source_tab_ref": {"type": "string"}
             },
             "required": ["action", "window_geometry"],
-            "propertyNames": {
-              "enum": ["action", "source_tab_ref", "window_geometry", "after_stop_operation_id"]
-            }
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_match_criteria"]}}
           },
           {
             "properties": {
               "action": {"const": "general.set_display_scale"}
             },
             "required": ["action", "source_tab_ref", "display_scale"],
-            "propertyNames": {
-              "enum": ["action", "source_tab_ref", "display_scale", "after_stop_operation_id"]
-            }
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1496,14 +1460,7 @@
               "source_tab_ref",
               "save_splitter_position"
             ],
-            "propertyNames": {
-              "enum": [
-                "action",
-                "source_tab_ref",
-                "save_splitter_position",
-                "after_stop_operation_id"
-              ]
-            }
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1516,14 +1473,7 @@
               "source_tab_ref",
               "save_window_size"
             ],
-            "propertyNames": {
-              "enum": [
-                "action",
-                "source_tab_ref",
-                "save_window_size",
-                "after_stop_operation_id"
-              ]
-            }
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1536,14 +1486,7 @@
               "source_tab_ref",
               "play_sound_effect"
             ],
-            "propertyNames": {
-              "enum": [
-                "action",
-                "source_tab_ref",
-                "play_sound_effect",
-                "after_stop_operation_id"
-              ]
-            }
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1556,14 +1499,7 @@
               "source_tab_ref",
               "timeout_ms"
             ],
-            "propertyNames": {
-              "enum": [
-                "action",
-                "source_tab_ref",
-                "timeout_ms",
-                "after_stop_operation_id"
-              ]
-            }
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1576,14 +1512,7 @@
               "source_tab_ref",
               "fullscreen_global_mapping"
             ],
-            "propertyNames": {
-              "enum": [
-                "action",
-                "source_tab_ref",
-                "fullscreen_global_mapping",
-                "after_stop_operation_id"
-              ]
-            }
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1596,14 +1525,7 @@
               "source_tab_ref",
               "key2mouse"
             ],
-            "propertyNames": {
-              "enum": [
-                "action",
-                "source_tab_ref",
-                "key2mouse",
-                "after_stop_operation_id"
-              ]
-            }
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1612,7 +1534,7 @@
               }
             },
             "required": ["action", "source_tab_ref", "gyro2mouse_options"],
-            "propertyNames": {"enum": ["action", "source_tab_ref", "gyro2mouse_options", "after_stop_operation_id"]}
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1621,7 +1543,7 @@
               }
             },
             "required": ["action", "source_tab_ref", "gamepad_thresholds"],
-            "propertyNames": {"enum": ["action", "source_tab_ref", "gamepad_thresholds", "after_stop_operation_id"]}
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1630,7 +1552,7 @@
               }
             },
             "required": ["action", "source_tab_ref", "gamepad_touchpad"],
-            "propertyNames": {"enum": ["action", "source_tab_ref", "gamepad_touchpad", "after_stop_operation_id"]}
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1639,7 +1561,7 @@
               }
             },
             "required": ["action", "source_tab_ref", "accept_virtual_gamepad_input"],
-            "propertyNames": {"enum": ["action", "source_tab_ref", "accept_virtual_gamepad_input", "after_stop_operation_id"]}
+            "propertyNames": {"not": {"enum": ["auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1648,7 +1570,7 @@
               }
             },
             "required": ["action", "source_tab_ref", "vbutton_panel"],
-            "propertyNames": {"enum": ["action", "source_tab_ref", "vbutton_panel", "after_stop_operation_id"]}
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1660,7 +1582,7 @@
               }
             },
             "required": ["action", "source_tab_ref", "notification_style"],
-            "propertyNames": {"enum": ["action", "source_tab_ref", "notification_style", "after_stop_operation_id"]}
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1669,7 +1591,7 @@
               }
             },
             "required": ["action", "source_tab_ref", "tray_icons"],
-            "propertyNames": {"enum": ["action", "source_tab_ref", "tray_icons", "after_stop_operation_id"]}
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1678,7 +1600,7 @@
               }
             },
             "required": ["action", "source_tab_ref", "floating_window"],
-            "propertyNames": {"enum": ["action", "source_tab_ref", "floating_window", "after_stop_operation_id"]}
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1687,7 +1609,7 @@
               }
             },
             "required": ["action", "source_tab_ref", "custom_image"],
-            "propertyNames": {"enum": ["action", "source_tab_ref", "custom_image", "after_stop_operation_id"]}
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1696,7 +1618,7 @@
               }
             },
             "required": ["action", "source_ref", "crosshair"],
-            "propertyNames": {"enum": ["action", "source_ref", "crosshair", "after_stop_operation_id"]}
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_refs", "source_revision", "source_tab_ref", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1705,7 +1627,7 @@
               }
             },
             "required": ["action", "source_ref", "floating_button"],
-            "propertyNames": {"enum": ["action", "source_ref", "floating_button", "after_stop_operation_id"]}
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_refs", "source_revision", "source_tab_ref", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1714,7 +1636,7 @@
               }
             },
             "required": ["action", "source_tab_ref", "show_drag_coordinate"],
-            "propertyNames": {"enum": ["action", "source_tab_ref", "show_drag_coordinate", "after_stop_operation_id"]}
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1723,7 +1645,7 @@
               }
             },
             "required": ["action", "source_tab_ref", "sync_group_note"],
-            "propertyNames": {"enum": ["action", "source_tab_ref", "sync_group_note", "after_stop_operation_id"]}
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1732,7 +1654,7 @@
               }
             },
             "required": ["action", "source_tab_ref", "sync_group_move"],
-            "propertyNames": {"enum": ["action", "source_tab_ref", "sync_group_move", "after_stop_operation_id"]}
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1741,7 +1663,7 @@
               }
             },
             "required": ["action", "source_tab_ref", "general_ui_preferences"],
-            "propertyNames": {"enum": ["action", "source_tab_ref", "general_ui_preferences", "after_stop_operation_id"]}
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1750,7 +1672,7 @@
               }
             },
             "required": ["action", "source_tab_ref", "general_behavior"],
-            "propertyNames": {"enum": ["action", "source_tab_ref", "general_behavior", "after_stop_operation_id"]}
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1759,7 +1681,7 @@
               }
             },
             "required": ["action", "source_tab_ref", "mapping_hotkeys"],
-            "propertyNames": {"enum": ["action", "source_tab_ref", "mapping_hotkeys", "after_stop_operation_id"]}
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1768,7 +1690,7 @@
               }
             },
             "required": ["action", "source_tab_ref", "description"],
-            "propertyNames": {"enum": ["action", "source_tab_ref", "description", "after_stop_operation_id"]}
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1777,7 +1699,7 @@
               }
             },
             "required": ["action", "source_tab_ref", "gyro2mouse_params"],
-            "propertyNames": {"enum": ["action", "source_tab_ref", "gyro2mouse_params", "after_stop_operation_id"]}
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1786,7 +1708,7 @@
               }
             },
             "required": ["action", "source_tab_ref", "vjoy_mouse_settings"],
-            "propertyNames": {"enum": ["action", "source_tab_ref", "vjoy_mouse_settings", "after_stop_operation_id"]}
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1795,7 +1717,7 @@
               }
             },
             "required": ["action", "source_tab_ref", "forza_settings"],
-            "propertyNames": {"enum": ["action", "source_tab_ref", "forza_settings", "after_stop_operation_id"]}
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1804,7 +1726,7 @@
               }
             },
             "required": ["action", "source_tab_ref", "system_filter_key_settings"],
-            "propertyNames": {"enum": ["action", "source_tab_ref", "system_filter_key_settings", "after_stop_operation_id"]}
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1813,7 +1735,7 @@
               }
             },
             "required": ["action", "source_tab_ref", "multi_input_filter_keys"],
-            "propertyNames": {"enum": ["action", "source_tab_ref", "multi_input_filter_keys", "after_stop_operation_id"]}
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1822,7 +1744,7 @@
               }
             },
             "required": ["action", "source_tab_ref", "custom_icon_path"],
-            "propertyNames": {"enum": ["action", "source_tab_ref", "custom_icon_path", "after_stop_operation_id"]}
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1831,7 +1753,7 @@
               }
             },
             "required": ["action", "source_ref", "key_comments"],
-            "propertyNames": {"enum": ["action", "source_ref", "key_comments", "after_stop_operation_id"]}
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_refs", "source_revision", "source_tab_ref", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1840,7 +1762,7 @@
               }
             },
             "required": ["action", "source_ref", "mapping_code"],
-            "propertyNames": {"enum": ["action", "source_ref", "mapping_code", "after_stop_operation_id"]}
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_refs", "source_revision", "source_tab_ref", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1853,14 +1775,7 @@
               "source_tab_ref",
               "process_icon_as_tray_icon"
             ],
-            "propertyNames": {
-              "enum": [
-                "action",
-                "source_tab_ref",
-                "process_icon_as_tray_icon",
-                "after_stop_operation_id"
-              ]
-            }
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1873,14 +1788,7 @@
               "source_tab_ref",
               "point_display_keys"
             ],
-            "propertyNames": {
-              "enum": [
-                "action",
-                "source_tab_ref",
-                "point_display_keys",
-                "after_stop_operation_id"
-              ]
-            }
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1893,14 +1801,7 @@
               "source_tab_ref",
               "custom_notification"
             ],
-            "propertyNames": {
-              "enum": [
-                "action",
-                "source_tab_ref",
-                "custom_notification",
-                "after_stop_operation_id"
-              ]
-            }
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1913,14 +1814,7 @@
               "source_tab_ref",
               "window_match_criteria"
             ],
-            "propertyNames": {
-              "enum": [
-                "action",
-                "source_tab_ref",
-                "window_match_criteria",
-                "after_stop_operation_id"
-              ]
-            }
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry"]}}
           },
           {
             "properties": {
@@ -1933,14 +1827,7 @@
               "source_tab_ref",
               "auto_match_foreground"
             ],
-            "propertyNames": {
-              "enum": [
-                "action",
-                "source_tab_ref",
-                "auto_match_foreground",
-                "after_stop_operation_id"
-              ]
-            }
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1953,14 +1840,7 @@
               "source_tab_ref",
               "send_to_same_windows"
             ],
-            "propertyNames": {
-              "enum": [
-                "action",
-                "source_tab_ref",
-                "send_to_same_windows",
-                "after_stop_operation_id"
-              ]
-            }
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -1991,13 +1871,7 @@
               "action",
               "ignore_rule"
             ],
-            "propertyNames": {
-              "enum": [
-                "action",
-                "ignore_rule",
-                "after_stop_operation_id"
-              ]
-            }
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "source_tab_ref", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -2020,13 +1894,7 @@
               "action",
               "ignore_rule"
             ],
-            "propertyNames": {
-              "enum": [
-                "action",
-                "ignore_rule",
-                "after_stop_operation_id"
-              ]
-            }
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "source_tab_ref", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -2045,13 +1913,7 @@
               "action",
               "ignore_rule"
             ],
-            "propertyNames": {
-              "enum": [
-                "action",
-                "ignore_rule",
-                "after_stop_operation_id"
-              ]
-            }
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "source_tab_ref", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -2064,14 +1926,7 @@
               "source_tab_ref",
               "file_name"
             ],
-            "propertyNames": {
-              "enum": [
-                "action",
-                "source_tab_ref",
-                "file_name",
-                "after_stop_operation_id"
-              ]
-            }
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -2083,17 +1938,11 @@
               "action",
               "source_tab_ref"
             ],
-            "propertyNames": {
-              "enum": [
-                "action",
-                "source_tab_ref",
-                "after_stop_operation_id"
-              ]
-            }
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "type": "object",
-            "additionalProperties": false,
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_revision", "source_tab_ref", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}},
             "properties": {
               "after_stop_operation_id": {"type": "string", "pattern": "^[0-9a-f]{32}$", "minLength": 32, "maxLength": 32},
               "action": {
@@ -4592,7 +4441,7 @@
           },
           {
             "type": "object",
-            "additionalProperties": false,
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}},
             "properties": {
               "after_stop_operation_id": {"type": "string", "pattern": "^[0-9a-f]{32}$", "minLength": 32, "maxLength": 32},
               "action": {
@@ -4616,7 +4465,7 @@
           },
           {
             "type": "object",
-            "additionalProperties": false,
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}},
             "properties": {
               "after_stop_operation_id": {"type": "string", "pattern": "^[0-9a-f]{32}$", "minLength": 32, "maxLength": 32},
               "action": {
@@ -4640,7 +4489,7 @@
           },
           {
             "type": "object",
-            "additionalProperties": false,
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "macro", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_geometry", "window_match_criteria"]}},
             "properties": {
               "after_stop_operation_id": {"type": "string", "pattern": "^[0-9a-f]{32}$", "minLength": 32, "maxLength": 32},
               "action": {
@@ -4690,13 +4539,7 @@
               "action",
               "macro"
             ],
-            "propertyNames": {
-              "enum": [
-                "action",
-                "macro",
-                "after_stop_operation_id"
-              ]
-            }
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "source_tab_ref", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -4720,13 +4563,7 @@
               "action",
               "macro"
             ],
-            "propertyNames": {
-              "enum": [
-                "action",
-                "macro",
-                "after_stop_operation_id"
-              ]
-            }
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "source_tab_ref", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -4752,13 +4589,7 @@
               "action",
               "macro"
             ],
-            "propertyNames": {
-              "enum": [
-                "action",
-                "macro",
-                "after_stop_operation_id"
-              ]
-            }
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "source_tab_ref", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -4784,13 +4615,7 @@
               "action",
               "macro"
             ],
-            "propertyNames": {
-              "enum": [
-                "action",
-                "macro",
-                "after_stop_operation_id"
-              ]
-            }
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "source_tab_ref", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -4817,13 +4642,7 @@
               "action",
               "macro"
             ],
-            "propertyNames": {
-              "enum": [
-                "action",
-                "macro",
-                "after_stop_operation_id"
-              ]
-            }
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "source_tab_ref", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           },
           {
             "properties": {
@@ -4849,13 +4668,7 @@
               "action",
               "macro"
             ],
-            "propertyNames": {
-              "enum": [
-                "action",
-                "macro",
-                "after_stop_operation_id"
-              ]
-            }
+            "propertyNames": {"not": {"enum": ["accept_virtual_gamepad_input", "auto_match_foreground", "catalog_revision", "category", "category_filter", "common_collapsed", "common_feature_enabled", "copy_to", "crosshair", "custom_icon_path", "custom_image", "custom_notification", "description", "disabled", "display_scale", "file_name", "floating_button", "floating_window", "forza_settings", "fullscreen_global_mapping", "gamepad_thresholds", "gamepad_touchpad", "general_behavior", "general_ui_preferences", "group", "groups", "gyro2mouse_options", "gyro2mouse_params", "ignore_rule", "import_draft_id", "include_common", "insert_row", "key2mouse", "key_comments", "key_up_mapping_key", "mapping_code", "mapping_display", "mapping_hotkeys", "mapping_key", "multi_input_filter_keys", "note", "notification_background_color", "notification_font_color", "notification_mode", "notification_style", "on_conflict", "original_key", "play_sound_effect", "point_display_keys", "preferences_revision", "preferred_backend", "process_icon_as_tray_icon", "row_modes", "save_splitter_position", "save_window_size", "send_method", "send_timing", "send_to_same_windows", "setting_name", "show_disabled_rows", "show_drag_coordinate", "source_ref", "source_refs", "source_revision", "source_tab_ref", "startup_position", "sync_group_move", "sync_group_note", "system_filter_key_settings", "tab_hotkey", "tab_name", "table_edit_trigger", "table_insert_mode", "target_group", "target_tab_ref", "timeout_ms", "tray_icons", "unavailable_policy", "vbutton_panel", "vjoy_mouse_settings", "window_display_mode", "window_geometry", "window_match_criteria"]}}
           }
         ],
         "properties": {
