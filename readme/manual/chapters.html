@@ -909,7 +909,7 @@
 <ul><li><b>只读查看与排错：</b>读取当前配置、映射表、Tab、宏、忽略规则、界面与高级设定、运行状态及诊断信息，帮你解释复杂配置或排查为何映射未生效；在额外授权后也可受限截取软件内受支持窗口的画面。</li><li><b>协助编辑与整理（先预览，后应用，再保存）：</b>根据自然语言起草映射项、按键序列、宏、分类备注、Tab 与软件设定变更；每次修改都会先生成只读预览，经你确认后再应用到内存草稿，最后显式写入配置文件，也可按需导出配置或宏备份。</li><li><b>受控运行辅助（可选高权限）：</b>仅当你明确授予运行权限时，AI 才可在安全边界内辅助启停基础映射或对 IbInput 通道执行只读连接检查／受限探测。</li></ul>
 <div class="callout"><strong>系统与发布包前提（先核对）</strong><p>本功能面向 <strong>64 位 Windows 10／11</strong> 的 <code>Qt6_x64</code> 与 <code>Qt5_x64</code> 发布包。完整解压后，根目录直接包含与 <code>QKeyMapper.exe</code> 同级的单文件 <code>qkeymapper_mcp.exe</code>（免 Python、免 Rust、免额外运行库；第三方合并许可见 <code>licenses/QKeyMapper-MCP-Licenses.txt</code>）。<strong>Windows 7 与 32 位（<code>Qt5_x86</code>）发布包不包含桥接程序，不支持 MCP 功能。</strong></p></div>
 <div class="table-wrap"><table><thead><tr><th>步骤归属</th><th>具体内容</th><th>为什么这样分工</th></tr></thead><tbody>
-<tr><td><b>必须由你手动操作</b></td><td>① 解压 64 位 QKeyMapper 发布包；② 在软件内勾选启用 MCP 接口；③ 在 60 秒内核实客户端程序路径并批准权限（含事后增权／撤销）；④ 多实例绑定时目视确认黄色闪烁外框；⑤ 审阅 AI 预览后决定是否应用与保存（以及紧急停止）。</td><td>这些步骤决定“允许谁接入、能做什么、改哪一个实例”，属于安全红线，软件与 AI 都不能替你越权确认。</td></tr>
+<tr><td><b>必须由你手动操作</b></td><td>① 解压 64 位 QKeyMapper 发布包；② 在软件内勾选启用 MCP 接口；③ 在 60 秒内核实客户端程序路径并批准权限（含事后增权／撤销）；④ 零参数模式绑定目标时目视确认黄色闪烁外框；⑤ 审阅 AI 预览后决定是否应用与保存（以及紧急停止）。</td><td>这些步骤决定“允许谁接入、能做什么、改哪一个实例”，属于安全红线，软件与 AI 都不能替你越权确认。</td></tr>
 <tr><td><b>推荐交给 AI Agent 自动完成（也支持手动）</b></td><td>① 把 <code>qkeymapper_mcp.exe</code> 写入当前 AI 客户端的 MCP 配置；② 重载后自动发现本机已启用的 QKeyMapper 实例并发起配对请求；③ 日常查询配置、生成修改预览并在你同意后应用与保存。</td><td>客户端配置文件路径与语法各不相同，把带路径的提示词发给 AI 处理更省心、不易写错；纯聊天客户端可照下节手动配置。</td></tr>
 </tbody></table></div>
 </section>
@@ -919,61 +919,44 @@
 <p>AI 无法在 QKeyMapper 关闭接口时主动连入。请先手动打开 <b>Agent / MCP 控制</b> 窗口，有两个入口（效果完全相同）：</p>
 <ul><li><b>入口一（最快捷）：</b>右键点击 Windows 系统托盘中的 QKeyMapper 图标，点击 <b>Agent / MCP 控制</b>。</li><li><b>入口二（主窗口内）：</b>切到主窗口左下角“通用设定”页 → 点击 <b>通用高级设定</b> → 点击底部的 <b>Agent / MCP 控制</b>。</li></ul>
 <figure><button type="button" class="image-button"><img data-src="images/stage4-general-advanced.png" alt="通用高级设定窗口底部的 Agent / MCP 控制按钮"></button><figcaption>从“通用设定”→“通用高级设定”底部可打开 Agent / MCP 控制；平时也可直接从托盘右键菜单进入。</figcaption></figure>
-<ol class="steps"><li>在控制窗口顶部的“MCP 接口与启动”区，勾选 <b>启用 MCP 接口</b>。开关立即对本次运行生效，状态栏变为“MCP 接口已启用”。</li><li>如果希望下次启动当前这份 QKeyMapper 时自动开启 MCP，再点击右侧的 <b>保存启动选择</b>。该选择按“当前 Windows 用户＋当前程序副本路径”单独保存（普通模式与演示模式分开记录），不写入游戏映射配置 INI。</li><li>“连接信息文件”栏会自动显示当前运行的 <code>instance.json</code> 路径，右侧 <b>复制路径</b> 可一键复制。日常使用推荐的零参数模式时<b>通常无需手动复制此路径</b>；仅在进阶固定单目标或排错时才会用到。该文件<b>不含任何配对密钥</b>。</li><li>完成后可以直接点击 <b>关闭</b> 退出此窗口。<b>关闭控制窗口不会禁用 MCP，也不会改变已有配对权限</b>；如需彻底停用，请先取消勾选“启用 MCP 接口”。</li></ol>
+<ol class="steps"><li>在控制窗口顶部的“MCP 接口与启动”区，勾选 <b>启用 MCP 接口</b>。开关立即对本次运行生效，状态栏变为“MCP 接口已启用”。</li><li>如果希望下次启动当前这份 QKeyMapper 时自动开启 MCP，再点击右侧的 <b>保存启动选择</b>。该选择按“当前 Windows 用户＋当前程序副本路径”单独保存（普通模式与演示模式分开记录），不写入游戏映射配置 INI。</li><li>“连接信息文件”栏会自动显示当前运行的 <code>instance.json</code> 路径，右侧 <b>复制路径</b> 可一键复制。无论使用固定单目标持久模式（<code>--persistent-target</code>）还是零参数多实例模式，日常<b>都无需手动复制此路径</b>；仅在显式 <code>--discovery-file</code> 或排错时才会用到。该文件<b>不含任何配对密钥</b>。</li><li>完成后可以直接点击 <b>关闭</b> 退出此窗口。<b>关闭控制窗口不会禁用 MCP，也不会改变已有配对权限</b>；如需彻底停用，请先取消勾选“启用 MCP 接口”。</li></ol>
 <figure><button type="button" class="image-button"><img data-src="images/mcp-control-enabled.png" alt="Agent / MCP 控制窗口：已启用 MCP 接口、未保存启动选择、显示连接信息文件与复制路径按钮、已配对列表空态"></button><figcaption>启用后的控制窗口。图中连接信息文件路径为示例，实际界面显示你当前 Windows 用户私有目录中的路径。</figcaption></figure>
 </section>
 
-<section id="mcp-setup-client" data-search="配置 MCP 客户端 提示词 AI自动配置 手动配置 Codex Antigravity Claude Code Claude Desktop Cursor DeepSeek Harness dsh cordis.patch.yml dsh-mcp-client mcp_config.json config.toml 零参数 多实例 --executable --persistent-target --discovery-file --macro-backup-directory">
+<section id="mcp-setup-client" data-search="配置 MCP 客户端 提示词 AI自动配置 手动配置 Codex Antigravity Claude Code Claude Desktop Cursor DeepSeek Harness dsh cordis.patch.yml dsh-mcp-client mcp_config.json config.toml 固定单目标 单实例 持久模式 零参数 多实例 多目录切换 重启AI客户端 重载MCP --executable --persistent-target --discovery-file --macro-backup-directory">
 <h2>第二步：将 <code>qkeymapper_mcp.exe</code> 接入 AI 客户端（推荐 AI 自动配置）</h2>
-<p><code>qkeymapper_mcp.exe</code> 支持两种启动方式，日常请优先选用第一种：</p>
-<ul><li><b>默认零参数模式（推荐）：</b>配置时只写 <code>qkeymapper_mcp.exe</code> 的绝对路径，<b>不传任何额外参数</b>。桥接程序会自动发现当前登录会话中已启用 MCP 的本机 QKeyMapper 实例，单副本直接连接、多副本按需切换，也不怕重启后临时路径变化。</li><li><b>固定单目标模式（可选进阶）：</b>如果你只想把某个 AI 客户端严格锁定到指定目录的一份 QKeyMapper，可附加 <code>--executable</code> 与 <code>--persistent-target</code>（持久复用目标路径）或 <code>--discovery-file</code>（指定复制的 <code>instance.json</code>）。如需让 AI 导出宏备份文件，可另附加 <code>--macro-backup-directory "本地固定磁盘目录"</code>。</li></ul>
+<p><code>qkeymapper_mcp.exe</code> 支持两种接入模式，请按你的日常使用习惯二选一：</p>
+<ul><li><b>固定单目标持久模式（日常单实例首选 · 推荐）：</b>如果你日常只固定使用同一目录下的 <b>1 份</b> QKeyMapper，配置时传入 <code>--executable "你的目录\QKeyMapper.exe" --persistent-target</code>。只要该实例已启用 MCP 且配对仍有效，即可直接连接；<b>首次批准及后续新的 Sidecar 会话重启均可免黄色确认外框直连</b>，普通读取与修改配置也<b>无需勾选“显示窗口”权限</b>。如需让 AI 导出宏备份，可另加 <code>--macro-backup-directory "本地固定磁盘目录"</code>。</li><li><b>零参数多目标自动发现模式（多实例／多目录切换推荐）：</b>只写 <code>qkeymapper_mcp.exe</code> 的绝对路径、<code>args</code> 留空 <code>[]</code>，无需硬编码目标路径，适合同时运行多个 QKeyMapper 副本，或经常在不同版本／不同解压目录之间切换的场景。注意：<b>即使当前只运行 1 个 QKeyMapper，只要采用零参数模式，每个新的 Sidecar 会话首次操作目标前（及切换副本时）都需要通过 4 像素黄色闪烁外框重新确认目标，且必须授予“显示窗口”权限</b>。</li></ul>
 <div class="callout"><strong>请始终以普通用户权限启动 AI 客户端与 <code>qkeymapper_mcp.exe</code></strong><p>不需要也不建议用管理员权限运行 AI 客户端或桥接程序；QKeyMapper 本体保持正常启动方式即可。客户端配置文件中只保存路径与参数，<b>不存任何密码或配对密钥</b>。</p></div>
 
 <h3>方式 A（推荐）：复制提示词，让 AI Agent 自己完成配置</h3>
-<p>如果你使用的 AI 工具支持读写本机配置（如 Codex、Claude Code、Cursor、Antigravity、DeepSeek Harness 等），直接复制下方提示词，把其中的 <code>D:\Tools\QKeyMapper</code> 替换成你自己的 QKeyMapper 解压目录后发给 AI 即可。<b>纯网页聊天或无本地文件权限的桌面客户端无法自动改配置，请直接跳到下方“方式 B：手动配置”。</b></p>
-<div class="copy-block prompt-block"><div class="copy-block-head"><span class="copy-block-title">提示词：让 AI 自动配置 QKeyMapper MCP（推荐 · 零参数模式）</span><button type="button" class="copy-block-btn" aria-label="复制 AI 自动配置提示词">复制</button></div><pre><code>请帮我把本地的 QKeyMapper MCP 服务接入你当前的 MCP 客户端配置：
+<p>如果你使用的 AI 工具支持读写本机配置（如 Codex、Claude Code、Cursor、Antigravity、DeepSeek Harness 等），按场景任选下面一段提示词，把其中的 <code>D:\Tools\QKeyMapper</code> 替换成你自己的 QKeyMapper 解压目录后发给 AI 即可。<b>纯网页聊天或无本地文件权限的桌面客户端无法自动改配置，请直接跳到下方“方式 B：手动配置”。</b></p>
+<div class="copy-block prompt-block"><div class="copy-block-head"><span class="copy-block-title">提示词：让 AI 自动配置 QKeyMapper MCP（日常单实例首选 · 固定单目标持久模式）</span><button type="button" class="copy-block-btn" aria-label="复制固定单目标自动配置提示词">复制</button></div><pre><code>请帮我把本地的 QKeyMapper MCP 服务接入你当前的 MCP 客户端配置（固定单目标持久模式，适合日常单实例直连）：
+1. 我的 64 位 QKeyMapper 解压目录是：D:\Tools\QKeyMapper（请先核实该目录下同时存在 qkeymapper_mcp.exe 与 QKeyMapper.exe；如不存在请停止并提醒我核对路径或改用 64 位发布包）。
+2. 请按你当前客户端的规范新增名为 qkeymapper 的 stdio MCP 服务：
+   - command 设为该目录下 qkeymapper_mcp.exe 的绝对路径；
+   - args 设为 ["--executable", "D:\Tools\QKeyMapper\QKeyMapper.exe", "--persistent-target"]（按你的配置文件格式正确转义路径；如需导出宏备份，可另加本地固定磁盘的 --macro-backup-directory）；
+   - 以普通用户权限运行，不要提权，也不要修改 QKeyMapper 的配置文件。
+3. 改完后把写入的配置片段展示给我核对，并提醒我先重载 MCP 服务；若仍看不到 qkeymapper 工具，再完整退出并重启 AI 客户端后新开对话。</code></pre></div>
+
+<div class="copy-block prompt-block"><div class="copy-block-head"><span class="copy-block-title">提示词（多实例／多目录切换推荐）：零参数自动发现模式</span><button type="button" class="copy-block-btn" aria-label="复制零参数自动配置提示词">复制</button></div><pre><code>请帮我把本地的 QKeyMapper MCP 服务接入你当前的 MCP 客户端配置（零参数多实例自动发现模式）：
 1. 我的 64 位 QKeyMapper 解压目录是：D:\Tools\QKeyMapper（请先核实该目录下存在 qkeymapper_mcp.exe；如不存在请停止并提醒我核对路径或改用 64 位发布包）。
 2. 请按你当前客户端的规范新增名为 qkeymapper 的 stdio MCP 服务：
    - command 设为该目录下 qkeymapper_mcp.exe 的绝对路径；
-   - args 保持为空数组 []（使用默认零参数多实例发现模式，不要写死 instance.json 路径）；
+   - args 保持为空数组 []（不要写死 instance.json 路径；已知该模式下每个新 Sidecar 会话首次操作前需通过黄色闪烁外框确认目标，并需授予“显示窗口”权限）；
    - 以普通用户权限运行，不要提权，也不要修改 QKeyMapper 的配置文件。
-3. 改完后把写入的配置片段展示给我核对，并告诉我需要如何重启或重载 MCP 客户端以生效。</code></pre></div>
+3. 改完后把写入的配置片段展示给我核对，并提醒我先重载 MCP 服务；若仍看不到 qkeymapper 工具，再完整退出并重启 AI 客户端后新开对话。</code></pre></div>
 
-<div class="copy-block prompt-block"><div class="copy-block-head"><span class="copy-block-title">进阶提示词（可选）：锁定单个固定副本并启用宏备份目录</span><button type="button" class="copy-block-btn" aria-label="复制固定单目标配置提示词">复制</button></div><pre><code>请帮我把 QKeyMapper MCP 配置为固定单目标模式：
-- 桥接程序：D:\Tools\QKeyMapper\qkeymapper_mcp.exe
-- 固定目标：--executable "D:\Tools\QKeyMapper\QKeyMapper.exe" --persistent-target
-- （可选）宏备份目录：--macro-backup-directory "D:\Tools\QKeyMapper\macro_backups"（请先确认该目录位于本地固定磁盘且已存在）
-请按当前客户端规范写入名为 qkeymapper 的 stdio MCP 服务，展示变更内容，并提醒我重启或重载客户端。</code></pre></div>
+<div class="callout"><strong>配置完成后没看到 <code>qkeymapper</code> 服务？先重载，必要时完整退出并重启 AI 客户端</strong><p>多数桌面 AI 客户端（如 Antigravity、Cursor、Claude Desktop、Codex 等）不会在 AI 自动改写配置文件后立刻热加载新的 MCP 服务。配置完成后请先在客户端内<b>重载／刷新 MCP 服务</b>；如果服务列表或工具中仍然没有出现 <code>qkeymapper</code>，请<b>完整退出 AI 客户端（注意检查系统托盘是否残留后台进程）并重新启动，再新开一个空白对话</b>，即可刷新显示状态并开始下一步配对。</p></div>
 
 <h3>方式 B：手动写入客户端配置文件</h3>
-<p>如果不希望 AI 修改本地配置文件，或所用客户端需要手动编辑，请把下面示例中的 <code>D:/Tools/QKeyMapper</code> 改为你的实际解压目录，按客户端类型直接复制填入并重启／重载客户端（TOML／JSON 中建议使用正斜杠 <code>/</code>，或把反斜杠双写为 <code>\\</code>）：</p>
+<p>如果不希望 AI 修改本地配置文件，或所用客户端需要手动编辑，请把下面示例中的 <code>D:/Tools/QKeyMapper</code> 改为你的实际解压目录，按客户端类型直接复制填入，并按上方提示<b>重载 MCP 或完整重启 AI 客户端</b>（TOML／JSON 中建议使用正斜杠 <code>/</code>，或把反斜杠双写为 <code>\\</code>）：</p>
 
-<div class="copy-block"><div class="copy-block-head"><span class="copy-block-title">Codex（config.toml · 零参数推荐写法）</span><button type="button" class="copy-block-btn" aria-label="复制 Codex 零参数配置">复制</button></div><pre><code>[mcp_servers.qkeymapper]
+<div class="copy-block"><div class="copy-block-head"><span class="copy-block-title">Codex（config.toml · 固定单目标持久模式，日常单实例首选）</span><button type="button" class="copy-block-btn" aria-label="复制 Codex 固定单目标配置">复制</button></div><pre><code>[mcp_servers.qkeymapper]
 command = "D:/Tools/QKeyMapper/qkeymapper_mcp.exe"
-args = []</code></pre></div>
+args = ["--executable", "D:/Tools/QKeyMapper/QKeyMapper.exe", "--persistent-target"]</code></pre></div>
 
-<div class="copy-block"><div class="copy-block-head"><span class="copy-block-title">Antigravity（.agents/mcp_config.json）／ Claude Desktop ／ Cursor ／ 通用 stdio JSON</span><button type="button" class="copy-block-btn" aria-label="复制通用 JSON 零参数配置">复制</button></div><pre><code>{
-  "mcpServers": {
-    "qkeymapper": {
-      "command": "D:/Tools/QKeyMapper/qkeymapper_mcp.exe",
-      "args": []
-    }
-  }
-}</code></pre></div>
-
-<div class="copy-block"><div class="copy-block-head"><span class="copy-block-title">Claude Code 命令行注册参考（具体子命令以客户端当前版本为准）</span><button type="button" class="copy-block-btn" aria-label="复制 Claude Code 注册命令">复制</button></div><pre><code>claude mcp add qkeymapper -- "D:/Tools/QKeyMapper/qkeymapper_mcp.exe"</code></pre></div>
-
-<div class="copy-block"><div class="copy-block-head"><span class="copy-block-title">DeepSeek Harness（dsh · cordis.patch.yml 零参数参考写法）</span><button type="button" class="copy-block-btn" aria-label="复制 DeepSeek Harness 零参数配置">复制</button></div><pre><code>- insert:
-  - id: mcp-qkeymapper
-    name: '@deepseek-ai/dsh-mcp-client'
-    config:
-      serverName: qkeymapper
-      transport: stdio
-      command: 'D:/Tools/QKeyMapper/qkeymapper_mcp.exe'
-      args: []</code></pre></div>
-<p class="small">DeepSeek Harness（<code>dsh</code>）通常在活动 Profile 的补丁配置（如 <code>~/.dsh/profiles/web/cordis.patch.yml</code>，或在 Web UI 设置中打开配置文件）中通过 <code>@deepseek-ai/dsh-mcp-client</code> 插件注册本地 <code>stdio</code> MCP 服务；保存后重启服务（如重新运行 <code>dsh web</code>）生效。如需锁定固定单目标，可将 <code>args</code> 改为 <code>['--executable', 'D:/Tools/QKeyMapper/QKeyMapper.exe', '--persistent-target']</code>；具体路径与插件字段以所用 DeepSeek Harness 版本说明为准。</p>
-
-<div class="copy-block"><div class="copy-block-head"><span class="copy-block-title">固定单目标进阶写法（JSON 示例 · 可选）</span><button type="button" class="copy-block-btn" aria-label="复制固定单目标 JSON 配置">复制</button></div><pre><code>{
+<div class="copy-block"><div class="copy-block-head"><span class="copy-block-title">Antigravity（.agents/mcp_config.json）／ Claude Desktop ／ Cursor ／ 通用 stdio JSON（固定单目标首选）</span><button type="button" class="copy-block-btn" aria-label="复制通用 JSON 固定单目标配置">复制</button></div><pre><code>{
   "mcpServers": {
     "qkeymapper": {
       "command": "D:/Tools/QKeyMapper/qkeymapper_mcp.exe",
@@ -985,14 +968,46 @@ args = []</code></pre></div>
     }
   }
 }</code></pre></div>
-<p class="small">如只需临时连入某一次运行的非默认目录实例，可将 <code>--persistent-target</code> 替换为 <code>"--discovery-file", "复制的 instance.json 路径"</code>。</p>
+
+<div class="copy-block"><div class="copy-block-head"><span class="copy-block-title">Claude Code 命令行注册参考（固定单目标首选；具体子命令以客户端当前版本为准）</span><button type="button" class="copy-block-btn" aria-label="复制 Claude Code 注册命令">复制</button></div><pre><code>claude mcp add qkeymapper -- "D:/Tools/QKeyMapper/qkeymapper_mcp.exe" --executable "D:/Tools/QKeyMapper/QKeyMapper.exe" --persistent-target</code></pre></div>
+
+<div class="copy-block"><div class="copy-block-head"><span class="copy-block-title">DeepSeek Harness（dsh · cordis.patch.yml 固定单目标参考写法）</span><button type="button" class="copy-block-btn" aria-label="复制 DeepSeek Harness 固定单目标配置">复制</button></div><pre><code>- insert:
+  - id: mcp-qkeymapper
+    name: '@deepseek-ai/dsh-mcp-client'
+    config:
+      serverName: qkeymapper
+      transport: stdio
+      command: 'D:/Tools/QKeyMapper/qkeymapper_mcp.exe'
+      args:
+        - '--executable'
+        - 'D:/Tools/QKeyMapper/QKeyMapper.exe'
+        - '--persistent-target'</code></pre></div>
+<p class="small">DeepSeek Harness（<code>dsh</code>）通常在活动 Profile 的补丁配置（如 <code>~/.dsh/profiles/web/cordis.patch.yml</code>，或在 Web UI 设置中打开配置文件）中通过 <code>@deepseek-ai/dsh-mcp-client</code> 插件注册本地 <code>stdio</code> MCP 服务；保存后重启服务（如重新运行 <code>dsh web</code>）生效。如需改为零参数多实例发现，将 <code>args</code> 改为 <code>[]</code> 即可；具体路径与插件字段以所用 DeepSeek Harness 版本说明为准。</p>
+
+<div class="copy-block"><div class="copy-block-head"><span class="copy-block-title">零参数多目标自动发现写法（多实例／多目录切换推荐 · JSON 与 TOML 示例）</span><button type="button" class="copy-block-btn" aria-label="复制零参数多目标配置">复制</button></div><pre><code>// Antigravity / Claude Desktop / Cursor / 通用 stdio JSON：
+{
+  "mcpServers": {
+    "qkeymapper": {
+      "command": "D:/Tools/QKeyMapper/qkeymapper_mcp.exe",
+      "args": []
+    }
+  }
+}
+
+# Codex config.toml：
+[mcp_servers.qkeymapper]
+command = "D:/Tools/QKeyMapper/qkeymapper_mcp.exe"
+args = []</code></pre></div>
+<p class="small">如只需临时连入某一次运行的非默认目录实例，也可将固定单目标参数中的 <code>--persistent-target</code> 替换为 <code>"--discovery-file", "复制的 instance.json 路径"</code>。</p>
 </section>
 
-<section id="mcp-pairing" data-search="配对 审批 60秒 倒计时 权限 核实程序 批准 拒绝 授权窗口权限 撤销配对 托盘通知 不抢焦点">
+<section id="mcp-pairing" data-search="配对 审批 60秒 倒计时 权限 核实程序 批准 拒绝 授权窗口权限 撤销配对 托盘通知 不抢焦点 待确认 绑定 target_not_bound 显示窗口">
 <h2>第三步：配对审批与五项权限说明</h2>
-<p>重启或重载 AI 客户端后，复制下面这段提示词发给 AI，由它发起连接与首次配对请求（真正拍板授权仍在 QKeyMapper 窗口里由你完成）：</p>
-<div class="copy-block prompt-block"><div class="copy-block-head"><span class="copy-block-title">提示词：发起首次连接与配对引导</span><button type="button" class="copy-block-btn" aria-label="复制首次连接与配对提示词">复制</button></div><pre><code>请先检查你已接入的 qkeymapper MCP 服务，列出本机已启用 MCP 的 QKeyMapper 实例。
-如果已有有效配对请直接尝试连接；如果是首次连接，请发起配对请求并告诉我需要哪些最小权限，然后暂停等待我在 QKeyMapper 的“Agent / MCP 控制”窗口中核对程序路径并手动批准。在获得我明确同意前，不要修改或保存任何映射配置。</code></pre></div>
+<p>重载 MCP 或重启 AI 客户端并确认已看到 <code>qkeymapper</code> 工具后，新开空白对话并复制下面这段提示词发给 AI，由它按当前接入模式自动引导连接、首次配对以及必要的目标绑定（真正拍板授权仍在 QKeyMapper 窗口里由你完成）：</p>
+<div class="copy-block prompt-block"><div class="copy-block-head"><span class="copy-block-title">提示词：发起首次连接、配对与绑定引导</span><button type="button" class="copy-block-btn" aria-label="复制首次连接与配对提示词">复制</button></div><pre><code>请检查你已接入的 qkeymapper MCP 服务，并按当前接入模式帮我完成连接：
+1. 如果是固定单目标模式，先尝试复用已有配对连接；如需要首次配对，请发起配对请求并告知我所需最小权限（普通读写不要求勾选“显示窗口”），然后暂停等待我在 QKeyMapper 的“Agent / MCP 控制”窗口核对程序路径并手动批准。
+2. 如果是零参数多目标模式，请先列出本机已启用 MCP 的 QKeyMapper 实例，发起配对时请主动提醒我在审批窗同时勾选“显示窗口”权限。
+3. 当我回复“已批准”后，请立即查询连接状态：固定单目标模式核实可用即可；零参数模式若处于待确认且已具备“显示窗口”权限，请主动展示目标窗口并亮起黄色外框引导我确认绑定，不要停在半路。在获得我明确同意前，不要修改或保存任何映射配置。</code></pre></div>
 
 <h3>温和提醒机制（不抢你当前焦点）</h3>
 <p>当 QKeyMapper 收到新的配对申请且操作系统已核实客户端程序路径后，会用不打断操作的方式提醒你：</p>
@@ -1001,28 +1016,29 @@ args = []</code></pre></div>
 <figure><button type="button" class="image-button"><img data-src="images/mcp-control-pairing.png" alt="Agent / MCP 控制窗口展开“批准新的客户端”区域，显示剩余60秒倒计时、客户端名称、PID与创建时间、系统核实的程序路径和五项权限复选框"></button><figcaption>收到配对申请时的审批区域，拥有 60 秒倒计时。图中路径与 PID 为示例，批准前务必核对“系统核实的程序”。</figcaption></figure>
 
 <h3>60 秒内四步人工核验</h3>
-<ol class="steps"><li><b>优先核对“系统核实的程序”：</b>这一行由 Windows 操作系统直接查询真实进程路径得出，确认它就是你解压目录下的 <code>qkeymapper_mcp.exe</code>。上方的“客户端名称（自报）”仅作提示，不能单独作为身份凭据。</li><li><b>核对 PID 与创建时间：</b>确认发起时间与你刚刚在 AI 客户端中的操作吻合。</li><li><b>按最小权限原则勾选复选框：</b>默认只勾选必需的只读权限，其余四项按实际需要勾选（含义见下表）。日常让 AI 帮你配按键，通常勾选“更改映射与软件设定”和“显示窗口”即可，不必一开始就勾“开始与停止映射”。</li><li><b>点击“批准选定权限”：</b>点击后倒计时即停并完成加密握手；如来源可疑直接点 <b>拒绝</b>，或超过 60 秒自动作废。</li></ol>
+<ol class="steps"><li><b>优先核对“系统核实的程序”：</b>这一行由 Windows 操作系统直接查询真实进程路径得出，确认它就是你解压目录下的 <code>qkeymapper_mcp.exe</code>。上方的“客户端名称（自报）”仅作提示，不能单独作为身份凭据。</li><li><b>核对 PID 与创建时间：</b>确认发起时间与你刚刚在 AI 客户端中的操作吻合。</li><li><b>按最小权限原则勾选复选框：</b>默认只勾选必需的只读权限，其余四项按实际需要勾选（含义见下表）。日常让 AI 帮你配按键时，<b>固定单目标模式</b>通常只勾“更改映射与软件设定”即可；使用<b>零参数模式</b>则需同时勾选“显示窗口”（用于展示黄色确认外框），不必一开始就勾“开始与停止映射”。</li><li><b>点击“批准选定权限”：</b>点击后倒计时即停并完成加密握手；如来源可疑直接点 <b>拒绝</b>，或超过 60 秒自动作废。</li></ol>
 
 <div class="table-wrap"><table><thead><tr><th>权限复选框</th><th>允许 AI 做什么</th><th>建议勾选时机</th></tr></thead><tbody>
 <tr><td>读取状态与设定（必需）</td><td>读取配置、映射表、宏、状态与诊断信息，以及导出备份。</td><td>必需项，默认已勾选且不可取消。</td></tr>
 <tr><td>更改映射与软件设定</td><td>预览修改、将已审阅改动提交到内存草稿并执行显式保存。</td><td>需要 AI 协助增删改按键、宏或软件设定时勾选。</td></tr>
 <tr><td>开始与停止映射（可能发送输入）</td><td>在安全边界内启停映射，或对 IbInput 执行受限连接检查／探测。</td><td><b>默认不建议勾选</b>；仅在明确需要 AI 协助启停测试时授予。</td></tr>
-<tr><td>显示窗口</td><td>受限打开受支持编辑窗，或在多实例确认时置顶展示主窗口并点亮黄色外框（不授予映射执行或系统输入）。</td><td>使用零参数多实例模式或希望 AI 展示窗口确认目标时勾选。</td></tr>
+<tr><td>显示窗口</td><td>受限打开受支持编辑窗，或在零参数模式确认目标时置顶展示主窗口并点亮黄色外框（不授予映射执行或系统输入）。</td><td><b>零参数模式必需</b>（哪怕仅运行 1 个实例）；固定单目标模式普通读写可不勾选，仅需受限打开编辑窗时勾选。</td></tr>
 <tr><td>截取窗口图像</td><td>仅截取当前 QKeyMapper 实例内受支持的窗口客户区画面（图片可能包含配置名与路径）。</td><td>仅在希望 AI 看界面布局或排查界面状态时勾选。</td></tr>
 </tbody></table></div>
 
 <figure><button type="button" class="image-button"><img data-src="images/mcp-control-connected.png" alt="Agent / MCP 控制窗口显示已连接状态与已配对客户端列表，下方启用“授权窗口权限”与“撤销选中客户端的配对”按钮"></button><figcaption>配对并认证成功后，状态栏与列表项均会标出 <b>[已连接]</b> 及当前生效权限；关闭此窗口不影响连接。</figcaption></figure>
+<p class="small"><b>两种模式下的 [已连接] 差异：</b>采用<b>固定单目标模式</b>时，看到 <b>[已连接]</b> 即已自动绑定，可直接让 AI 查询与改配置；采用<b>零参数模式</b>时，<b>[已连接]</b> 表示配对通道已打通，新的 Sidecar 会话还需紧接着完成一次<a href="#mcp-multi-target">黄色闪烁外框目标确认</a>，AI 才能执行查询与编辑。</p>
 
 <h3>事后增权与撤销配对</h3>
 <ul><li><b>事后追加窗口权限：</b>若当初忘了勾“显示窗口”或“截取窗口图像”，在“已配对客户端及权限”列表选中该条目，点击 <b>授权窗口权限</b>，勾选所需项并批准即可保留原有权限直接追加。增权完成后旧连接会自动断开，让 AI 重新连接一次即可生效。</li><li><b>收回权限或移除客户端：</b>选中列表中的客户端，点击 <b>撤销选中客户端的配对</b> 立即生效并断开当前会话；若只是想降低权限（例如取消“开始与停止映射”），撤销后重新配对并只勾选需要的权限即可。</li></ul>
 <figure><button type="button" class="image-button"><img data-src="images/mcp-window-permissions.png" alt="授权窗口权限弹窗，显示已选配对名称、配对ID以及显示窗口和截取窗口图像复选框"></button><figcaption>事后追加窗口权限弹窗：在保留原有读写权限基础上，按需补充“显示窗口”或“截取窗口图像”。</figcaption></figure>
 </section>
 
-<section id="mcp-multi-target" data-search="多实例 多副本 黄色外框 黄色闪烁外框 闪烁 确认绑定 目标窗口 5分钟 鼠标穿透 切换实例">
-<h2>多实例目标确认与黄色闪烁外框</h2>
-<p>在默认零参数模式下（尤其是同时运行多个 QKeyMapper 副本时），为了防止 AI 改错窗口，AI 必须先展示目标窗口让你目视确认，完成绑定后才能执行后续查询与编辑（目标实例需已授予 <b>显示窗口</b> 权限）：</p>
+<section id="mcp-multi-target" data-search="零参数 多实例 多副本 单实例 新会话 Sidecar 黄色外框 黄色闪烁外框 闪烁 确认绑定 目标窗口 target_not_bound 5分钟 鼠标穿透 切换实例">
+<h2>零参数模式的目标确认与黄色闪烁外框</h2>
+<p>采用零参数模式（<code>args = []</code>）时，为了防止 AI 改错窗口，<b>即使本机当前只运行 1 个 QKeyMapper 副本，每个新的 Sidecar 会话首次操作目标前（及同一会话切换副本时）都需要重新通过黄色闪烁外框确认目标</b>（目标实例需已授予 <b>显示窗口</b> 权限）。如果你日常只固定使用 1 份 QKeyMapper、不希望每次新 Sidecar 会话都走确认外框，可在<a href="#mcp-setup-client">第二步</a>改用<b>固定单目标持久模式</b>（<code>--executable</code> + <code>--persistent-target</code>）：</p>
 <figure><button type="button" class="image-button"><img data-src="images/mcp-target-frame.png" alt="深色主窗口四周出现4像素宽的黄色外框提示，表明当前窗口正等待用户确认绑定给 AI"></button><figcaption>AI 请求确认目标时，对应 QKeyMapper 窗口外围会出现 4 像素宽的黄色闪烁外框。图中为受控演示配置。</figcaption></figure>
-<ol class="steps"><li><b>观察 4 像素黄色闪烁外框：</b>AI 调用窗口展示后，目标 QKeyMapper 窗口（或当前打开的所属模态对话框）四周会亮起 <b>4 像素宽的黄色闪烁外框</b>（亮／灭交替闪烁）。</li><li><b>外框完全鼠标穿透、不干扰操作：</b>你可以照常拖动、缩放、点击窗口内部或切换去别的软件，普通遮挡窗口压在上方时外框也不会抢焦点强行压到最前。</li><li><b>5 分钟内切回 AI 确认或取消：</b>每次展示有效确认期限为 <b>5 分钟</b>。确认亮框的正是目标副本后，回到 AI 对话窗回复“确认绑定这个窗口”，AI 随即完成绑定并自动清除黄色外框；如果不是目标窗口，让 AI 取消或改展示另一个副本即可。</li><li><b>同一会话切换副本同样需要重新确认：</b>从副本 A 切换到副本 B 时，会清除 A 的外框、对 B 亮起新外框并重新等待确认；切换后 A 的旧预览自动失效，避免误改错实例。</li></ol>
+<ol class="steps"><li><b>观察 4 像素黄色闪烁外框：</b>AI 调用窗口展示后，目标 QKeyMapper 窗口（或当前打开的所属模态对话框）四周会亮起 <b>4 像素宽的黄色闪烁外框</b>（亮／灭交替闪烁）。</li><li><b>外框完全鼠标穿透、不干扰操作：</b>你可以照常拖动、缩放、点击窗口内部或切换去别的软件，普通遮挡窗口压在上方时外框也不会抢焦点强行压到最前。如果系统策略当时阻止窗口置前，点击一下目标 QKeyMapper 窗口使其置前后，AI 复核一次前台状态即可继续。</li><li><b>5 分钟内切回 AI 确认或取消：</b>每次展示有效确认期限为 <b>5 分钟</b>。确认亮框的正是目标副本后，回到 AI 对话窗回复“确认绑定这个窗口”，AI 随即完成绑定并自动清除黄色外框；如果不是目标窗口，让 AI 取消或改展示另一个副本即可。</li><li><b>同一会话切换副本同样需要重新确认：</b>从副本 A 切换到副本 B 时，会清除 A 的外框、对 B 亮起新外框并重新等待确认；切换后 A 的旧预览自动失效，避免误改错实例。</li></ol>
 </section>
 
 <section id="mcp-daily-use" data-search="日常使用 实用提示词 预览 应用 保存设定 内存草稿 分类 备注 宏 排查 应急停止 虚拟手柄 vJoy Mouse2vJoy 窗口匹配 连发 锁定 长按 按键序列 多Tab IbInput 悬浮按钮 准星">
@@ -1086,16 +1102,18 @@ args = []</code></pre></div>
 <tr><td>在控制窗点击“撤销选中客户端的配对”</td><td><b>立即失效</b></td><td>如需再次接入，请重新发起配对并审批。</td></tr>
 <tr><td><b>移动或重命名</b> QKeyMapper 文件夹／可执行文件路径</td><td><b>失效</b>（凭据与规范程序路径绑定）</td><td>更新 AI 客户端中的 <code>qkeymapper_mcp.exe</code> 路径，启用接口后重新配对一次。</td></tr>
 <tr><td>更换 Windows 用户、重装系统或复制到另一台电脑</td><td><b>失效</b>（DPAPI 绑定本机与用户，跨机复制无效）</td><td>在新环境中重新启用接口并配对。</td></tr>
-<tr><td>在 Windows 凭据管理器手动删掉 <code>QKeyMapper MCP bridge</code> 凭据，或使用 <code>--discovery-file</code> 切换了非默认临时发现文件</td><td><b>失效／无法匹配旧凭据</b></td><td>重新发起配对即可；日常推荐改用默认零参数模式。</td></tr>
+<tr><td>在 Windows 凭据管理器手动删掉 <code>QKeyMapper MCP bridge</code> 凭据，或使用 <code>--discovery-file</code> 切换了非默认临时发现文件</td><td><b>失效／无法匹配旧凭据</b></td><td>重新发起配对即可；日常单实例推荐固定单目标持久模式（<code>--persistent-target</code>），多实例推荐零参数模式。</td></tr>
 </tbody></table></div>
 
 <h3>必须知道的四条安全边界</h3>
 <ul><li><b>单实例同时只接受一个活动会话：</b>如果另一个 AI 窗口正连着同一个 QKeyMapper，新会话会收到忙碌／占用提示，需先由占用端断开，或在控制窗直接撤销旧配对。</li><li><b>不会替你装驱动或提权：</b>MCP 无法自动安装／卸载 Interception、FakerInput、ViGEmBus、雷蛇驱动，也不会绕过 UAC 或修改开机自启动。</li><li><b>窗口截图只限 QKeyMapper 自身受支持界面：</b>即使授予“截取窗口图像”，AI 也无法截取你的游戏画面、浏览器或聊天软件窗口；但截图可能包含配置名、窗口规则与路径，分享截图前请留意隐私。</li><li><b>关窗不等于关闭接口：</b>关闭“Agent / MCP 控制”窗口后接口仍保持当前状态；彻底停用请取消勾选 <b>启用 MCP 接口</b>（如需下次启动也保持关闭，再点 <b>保存启动选择</b>）。</li></ul>
 </section>
 
-<section id="mcp-troubleshooting" data-search="MCP排错 找不到实例 连接失败 权限不足 permission_denied 60秒超时 被占用 黄色外框不显示 无法绑定">
+<section id="mcp-troubleshooting" data-search="MCP排错 找不到实例 连接失败 权限不足 permission_denied 60秒超时 被占用 黄色外框不显示 无法绑定 看不到MCP 服务未出现 重启AI客户端 重载MCP target_not_bound 已连接 待确认">
 <h2>常见连接与配对排查</h2>
 <div class="table-wrap"><table><thead><tr><th>现象</th><th>先检查什么</th><th>处理方式</th></tr></thead><tbody>
+<tr><td>AI 自动配置后，客户端里看不到 <code>qkeymapper</code> 服务或工具</td><td>客户端是否支持对改写后的配置文件热重载？是否还残留在系统托盘未彻底退出？</td><td>先在客户端内执行<b>重载／刷新 MCP 服务</b>；若仍未出现，请<b>完整退出（含托盘后台进程）并重启 AI 客户端，再新开一个空白对话</b>，详见<a href="#mcp-setup-client">第二步刷新提示</a>。</td></tr>
+<tr><td>QKeyMapper 显示 <b>[已连接]</b>，但 AI 仍提示未绑定目标（<code>target_not_bound</code>）</td><td>客户端是不是用了零参数模式（<code>args = []</code>），且当前新的 Sidecar 会话尚未完成黄色外框目标确认？</td><td>让 AI 查询连接状态并展示目标窗口，确认 4 像素黄色闪烁外框后回复确认（缺“显示窗口”权限先点 <b>授权窗口权限</b> 勾选并重连）；日常单实例可按<a href="#mcp-setup-client">第二步</a>改用固定单目标持久模式永久免黄框直连。</td></tr>
 <tr><td>AI 找不到任何 QKeyMapper 实例</td><td>是否已在软件内勾选“启用 MCP 接口”？是否用了 64 位版本？AI 客户端与 QKeyMapper 是否在同一 Windows 用户下运行？</td><td>先按<a href="#mcp-enable">第一步</a>确认状态显示“MCP 接口已启用”，核实并非 <code>Qt5_x86</code>，且目录内存在 <code>qkeymapper_mcp.exe</code>。</td></tr>
 <tr><td>AI 说已发起配对，但软件里没看到审批区</td><td>是否错过了 60 秒审批倒计时？控制窗是不是被最小化或藏在托盘？</td><td>先看任务栏闪烁或系统托盘通知，或手动从托盘右键打开“Agent / MCP 控制”，再让 AI 重新发起一次配对。</td></tr>
 <tr><td>AI 提示权限不足（<code>permission_denied</code>）</td><td>核对当前配对已授予的权限列表。</td><td>缺少“显示窗口／截取窗口图像”时点 <b>授权窗口权限</b> 并让 AI 重连；缺少“更改设定”或“开始与停止映射”时撤销后重新配对勾选。</td></tr>

@@ -1,6 +1,6 @@
 # 手册功能覆盖表
 
-当前新增范围：v1.2 AI / MCP 控制正式版，2026-12-07，源码核对基线 `61945002`（`v1.5.0.20261018 + IbInput + MCP`）。状态只描述文档覆盖；用户已审阅批准完整修订稿、正式发布 HTML 生成及本地提交，正式副本已从同一维护源生成并随维护源本地提交（不推送）。未改原有各功能的产品／硬件验收结论。
+当前新增范围：v1.2 AI / MCP 控制正式版（2026-12-08 首次接入与单实例引导修订，保持 v1.2、更新核对日期为 2026-12-08，源码核对基线 `cc233e23`、`v1.5.0.20261018 + IbInput + MCP`，软件仍显示 `v1.5.0.20261018`）。状态只描述文档覆盖；用户已审阅批准完整修订稿、正式发布 HTML 生成及本地提交，正式副本已从同一维护源生成并随维护源本地提交（不推送）。未改原有各功能的产品／硬件验收结论。
 
 ## AI / MCP 控制
 
@@ -8,14 +8,16 @@
 |---|---|---|
 | MCP 能做什么、哪些必须手动、哪些可交 AI | mcp-overview | 64 位 Win10／11（`Qt6_x64`/`Qt5_x64`）与根目录 `qkeymapper_mcp.exe` 布局（`Qt5_x86`/Win7 不支持）；按场景概括能力（不写死内部工具／能力数）；明确「必须手动操作」与「可交 AI 代办」安全分工表 |
 | 从哪里打开控制窗并启用接口 | mcp-enable | 托盘右键菜单与“通用高级设定”双入口；立即生效开关、按“用户＋程序副本”分别保存普通／演示启动选择、关窗不禁用、连接信息文件不含密钥；同步更新 `stage4-general-advanced.png` 与新增 `mcp-control-enabled.png` |
-| 如何把 `qkeymapper_mcp.exe` 接入 AI 客户端 | mcp-setup-client | 默认零参数多实例模式（推荐）与固定单目标进阶模式（`--executable`＋`--persistent-target`/`--discovery-file`、`--macro-backup-directory`）；提供可一键复制的 AI 自动配置提示词与 Codex／Antigravity／Claude Desktop／Cursor／Claude Code／DeepSeek Harness（`dsh` `cordis.patch.yml`）手动配置示例（普通用户权限） |
-| 怎么核验配对申请、五项权限怎么选、如何事后增权或撤销 | mcp-pairing | 首次连接／配对提示词、非抢焦温和提醒（隐藏无激活弹出／任务栏闪烁／托盘通知）、60 秒倒计时内四步人工核验（以系统核实的程序为准）、五项权限详解表、事后“授权窗口权限”与“撤销选中客户端的配对”；配图 `mcp-control-pairing.png`、`mcp-control-connected.png`、`mcp-window-permissions.png` |
-| 多实例怎么防改错窗口、黄色闪烁外框怎么用 | mcp-multi-target | 4 像素 `#FFD400` 黄色闪烁外框行为（鼠标穿透、不抢焦点、普通遮挡窗下不误置顶、5 分钟确认期限）与同会话副本切换重新确认流程；配图 `mcp-target-frame.png` |
+| 如何把 `qkeymapper_mcp.exe` 接入 AI 客户端 | mcp-setup-client | 按场景分流：日常单实例首选 **固定单目标持久模式**（`--executable`＋`--persistent-target`，批准与后续新 Sidecar 会话均免黄框直连、普通读写不要求「显示窗口」），多实例／多目录切换推荐 **零参数自动发现模式**（`args = []`，明确每个新 Sidecar 会话首次操作前需黄框确认与「显示窗口」），另保留 `--discovery-file` 与 `--macro-backup-directory`；提供双模式 AI 自动配置提示词、醒目的“先重载 MCP，仍未出现则完整退出重启 AI 客户端并新开对话”提示，以及 Codex／Antigravity／Claude Desktop／Cursor／Claude Code／DeepSeek Harness 手动示例 |
+| 怎么核验配对申请、五项权限怎么选、如何事后增权或撤销 | mcp-pairing | 升级版首次连接／配对／绑定提示词（按模式提醒权限、用户回复“已批准”后立即查状态并主动亮黄框引导绑定）、非抢焦温和提醒、60 秒倒计时四步人工核验、五项权限详解表（明确「显示窗口」在零参数下必需而固定单目标普通读写可选）、两种模式 `[已连接]` 状态对照、事后“授权窗口权限”与“撤销选中客户端的配对”；配图 `mcp-control-pairing.png`、`mcp-control-connected.png`、`mcp-window-permissions.png` |
+| 零参数模式怎么防改错窗口、黄色闪烁外框怎么用 | mcp-multi-target | 明确即使仅运行 1 个实例，零参数模式下每个新 Sidecar 会话首次操作前（及同会话切换副本时）均需重新走 4 像素 `#FFD400` 黄色闪烁外框确认（鼠标穿透、不抢焦点、前台置前复核、5 分钟确认期限），并附回链 `#mcp-setup-client` 的固定单目标改配入口；配图 `mcp-target-frame.png` |
 | 日常怎么写提示词、AI 修改后是否自动保存 | mcp-daily-use | 8 条一键复制高频提示词（只读体检、基础映射先预览再保存、键鼠模拟虚拟手柄与 Mouse2vJoy、游戏窗口匹配与连发／锁定／长按、连招序列与多 Tab／共通、IbInput 与悬浮按钮／准星、分类／备注／宏整理、状态与诊断排查）；明确驱动启用仍需手动、内存草稿 ≠ 保存设定、高风险动作门禁及应急停止（默认左 Ctrl＋F6） |
 | 凭据保存在哪、何时复用、何时失效、有哪些安全边界 | mcp-credentials-security | 本机同用户命名管道（零网络端口）、客户端配置零密钥、DPAPI＋Windows 凭据管理器存储；完整列出自动复用、增权断连重连及 5 类失效重配条件；明确单会话占用、不自动装驱动／不绕 UAC／不截外部窗口 |
-| 找不到实例、配对超时或权限不足怎么排查 | mcp-troubleshooting | 7 类常见现象最短排查表，串联通用高级设定、保存与切换、应急停止及反馈清单 |
+| 找不到实例、配置后看不到服务、配对超时或权限不足怎么排查 | mcp-troubleshooting | 9 类常见现象最短排查表（新增“AI 自动配置后客户端看不到 `qkeymapper` 服务”与“显示 `[已连接]` 但 AI 报 `target_not_bound`”置顶条目），串联通用高级设定、保存与切换、应急停止及反馈清单 |
 
-新章、侧栏导航（编号 22，后续 23～26 顺延，原有稳定 ID 不变）、多行提示词／配置块一键复制控件（`.copy-block-btn`，含剪贴板不可用／被拒时的纯文本 `window.prompt` 回退）及 `#general-advanced`／`#startup-tray`／`#faq-first`／`#glossary`／`#whole-outline` 交叉链接已更新；生成器检查 240 个唯一锚点、全部内部链接及 57 处内嵌 PNG 通过（已审阅预览 `1,964,114` 字节；正式发布副本 `readme/QKeyMapper使用手册.html` 为 `1,964,105` 字节、`SHA256` 前 8 位 `B3CF46B6`，与已审阅预览仅 3 处状态文字由“审阅预览”恢复为“正式版”）。6 张中文深色原像素 PNG 来自非提权 `QkmManual` 私有桌面（2560×1440／100%，子方案 A 中性示例路径，零个人隐私）并逐张自主审阅。Chrome `158.0.8127.108` 与 Edge `158.0.4370.45` 经仓库内 `out/tools/playwright/node_modules/playwright-core`（自动探测与相对 `--module` 双校验）离线回归 7 章、深浅主题、390px 窄屏、7 组精确检索词落点、图片放大／Esc、返回按钮、`.copy-block-btn` 成功／拒绝／缺失 API 回退及 `#keynames` 既有行内复制无回归均通过（页面错误与外部请求均为 0）。细节见维护说明；不代表真实第三方 AI 客户端自动写文件、系统剪贴板或 Win10 三包实测。
+2026-12-08 修订正式发布核对：`readme/QKeyMapper使用手册.html` 与 `out/user_manual/release/QKeyMapper使用手册.html` 逐字节一致（`1,969,806` 字节、`SHA256` 前 8 位 `C6FF256B`、240 个唯一锚点、全部内部链接、57 处内嵌 PNG、零外部脚本／样式）；Chrome `158.0.8127.108` 与 Edge `158.0.4370.61` 经 `out/tools/playwright/node_modules/playwright-core` 离线回归覆盖首轮预览 `mcp`、`troubleshooting` 及 4 个受改小节，以及“多实例／多目录切换”措辞调整后对正式发布文件 `readme/QKeyMapper使用手册.html` 的定向复验（`mcp-setup-client`、`mcp-multi-target`、深浅主题、390px 窄屏、检索词 `多目录切换`／`固定单目标`／`重启AI客户端`／`target_not_bound`、图片放大／Esc、返回按钮与 `.copy-block-btn` 隔离剪贴板，页面错误与外部请求均为 0），代表截图已自主审阅（详见维护说明）。未覆盖范围：第三方 AI 客户端真实写配置／热重载与系统剪贴板、未改章节全册逐节重测。
+
+2026-12-07 初版基线记录：新章、侧栏导航（编号 22，后续 23～26 顺延，原有稳定 ID 不变）、多行提示词／配置块一键复制控件（`.copy-block-btn`，含剪贴板不可用／被拒时的纯文本 `window.prompt` 回退）及 `#general-advanced`／`#startup-tray`／`#faq-first`／`#glossary`／`#whole-outline` 交叉链接已更新；生成器检查 240 个唯一锚点、全部内部链接及 57 处内嵌 PNG 通过（已审阅预览 `1,964,114` 字节；正式发布副本 `readme/QKeyMapper使用手册.html` 为 `1,964,105` 字节、`SHA256` 前 8 位 `B3CF46B6`，与已审阅预览仅 3 处状态文字由“审阅预览”恢复为“正式版”）。6 张中文深色原像素 PNG 来自非提权 `QkmManual` 私有桌面（2560×1440／100%，子方案 A 中性示例路径，零个人隐私）并逐张自主审阅。Chrome `158.0.8127.108` 与 Edge `158.0.4370.45` 经仓库内 `out/tools/playwright/node_modules/playwright-core`（自动探测与相对 `--module` 双校验）离线回归 7 章、深浅主题、390px 窄屏、7 组精确检索词落点、图片放大／Esc、返回按钮、`.copy-block-btn` 成功／拒绝／缺失 API 回退及 `#keynames` 既有行内复制无回归均通过（页面错误与外部请求均为 0）。细节见维护说明；不代表真实第三方 AI 客户端自动写文件、系统剪贴板或 Win10 三包实测。
 
 ## 此前 v1.1 IbInput 覆盖记录（2026-11-09，已正式发布）
 
