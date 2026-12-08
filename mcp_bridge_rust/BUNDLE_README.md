@@ -52,7 +52,7 @@ args = ["--executable", "D:/Tools/QKeyMapper/QKeyMapper.exe", "--discovery-file"
 
 ## 连接、多目标确认绑定及配对
 
-- **零参数多目标流程**：先调用 `qkm_list_targets` 枚举当前登录会话内已启用 MCP 的 QKeyMapper 候选实例（必要时可用 `qkm_import_target` 导入显式 `discovery_file`）；若尚无有效配对，先对选定目标执行 `qkm_request_pairing` 并在目标 QKeyMapper 的 MCP 控制窗核对客户端路径与权限后点击批准（涉及可视确认需授予 `ShowWindows` 权限）；随后调用 `qkm_show_target_window` 唤出目标主窗及黄色闪烁确认外框、按需用 `qkm_observe_target_window` 核验前台状态，最后经用户确认后调用 `qkm_confirm_target_binding` 完成会话级绑定（后续可在同一 Sidecar 会话中按同样流程切换至另一实例）。
+- **零参数多目标流程**：先调用 `qkm_list_targets` 枚举当前登录会话内已启用 MCP 的 QKeyMapper 候选实例（必要时可用 `qkm_import_target` 导入显式 `discovery_file`）；若尚无有效配对，先对选定目标执行 `qkm_request_pairing` 并在目标 QKeyMapper 的 MCP 控制窗核对客户端路径与权限后点击批准（涉及可视确认需授予 `ShowWindows` 权限）；随后调用 `qkm_show_target_window` 唤出目标主窗及黄色闪烁确认外框，取得本次 `display_id` 及 `display_foreground_verified`。调用 `qkm_confirm_target_binding`（`action="confirm"`，并传入同一 `target_id` 与本次 `display_id`）的必要前提，是该 `display_id` 在有效期内已锁存同代前台证据（`display_foreground_verified=true`）：若 `qkm_show_target_window` 首次已返回 `display_foreground_verified=true`，可经用户确认后直接用本次 `display_id` 完成确认绑定；若首次 `qkm_show_target_window` 返回 `display_foreground_verified=false`，仅由用户切到或点击目标窗并不足以消费该显示，必须再对同一 `target_id` 与本次 `display_id` 调用只读 `qkm_observe_target_window` 取得 `display_foreground_verified=true` 后再确认，否则 `qkm_confirm_target_binding` 将返回 `foreground_not_verified`。绑定完成后可在同一 Sidecar 会话中按同样流程切换至另一实例。
 - **显式单目标流程**：用 `qkm_connect` 复用有效配对并查询 `qkm_get_connection_state`；需要新配对时调用 `qkm_request_pairing`，在目标 QKeyMapper 内确认实际客户端及权限。连接忙碌时由占用方主动断开。项目文件只包含连接参数，客户端配对密钥由 Windows 凭据管理器保存。
 
 `--persistent-target` 是 `--discovery-file` 的显式替代选项，沿用产品现有的持久配对及当前登录发现范围。专用只配置演示部署可选 `--product-demo-record` 或 `--demo-record PATH`；只有宿主明确允许写入演示时才附加 `--enable-demo-mapping`。演示图片由支持 MCP 图片的客户端消费，渠道发送由对应 gateway 处理。
