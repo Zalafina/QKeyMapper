@@ -101,9 +101,18 @@ pub fn parse_launch(
     ))
 }
 
+fn server_instructions(is_multi_target: bool) -> &'static str {
+    if is_multi_target {
+        "QKeyMapper MCP zero-arg multi-target mode. Call qkm_list_targets to discover ready QKeyMapper instances (or qkm_import_target for an explicit instance.json), then call qkm_connect(target_id) if has_stored_credential is true, or qkm_request_pairing(target_id) if false (remind the user to verify the client path and check 显示窗口 / ShowWindows alongside needed scopes in QKeyMapper's Agent / MCP 控制 dialog). Note: qkm_connect and qkm_request_pairing enqueue asynchronously and return immediately, so always poll qkm_get_connection_state to check actual status. Whenever qkm_get_connection_state includes a pending object (either unbound status=pending_confirmation, or bound status=connected with switching=true while switching to pending.target_id), inspect pending.has_show_windows and next_steps: if pending.has_show_windows is true and pending.display_id is null, proactively call qkm_show_target_window(target_id=pending.target_id) to display the 4px #FFD400 yellow frame and ask the user to visually confirm before calling qkm_confirm_target_binding(action=confirm, target_id, display_id) (calling qkm_observe_target_window first if display_foreground_verified is false); if pending.has_show_windows is false, instruct the user to click 授权窗口权限 in QKeyMapper to grant 显示窗口 and reconnect (or switch to --executable --persistent-target for single-instance use)."
+    } else {
+        "QKeyMapper MCP single-target mode (--executable with --persistent-target or --discovery-file). Call qkm_connect and poll qkm_get_connection_state (qkm_connect and qkm_request_pairing enqueue asynchronously and return immediately). If status is pairing_required, call qkm_request_pairing and pause so the user can verify the client path and approve minimal permissions in QKeyMapper's Agent / MCP 控制 dialog (ShowWindows is not required for ordinary Read/Configure in single-target mode). Once approved and connected (bound=true), proceed directly with qkm_get_capabilities, qkm_get_state, qkm_query, and preview/apply/save workflows."
+    }
+}
+
 struct Handler {
     bridge: Bridge,
     contracts: Contracts,
+    is_multi_target: bool,
     demo_configured: bool,
     demo_mapping: bool,
     macro_backup: Option<Arc<MacroBackupDirectory>>,
@@ -116,9 +125,7 @@ impl ServerHandler for Handler {
                 "QKeyMapper Rust bridge",
                 env!("CARGO_PKG_VERSION"),
             ))
-            .with_instructions(
-                "QKeyMapper Rust IPC candidate. Explicitly connect to the configured target before querying or editing.",
-            )
+            .with_instructions(server_instructions(self.is_multi_target))
     }
 
     async fn list_tools(
@@ -480,11 +487,13 @@ pub fn run(
         }
         _ => true,
     });
+    let is_multi_target = matches!(mode, LaunchMode::MultiTarget { .. });
     let worker = Worker::start(mode, demo).map_err(|_| "Could not start the IPC worker")?;
     let client = worker.client.clone();
     let handler = Handler {
         bridge: worker.client.clone(),
         contracts,
+        is_multi_target,
         demo_configured,
         demo_mapping,
         macro_backup,
@@ -577,5 +586,25 @@ mod tests {
         );
         assert!(parse(&["--multi-target", "--product-demo-record"]).is_none());
         assert!(parse(&["--executable", r"C:\App\QKeyMapper.exe"]).is_none());
+    }
+
+    #[test]
+    fn server_instructions_distinguish_single_and_multi_target_guidance() {
+        let single = server_instructions(false);
+        assert!(single.contains("single-target mode"));
+        assert!(single.contains("qkm_connect"));
+        assert!(single.contains("qkm_get_connection_state"));
+        assert!(single.contains("ShowWindows is not required"));
+        assert!(single.contains("bound=true"));
+
+        let multi = server_instructions(true);
+        assert!(multi.contains("multi-target mode"));
+        assert!(multi.contains("qkm_list_targets"));
+        assert!(multi.contains("pending.has_show_windows"));
+        assert!(multi.contains("switching=true"));
+        assert!(multi.contains("qkm_show_target_window(target_id=pending.target_id)"));
+        assert!(multi.contains("qkm_confirm_target_binding"));
+        assert!(multi.contains("授权窗口权限"));
+        assert_ne!(single, multi);
     }
 }

@@ -274,7 +274,7 @@
     ],
     "target_not_bound": [
       "当前多实例会话尚未绑定已确认的目标 QKeyMapper 实例。",
-      "先调用 qkm_list_targets 或 qkm_import_target，连接目标并经 qkm_show_target_window 与 qkm_confirm_target_binding 完成绑定。"
+      "先调用 qkm_get_connection_state 核对连接与 pending 状态：若已存在 pending 目标且 pending.has_show_windows 为 true，请直接调用 qkm_show_target_window(target_id=pending.target_id) 展示黄色外框并经用户确认后调用 qkm_confirm_target_binding 完成绑定；若缺少 ShowWindows，请引导用户在 QKeyMapper 中点击「授权窗口权限」勾选「显示窗口」后重连；若尚未发现或连接目标，先调用 qkm_list_targets 或 qkm_import_target 并连接／配对。"
     ],
     "target_not_found": [
       "未找到指定的目标标识。",
@@ -476,7 +476,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "返回桥接连接的最近核验状态；不代表映射引擎状态，也不会申请权限。",
+      "description": "返回桥接连接的最近核验状态（含可读权限名 scope_names、pending.has_show_windows 及下一步引导 next_steps）；不代表映射引擎状态，也不会申请权限。",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {},
@@ -594,7 +594,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "申请新的配对（单目标模式可省略 target_id；多实例模式需传 target_id）。须用户在 QKeyMapper 内核对真实 EXE 并批准；本工具不能自行批准。",
+      "description": "申请新的配对（单目标模式可省略 target_id；多实例模式需传 target_id）。返回 accepted=true 仅表示异步配对任务已入队，随后须轮询 qkm_get_connection_state 确认实际状态。须用户在 QKeyMapper 内核对真实 EXE 并批准（零参数多目标模式建议提醒用户一并勾选「显示窗口」以完成可视确认绑定）；本工具不能自行批准。",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

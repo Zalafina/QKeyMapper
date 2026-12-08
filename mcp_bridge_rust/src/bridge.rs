@@ -174,6 +174,62 @@ struct SessionContext {
     test_previous_op_connector: Option<PreviousOpConnector>,
 }
 
+const SCOPE_READ: u16 = 1;
+const SCOPE_CONFIGURE: u16 = 2;
+const SCOPE_RUN_MAPPING: u16 = 4;
+const SCOPE_SHOW_WINDOWS: u16 = 128;
+const SCOPE_CAPTURE_WINDOWS: u16 = 256;
+
+fn scope_names(scopes: u16) -> Vec<&'static str> {
+    let mut names = Vec::new();
+    if scopes & SCOPE_READ != 0 {
+        names.push("read");
+    }
+    if scopes & SCOPE_CONFIGURE != 0 {
+        names.push("configure");
+    }
+    if scopes & SCOPE_RUN_MAPPING != 0 {
+        names.push("run_mapping");
+    }
+    if scopes & SCOPE_SHOW_WINDOWS != 0 {
+        names.push("show_windows");
+    }
+    if scopes & SCOPE_CAPTURE_WINDOWS != 0 {
+        names.push("capture_windows");
+    }
+    names
+}
+
+fn pending_next_steps(pending: &PendingSession, switching: bool) -> Vec<String> {
+    let target_id = &pending.identity.target_id;
+    let has_show = (pending.connection.scopes() & SCOPE_SHOW_WINDOWS) != 0;
+    if !has_show {
+        return vec![format!(
+            "待确认目标 {target_id} 缺少「显示窗口」(ShowWindows) 权限，无法在零参数多目标模式下展示黄色外框完成绑定；请引导用户在目标 QKeyMapper 的「Agent / MCP 控制」窗口点击「授权窗口权限」勾选「显示窗口」后重新调用 qkm_connect(target_id=\"{target_id}\")，或改用 --executable 与 --persistent-target 固定单目标模式。"
+        )];
+    }
+    match &pending.display {
+        None => {
+            let prefix = if switching {
+                format!("正在切换至待确认目标 {target_id}（既有目标绑定仍保持）；")
+            } else {
+                format!("目标 {target_id} 已完成配对认证，尚未完成目标窗口绑定；")
+            };
+            vec![format!(
+                "{prefix}该目标已具备 ShowWindows 权限，请立即调用 qkm_show_target_window(target_id=\"{target_id}\") 展示 4px 黄色闪烁外框并请用户目视确认，随后调用 qkm_confirm_target_binding 完成绑定。"
+            )]
+        }
+        Some(disp) if !disp.foreground_verified => vec![format!(
+            "目标 {target_id}（display_id=\"{}\"）已展示黄色外框，但尚未核实其位于系统前台；请引导用户点击目标 QKeyMapper 窗口使其置前，再调用 qkm_observe_target_window(target_id=\"{target_id}\", display_id=\"{}\") 取得 display_foreground_verified=true 后调用 qkm_confirm_target_binding(action=\"confirm\") 完成绑定。",
+            disp.display_id, disp.display_id
+        )],
+        Some(disp) => vec![format!(
+            "目标 {target_id}（display_id=\"{}\"）已展示黄色外框并核实位于前台；经用户确认无误后，请调用 qkm_confirm_target_binding(action=\"confirm\", target_id=\"{target_id}\", display_id=\"{}\") 完成绑定（如非目标窗口可传 action=\"deny\" 或 \"cancel\"）。",
+            disp.display_id, disp.display_id
+        )],
+    }
+}
+
 impl SessionContext {
     fn new(mode: LaunchMode) -> Self {
         Self {
@@ -270,13 +326,16 @@ impl SessionContext {
 
     fn status_json(&self) -> Value {
         let pending_json = self.pending.as_ref().map(|p| {
+            let scopes = p.connection.scopes();
             json!({
                 "target_id": p.identity.target_id,
                 "instance": p.identity.instance,
                 "executable": p.resolved.executable.to_string_lossy(),
                 "discovery_path": p.resolved.discovery_path.to_string_lossy(),
                 "credential_mode": p.resolved.credential_mode.as_str(),
-                "scopes": p.connection.scopes(),
+                "scopes": scopes,
+                "scope_names": scope_names(scopes),
+                "has_show_windows": (scopes & SCOPE_SHOW_WINDOWS) != 0,
                 "display_id": p.display.as_ref().map(|d| d.display_id.as_str()),
                 "display_generation": p.display.as_ref().map(|d| d.display_generation),
                 "foreground_verified": p.display.as_ref().is_some_and(|d| d.foreground_verified),
@@ -286,6 +345,7 @@ impl SessionContext {
             let mut info = bound.connection.info();
             info["mode"] = self.mode_str().into();
             info["bound"] = true.into();
+            info["scope_names"] = json!(scope_names(bound.connection.scopes()));
             info["target_id"] = bound.identity.target_id.clone().into();
             info["executable"] = bound.resolved.executable.to_string_lossy().into_owned().into();
             info["discovery_path"] = bound
@@ -296,20 +356,22 @@ impl SessionContext {
                 .into();
             info["credential_mode"] = bound.resolved.credential_mode.as_str().into();
             info["bound_at_unix"] = bound.bound_at_unix.into();
-            if let Some(pending) = pending_json {
+            if let (Some(pending_ref), Some(pending)) = (self.pending.as_ref(), pending_json) {
                 info["pending"] = pending;
                 info["switching"] = true.into();
+                info["next_steps"] = json!(pending_next_steps(pending_ref, true));
             }
             if let Some(err) = &self.last_error {
                 info["last_error"] = err.clone().into();
             }
             info
-        } else if let Some(pending) = pending_json {
+        } else if let (Some(pending_ref), Some(pending)) = (self.pending.as_ref(), pending_json) {
             let mut value = json!({
                 "status": "pending_confirmation",
                 "mode": self.mode_str(),
                 "bound": false,
                 "pending": pending,
+                "next_steps": pending_next_steps(pending_ref, false),
             });
             if let Some(err) = &self.last_error {
                 value["last_error"] = err.clone().into();
@@ -520,6 +582,16 @@ impl Bridge {
         if let Err(error) = result {
             state["ok"] = false.into();
             state["error"] = error.code.into();
+        } else {
+            let is_multi = state["mode"].as_str() == Some("multi_target");
+            let step = if pair && is_multi {
+                "异步配对请求已入队（此时返回的 status 可能尚未刷新）；请调用 qkm_get_connection_state 确认实际状态，并提醒用户在 60 秒内到目标 QKeyMapper「Agent / MCP 控制」核对程序路径、勾选所需业务权限及「显示窗口」(ShowWindows) 后点击批准。用户回复已批准后，请再次查询 qkm_get_connection_state 并按 next_steps 完成目标窗口确认绑定。"
+            } else if pair {
+                "异步配对请求已入队（此时返回的 status 可能尚未刷新）；请调用 qkm_get_connection_state 确认实际状态，并提醒用户在 60 秒内到目标 QKeyMapper「Agent / MCP 控制」核对程序路径与最小权限后点击批准（单目标模式普通读写不要求勾选「显示窗口」）；批准后会话将自动绑定可用。"
+            } else {
+                "异步连接请求已入队（此时返回的 status 可能尚未刷新）；请随后调用 qkm_get_connection_state 查看实际连接／绑定状态并按返回字段或 next_steps 继续。"
+            };
+            state["next_steps"] = json!([step]);
         }
         state
     }
@@ -992,6 +1064,9 @@ fn perform(
                     "mode": ctx.mode_str(),
                     "bound": ctx.bound.is_some(),
                     "target_id": resolved_id,
+                    "next_steps": [
+                        "正在等待用户在目标 QKeyMapper「Agent / MCP 控制」窗口 60 秒内核对程序路径并批准配对；请暂停操作，待用户回复已批准后再调用 qkm_get_connection_state 核实状态并继续。"
+                    ],
                 });
                 if let Some(b) = &ctx.bound {
                     st["instance"] = b.identity.instance.clone().into();
@@ -1005,6 +1080,14 @@ fn perform(
                 st["pending_status"] = "pairing_required".into();
                 st["pending_target_id"] = resolved_id.clone().into();
                 st["pending_credential_mode"] = resolved.credential_mode.as_str().into();
+                let pairing_step = if ctx.is_multi_target() {
+                    format!(
+                        "目标 {resolved_id} 尚无有效配对凭据；请调用 qkm_request_pairing(target_id=\"{resolved_id}\") 发起配对，并提醒用户在目标 QKeyMapper 审批窗口核对程序路径、勾选所需业务权限及「显示窗口」(ShowWindows)。"
+                    )
+                } else {
+                    "当前固定目标尚无有效配对凭据；请调用 qkm_request_pairing 发起配对，并提醒用户在目标 QKeyMapper 审批窗口核对程序路径并按最小权限原则勾选所需权限后批准（单目标模式普通读写不要求勾选「显示窗口」）。".to_owned()
+                };
+                st["next_steps"] = json!([pairing_step]);
                 if lost {
                     ctx.last_error = Some("prior_binding_lost".to_owned());
                     st["status"] = "disconnected".into();
@@ -3341,5 +3424,194 @@ mod tests {
         });
         bridge.stop();
         worker_thread.join().unwrap();
+    }
+
+    fn make_mock_pending_with_scopes(
+        instance: [u8; 16],
+        discovery_path: PathBuf,
+        scopes: u16,
+    ) -> (PendingSession, crate::native::MockPipeServer) {
+        let own = own_identity().unwrap();
+        let fid = file_identity(&own.executable).unwrap();
+        let resolved = ResolvedTarget {
+            executable: own.executable.clone(),
+            discovery_path,
+            credential_mode: CredentialMode::LegacyV1,
+            root_binding: None,
+            parent_binding: None,
+        };
+        let (pipe, server) = crate::native::MockPipeServer::spawn(instance, |method, _| {
+            json!({"ok": true, "result": {"method": method}})
+        });
+        let connection = Connection::from_pipe_for_test(pipe, resolved.clone(), fid, scopes);
+        let identity = SessionIdentity {
+            target_id: resolved.target_id(),
+            instance: lower_hex(&instance),
+            stamp: own.stamp,
+            file_id: fid,
+        };
+        (
+            PendingSession {
+                connection,
+                identity,
+                resolved,
+                display: None,
+            },
+            server,
+        )
+    }
+
+    #[test]
+    fn scope_names_decodes_known_scope_bits() {
+        assert!(scope_names(0).is_empty());
+        assert_eq!(scope_names(1 | 2), vec!["read", "configure"]);
+        assert_eq!(
+            scope_names(1 | 2 | 4 | 128 | 256),
+            vec!["read", "configure", "run_mapping", "show_windows", "capture_windows"]
+        );
+    }
+
+    #[test]
+    fn status_json_pending_confirmation_and_switching_guidance() {
+        let mut inst_a = [0u8; 16];
+        let mut inst_b = [0u8; 16];
+        let mut inst_c = [0u8; 16];
+        getrandom::fill(&mut inst_a).unwrap();
+        getrandom::fill(&mut inst_b).unwrap();
+        getrandom::fill(&mut inst_c).unwrap();
+
+        let (bound_a, _srv_a) = make_mock_bound(
+            inst_a,
+            PathBuf::from(r"C:\tmp\qkm-guidance-a\instance.json"),
+            |method, _| json!({"ok": true, "result": {"method": method}}),
+        );
+        let (pending_no_show, _srv_b) = make_mock_pending_with_scopes(
+            inst_b,
+            PathBuf::from(r"C:\tmp\qkm-guidance-b\instance.json"),
+            1 | 2,
+        );
+        let b_id = pending_no_show.identity.target_id.clone();
+
+        let mut ctx = SessionContext::new(LaunchMode::MultiTarget {
+            discovery_root: None,
+        });
+
+        // 1. Unbound pending without ShowWindows -> instructs granting ShowWindows.
+        ctx.pending = Some(pending_no_show);
+        let st_no_show = ctx.status_json();
+        assert_eq!(st_no_show["status"], "pending_confirmation");
+        assert_eq!(st_no_show["bound"], false);
+        assert_eq!(st_no_show["pending"]["has_show_windows"], false);
+        assert_eq!(st_no_show["pending"]["scope_names"], json!(["read", "configure"]));
+        let step_no_show = st_no_show["next_steps"][0].as_str().unwrap();
+        assert!(step_no_show.contains(&b_id), "{step_no_show}");
+        assert!(step_no_show.contains("授权窗口权限"), "{step_no_show}");
+        assert!(step_no_show.contains("ShowWindows"), "{step_no_show}");
+
+        // 2. Unbound pending with ShowWindows, no display yet -> instructs qkm_show_target_window.
+        let (pending_with_show, _srv_c) = make_mock_pending_with_scopes(
+            inst_c,
+            PathBuf::from(r"C:\tmp\qkm-guidance-c\instance.json"),
+            1 | 2 | 128 | 256,
+        );
+        let c_id = pending_with_show.identity.target_id.clone();
+        ctx.pending = Some(pending_with_show);
+        let st_show = ctx.status_json();
+        assert_eq!(st_show["status"], "pending_confirmation");
+        assert_eq!(st_show["pending"]["has_show_windows"], true);
+        assert_eq!(
+            st_show["pending"]["scope_names"],
+            json!(["read", "configure", "show_windows", "capture_windows"])
+        );
+        let step_show = st_show["next_steps"][0].as_str().unwrap();
+        assert!(step_show.contains("qkm_show_target_window"), "{step_show}");
+        assert!(step_show.contains(&c_id), "{step_show}");
+
+        // 3. Display shown but foreground not verified -> instructs qkm_observe_target_window.
+        let disp_id = "d".repeat(32);
+        ctx.pending.as_mut().unwrap().display = Some(DisplayState {
+            display_id: disp_id.clone(),
+            display_generation: 1,
+            expires_at: Instant::now() + Duration::from_secs(60),
+            foreground_verified: false,
+            last_observation: None,
+        });
+        let st_unverified = ctx.status_json();
+        let step_unverified = st_unverified["next_steps"][0].as_str().unwrap();
+        assert!(step_unverified.contains("qkm_observe_target_window"), "{step_unverified}");
+        assert!(step_unverified.contains(&disp_id), "{step_unverified}");
+
+        // 4. Display shown and foreground verified -> instructs qkm_confirm_target_binding.
+        ctx.pending
+            .as_mut()
+            .unwrap()
+            .display
+            .as_mut()
+            .unwrap()
+            .foreground_verified = true;
+        let st_verified = ctx.status_json();
+        let step_verified = st_verified["next_steps"][0].as_str().unwrap();
+        assert!(step_verified.contains("qkm_confirm_target_binding"), "{step_verified}");
+        assert!(step_verified.contains(&c_id), "{step_verified}");
+        assert!(step_verified.contains(&disp_id), "{step_verified}");
+
+        // 5. Switching mode: bound A + pending C (ShowWindows=true, display=None).
+        ctx.pending.as_mut().unwrap().display = None;
+        ctx.bound = Some(bound_a);
+        let st_switch_ok = ctx.status_json();
+        assert_eq!(st_switch_ok["status"], "connected");
+        assert_eq!(st_switch_ok["bound"], true);
+        assert_eq!(st_switch_ok["switching"], true);
+        assert_eq!(
+            st_switch_ok["scope_names"],
+            json!(["read", "configure", "show_windows"])
+        );
+        assert_eq!(st_switch_ok["pending"]["target_id"], c_id);
+        assert_eq!(st_switch_ok["pending"]["has_show_windows"], true);
+        let step_switch_ok = st_switch_ok["next_steps"][0].as_str().unwrap();
+        assert!(step_switch_ok.contains(&c_id), "{step_switch_ok}");
+        assert!(step_switch_ok.contains("qkm_show_target_window"), "{step_switch_ok}");
+
+        // 6. Switching mode: bound A + pending D (ShowWindows=false).
+        let mut inst_d = [0u8; 16];
+        getrandom::fill(&mut inst_d).unwrap();
+        let (pending_b2, _srv_b2) = make_mock_pending_with_scopes(
+            inst_d,
+            PathBuf::from(r"C:\tmp\qkm-guidance-b2\instance.json"),
+            1,
+        );
+        let b2_id = pending_b2.identity.target_id.clone();
+        ctx.pending = Some(pending_b2);
+        let st_switch_no_show = ctx.status_json();
+        assert_eq!(st_switch_no_show["status"], "connected");
+        assert_eq!(st_switch_no_show["switching"], true);
+        assert_eq!(st_switch_no_show["pending"]["has_show_windows"], false);
+        let step_switch_no_show = st_switch_no_show["next_steps"][0].as_str().unwrap();
+        assert!(step_switch_no_show.contains(&b2_id), "{step_switch_no_show}");
+        assert!(step_switch_no_show.contains("授权窗口权限"), "{step_switch_no_show}");
+    }
+
+    #[test]
+    fn connect_async_enqueue_includes_polling_next_steps() {
+        for (mode_str, pair, expect_substr) in [
+            ("multi_target", true, "ShowWindows"),
+            ("single_target", true, "单目标模式"),
+            ("multi_target", false, "qkm_get_connection_state"),
+            ("single_target", false, "qkm_get_connection_state"),
+        ] {
+            let (sender, _queue) = mpsc::channel();
+            let state = Arc::new(Mutex::new(State {
+                status: json!({"status": "disconnected", "mode": mode_str, "bound": false}),
+                active: None,
+                closing: false,
+                stopped: false,
+            }));
+            let bridge = Bridge { state, sender };
+            let resp = bridge.connect(pair, None);
+            assert_eq!(resp["accepted"], true);
+            let step = resp["next_steps"][0].as_str().unwrap();
+            assert!(step.contains("qkm_get_connection_state"), "{mode_str}/{pair}: {step}");
+            assert!(step.contains(expect_substr), "{mode_str}/{pair}: {step}");
+        }
     }
 }

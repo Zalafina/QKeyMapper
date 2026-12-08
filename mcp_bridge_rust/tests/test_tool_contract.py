@@ -101,6 +101,15 @@ async def check_contract(exe):
              "source_tab_ref": tab, "save_policy": "start_only"}
     for mode in ("legacy", "2026-07-28"):
         async with Client(config(exe), mode=mode, cache=None) as client:
+            if mode == "legacy":
+                assert isinstance(client.instructions, str)
+                for needle in (
+                    "single-target mode",
+                    "qkm_connect",
+                    "qkm_get_connection_state",
+                    "ShowWindows is not required",
+                ):
+                    assert needle in client.instructions, client.instructions
             tools = (await client.list_tools()).tools
             assert len(tools) == len(TOOLS)
             assert metadata(tools) == [tool for tool in catalog["tools"] if tool["name"] in TOOLS]
@@ -1789,6 +1798,17 @@ async def check_contract(exe):
             multi_params = StdioServerParameters(
                 command=str(exe), args=["--multi-target", "--discovery-root", empty_root])
             async with Client(multi_params, mode=mode, cache=None) as client:
+                if mode == "legacy":
+                    assert isinstance(client.instructions, str)
+                    for needle in (
+                        "multi-target mode",
+                        "qkm_list_targets",
+                        "qkm_get_connection_state",
+                        "pending.has_show_windows",
+                        "switching=true",
+                        "qkm_show_target_window",
+                    ):
+                        assert needle in client.instructions, client.instructions
                 tools = (await client.list_tools()).tools
                 assert len(tools) == len(TOOLS)
                 conn_state = await client.call_tool("qkm_get_connection_state", {})
@@ -1805,6 +1825,10 @@ async def check_contract(exe):
                 assert gated.structured_content["error"] == "target_not_bound"
             zero_arg_params = StdioServerParameters(command=str(exe), args=[])
             async with Client(zero_arg_params, mode=mode, cache=None) as client:
+                if mode == "legacy":
+                    assert isinstance(client.instructions, str)
+                    assert "multi-target mode" in client.instructions
+                    assert "qkm_show_target_window" in client.instructions
                 conn_state = await client.call_tool("qkm_get_connection_state", {})
                 assert conn_state.is_error is False
                 assert conn_state.structured_content["mode"] == "multi_target"
