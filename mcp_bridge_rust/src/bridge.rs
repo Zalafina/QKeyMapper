@@ -93,9 +93,32 @@ enum Command {
 
 struct State {
     status: Value,
+    pending_display_expires_at: Option<Instant>,
     active: Option<Cancel>,
     closing: bool,
     stopped: bool,
+}
+
+impl State {
+    fn new(status: Value) -> Self {
+        Self {
+            status,
+            pending_display_expires_at: None,
+            active: None,
+            closing: false,
+            stopped: false,
+        }
+    }
+
+    fn publish(&mut self, status: Value, pending_display_expires_at: Option<Instant>) {
+        self.status = status;
+        self.pending_display_expires_at = pending_display_expires_at;
+    }
+
+    fn publish_ctx(&mut self, ctx: &SessionContext) {
+        let (status, expires_at) = ctx.status_snapshot_at(Instant::now());
+        self.publish(status, expires_at);
+    }
 }
 
 #[derive(Clone)]
@@ -200,34 +223,58 @@ fn scope_names(scopes: u16) -> Vec<&'static str> {
     names
 }
 
-fn pending_next_steps(pending: &PendingSession, switching: bool) -> Vec<String> {
-    let target_id = &pending.identity.target_id;
-    let has_show = (pending.connection.scopes() & SCOPE_SHOW_WINDOWS) != 0;
-    if !has_show {
+fn format_pending_next_steps(
+    target_id: &str,
+    has_show_windows: bool,
+    active_display: Option<(&str, bool)>,
+    switching: bool,
+    expired: bool,
+) -> Vec<String> {
+    if !has_show_windows {
         return vec![format!(
             "待确认目标 {target_id} 缺少「显示窗口」(ShowWindows) 权限，无法在零参数多目标模式下展示黄色外框完成绑定；请引导用户在目标 QKeyMapper 的「Agent / MCP 控制」窗口点击「授权窗口权限」勾选「显示窗口」后重新调用 qkm_connect(target_id=\"{target_id}\")，或改用 --executable 与 --persistent-target 固定单目标模式。"
         )];
     }
-    match &pending.display {
+    match active_display {
         None => {
-            let prefix = if switching {
+            let prefix = if switching && expired {
+                format!("正在切换至待确认目标 {target_id}（既有目标绑定仍保持），原黄色外框展示已超过 5 分钟有效期；")
+            } else if expired {
+                format!("目标 {target_id} 的原黄色外框展示已超过 5 分钟有效期；")
+            } else if switching {
                 format!("正在切换至待确认目标 {target_id}（既有目标绑定仍保持）；")
             } else {
                 format!("目标 {target_id} 已完成配对认证，尚未完成目标窗口绑定；")
             };
+            let verb = if expired { "请重新调用" } else { "请立即调用" };
             vec![format!(
-                "{prefix}该目标已具备 ShowWindows 权限，请立即调用 qkm_show_target_window(target_id=\"{target_id}\") 展示 4px 黄色闪烁外框并请用户目视确认，随后调用 qkm_confirm_target_binding 完成绑定。"
+                "{prefix}该目标已具备 ShowWindows 权限，{verb} qkm_show_target_window(target_id=\"{target_id}\") 展示 4px 黄色闪烁外框并请用户目视确认，核实前台后再用本次 display_id 调用 qkm_confirm_target_binding(action=\"confirm\", target_id=\"{target_id}\", display_id=...) 完成绑定。"
             )]
         }
-        Some(disp) if !disp.foreground_verified => vec![format!(
-            "目标 {target_id}（display_id=\"{}\"）已展示黄色外框，但尚未核实其位于系统前台；请引导用户点击目标 QKeyMapper 窗口使其置前，再调用 qkm_observe_target_window(target_id=\"{target_id}\", display_id=\"{}\") 取得 display_foreground_verified=true 后调用 qkm_confirm_target_binding(action=\"confirm\") 完成绑定。",
-            disp.display_id, disp.display_id
+        Some((display_id, false)) => vec![format!(
+            "目标 {target_id}（display_id=\"{display_id}\"）已展示黄色外框，但尚未核实其位于系统前台；请引导用户点击目标 QKeyMapper 窗口使其置前，再调用 qkm_observe_target_window(target_id=\"{target_id}\", display_id=\"{display_id}\") 取得 display_foreground_verified=true，经用户确认无误后再调用 qkm_confirm_target_binding(action=\"confirm\", target_id=\"{target_id}\", display_id=\"{display_id}\") 完成绑定（如非目标窗口可传 action=\"deny\" 或 \"cancel\"）。"
         )],
-        Some(disp) => vec![format!(
-            "目标 {target_id}（display_id=\"{}\"）已展示黄色外框并核实位于前台；经用户确认无误后，请调用 qkm_confirm_target_binding(action=\"confirm\", target_id=\"{target_id}\", display_id=\"{}\") 完成绑定（如非目标窗口可传 action=\"deny\" 或 \"cancel\"）。",
-            disp.display_id, disp.display_id
+        Some((display_id, true)) => vec![format!(
+            "目标 {target_id}（display_id=\"{display_id}\"）已展示黄色外框并核实位于前台；经用户确认无误后，请调用 qkm_confirm_target_binding(action=\"confirm\", target_id=\"{target_id}\", display_id=\"{display_id}\") 完成绑定（如非目标窗口可传 action=\"deny\" 或 \"cancel\"）。"
         )],
     }
+}
+
+fn pending_next_steps_at(pending: &PendingSession, switching: bool, now: Instant) -> Vec<String> {
+    let has_show = (pending.connection.scopes() & SCOPE_SHOW_WINDOWS) != 0;
+    let active_disp = pending
+        .display
+        .as_ref()
+        .filter(|d| now < d.expires_at)
+        .map(|d| (d.display_id.as_str(), d.foreground_verified));
+    let expired = pending.display.is_some() && active_disp.is_none();
+    format_pending_next_steps(
+        &pending.identity.target_id,
+        has_show,
+        active_disp,
+        switching,
+        expired,
+    )
 }
 
 impl SessionContext {
@@ -325,8 +372,15 @@ impl SessionContext {
     }
 
     fn status_json(&self) -> Value {
+        self.status_snapshot_at(Instant::now()).0
+    }
+
+    fn status_snapshot_at(&self, now: Instant) -> (Value, Option<Instant>) {
+        let mut pending_expires_at = None;
         let pending_json = self.pending.as_ref().map(|p| {
             let scopes = p.connection.scopes();
+            let active_disp = p.display.as_ref().filter(|d| now < d.expires_at);
+            pending_expires_at = active_disp.map(|d| d.expires_at);
             json!({
                 "target_id": p.identity.target_id,
                 "instance": p.identity.instance,
@@ -336,9 +390,9 @@ impl SessionContext {
                 "scopes": scopes,
                 "scope_names": scope_names(scopes),
                 "has_show_windows": (scopes & SCOPE_SHOW_WINDOWS) != 0,
-                "display_id": p.display.as_ref().map(|d| d.display_id.as_str()),
-                "display_generation": p.display.as_ref().map(|d| d.display_generation),
-                "foreground_verified": p.display.as_ref().is_some_and(|d| d.foreground_verified),
+                "display_id": active_disp.map(|d| d.display_id.as_str()),
+                "display_generation": active_disp.map(|d| d.display_generation),
+                "foreground_verified": active_disp.is_some_and(|d| d.foreground_verified),
             })
         });
         if let Some(bound) = &self.bound {
@@ -359,24 +413,24 @@ impl SessionContext {
             if let (Some(pending_ref), Some(pending)) = (self.pending.as_ref(), pending_json) {
                 info["pending"] = pending;
                 info["switching"] = true.into();
-                info["next_steps"] = json!(pending_next_steps(pending_ref, true));
+                info["next_steps"] = json!(pending_next_steps_at(pending_ref, true, now));
             }
             if let Some(err) = &self.last_error {
                 info["last_error"] = err.clone().into();
             }
-            info
+            (info, pending_expires_at)
         } else if let (Some(pending_ref), Some(pending)) = (self.pending.as_ref(), pending_json) {
             let mut value = json!({
                 "status": "pending_confirmation",
                 "mode": self.mode_str(),
                 "bound": false,
                 "pending": pending,
-                "next_steps": pending_next_steps(pending_ref, false),
+                "next_steps": pending_next_steps_at(pending_ref, false, now),
             });
             if let Some(err) = &self.last_error {
                 value["last_error"] = err.clone().into();
             }
-            value
+            (value, pending_expires_at)
         } else {
             let mut value = json!({
                 "status": "disconnected",
@@ -386,7 +440,7 @@ impl SessionContext {
             if let Some(err) = &self.last_error {
                 value["last_error"] = err.clone().into();
             }
-            value
+            (value, None)
         }
     }
 
@@ -512,12 +566,11 @@ impl Worker {
             LaunchMode::MultiTarget { .. } => "multi_target",
         };
         let (sender, queue) = mpsc::channel();
-        let state = Arc::new(Mutex::new(State {
-            status: json!({"status": "disconnected", "mode": mode_str, "bound": false}),
-            active: None,
-            closing: false,
-            stopped: false,
-        }));
+        let state = Arc::new(Mutex::new(State::new(json!({
+            "status": "disconnected",
+            "mode": mode_str,
+            "bound": false
+        }))));
         let client = Bridge {
             state: state.clone(),
             sender,
@@ -548,8 +601,34 @@ impl Drop for Worker {
 
 impl Bridge {
     pub fn state(&self) -> Value {
+        self.state_at(Instant::now())
+    }
+
+    fn state_at(&self, now: Instant) -> Value {
         let inner = self.state.lock().unwrap();
         let mut result = inner.status.clone();
+        if inner
+            .pending_display_expires_at
+            .is_some_and(|exp| now >= exp)
+        {
+            let switching = result["switching"].as_bool() == Some(true);
+            let expired_target = result.get_mut("pending").and_then(Value::as_object_mut).and_then(|pending| {
+                let target_id = pending.get("target_id")?.as_str()?.to_owned();
+                let has_show = pending
+                    .get("has_show_windows")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                pending.insert("display_id".to_owned(), Value::Null);
+                pending.insert("display_generation".to_owned(), Value::Null);
+                pending.insert("foreground_verified".to_owned(), false.into());
+                Some((target_id, has_show))
+            });
+            if let Some((target_id, has_show)) = expired_target {
+                result["next_steps"] = json!(format_pending_next_steps(
+                    &target_id, has_show, None, switching, true,
+                ));
+            }
+        }
         result["busy"] = (inner.active.is_some() || inner.closing).into();
         result
     }
@@ -790,7 +869,7 @@ fn run_command_loop(
                             if let Some(p) = &ctx.pending {
                                 st["pending_target_id"] = p.identity.target_id.clone().into();
                             }
-                            state.lock().unwrap().status = st;
+                            state.lock().unwrap().publish(st, None);
                             Err(error)
                         } else {
                             // Candidate/historical operations never destroy a healthy bound session,
@@ -798,7 +877,7 @@ fn run_command_loop(
                             let (preserved, lost) = verify_prior_bound(ctx);
                             if lost {
                                 ctx.last_error = Some("prior_binding_lost".to_owned());
-                                let mut st = ctx.status_json();
+                                let (mut st, exp) = ctx.status_snapshot_at(Instant::now());
                                 if ctx.bound.is_none() && ctx.pending.is_none() {
                                     st["status"] = "disconnected".into();
                                 }
@@ -806,7 +885,7 @@ fn run_command_loop(
                                 st["candidate_error"] = error.code.into();
                                 st["prior_binding_preserved"] = false.into();
                                 st["prior_binding_lost"] = true.into();
-                                state.lock().unwrap().status = st;
+                                state.lock().unwrap().publish(st, exp);
                                 Ok(json!({
                                     "ok": false,
                                     "error": "prior_binding_lost",
@@ -816,7 +895,7 @@ fn run_command_loop(
                                 }))
                             } else {
                                 ctx.last_error = Some(error.code.to_owned());
-                                let mut st = ctx.status_json();
+                                let (mut st, exp) = ctx.status_snapshot_at(Instant::now());
                                 if ctx.bound.is_none() && ctx.pending.is_none() {
                                     st["status"] = if error.code == "cancelled" {
                                         "disconnected"
@@ -831,7 +910,7 @@ fn run_command_loop(
                                     st["prior_binding_preserved"] = true.into();
                                     st["prior_binding_lost"] = false.into();
                                 }
-                                state.lock().unwrap().status = st;
+                                state.lock().unwrap().publish(st, exp);
                                 if preserved {
                                     Ok(json!({
                                         "ok": false,
@@ -860,7 +939,7 @@ fn run_command_loop(
                 ctx.has_switched_targets = false;
                 ctx.last_error = None;
                 let mut inner = state.lock().unwrap();
-                inner.status = ctx.status_json();
+                inner.publish_ctx(&ctx);
                 inner.closing = false;
                 if matches!(command, Command::Stop) {
                     break;
@@ -872,12 +951,14 @@ fn run_command_loop(
 
 fn require_bound<'a>(ctx: &'a mut SessionContext) -> std::result::Result<&'a mut BoundSession, Value> {
     if ctx.bound.is_none() {
-        let code = if ctx.is_multi_target() {
-            "target_not_bound"
-        } else {
-            "not_connected"
-        };
-        return Err(json!({"ok": false, "error": code}));
+        if ctx.is_multi_target() {
+            let mut err = json!({"ok": false, "error": "target_not_bound"});
+            if let Some(pending) = &ctx.pending {
+                err["next_steps"] = json!(pending_next_steps_at(pending, false, Instant::now()));
+            }
+            return Err(err);
+        }
+        return Err(json!({"ok": false, "error": "not_connected"}));
     }
     let bound = ctx.bound.as_mut().unwrap();
     if let Err(err) = bound.connection.verify_pipe() {
@@ -1003,7 +1084,7 @@ fn perform(
                 None
             };
             let value = ctx.list_targets()?;
-            state.lock().unwrap().status = ctx.status_json();
+            state.lock().unwrap().publish_ctx(ctx);
             Ok(value)
         }
         Operation::ImportTarget {
@@ -1022,14 +1103,14 @@ fn perform(
                     } else {
                         None
                     };
-                    state.lock().unwrap().status = ctx.status_json();
+                    state.lock().unwrap().publish_ctx(ctx);
                     Ok(json!({"ok": true, "result": {"target": cand.to_json()}}))
                 }
                 Err(err) => {
                     if lost {
                         ctx.last_error = Some("prior_binding_lost".to_owned());
                     }
-                    state.lock().unwrap().status = ctx.status_json();
+                    state.lock().unwrap().publish_ctx(ctx);
                     Ok(json!({"ok": false, "error": err.code}))
                 }
             }
@@ -1056,7 +1137,7 @@ fn perform(
             {
                 let mut st = ctx.status_json();
                 st["status"] = "connecting".into();
-                state.lock().unwrap().status = st;
+                state.lock().unwrap().publish(st, None);
             }
             let connected = Connection::connect_resolved(&resolved, pair, cancel, || {
                 let mut st = json!({
@@ -1071,7 +1152,7 @@ fn perform(
                 if let Some(b) = &ctx.bound {
                     st["instance"] = b.identity.instance.clone().into();
                 }
-                state.lock().unwrap().status = st;
+                state.lock().unwrap().publish(st, None);
             })?;
 
             let Some(connection) = connected else {
@@ -1104,7 +1185,7 @@ fn perform(
                     st["prior_binding_preserved"] = preserved.into();
                     st["prior_binding_lost"] = false.into();
                 }
-                state.lock().unwrap().status = st.clone();
+                state.lock().unwrap().publish(st.clone(), None);
                 return Ok(st);
             };
 
@@ -1137,7 +1218,7 @@ fn perform(
                     display: None,
                 });
                 let st = ctx.status_json();
-                state.lock().unwrap().status = st.clone();
+                state.lock().unwrap().publish(st.clone(), None);
                 Ok(st)
             } else {
                 // If the previously bound process restarted (same target_id, changed identity),
@@ -1164,7 +1245,7 @@ fn perform(
                     st["prior_binding_preserved"] = true.into();
                     st["prior_binding_lost"] = false.into();
                 }
-                state.lock().unwrap().status = st.clone();
+                state.lock().unwrap().publish(st.clone(), None);
                 Ok(st)
             }
         }
@@ -1218,11 +1299,11 @@ fn perform(
                 if lost {
                     prior_lost = true;
                     ctx.last_error = Some("prior_binding_lost".to_owned());
-                    let mut st = ctx.status_json();
+                    let (mut st, exp) = ctx.status_snapshot_at(Instant::now());
                     st["error"] = "prior_binding_lost".into();
                     st["prior_binding_preserved"] = false.into();
                     st["prior_binding_lost"] = true.into();
-                    state.lock().unwrap().status = st;
+                    state.lock().unwrap().publish(st, exp);
                     if response["ok"].as_bool() != Some(true) {
                         let candidate_error = response["error"]
                             .as_str()
@@ -1240,7 +1321,7 @@ fn perform(
             }
             if !prior_lost {
                 ctx.last_error = None;
-                state.lock().unwrap().status = ctx.status_json();
+                state.lock().unwrap().publish_ctx(ctx);
             }
             Ok(response)
         }
@@ -1311,11 +1392,11 @@ fn perform(
                 if lost {
                     prior_lost = true;
                     ctx.last_error = Some("prior_binding_lost".to_owned());
-                    let mut st = ctx.status_json();
+                    let (mut st, exp) = ctx.status_snapshot_at(Instant::now());
                     st["error"] = "prior_binding_lost".into();
                     st["prior_binding_preserved"] = false.into();
                     st["prior_binding_lost"] = true.into();
-                    state.lock().unwrap().status = st;
+                    state.lock().unwrap().publish(st, exp);
                     if response["ok"].as_bool() != Some(true) {
                         let candidate_error = response["error"]
                             .as_str()
@@ -1333,7 +1414,7 @@ fn perform(
             }
             if !prior_lost {
                 ctx.last_error = None;
-                state.lock().unwrap().status = ctx.status_json();
+                state.lock().unwrap().publish_ctx(ctx);
             }
             Ok(response)
         }
@@ -1350,7 +1431,7 @@ fn perform(
                 cancel,
                 touched_bound,
             )?;
-            let mut st = ctx.status_json();
+            let (mut st, exp) = ctx.status_snapshot_at(Instant::now());
             if value["prior_binding_lost"].as_bool() == Some(true) {
                 st["error"] = "prior_binding_lost".into();
                 if let Some(cand_err) = value.get("candidate_error").and_then(Value::as_str) {
@@ -1359,7 +1440,7 @@ fn perform(
                 st["prior_binding_preserved"] = false.into();
                 st["prior_binding_lost"] = true.into();
             }
-            state.lock().unwrap().status = st;
+            state.lock().unwrap().publish(st, exp);
             Ok(value)
         }
         Operation::ExportBackup {
@@ -1372,7 +1453,7 @@ fn perform(
             let bound = match require_bound(ctx) {
                 Ok(b) => b,
                 Err(err_val) => {
-                    state.lock().unwrap().status = ctx.status_json();
+                    state.lock().unwrap().publish_ctx(ctx);
                     return Ok(err_val);
                 }
             };
@@ -1380,7 +1461,7 @@ fn perform(
             *touched_bound = true;
             let mut response = bound.connection.call(method, arguments, cancel)?;
             let instance = bound.connection.instance();
-            state.lock().unwrap().status = ctx.status_json();
+            state.lock().unwrap().publish_ctx(ctx);
             if response["ok"].as_bool() != Some(true) {
                 return Ok(response);
             }
@@ -1421,7 +1502,7 @@ fn perform(
             let bound = match require_bound(ctx) {
                 Ok(b) => b,
                 Err(err_val) => {
-                    state.lock().unwrap().status = ctx.status_json();
+                    state.lock().unwrap().publish_ctx(ctx);
                     return Ok(err_val);
                 }
             };
@@ -1453,14 +1534,14 @@ fn perform(
             if let Some(op_id) = extract_operation_id(&response) {
                 ctx.record_operation(op_id);
             }
-            state.lock().unwrap().status = ctx.status_json();
+            state.lock().unwrap().publish_ctx(ctx);
             Ok(response)
         }
         Operation::Request(method, arguments) => {
             // Always enforce mode and bound-session gate first (preserves SingleTarget
             // not_connected and MultiTarget target_not_bound after disconnect or unbind).
             if let Err(err_val) = require_bound(ctx) {
-                state.lock().unwrap().status = ctx.status_json();
+                state.lock().unwrap().publish_ctx(ctx);
                 return Ok(err_val);
             }
 
@@ -1468,7 +1549,7 @@ fn perform(
             if let Some(requested_instance) = arguments.get("instance").and_then(Value::as_str)
                 && requested_instance != bound_instance
             {
-                state.lock().unwrap().status = ctx.status_json();
+                state.lock().unwrap().publish_ctx(ctx);
                 return Ok(json!({
                     "ok": false,
                     "error": "target_mismatch",
@@ -1519,14 +1600,14 @@ fn perform(
                             // Never discard an identity-verified result already obtained from A;
                             // preserve it and report current binding loss independently.
                             ctx.last_error = Some("prior_binding_lost".to_owned());
-                            let mut st = ctx.status_json();
+                            let (mut st, exp) = ctx.status_snapshot_at(Instant::now());
                             if ctx.bound.is_none() && ctx.pending.is_none() {
                                 st["status"] = "disconnected".into();
                             }
                             st["error"] = "prior_binding_lost".into();
                             st["prior_binding_preserved"] = false.into();
                             st["prior_binding_lost"] = true.into();
-                            state.lock().unwrap().status = st;
+                            state.lock().unwrap().publish(st, exp);
 
                             let target_obj = if value["ok"].as_bool() == Some(true) {
                                 value.get_mut("result").and_then(Value::as_object_mut)
@@ -1546,7 +1627,7 @@ fn perform(
                                 );
                             }
                         } else {
-                            state.lock().unwrap().status = ctx.status_json();
+                            state.lock().unwrap().publish_ctx(ctx);
                         }
                         return Ok(value);
                     }
@@ -1558,7 +1639,7 @@ fn perform(
                         } else {
                             "operation_provenance_unknown"
                         };
-                        state.lock().unwrap().status = ctx.status_json();
+                        state.lock().unwrap().publish_ctx(ctx);
                         return Ok(json!({
                             "ok": true,
                             "result": {
@@ -1652,7 +1733,7 @@ fn perform(
                 ctx.record_operation(op_id);
             }
             ctx.last_error = None;
-            state.lock().unwrap().status = ctx.status_json();
+            state.lock().unwrap().publish_ctx(ctx);
             Ok(value)
         }
     }
@@ -2570,12 +2651,7 @@ mod tests {
         ctx.bound = Some(bound_a);
         ctx.pending = Some(pending_p);
 
-        let state = Mutex::new(State {
-            status: ctx.status_json(),
-            active: None,
-            closing: false,
-            stopped: false,
-        });
+        let state = Mutex::new(State::new(ctx.status_json()));
         let cancel = Cancel::new().unwrap();
         let mut touched = false;
 
@@ -2818,12 +2894,7 @@ mod tests {
         assert!(ctx.op_history_evicted);
         ctx.record_operation(op_b_live.clone());
 
-        let state = Mutex::new(State {
-            status: ctx.status_json(),
-            active: None,
-            closing: false,
-            stopped: false,
-        });
+        let state = Mutex::new(State::new(ctx.status_json()));
         let cancel = Cancel::new().unwrap();
         let mut touched = false;
 
@@ -2913,12 +2984,10 @@ mod tests {
                 })
             };
             let (sender, queue) = mpsc::channel();
-            let st_arc = Arc::new(Mutex::new(State {
-                status: json!({"status": "disconnected", "bound": false}),
-                active: None,
-                closing: false,
-                stopped: false,
-            }));
+            let st_arc = Arc::new(Mutex::new(State::new(json!({
+                "status": "disconnected",
+                "bound": false
+            }))));
             let st_w = st_arc.clone();
             let th = thread::spawn(move || {
                 let mut c = SessionContext::new(mode);
@@ -2995,12 +3064,11 @@ mod tests {
         let op_a = "d".repeat(32);
 
         let (sender, queue) = mpsc::channel();
-        let state = Arc::new(Mutex::new(State {
-            status: json!({"status": "disconnected", "mode": "multi_target", "bound": false}),
-            active: None,
-            closing: false,
-            stopped: false,
-        }));
+        let state = Arc::new(Mutex::new(State::new(json!({
+            "status": "disconnected",
+            "mode": "multi_target",
+            "bound": false
+        }))));
         let state_worker = state.clone();
         let op_a_init = op_a.clone();
         let worker_thread = thread::spawn(move || {
@@ -3093,12 +3161,11 @@ mod tests {
         let b_id = missing_b.target_id();
 
         let (sender, queue) = mpsc::channel();
-        let state = Arc::new(Mutex::new(State {
-            status: json!({"status": "disconnected", "mode": "multi_target", "bound": false}),
-            active: None,
-            closing: false,
-            stopped: false,
-        }));
+        let state = Arc::new(Mutex::new(State::new(json!({
+            "status": "disconnected",
+            "mode": "multi_target",
+            "bound": false
+        }))));
         let state_worker = state.clone();
         let worker_thread = thread::spawn(move || {
             let mut ctx = SessionContext::new(LaunchMode::MultiTarget {
@@ -3201,12 +3268,11 @@ mod tests {
             assert_ne!(wrong_target, target_b_id);
 
             let (sender, queue) = mpsc::channel();
-            let state = Arc::new(Mutex::new(State {
-                status: json!({"status": "disconnected", "mode": "multi_target", "bound": false}),
-                active: None,
-                closing: false,
-                stopped: false,
-            }));
+            let state = Arc::new(Mutex::new(State::new(json!({
+                "status": "disconnected",
+                "mode": "multi_target",
+                "bound": false
+            }))));
             let state_worker = state.clone();
             let worker_thread = thread::spawn(move || {
                 let mut ctx = SessionContext::new(LaunchMode::MultiTarget {
@@ -3313,12 +3379,11 @@ mod tests {
         let op_a = "7".repeat(32);
 
         let (sender, queue) = mpsc::channel();
-        let state = Arc::new(Mutex::new(State {
-            status: json!({"status": "disconnected", "mode": "multi_target", "bound": false}),
-            active: None,
-            closing: false,
-            stopped: false,
-        }));
+        let state = Arc::new(Mutex::new(State::new(json!({
+            "status": "disconnected",
+            "mode": "multi_target",
+            "bound": false
+        }))));
         let state_worker = state.clone();
         let op_a_init = op_a.clone();
         let target_a_conn = target_a.clone();
@@ -3527,7 +3592,8 @@ mod tests {
         assert!(step_show.contains("qkm_show_target_window"), "{step_show}");
         assert!(step_show.contains(&c_id), "{step_show}");
 
-        // 3. Display shown but foreground not verified -> instructs qkm_observe_target_window.
+        // 3. Display shown but foreground not verified -> instructs qkm_observe_target_window,
+        // user confirmation, AND qkm_confirm_target_binding with BOTH required target_id & display_id.
         let disp_id = "d".repeat(32);
         ctx.pending.as_mut().unwrap().display = Some(DisplayState {
             display_id: disp_id.clone(),
@@ -3538,8 +3604,16 @@ mod tests {
         });
         let st_unverified = ctx.status_json();
         let step_unverified = st_unverified["next_steps"][0].as_str().unwrap();
-        assert!(step_unverified.contains("qkm_observe_target_window"), "{step_unverified}");
-        assert!(step_unverified.contains(&disp_id), "{step_unverified}");
+        let expected_observe = format!(
+            "qkm_observe_target_window(target_id=\"{c_id}\", display_id=\"{disp_id}\")"
+        );
+        let expected_confirm = format!(
+            "qkm_confirm_target_binding(action=\"confirm\", target_id=\"{c_id}\", display_id=\"{disp_id}\")"
+        );
+        assert!(step_unverified.contains(&expected_observe), "{step_unverified}");
+        assert!(step_unverified.contains("经用户确认"), "{step_unverified}");
+        assert!(step_unverified.contains(&expected_confirm), "{step_unverified}");
+        assert!(!step_unverified.contains("qkm_show_target_window"), "{step_unverified}");
 
         // 4. Display shown and foreground verified -> instructs qkm_confirm_target_binding.
         ctx.pending
@@ -3600,12 +3674,11 @@ mod tests {
             ("single_target", false, "qkm_get_connection_state"),
         ] {
             let (sender, _queue) = mpsc::channel();
-            let state = Arc::new(Mutex::new(State {
-                status: json!({"status": "disconnected", "mode": mode_str, "bound": false}),
-                active: None,
-                closing: false,
-                stopped: false,
-            }));
+            let state = Arc::new(Mutex::new(State::new(json!({
+                "status": "disconnected",
+                "mode": mode_str,
+                "bound": false
+            }))));
             let bridge = Bridge { state, sender };
             let resp = bridge.connect(pair, None);
             assert_eq!(resp["accepted"], true);
@@ -3613,5 +3686,164 @@ mod tests {
             assert!(step.contains("qkm_get_connection_state"), "{mode_str}/{pair}: {step}");
             assert!(step.contains(expect_substr), "{mode_str}/{pair}: {step}");
         }
+    }
+
+    #[test]
+    fn cached_state_and_target_not_bound_respect_active_and_expired_display_lifetime() {
+        let mut inst_a = [0u8; 16];
+        let mut inst_p = [0u8; 16];
+        getrandom::fill(&mut inst_a).unwrap();
+        getrandom::fill(&mut inst_p).unwrap();
+
+        let (bound_a, _srv_a) = make_mock_bound(
+            inst_a,
+            PathBuf::from(r"C:\tmp\qkm-lifetime-a\instance.json"),
+            |method, _| json!({"ok": true, "result": {"method": method}}),
+        );
+        let (mut pending_p, _srv_p) = make_mock_pending_with_scopes(
+            inst_p,
+            PathBuf::from(r"C:\tmp\qkm-lifetime-p\instance.json"),
+            1 | 2 | 128,
+        );
+        let p_id = pending_p.identity.target_id.clone();
+        let disp_id = "e".repeat(32);
+        let base_now = Instant::now();
+        let expires_at = base_now + Duration::from_secs(300);
+
+        // Part 1: Cached Bridge::state_at() must clear expired pending display and guide re-show,
+        // for BOTH unbound pending_confirmation and bound-A + pending-P switching=true.
+        pending_p.display = Some(DisplayState {
+            display_id: disp_id.clone(),
+            display_generation: 1,
+            expires_at,
+            foreground_verified: true,
+            last_observation: None,
+        });
+        let mut ctx = SessionContext::new(LaunchMode::MultiTarget {
+            discovery_root: None,
+        });
+        ctx.pending = Some(pending_p);
+
+        let (sender, _queue) = mpsc::channel();
+        let state = Arc::new(Mutex::new(State::new(json!({"status": "disconnected"}))));
+        {
+            let (st, exp) = ctx.status_snapshot_at(base_now);
+            assert_eq!(exp, Some(expires_at));
+            state.lock().unwrap().publish(st, exp);
+        }
+        let bridge = Bridge {
+            state: state.clone(),
+            sender,
+        };
+
+        // Before expiry: active display kept, guides confirm with full args, never re-show.
+        let before = bridge.state_at(base_now + Duration::from_secs(10));
+        assert_eq!(before["status"], "pending_confirmation");
+        assert_eq!(before["pending"]["display_id"], disp_id);
+        assert_eq!(before["pending"]["foreground_verified"], true);
+        let before_step = before["next_steps"][0].as_str().unwrap();
+        assert!(
+            before_step.contains(&format!(
+                "qkm_confirm_target_binding(action=\"confirm\", target_id=\"{p_id}\", display_id=\"{disp_id}\")"
+            )),
+            "{before_step}"
+        );
+        assert!(!before_step.contains("qkm_show_target_window"), "{before_step}");
+
+        // After expiry (idle cache without worker refresh): clears stale display_id & guides re-show.
+        let after = bridge.state_at(expires_at + Duration::from_secs(1));
+        assert_eq!(after["status"], "pending_confirmation");
+        assert!(after["pending"]["display_id"].is_null());
+        assert!(after["pending"]["display_generation"].is_null());
+        assert_eq!(after["pending"]["foreground_verified"], false);
+        let after_step = after["next_steps"][0].as_str().unwrap();
+        assert!(
+            after_step.contains(&format!("qkm_show_target_window(target_id=\"{p_id}\")")),
+            "{after_step}"
+        );
+        assert!(!after_step.contains(&disp_id), "{after_step}");
+
+        // Switching mode (bound A + pending P): cached expiry preserves bound A & switching=true while clearing expired display.
+        ctx.bound = Some(bound_a);
+        {
+            let (st, exp) = ctx.status_snapshot_at(base_now);
+            assert_eq!(exp, Some(expires_at));
+            state.lock().unwrap().publish(st, exp);
+        }
+        let switch_after = bridge.state_at(expires_at + Duration::from_secs(1));
+        assert_eq!(switch_after["status"], "connected");
+        assert_eq!(switch_after["bound"], true);
+        assert_eq!(switch_after["switching"], true);
+        assert!(switch_after["pending"]["display_id"].is_null());
+        let switch_after_step = switch_after["next_steps"][0].as_str().unwrap();
+        assert!(
+            switch_after_step.contains(&format!("qkm_show_target_window(target_id=\"{p_id}\")")),
+            "{switch_after_step}"
+        );
+        assert!(!switch_after_step.contains(&disp_id), "{switch_after_step}");
+
+        // Part 2: Business call returning target_not_bound must follow live display state:
+        // - Active display (unverified) -> observe + user confirm + full confirm args (NEVER re-show).
+        // - Active display (verified)   -> user confirm + full confirm args (NEVER re-show).
+        // - Expired display             -> re-show same pending target_id (NEVER stale display_id).
+        ctx.bound = None;
+        ctx.pending.as_mut().unwrap().display = Some(DisplayState {
+            display_id: disp_id.clone(),
+            display_generation: 2,
+            expires_at: Instant::now() + Duration::from_secs(300),
+            foreground_verified: false,
+            last_observation: None,
+        });
+        let err_active_unverified = require_bound(&mut ctx).err().unwrap();
+        assert_eq!(err_active_unverified["error"], "target_not_bound");
+        let step_au = err_active_unverified["next_steps"][0].as_str().unwrap();
+        assert!(
+            step_au.contains(&format!(
+                "qkm_observe_target_window(target_id=\"{p_id}\", display_id=\"{disp_id}\")"
+            )),
+            "{step_au}"
+        );
+        assert!(step_au.contains("经用户确认"), "{step_au}");
+        assert!(
+            step_au.contains(&format!(
+                "qkm_confirm_target_binding(action=\"confirm\", target_id=\"{p_id}\", display_id=\"{disp_id}\")"
+            )),
+            "{step_au}"
+        );
+        assert!(!step_au.contains("qkm_show_target_window"), "{step_au}");
+
+        ctx.pending
+            .as_mut()
+            .unwrap()
+            .display
+            .as_mut()
+            .unwrap()
+            .foreground_verified = true;
+        let err_active_verified = require_bound(&mut ctx).err().unwrap();
+        assert_eq!(err_active_verified["error"], "target_not_bound");
+        let step_av = err_active_verified["next_steps"][0].as_str().unwrap();
+        assert!(
+            step_av.contains(&format!(
+                "qkm_confirm_target_binding(action=\"confirm\", target_id=\"{p_id}\", display_id=\"{disp_id}\")"
+            )),
+            "{step_av}"
+        );
+        assert!(!step_av.contains("qkm_show_target_window"), "{step_av}");
+
+        ctx.pending
+            .as_mut()
+            .unwrap()
+            .display
+            .as_mut()
+            .unwrap()
+            .expires_at = Instant::now() - Duration::from_secs(1);
+        let err_expired = require_bound(&mut ctx).err().unwrap();
+        assert_eq!(err_expired["error"], "target_not_bound");
+        let step_exp = err_expired["next_steps"][0].as_str().unwrap();
+        assert!(
+            step_exp.contains(&format!("qkm_show_target_window(target_id=\"{p_id}\")")),
+            "{step_exp}"
+        );
+        assert!(!step_exp.contains(&disp_id), "{step_exp}");
     }
 }

@@ -1823,6 +1823,8 @@ async def check_contract(exe):
                 gated = await client.call_tool("qkm_get_state", {})
                 assert gated.is_error is True
                 assert gated.structured_content["error"] == "target_not_bound"
+                gated_step = gated.structured_content["next_steps"][0]
+                assert "pending.display_id" in gated_step and "切勿重复调用 qkm_show_target_window" in gated_step
             zero_arg_params = StdioServerParameters(command=str(exe), args=[])
             async with Client(zero_arg_params, mode=mode, cache=None) as client:
                 if mode == "legacy":

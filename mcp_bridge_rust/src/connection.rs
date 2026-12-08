@@ -103,7 +103,7 @@ pub fn parse_launch(
 
 fn server_instructions(is_multi_target: bool) -> &'static str {
     if is_multi_target {
-        "QKeyMapper MCP zero-arg multi-target mode. Call qkm_list_targets to discover ready QKeyMapper instances (or qkm_import_target for an explicit instance.json), then call qkm_connect(target_id) if has_stored_credential is true, or qkm_request_pairing(target_id) if false (remind the user to verify the client path and check 显示窗口 / ShowWindows alongside needed scopes in QKeyMapper's Agent / MCP 控制 dialog). Note: qkm_connect and qkm_request_pairing enqueue asynchronously and return immediately, so always poll qkm_get_connection_state to check actual status. Whenever qkm_get_connection_state includes a pending object (either unbound status=pending_confirmation, or bound status=connected with switching=true while switching to pending.target_id), inspect pending.has_show_windows and next_steps: if pending.has_show_windows is true and pending.display_id is null, proactively call qkm_show_target_window(target_id=pending.target_id) to display the 4px #FFD400 yellow frame and ask the user to visually confirm before calling qkm_confirm_target_binding(action=confirm, target_id, display_id) (calling qkm_observe_target_window first if display_foreground_verified is false); if pending.has_show_windows is false, instruct the user to click 授权窗口权限 in QKeyMapper to grant 显示窗口 and reconnect (or switch to --executable --persistent-target for single-instance use)."
+        "QKeyMapper MCP zero-arg multi-target mode. Call qkm_list_targets to discover ready QKeyMapper instances (or qkm_import_target for an explicit instance.json), then call qkm_connect(target_id) if has_stored_credential is true, or qkm_request_pairing(target_id) if false (remind the user to verify the client path and check 显示窗口 / ShowWindows alongside needed scopes in QKeyMapper's Agent / MCP 控制 dialog). Note: qkm_connect and qkm_request_pairing enqueue asynchronously and return immediately, so always poll qkm_get_connection_state to check actual status. Whenever qkm_get_connection_state includes a pending object (either unbound status=pending_confirmation, or bound status=connected with switching=true while switching to pending.target_id), inspect pending.has_show_windows, pending.display_id, and next_steps: if pending.display_id is already non-null, do NOT call qkm_show_target_window again (re-showing invalidates the current display_id); instead follow next_steps to observe foreground (qkm_observe_target_window) if pending.foreground_verified is false and, after user confirmation, call qkm_confirm_target_binding(action=confirm, target_id=pending.target_id, display_id=pending.display_id). If pending.display_id is null (not shown yet or expired) and pending.has_show_windows is true, proactively call qkm_show_target_window(target_id=pending.target_id) to display the 4px #FFD400 yellow frame and ask the user to visually confirm before calling qkm_confirm_target_binding(action=confirm, target_id, display_id) (calling qkm_observe_target_window first if display_foreground_verified is false). If pending.has_show_windows is false, instruct the user to click 授权窗口权限 in QKeyMapper to grant 显示窗口 and reconnect (or switch to --executable --persistent-target for single-instance use)."
     } else {
         "QKeyMapper MCP single-target mode (--executable with --persistent-target or --discovery-file). Call qkm_connect and poll qkm_get_connection_state (qkm_connect and qkm_request_pairing enqueue asynchronously and return immediately). If status is pairing_required, call qkm_request_pairing and pause so the user can verify the client path and approve minimal permissions in QKeyMapper's Agent / MCP 控制 dialog (ShowWindows is not required for ordinary Read/Configure in single-target mode). Once approved and connected (bound=true), proceed directly with qkm_get_capabilities, qkm_get_state, qkm_query, and preview/apply/save workflows."
     }
@@ -457,10 +457,22 @@ impl Contracts {
             .filter(|message| !message.is_empty())
             .unwrap_or(message)
             .to_owned();
+        let keep_dynamic_steps = code == "target_not_bound"
+            && value
+                .get("next_steps")
+                .and_then(Value::as_array)
+                .is_some_and(|steps| {
+                    !steps.is_empty()
+                        && steps
+                            .iter()
+                            .all(|item| item.as_str().is_some_and(|s| !s.is_empty()))
+                });
         value["ok"] = false.into();
         value["error"] = code.into();
         value["message"] = reviewed.into();
-        value["next_steps"] = json!([step]);
+        if !keep_dynamic_steps {
+            value["next_steps"] = json!([step]);
+        }
         CallToolResult::structured_error(value)
     }
 }
@@ -602,9 +614,52 @@ mod tests {
         assert!(multi.contains("qkm_list_targets"));
         assert!(multi.contains("pending.has_show_windows"));
         assert!(multi.contains("switching=true"));
+        assert!(multi.contains("pending.display_id is already non-null"));
+        assert!(multi.contains("do NOT call qkm_show_target_window again"));
         assert!(multi.contains("qkm_show_target_window(target_id=pending.target_id)"));
         assert!(multi.contains("qkm_confirm_target_binding"));
         assert!(multi.contains("授权窗口权限"));
         assert_ne!(single, multi);
+    }
+
+    #[test]
+    fn tool_result_preserves_dynamic_target_not_bound_next_steps_and_respects_catalog_fallback() {
+        let contracts: Contracts =
+            serde_json::from_str(include_str!("tool_catalog.json")).unwrap();
+
+        // Dynamic display-aware next_steps on target_not_bound is preserved intact.
+        let dynamic_step = "继续用当前 display_id 观察或确认";
+        let dynamic = contracts.tool_result(json!({
+            "ok": false,
+            "error": "target_not_bound",
+            "next_steps": [dynamic_step],
+        }));
+        assert_eq!(dynamic.is_error, Some(true));
+        let structured = dynamic.structured_content.unwrap();
+        assert_eq!(structured["error"], "target_not_bound");
+        assert_eq!(structured["next_steps"], json!([dynamic_step]));
+
+        // Without dynamic next_steps, catalog fallback instructs checking pending.display_id first.
+        let fallback = contracts.tool_result(json!({
+            "ok": false,
+            "error": "target_not_bound",
+        }));
+        let fallback_sc = fallback.structured_content.unwrap();
+        let step = fallback_sc["next_steps"][0].as_str().unwrap();
+        assert!(step.contains("pending.display_id"), "{step}");
+        assert!(step.contains("切勿重复调用 qkm_show_target_window"), "{step}");
+        assert!(step.contains("qkm_observe_target_window"), "{step}");
+        assert!(step.contains("qkm_confirm_target_binding"), "{step}");
+
+        // Non-target_not_bound errors always use catalog feedback (preserves not_connected contract).
+        let not_conn = contracts.tool_result(json!({
+            "ok": false,
+            "error": "not_connected",
+            "next_steps": ["ignored"],
+        }));
+        assert_eq!(
+            not_conn.structured_content.unwrap()["next_steps"],
+            json!(["查询连接状态，再使用已有配对连接；需要配对时由用户在产品内批准。"])
+        );
     }
 }
