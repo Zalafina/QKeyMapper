@@ -1,16 +1,16 @@
 # 中文使用手册维护说明
 
-当前手册：v1.2（正式版），2026-12-08。MCP 章节已完成首次接入与单实例配对体验修订（版本保持 v1.2、核对日期更新为 2026-12-08，源码核对基线 `cc233e23`、`v1.5.0.20261018 + IbInput + MCP`，软件仍显示 `v1.5.0.20261018`）。用户已审阅批准修订稿、正式发布 HTML 生成及本地提交；发布副本已从同一维护源生成，不推送。
+当前手册：v1.2（正式版），2026-12-08。MCP 章节已完成首次接入与单实例配对体验修订（版本保持 v1.2、核对日期更新为 2026-12-08，源码核对基线 `52629700`、`v1.5.0.20261018 + IbInput + MCP`，软件仍显示 `v1.5.0.20261018`）。用户已审阅批准修订稿、正式发布 HTML 生成及本地提交；发布副本已从同一维护源生成，不推送。
 
 ## MCP 首次接入与单实例配对引导修订（2026-12-08，已审阅通过）
 
-结合日常单实例实机接入反馈，修订 `chapters.html` 的 `mcp` 章节（保留全部 240 个稳定 ID、既有 57 处内嵌 PNG 与原样式／脚本，零新增截图）：
-- **`#mcp-setup-client`（第二步）**：移除“单副本直接连接”误导表述，按单／多实例场景清晰分流——日常只固定使用 1 份 QKeyMapper 首推 **固定单目标持久模式（`--executable` + `--persistent-target`）**（首次批准及后续新 Sidecar 会话重启均可免黄色确认外框直连，普通读写不要求「显示窗口」），多实例／多目录切换推荐 **零参数自动发现模式（`args = []`）**（明确说明即使仅运行 1 个副本，每个新 Sidecar 会话首次操作前也需走黄色闪烁外框确认并授予「显示窗口」）；同步更新方式 A 一键复制提示词与方式 B 四类客户端（Codex、Antigravity／JSON、Claude Code、DeepSeek Harness）配置示例，并在方式 A 下方新增醒目刷新提示（配置后先重载 MCP 服务，仍未出现时完整退出含托盘后台进程并重启 AI 客户端、新开空白对话）。
+结合日常单实例实机接入反馈与 r1 审阅收口，修订 `chapters.html` 的 `mcp` 章节（保留全部 240 个稳定 ID、既有 57 处内嵌 PNG 与原样式／脚本，零新增截图）：
+- **`#mcp-setup-client`（第二步）**：移除“单副本直接连接”误导表述，按单／多实例场景清晰分流——日常只固定使用 1 份 QKeyMapper 首推 **固定单目标持久模式（`--executable` + `--persistent-target`）**（首次批准及后续新 Sidecar 会话重启均可免黄色确认外框直连，普通读写不要求「显示窗口」），多实例／多目录切换推荐 **零参数自动发现模式（`args = []`）**（明确说明即使仅运行 1 个副本，每个新 Sidecar 会话首次操作前也需走黄色闪烁外框确认并授予「显示窗口」）；同步更新方式 A 一键复制提示词与方式 B 四类客户端（Codex、Antigravity／JSON、Claude Code、DeepSeek Harness）配置示例，并将零参数 JSON 与 TOML 示例拆分为两个各自可直接解析的独立复制块，同时在方式 A 下方新增醒目刷新提示（配置后先重载 MCP 服务，仍未出现时完整退出含托盘后台进程并重启 AI 客户端、新开空白对话）。
 - **`#mcp-pairing`（第三步）**：升级首次连接／配对／绑定引导提示词，要求 AI 按接入模式列出最小权限并在用户回复“已批准”后立刻查询连接状态（零参数待确认时主动调用窗口展示亮黄框）；在 `mcp-control-connected.png` 下方补充两种模式 `[已连接]` 的状态对照，并细化「显示窗口」权限勾选时机。
 - **`#mcp-multi-target`（目标确认）**：保留原锚点，标题更新为“零参数模式的目标确认与黄色闪烁外框”，明确“每个新的 Sidecar 会话首次操作目标前（及同会话切换副本时）均需重新确认目标”与前台置前复核说明，并附回链 `#mcp-setup-client` 的固定单目标改配入口。
-- **`#mcp-troubleshooting`（排错）** 及 `#mcp-overview`／`#mcp-enable`／`#mcp-credentials-security` 同步：排错表顶部新增“配置后客户端看不到 `qkeymapper` 服务”与“显示 `[已连接]` 但 AI 报 `target_not_bound`”两行，并统一“无需手动复制 `instance.json`”与凭据回退表述。
+- **`#mcp-troubleshooting`（排错）** 及 `#mcp-overview`／`#mcp-enable`／`#mcp-credentials-security` 同步：排错表顶部新增“配置后客户端看不到 `qkeymapper` 服务”与“显示 `[已连接]` 但 AI 报 `target_not_bound`”两行，目录迁移／换目录行同步提示固定单目标模式需一并更新 `args` 中的 `--executable` 路径，并统一“无需手动复制 `instance.json`”与凭据回退表述。
 
-正式发布核对：`readme/QKeyMapper使用手册.html` 与 `out/user_manual/release/QKeyMapper使用手册.html` 逐字节一致（`1,969,806` 字节、`SHA256` 前 8 位 `C6FF256B`，240 个唯一锚点、57 处内嵌 PNG、零断链、零外部脚本／样式）。Chrome `158.0.8127.108` 与 Edge `158.0.4370.61` 经仓库内 `out/tools/playwright/node_modules/playwright-core` 离线回归覆盖首轮预览 `mcp`、`troubleshooting` 及 4 个受改小节（`mcp-setup-client`、`mcp-pairing`、`mcp-multi-target`、`mcp-troubleshooting`），以及“多实例／多目录切换”措辞调整后对正式发布文件 `readme/QKeyMapper使用手册.html` 的定向复验（`mcp-setup-client`、`mcp-multi-target`、深浅主题、390px 窄屏、检索词 `多目录切换`／`固定单目标`／`重启AI客户端`／`target_not_bound`、图片放大／Esc、返回按钮与 `.copy-block-btn` 隔离剪贴板检查），页面错误与外部请求均为 0，代表渲染图（`out/user_manual/mcp_ux_20261208/`、`mcp_ux_20261208_sections/`、`mcp_ux_20261208_final/`）已自主审阅。未覆盖范围：第三方 AI 客户端真实写配置／热重载与系统剪贴板、未改章节全册逐节重测。
+正式发布核对：`readme/QKeyMapper使用手册.html` 与 `out/user_manual/release/QKeyMapper使用手册.html` 逐字节一致（`1,970,299` 字节、`SHA256` 前 8 位 `2C82CC82`，240 个唯一锚点、57 处内嵌 PNG、零断链、零外部脚本／样式）；`#mcp-setup-client` 内全部 4 个 JSON／TOML 配置复制块均直接通过 `json.loads` / `tomllib.loads` 语法校验（含独立零参数 JSON 与 TOML `args=[]`）。Chrome `158.0.8127.108` 与 Edge `158.0.4370.61` 经仓库内 `out/tools/playwright/node_modules/playwright-core` 离线回归覆盖 `mcp`、`troubleshooting` 与全部受改小节（`mcp-setup-client`、`mcp-pairing`、`mcp-multi-target`、`mcp-credentials-security`、`mcp-troubleshooting`）、深浅主题、390px 窄屏、新检索词（`多目录切换`／`固定单目标`／`重启AI客户端`／`移动或重命名`／`target_not_bound`）、图片放大／Esc、返回按钮与 `.copy-block-btn` 隔离剪贴板检查，页面错误与外部请求均为 0，代表渲染图（`out/user_manual/mcp_ux_20261208/`、`mcp_ux_20261208_sections/`、`mcp_ux_20261208_final/`、`mcp_ux_20261208_r1_preview/`）已自主审阅。未覆盖范围：第三方 AI 客户端真实写配置／热重载与系统剪贴板、未改章节全册逐节重测。
 
 ## 此前 AI / MCP 控制章节补充与 Playwright 工具固化（2026-12-07，已审阅通过）
 

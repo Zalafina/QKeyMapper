@@ -1306,18 +1306,16 @@ args = ["--executable", "D:/Tools/QKeyMapper/QKeyMapper.exe", "--persistent-targ
         - '--persistent-target'</code></pre></div>
 <p class="small">DeepSeek Harness（<code>dsh</code>）通常在活动 Profile 的补丁配置（如 <code>~/.dsh/profiles/web/cordis.patch.yml</code>，或在 Web UI 设置中打开配置文件）中通过 <code>@deepseek-ai/dsh-mcp-client</code> 插件注册本地 <code>stdio</code> MCP 服务；保存后重启服务（如重新运行 <code>dsh web</code>）生效。如需改为零参数多实例发现，将 <code>args</code> 改为 <code>[]</code> 即可；具体路径与插件字段以所用 DeepSeek Harness 版本说明为准。</p>
 
-<div class="copy-block"><div class="copy-block-head"><span class="copy-block-title">零参数多目标自动发现写法（多实例／多目录切换推荐 · JSON 与 TOML 示例）</span><button type="button" class="copy-block-btn" aria-label="复制零参数多目标配置">复制</button></div><pre><code>// Antigravity / Claude Desktop / Cursor / 通用 stdio JSON：
-{
+<div class="copy-block"><div class="copy-block-head"><span class="copy-block-title">零参数多目标自动发现写法（JSON 示例：Antigravity ／ Claude Desktop ／ Cursor ／ 通用 stdio）</span><button type="button" class="copy-block-btn" aria-label="复制零参数 JSON 配置">复制</button></div><pre><code>{
   "mcpServers": {
     "qkeymapper": {
       "command": "D:/Tools/QKeyMapper/qkeymapper_mcp.exe",
       "args": []
     }
   }
-}
+}</code></pre></div>
 
-# Codex config.toml：
-[mcp_servers.qkeymapper]
+<div class="copy-block"><div class="copy-block-head"><span class="copy-block-title">零参数多目标自动发现写法（TOML 示例：Codex config.toml）</span><button type="button" class="copy-block-btn" aria-label="复制零参数 TOML 配置">复制</button></div><pre><code>[mcp_servers.qkeymapper]
 command = "D:/Tools/QKeyMapper/qkeymapper_mcp.exe"
 args = []</code></pre></div>
 <p class="small">如只需临时连入某一次运行的非默认目录实例，也可将固定单目标参数中的 <code>--persistent-target</code> 替换为 <code>"--discovery-file", "复制的 instance.json 路径"</code>。</p>
@@ -1422,7 +1420,7 @@ args = []</code></pre></div>
 <tr><td>正常重启 QKeyMapper、重启 AI 客户端、或在原路径直接覆盖升级 <code>QKeyMapper.exe</code></td><td><b>继续有效（自动复用）</b></td><td>无需重新配对，让 AI 重新连接即可。</td></tr>
 <tr><td>通过“授权窗口权限”追加窗口权限</td><td>凭据保留，权限代次升级并<b>自动断开当前连接</b></td><td>无需重配，让 AI 重新连接即可获得新权限。</td></tr>
 <tr><td>在控制窗点击“撤销选中客户端的配对”</td><td><b>立即失效</b></td><td>如需再次接入，请重新发起配对并审批。</td></tr>
-<tr><td><b>移动或重命名</b> QKeyMapper 文件夹／可执行文件路径</td><td><b>失效</b>（凭据与规范程序路径绑定）</td><td>更新 AI 客户端中的 <code>qkeymapper_mcp.exe</code> 路径，启用接口后重新配对一次。</td></tr>
+<tr><td><b>移动或重命名</b> QKeyMapper 文件夹／可执行文件路径</td><td><b>失效</b>（凭据与规范程序路径绑定）</td><td>更新 AI 客户端中的 <code>qkeymapper_mcp.exe</code> 路径（固定单目标模式还需同步更新 <code>args</code> 中的 <code>--executable</code> 目标路径），启用接口后重新配对一次。</td></tr>
 <tr><td>更换 Windows 用户、重装系统或复制到另一台电脑</td><td><b>失效</b>（DPAPI 绑定本机与用户，跨机复制无效）</td><td>在新环境中重新启用接口并配对。</td></tr>
 <tr><td>在 Windows 凭据管理器手动删掉 <code>QKeyMapper MCP bridge</code> 凭据，或使用 <code>--discovery-file</code> 切换了非默认临时发现文件</td><td><b>失效／无法匹配旧凭据</b></td><td>重新发起配对即可；日常单实例推荐固定单目标持久模式（<code>--persistent-target</code>），多实例推荐零参数模式。</td></tr>
 </tbody></table></div>
@@ -1440,7 +1438,7 @@ args = []</code></pre></div>
 <tr><td>AI 说已发起配对，但软件里没看到审批区</td><td>是否错过了 60 秒审批倒计时？控制窗是不是被最小化或藏在托盘？</td><td>先看任务栏闪烁或系统托盘通知，或手动从托盘右键打开“Agent / MCP 控制”，再让 AI 重新发起一次配对。</td></tr>
 <tr><td>AI 提示权限不足（<code>permission_denied</code>）</td><td>核对当前配对已授予的权限列表。</td><td>缺少“显示窗口／截取窗口图像”时点 <b>授权窗口权限</b> 并让 AI 重连；缺少“更改设定”或“开始与停止映射”时撤销后重新配对勾选。</td></tr>
 <tr><td>提示连接忙碌或被占用</td><td>是否开了两个 AI 客户端或两个对话同时连着同一份 QKeyMapper？</td><td>先在另一端断开连接，或在控制窗直接撤销旧配对后重连。</td></tr>
-<tr><td>移动 QKeyMapper 文件夹或升级换目录后连不上</td><td>客户端配置里的 <code>qkeymapper_mcp.exe</code> 路径仍是旧路径，且旧凭据绑定原路径。</td><td>更新客户端配置路径到新目录，并按<a href="#mcp-pairing">第三步</a>重新配对一次。</td></tr>
+<tr><td>移动 QKeyMapper 文件夹或升级换目录后连不上</td><td>客户端配置里的 <code>qkeymapper_mcp.exe</code>（以及固定单目标模式 <code>args</code> 中的 <code>--executable</code>）路径仍是旧路径，且旧凭据绑定原路径。</td><td>同步更新客户端配置中的 <code>qkeymapper_mcp.exe</code> 与 <code>--executable</code> 路径到新目录，并按<a href="#mcp-pairing">第三步</a>重新配对一次。</td></tr>
 <tr><td>黄色闪烁外框没出现，或 AI 提示无法确认绑定</td><td>是否授予了“显示窗口”权限？是否已超过 5 分钟有效期？目标窗口是否始终被系统策略拦住未真正展示过前台？</td><td>先补授“显示窗口”权限并重连；超时后让 AI 重新展示窗口，肉眼确认亮起黄色外框后再回复确认。</td></tr>
 <tr><td>担心配置被改乱或想立刻停止映射</td><td>修改是否已经执行“保存设定”？映射是否正在运行？</td><td>未保存的草稿不会覆盖原配置文件，切回或重读即可；已保存请从<a href="#profile-backup">备份恢复</a>。运行中随时按默认 <b>左 Ctrl + F6</b> 停止。</td></tr>
 </tbody></table></div>

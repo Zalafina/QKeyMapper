@@ -1,6 +1,6 @@
 # 手册功能覆盖表
 
-当前新增范围：v1.2 AI / MCP 控制正式版（2026-12-08 首次接入与单实例引导修订，保持 v1.2、更新核对日期为 2026-12-08，源码核对基线 `cc233e23`、`v1.5.0.20261018 + IbInput + MCP`，软件仍显示 `v1.5.0.20261018`）。状态只描述文档覆盖；用户已审阅批准完整修订稿、正式发布 HTML 生成及本地提交，正式副本已从同一维护源生成并随维护源本地提交（不推送）。未改原有各功能的产品／硬件验收结论。
+当前新增范围：v1.2 AI / MCP 控制正式版（2026-12-08 首次接入与单实例引导修订，保持 v1.2、更新核对日期为 2026-12-08，源码核对基线 `52629700`、`v1.5.0.20261018 + IbInput + MCP`，软件仍显示 `v1.5.0.20261018`）。状态只描述文档覆盖；用户已审阅批准完整修订稿、正式发布 HTML 生成及本地提交，正式副本已从同一维护源生成并随维护源本地提交（不推送）。未改原有各功能的产品／硬件验收结论。
 
 ## AI / MCP 控制
 
@@ -15,7 +15,7 @@
 | 凭据保存在哪、何时复用、何时失效、有哪些安全边界 | mcp-credentials-security | 本机同用户命名管道（零网络端口）、客户端配置零密钥、DPAPI＋Windows 凭据管理器存储；完整列出自动复用、增权断连重连及 5 类失效重配条件；明确单会话占用、不自动装驱动／不绕 UAC／不截外部窗口 |
 | 找不到实例、配置后看不到服务、配对超时或权限不足怎么排查 | mcp-troubleshooting | 9 类常见现象最短排查表（新增“AI 自动配置后客户端看不到 `qkeymapper` 服务”与“显示 `[已连接]` 但 AI 报 `target_not_bound`”置顶条目），串联通用高级设定、保存与切换、应急停止及反馈清单 |
 
-2026-12-08 修订正式发布核对：`readme/QKeyMapper使用手册.html` 与 `out/user_manual/release/QKeyMapper使用手册.html` 逐字节一致（`1,969,806` 字节、`SHA256` 前 8 位 `C6FF256B`、240 个唯一锚点、全部内部链接、57 处内嵌 PNG、零外部脚本／样式）；Chrome `158.0.8127.108` 与 Edge `158.0.4370.61` 经 `out/tools/playwright/node_modules/playwright-core` 离线回归覆盖首轮预览 `mcp`、`troubleshooting` 及 4 个受改小节，以及“多实例／多目录切换”措辞调整后对正式发布文件 `readme/QKeyMapper使用手册.html` 的定向复验（`mcp-setup-client`、`mcp-multi-target`、深浅主题、390px 窄屏、检索词 `多目录切换`／`固定单目标`／`重启AI客户端`／`target_not_bound`、图片放大／Esc、返回按钮与 `.copy-block-btn` 隔离剪贴板，页面错误与外部请求均为 0），代表截图已自主审阅（详见维护说明）。未覆盖范围：第三方 AI 客户端真实写配置／热重载与系统剪贴板、未改章节全册逐节重测。
+2026-12-08 修订正式发布核对：`readme/QKeyMapper使用手册.html` 与 `out/user_manual/release/QKeyMapper使用手册.html` 逐字节一致（`1,970,299` 字节、`SHA256` 前 8 位 `2C82CC82`、240 个唯一锚点、全部内部链接、57 处内嵌 PNG、零外部脚本／样式）；`#mcp-setup-client` 内全部 4 个 JSON／TOML 配置复制块（含拆分后的独立零参数 JSON 与 TOML）均通过语法解析校验；Chrome `158.0.8127.108` 与 Edge `158.0.4370.61` 经 `out/tools/playwright/node_modules/playwright-core` 离线回归覆盖 `mcp`、`troubleshooting` 及全部受改小节（`mcp-setup-client`、`mcp-pairing`、`mcp-multi-target`、`mcp-credentials-security`、`mcp-troubleshooting`）、深浅主题、390px 窄屏、新检索词（`多目录切换`／`固定单目标`／`重启AI客户端`／`移动或重命名`／`target_not_bound`）、图片放大／Esc、返回按钮与 `.copy-block-btn` 隔离剪贴板，页面错误与外部请求均为 0，代表截图已自主审阅（详见维护说明）。未覆盖范围：第三方 AI 客户端真实写配置／热重载与系统剪贴板、未改章节全册逐节重测。
 
 2026-12-07 初版基线记录：新章、侧栏导航（编号 22，后续 23～26 顺延，原有稳定 ID 不变）、多行提示词／配置块一键复制控件（`.copy-block-btn`，含剪贴板不可用／被拒时的纯文本 `window.prompt` 回退）及 `#general-advanced`／`#startup-tray`／`#faq-first`／`#glossary`／`#whole-outline` 交叉链接已更新；生成器检查 240 个唯一锚点、全部内部链接及 57 处内嵌 PNG 通过（已审阅预览 `1,964,114` 字节；正式发布副本 `readme/QKeyMapper使用手册.html` 为 `1,964,105` 字节、`SHA256` 前 8 位 `B3CF46B6`，与已审阅预览仅 3 处状态文字由“审阅预览”恢复为“正式版”）。6 张中文深色原像素 PNG 来自非提权 `QkmManual` 私有桌面（2560×1440／100%，子方案 A 中性示例路径，零个人隐私）并逐张自主审阅。Chrome `158.0.8127.108` 与 Edge `158.0.4370.45` 经仓库内 `out/tools/playwright/node_modules/playwright-core`（自动探测与相对 `--module` 双校验）离线回归 7 章、深浅主题、390px 窄屏、7 组精确检索词落点、图片放大／Esc、返回按钮、`.copy-block-btn` 成功／拒绝／缺失 API 回退及 `#keynames` 既有行内复制无回归均通过（页面错误与外部请求均为 0）。细节见维护说明；不代表真实第三方 AI 客户端自动写文件、系统剪贴板或 Win10 三包实测。
 
