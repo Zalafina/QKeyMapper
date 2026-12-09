@@ -557,6 +557,10 @@ void forzaTestThresholdReadCheckpoint(bool isBrake);
 void forzaTestBeforeAutoAdjustSend();
 #endif
 
+#ifdef QKM_KEY_MATCHING_TESTING
+void keyMatchingTestUnexpectedDirectSend();
+#endif
+
 double globalForzaAutoThreshold(bool isBrake)
 {
 #ifdef QKM_FORZA_AUTO_STATE_TESTING
@@ -3356,6 +3360,18 @@ void QKeyMapper_Worker::onSendInputKeys(int rowindex, QStringList inputKeys, int
 
 void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int keyupdown, QString original_key, int sendmode, SendInputTaskController controller, QList<MAP_KEYDATA> *keyMappingDataList, quint64 ibInputGeneration)
 {
+#ifdef QKM_KEY_MATCHING_TESTING
+    Q_UNUSED(rowindex);
+    Q_UNUSED(inputKeys);
+    Q_UNUSED(keyupdown);
+    Q_UNUSED(original_key);
+    Q_UNUSED(sendmode);
+    Q_UNUSED(controller);
+    Q_UNUSED(keyMappingDataList);
+    Q_UNUSED(ibInputGeneration);
+    keyMatchingTestUnexpectedDirectSend();
+    return;
+#endif
     if (QkmAutomation::denyDemoEffect()) return;
     if (ibInputGeneration!=qkmCurrentIbInputGeneration()) return;
     const bool ibStopAction=keyMappingDataList && rowindex>=0 && rowindex<keyMappingDataList->size()
@@ -14656,11 +14672,9 @@ int QKeyMapper_Worker::InterceptionKeyboardHookProc(UINT scan_code, int keyupdow
                 return INTERCEPTION_RETURN_BLOCKEDBY_INTERCEPTION;
             }
 
-            if (intercept == KEY_INTERCEPT_BLOCK) {
-                return INTERCEPTION_RETURN_BLOCKEDBY_INTERCEPTION;
-            }
-            else if (intercept == KEY_INTERCEPT_LONGPRESS_HANDLED) {
-                return INTERCEPTION_RETURN_NORMALSEND;
+            bool blockTimedIntercept = false;
+            if (handleTimedInterceptBeforeCombination(keycodeString, keyupdown, intercept, blockTimedIntercept)) {
+                return blockTimedIntercept ? INTERCEPTION_RETURN_BLOCKEDBY_INTERCEPTION : INTERCEPTION_RETURN_NORMALSEND;
             }
         }
 
@@ -14959,11 +14973,9 @@ int QKeyMapper_Worker::InterceptionMouseHookProc(MouseEvent mouse_event, int del
                 return INTERCEPTION_RETURN_BLOCKEDBY_INTERCEPTION;
             }
 
-            if (intercept == KEY_INTERCEPT_BLOCK) {
-                return INTERCEPTION_RETURN_BLOCKEDBY_INTERCEPTION;
-            }
-            else if (intercept == KEY_INTERCEPT_LONGPRESS_HANDLED) {
-                return INTERCEPTION_RETURN_NORMALSEND;
+            bool blockTimedIntercept = false;
+            if (handleTimedInterceptBeforeCombination(keycodeString, keyupdown, intercept, blockTimedIntercept)) {
+                return blockTimedIntercept ? INTERCEPTION_RETURN_BLOCKEDBY_INTERCEPTION : INTERCEPTION_RETURN_NORMALSEND;
             }
         }
 
@@ -15606,11 +15618,9 @@ LRESULT QKeyMapper_Worker::LowLevelKeyboardHookProc(int nCode, WPARAM wParam, LP
                     return (LRESULT)TRUE;
                 }
 
-                if (intercept == KEY_INTERCEPT_BLOCK) {
-                    return (LRESULT)TRUE;
-                }
-                else if (intercept == KEY_INTERCEPT_LONGPRESS_HANDLED) {
-                    return CallNextHookEx(Q_NULLPTR, nCode, wParam, lParam);
+                bool blockTimedIntercept = false;
+                if (handleTimedInterceptBeforeCombination(keycodeString, keyupdown, intercept, blockTimedIntercept)) {
+                    return blockTimedIntercept ? (LRESULT)TRUE : CallNextHookEx(Q_NULLPTR, nCode, wParam, lParam);
                 }
             }
 
@@ -16349,11 +16359,9 @@ LRESULT QKeyMapper_Worker::LowLevelMouseHookProc(int nCode, WPARAM wParam, LPARA
                         return (LRESULT)TRUE;
                     }
 
-                    if (intercept == KEY_INTERCEPT_BLOCK) {
-                        return (LRESULT)TRUE;
-                    }
-                    else if (intercept == KEY_INTERCEPT_LONGPRESS_HANDLED) {
-                        return CallNextHookEx(Q_NULLPTR, nCode, wParam, lParam);
+                    bool blockTimedIntercept = false;
+                    if (handleTimedInterceptBeforeCombination(keycodeString, keyupdown, intercept, blockTimedIntercept)) {
+                        return blockTimedIntercept ? (LRESULT)TRUE : CallNextHookEx(Q_NULLPTR, nCode, wParam, lParam);
                     }
                 }
 
@@ -17534,6 +17542,116 @@ bool QKeyMapper_Worker::updateRecordKeyList(const QString &keycodeString, int in
     return input_recorded;
 }
 
+bool QKeyMapper_Worker::matchesBaseOriginalKey(QStringView baseKey,
+                                               QStringView keycodeString,
+                                               QStringView keycodeStringRemoveMultiInput)
+{
+    if (baseKey.isEmpty()) {
+        return false;
+    }
+    if (baseKey == keycodeString) {
+        return true;
+    }
+    // Only device-agnostic mappings (without '@') may fall back to the multi-input-stripped keycode.
+    return !baseKey.contains(QChar::fromLatin1('@'))
+        && baseKey == keycodeStringRemoveMultiInput;
+}
+
+bool QKeyMapper_Worker::matchesLongPressOriginalKey(const QString &longPressEntry,
+                                                    const QString &keycodeString,
+                                                    const QString &keycodeStringRemoveMultiInput)
+{
+    static const QString kLongPressSeparator = QString::fromUtf8(SEPARATOR_LONGPRESS);
+    const auto sepIndex = longPressEntry.indexOf(kLongPressSeparator);
+    if (sepIndex <= 0) {
+        return false;
+    }
+    const QStringView baseKey = QStringView(longPressEntry).left(sepIndex);
+    return matchesBaseOriginalKey(baseKey, keycodeString, keycodeStringRemoveMultiInput);
+}
+
+bool QKeyMapper_Worker::matchesDoublePressOriginalKey(const QString &doublePressEntry,
+                                                      const QString &keycodeString,
+                                                      const QString &keycodeStringRemoveMultiInput)
+{
+    static const QString kDoublePressSeparator = QString::fromUtf8(SEPARATOR_DOUBLEPRESS);
+    const auto sepIndex = doublePressEntry.indexOf(kDoublePressSeparator);
+    if (sepIndex <= 0) {
+        return false;
+    }
+    const QStringView baseKey = QStringView(doublePressEntry).left(sepIndex);
+    return matchesBaseOriginalKey(baseKey, keycodeString, keycodeStringRemoveMultiInput);
+}
+
+bool QKeyMapper_Worker::matchesCombinationKeyToken(const QStringList &combinationKeys,
+                                                   const QString &keycodeString,
+                                                   const QString &keycodeStringRemoveMultiInput)
+{
+    for (const QString &token : combinationKeys) {
+        if (matchesBaseOriginalKey(token, keycodeString, keycodeStringRemoveMultiInput)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool QKeyMapper_Worker::matchesHotkeyTrigger(const QString &hotkeyString,
+                                             const QStringList &pressedRealKeysRemoveMultiInputSnapshot,
+                                             const QString &keycodeString,
+                                             int keyupdown)
+{
+    if (KEY_DOWN != keyupdown || hotkeyString.isEmpty()) {
+        return false;
+    }
+
+    const QStringList keys = hotkeyString.split(SEPARATOR_PLUS);
+    if (keys.isEmpty()) {
+        return false;
+    }
+
+    const QString normalizedKeycode = keycodeString.contains(QChar::fromLatin1('@'))
+        ? getKeycodeStringRemoveMultiInput(keycodeString)
+        : keycodeString;
+    if (!keys.contains(normalizedKeycode)) {
+        return false;
+    }
+
+    QList<int> pressedCombinationRealKeysOrder;
+    pressedCombinationRealKeysOrder.reserve(keys.size());
+    for (const QString &key : keys) {
+        const int index = pressedRealKeysRemoveMultiInputSnapshot.indexOf(key);
+        if (index < 0) {
+            return false;
+        }
+        pressedCombinationRealKeysOrder.append(index);
+    }
+
+    if (keys.size() > 1 && !isKeyOrderIncreasing(pressedCombinationRealKeysOrder)) {
+        return false;
+    }
+
+    return true;
+}
+
+bool QKeyMapper_Worker::handleTimedInterceptBeforeCombination(const QString &keycodeString,
+                                                              int keyupdown,
+                                                              int intercept,
+                                                              bool &shouldBlock)
+{
+    if (intercept != KEY_INTERCEPT_BLOCK && intercept != KEY_INTERCEPT_LONGPRESS_HANDLED) {
+        return false;
+    }
+
+    if (KEY_UP == keyupdown) {
+        // Run combination KEY_UP cleanup before returning early from a single-key timed mapping
+        // so active combinations sharing this key (e.g., Space⏲300 + L-Ctrl+Space⏲300) do not stay stuck.
+        (void)detectCombinationKeys(keycodeString, keyupdown);
+    }
+
+    shouldBlock = (intercept == KEY_INTERCEPT_BLOCK);
+    return true;
+}
+
 bool QKeyMapper_Worker::detectDisplaySwitchKey(const QString &keycodeString, int keyupdown)
 {
     bool detected = false;
@@ -17552,33 +17670,9 @@ bool QKeyMapper_Worker::detectDisplaySwitchKey(const QString &keycodeString, int
     if (displayswitchKey.isEmpty()) {
         return false;
     }
-    QStringList keys = displayswitchKey.split(SEPARATOR_PLUS);
-    bool allKeysPressed = true;
-    bool combinationKey = (keys.size() > 1) ? true : false;
-    QList<int> pressedCombinationRealKeysOrder;
     const QStringList pressedRealKeysRemoveMultiInputSnapshot = getPressedRealKeysListRemoveMultiInputSnapshot();
 
-    for (const QString &key : std::as_const(keys))
-    {
-        int index = pressedRealKeysRemoveMultiInputSnapshot.indexOf(key);
-        if (index < 0)
-        {
-            allKeysPressed = false;
-            break;
-        }
-        else {
-            pressedCombinationRealKeysOrder.append(index);
-        }
-    }
-
-    if (combinationKey) {
-        bool keyorder_increasing = isKeyOrderIncreasing(pressedCombinationRealKeysOrder);
-        if (!keyorder_increasing) {
-            allKeysPressed = false;
-        }
-    }
-
-    if (KEY_DOWN == keyupdown && allKeysPressed && displayswitchKey.contains(keycodeString))
+    if (matchesHotkeyTrigger(displayswitchKey, pressedRealKeysRemoveMultiInputSnapshot, keycodeString, keyupdown))
     {
 #ifdef DEBUG_LOGOUT_ON
         qDebug() << "[detectDisplaySwitchKey]" << "DisplaySwitchKey Activated ->" << displayswitchKey;
@@ -17632,33 +17726,9 @@ bool QKeyMapper_Worker::detectMappingStartKey(const QString &keycodeString, int 
     if (mappingswitchKey.isEmpty()) {
         return false;
     }
-    QStringList keys = mappingswitchKey.split(SEPARATOR_PLUS);
-    bool allKeysPressed = true;
-    bool combinationKey = (keys.size() > 1) ? true : false;
-    QList<int> pressedCombinationRealKeysOrder;
     const QStringList pressedRealKeysRemoveMultiInputSnapshot = getPressedRealKeysListRemoveMultiInputSnapshot();
 
-    for (const QString &key : std::as_const(keys))
-    {
-        int index = pressedRealKeysRemoveMultiInputSnapshot.indexOf(key);
-        if (index < 0)
-        {
-            allKeysPressed = false;
-            break;
-        }
-        else {
-            pressedCombinationRealKeysOrder.append(index);
-        }
-    }
-
-    if (combinationKey) {
-        bool keyorder_increasing = isKeyOrderIncreasing(pressedCombinationRealKeysOrder);
-        if (!keyorder_increasing) {
-            allKeysPressed = false;
-        }
-    }
-
-    if (KEY_DOWN == keyupdown && allKeysPressed && mappingswitchKey.contains(keycodeString))
+    if (matchesHotkeyTrigger(mappingswitchKey, pressedRealKeysRemoveMultiInputSnapshot, keycodeString, keyupdown))
     {
 #ifdef DEBUG_LOGOUT_ON
         qDebug() << "[detectMappingSwitchKey]" << "MappingStartKey Activated ->" << mappingswitchKey;
@@ -17693,33 +17763,9 @@ bool QKeyMapper_Worker::detectMappingStopKey(const QString &keycodeString, int k
     if (mappingswitchKey.isEmpty()) {
         return false;
     }
-    QStringList keys = mappingswitchKey.split(SEPARATOR_PLUS);
-    bool allKeysPressed = true;
-    bool combinationKey = (keys.size() > 1) ? true : false;
-    QList<int> pressedCombinationRealKeysOrder;
     const QStringList pressedRealKeysRemoveMultiInputSnapshot = getPressedRealKeysListRemoveMultiInputSnapshot();
 
-    for (const QString &key : std::as_const(keys))
-    {
-        int index = pressedRealKeysRemoveMultiInputSnapshot.indexOf(key);
-        if (index < 0)
-        {
-            allKeysPressed = false;
-            break;
-        }
-        else {
-            pressedCombinationRealKeysOrder.append(index);
-        }
-    }
-
-    if (combinationKey) {
-        bool keyorder_increasing = isKeyOrderIncreasing(pressedCombinationRealKeysOrder);
-        if (!keyorder_increasing) {
-            allKeysPressed = false;
-        }
-    }
-
-    if (KEY_DOWN == keyupdown && allKeysPressed && mappingswitchKey.contains(keycodeString))
+    if (matchesHotkeyTrigger(mappingswitchKey, pressedRealKeysRemoveMultiInputSnapshot, keycodeString, keyupdown))
     {
 #ifdef DEBUG_LOGOUT_ON
         qDebug() << "[detectMappingSwitchKey]" << "MappingStopKey Activated ->" << mappingswitchKey;
@@ -17753,33 +17799,8 @@ bool QKeyMapper_Worker::detectMappingTableTabHotkeys(const QString &keycodeStrin
     const QStringList pressedRealKeysRemoveMultiInputSnapshot = getPressedRealKeysListRemoveMultiInputSnapshot();
     for (const QString& tabHotkey : switchTabHotkeys)
     {
-        QString keyToCheck = tabHotkey;
-        QStringList keys = keyToCheck.split(SEPARATOR_PLUS);
-        bool allKeysPressed = true;
-        bool combinationKey = (keys.size() > 1) ? true : false;
-        QList<int> pressedCombinationRealKeysOrder;
-
-        for (const QString &key : std::as_const(keys))
-        {
-            int index = pressedRealKeysRemoveMultiInputSnapshot.indexOf(key);
-            if (index < 0)
-            {
-                allKeysPressed = false;
-                break;
-            }
-            else {
-                pressedCombinationRealKeysOrder.append(index);
-            }
-        }
-
-        if (combinationKey) {
-            bool keyorder_increasing = isKeyOrderIncreasing(pressedCombinationRealKeysOrder);
-            if (!keyorder_increasing) {
-                allKeysPressed = false;
-            }
-        }
-
-        if (KEY_DOWN == keyupdown && allKeysPressed && keyToCheck.contains(keycodeString))
+        const QString &keyToCheck = tabHotkey;
+        if (matchesHotkeyTrigger(keyToCheck, pressedRealKeysRemoveMultiInputSnapshot, keycodeString, keyupdown))
         {
             emit keyMapper->HotKeyMappingTableSwitchTab_Signal(keyToCheck);
             detected = true;
@@ -17813,6 +17834,7 @@ int QKeyMapper_Worker::detectCombinationKeys(const QString &keycodeString, int k
         return KEY_INTERCEPT_NONE;
     }
 
+    const QString keycodeString_RemoveMultiInput = getKeycodeStringRemoveMultiInput(keycodeString);
     QStringList pressedRealKeysSnapshot;
     QStringList pressedRealKeysRemoveMultiInputSnapshot;
     getPressedRealKeysSnapshots(pressedRealKeysSnapshot, pressedRealKeysRemoveMultiInputSnapshot);
@@ -17850,8 +17872,7 @@ int QKeyMapper_Worker::detectCombinationKeys(const QString &keycodeString, int k
         }
 
         if (KEY_DOWN == keyupdown && allKeysPressed
-            && (combinationkey.contains(keycodeString)
-               || combinationkey.contains(getKeycodeStringRemoveMultiInput(keycodeString))))
+            && matchesCombinationKeyToken(keys, keycodeString, keycodeString_RemoveMultiInput))
         {
             bool combinationkey_matched = true;
             int findindex = QKeyMapper::findOriKeyInKeyMappingDataList(combinationkey);
@@ -17901,8 +17922,7 @@ int QKeyMapper_Worker::detectCombinationKeys(const QString &keycodeString, int k
         }
         else if (pressedRealKeysSnapshot.contains(combinationkey)) {
             if (KEY_UP == keyupdown
-                && (combinationkey.contains(keycodeString)
-                    || combinationkey.contains(getKeycodeStringRemoveMultiInput(keycodeString))))
+                && matchesCombinationKeyToken(keys, keycodeString, keycodeString_RemoveMultiInput))
             {
                 if (false == allKeysPressed) {
 #ifdef DEBUG_LOGOUT_ON
@@ -18086,6 +18106,12 @@ void QKeyMapper_Worker::CombinationKeyProc(int rowindex, const QString &keycodeS
 
 bool QKeyMapper_Worker::releaseKeyboardModifiers(const Qt::KeyboardModifiers modifiers, const QString &original_key, const QStringList &mappingkeyslist)
 {
+#ifdef QKM_KEY_MATCHING_TESTING
+    Q_UNUSED(modifiers);
+    Q_UNUSED(original_key);
+    Q_UNUSED(mappingkeyslist);
+    return false;
+#endif
     Q_UNUSED(original_key);
     if (mappingkeyslist.size() == 1 && mappingkeyslist.constFirst() == KEY_BLOCKED_STR) {
         return false;
@@ -18176,6 +18202,10 @@ bool QKeyMapper_Worker::releaseKeyboardModifiers(const Qt::KeyboardModifiers mod
 
 bool QKeyMapper_Worker::releaseKeyboardModifiersDirect(const Qt::KeyboardModifiers modifiers)
 {
+#ifdef QKM_KEY_MATCHING_TESTING
+    Q_UNUSED(modifiers);
+    return false;
+#endif
     bool releasemodifier = false;
     QStringList pressedKeyboardModifiersList;
     if ((GetAsyncKeyState(VK_LSHIFT) & 0x8000) != 0 && modifiers.testFlag(Qt::ShiftModifier)) {
@@ -18607,17 +18637,18 @@ void QKeyMapper_Worker::sendLongPressTimers(const QString &keycodeString)
 
 void QKeyMapper_Worker::clearLongPressTimer(const QString &keycodeString)
 {
-    QString keycodeString_RemoveMultiInput = QKeyMapper_Worker::getKeycodeStringRemoveMultiInput(keycodeString);
+    const QString keycodeString_RemoveMultiInput = QKeyMapper_Worker::getKeycodeStringRemoveMultiInput(keycodeString);
     QMutexLocker locker(&g_longPressStateMutex);
     if (g_longPressStateMap.isEmpty()) {
         return;
     }
 
-    const QStringList keys = g_longPressStateMap.keys();
-    for (const QString &key : keys) {
-        const QString keyWithoutTime = key.split(SEPARATOR_LONGPRESS).first();
-        if (keyWithoutTime == keycodeString || keyWithoutTime == keycodeString_RemoveMultiInput) {
-            g_longPressStateMap.remove(key);
+    for (auto it = g_longPressStateMap.begin(); it != g_longPressStateMap.end(); ) {
+        if (matchesLongPressOriginalKey(it.key(), keycodeString, keycodeString_RemoveMultiInput)) {
+            it = g_longPressStateMap.erase(it);
+        }
+        else {
+            ++it;
         }
     }
 }
@@ -18762,10 +18793,9 @@ int QKeyMapper_Worker::longPressKeyProc(const QString &keycodeString, int keyupd
         }
 
         QStringList releaseKeys;
-        QString keycodeString_RemoveMultiInput = QKeyMapper_Worker::getKeycodeStringRemoveMultiInput(keycodeString);
+        const QString keycodeString_RemoveMultiInput = QKeyMapper_Worker::getKeycodeStringRemoveMultiInput(keycodeString);
         for (const QString &key : std::as_const(pressedLongPressKeysSnapshot)) {
-            if (key.startsWith(keycodeString)
-                || key.startsWith(keycodeString_RemoveMultiInput)) {
+            if (matchesLongPressOriginalKey(key, keycodeString, keycodeString_RemoveMultiInput)) {
                 int keyproc = hookBurstAndLockProc(key, keyupdown);
                 int findindex = QKeyMapper::findOriKeyInKeyMappingDataList(key);
                 releaseKeys.append(key);
@@ -19065,15 +19095,18 @@ int QKeyMapper_Worker::sendDoublePressTimers(const QString &keycodeString)
 
 void QKeyMapper_Worker::clearDoublePressTimer(const QString &keycodeString)
 {
+    const QString keycodeString_RemoveMultiInput = QKeyMapper_Worker::getKeycodeStringRemoveMultiInput(keycodeString);
     QMutexLocker locker(&g_doublePressStateMutex);
     if (g_doublePressStateMap.isEmpty()) {
         return;
     }
 
-    const QStringList keys = g_doublePressStateMap.keys();
-    for (const QString &key : keys) {
-        if (key.contains(keycodeString)) {
-            g_doublePressStateMap.remove(key);
+    for (auto it = g_doublePressStateMap.begin(); it != g_doublePressStateMap.end(); ) {
+        if (matchesDoublePressOriginalKey(it.key(), keycodeString, keycodeString_RemoveMultiInput)) {
+            it = g_doublePressStateMap.erase(it);
+        }
+        else {
+            ++it;
         }
     }
 }
@@ -19214,12 +19247,9 @@ int QKeyMapper_Worker::doublePressKeyProc(const QString &keycodeString, int keyu
         }
 
         QStringList releaseKeys;
-        QString keycodeString_RemoveMultiInput = QKeyMapper_Worker::getKeycodeStringRemoveMultiInput(keycodeString);
+        const QString keycodeString_RemoveMultiInput = QKeyMapper_Worker::getKeycodeStringRemoveMultiInput(keycodeString);
         for (const QString &doublepress_key : std::as_const(pressedDoublePressKeysSnapshot)) {
-            QString key = doublepress_key;
-            key.chop(1);
-            if (key == keycodeString
-                || key == keycodeString_RemoveMultiInput) {
+            if (matchesDoublePressOriginalKey(doublepress_key, keycodeString, keycodeString_RemoveMultiInput)) {
                 int keyproc = hookBurstAndLockProc(doublepress_key, keyupdown);
                 int findindex = doublePressOriginalKeysMap.value(doublepress_key, -1);
                 releaseKeys.append(doublepress_key);
@@ -20041,11 +20071,9 @@ bool QKeyMapper_Worker::JoyStickKeysProc(QString keycodeString, int keyupdown, c
     else {
         bool tabswitch_detected = detectMappingTableTabHotkeys(keycodeString_nochanged, keyupdown);
         Q_UNUSED(tabswitch_detected);
-        if (intercept == KEY_INTERCEPT_BLOCK) {
-            return true;
-        }
-        else if (intercept == KEY_INTERCEPT_LONGPRESS_HANDLED) {
-            return false;
+        bool blockTimedIntercept = false;
+        if (handleTimedInterceptBeforeCombination(keycodeString, keyupdown, intercept, blockTimedIntercept)) {
+            return blockTimedIntercept;
         }
     }
 

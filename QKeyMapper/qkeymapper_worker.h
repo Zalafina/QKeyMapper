@@ -5,6 +5,7 @@
 #include <QObject>
 #include <QThread>
 #include <QHash>
+#include <QStringView>
 #include <QColor>
 #include <QPoint>
 #include <QSize>
@@ -1520,6 +1521,26 @@ public:
     static void collectRecordKeysList(bool clicked);
     static void collectRecordKeysList(bool clicked, const QStringList &tailControlKeys);
     static bool updateRecordKeyList(const QString &keycodeString, int input_type);
+    static bool matchesBaseOriginalKey(QStringView baseKey,
+                                       QStringView keycodeString,
+                                       QStringView keycodeStringRemoveMultiInput);
+    static bool matchesLongPressOriginalKey(const QString &longPressEntry,
+                                            const QString &keycodeString,
+                                            const QString &keycodeStringRemoveMultiInput);
+    static bool matchesDoublePressOriginalKey(const QString &doublePressEntry,
+                                              const QString &keycodeString,
+                                              const QString &keycodeStringRemoveMultiInput);
+    static bool matchesCombinationKeyToken(const QStringList &combinationKeys,
+                                           const QString &keycodeString,
+                                           const QString &keycodeStringRemoveMultiInput);
+    static bool matchesHotkeyTrigger(const QString &hotkeyString,
+                                     const QStringList &pressedRealKeysRemoveMultiInputSnapshot,
+                                     const QString &keycodeString,
+                                     int keyupdown);
+    static bool handleTimedInterceptBeforeCombination(const QString &keycodeString,
+                                                      int keyupdown,
+                                                      int intercept,
+                                                      bool &shouldBlock);
     static bool detectDisplaySwitchKey(const QString &keycodeString, int keyupdown);
     static bool detectMappingSwitchKey(const QString &keycodeString, int keyupdown);
     static bool detectMappingStartKey(const QString &keycodeString, int keyupdown);
