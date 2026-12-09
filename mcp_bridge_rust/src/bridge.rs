@@ -1259,17 +1259,16 @@ fn perform(
                 "qkm_show_target_window does not accept arguments.";
             let use_pending = select_display_slot(ctx, target_id.as_deref())?;
             let is_show_only = purpose.as_deref() == Some("show_only");
-            if is_show_only && use_pending {
-                return Ok(json!({
+            let response = if is_show_only && use_pending {
+                json!({
                     "ok": false,
                     "error": "invalid_arguments",
                     "message": "purpose=\"show_only\" 仅适用于已绑定目标；待确认目标必须使用默认 confirm_binding 展示黄色确认外框。",
                     "next_steps": [
                         "若需确认待绑定目标，请省略 purpose 调用 qkm_show_target_window 展示 4px #FFD400 黄色闪烁外框；若在切换期间仅需唤出先前已绑定目标，请显式传入已绑定目标的 target_id 与 purpose=\"show_only\"。"
                     ],
-                }));
-            }
-            let response = if use_pending {
+                })
+            } else if use_pending {
                 // Omitted purpose and explicit confirm_binding both send {} to keep legacy compatibility.
                 let resp = match ctx
                     .pending
@@ -4298,5 +4297,125 @@ mod tests {
         assert_eq!(non_legacy_err["error"], "invalid_arguments");
         assert!(non_legacy_err.get("legacy_product_error").is_none());
         assert!(non_legacy_err.get("next_steps").is_none());
+    }
+
+    #[test]
+    fn show_only_on_pending_verifies_dead_prior_bound_and_publishes_state_without_disturbing_pending() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        for explicit_pending_target in [false, true] {
+            let mut inst_a = [0u8; 16];
+            let mut inst_b = [0u8; 16];
+            getrandom::fill(&mut inst_a).unwrap();
+            getrandom::fill(&mut inst_b).unwrap();
+
+            let b_calls = Arc::new(AtomicUsize::new(0));
+            let b_calls_srv = b_calls.clone();
+
+            let (bound_a, srv_a) = make_mock_bound(
+                inst_a,
+                PathBuf::from(r"C:\tmp\qkm-showonly-dead-a\instance.json"),
+                |method, _| json!({"ok": true, "result": {"method": method}}),
+            );
+            let (mut pending_b, _srv_b) = make_mock_pending(
+                inst_b,
+                PathBuf::from(r"C:\tmp\qkm-showonly-dead-b\instance.json"),
+                move |method, _| {
+                    b_calls_srv.fetch_add(1, Ordering::SeqCst);
+                    json!({"ok": true, "result": {"method": method}})
+                },
+            );
+            let id_b = "8".repeat(32);
+            let target_b_id = pending_b.identity.target_id.clone();
+            pending_b.display = Some(DisplayState {
+                display_id: id_b.clone(),
+                display_generation: 3,
+                expires_at: Instant::now() + Duration::from_secs(300),
+                foreground_verified: true,
+                last_observation: None,
+            });
+            let requested_target = explicit_pending_target.then(|| target_b_id.clone());
+
+            let (sender, queue) = mpsc::channel();
+            let state = Arc::new(Mutex::new(State::new(json!({
+                "status": "disconnected",
+                "mode": "multi_target",
+                "bound": false
+            }))));
+            let state_worker = state.clone();
+            let worker_thread = thread::spawn(move || {
+                let mut ctx = SessionContext::new(LaunchMode::MultiTarget {
+                    discovery_root: None,
+                });
+                ctx.bound = Some(bound_a);
+                ctx.pending = Some(pending_b);
+                state_worker.lock().unwrap().status = ctx.status_json();
+                run_command_loop(&mut ctx, None, queue, state_worker);
+            });
+            let bridge = Bridge { state, sender };
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+
+            rt.block_on(async {
+                // While A is alive, show_only on pending rejects with invalid_arguments + guidance,
+                // keeps A bound, leaves B's display_id & foreground proof intact, and never calls B.
+                let r_alive = bridge
+                    .show_target_window(requested_target.clone(), Some("show_only".to_owned()))
+                    .unwrap()
+                    .reply
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(r_alive["ok"], false);
+                assert_eq!(r_alive["error"], "invalid_arguments");
+                assert!(
+                    r_alive["next_steps"][0]
+                        .as_str()
+                        .unwrap()
+                        .contains("purpose=\"show_only\"")
+                );
+                let st_alive = bridge.state();
+                assert_eq!(st_alive["bound"], true);
+                assert_eq!(st_alive["status"], "connected");
+                assert_eq!(st_alive["switching"], true);
+                assert_eq!(st_alive["pending"]["target_id"], target_b_id);
+                assert_eq!(st_alive["pending"]["display_id"], id_b);
+                assert_eq!(st_alive["pending"]["foreground_verified"], true);
+                assert_eq!(b_calls.load(Ordering::SeqCst), 0);
+
+                // Once A disconnects, show_only on pending MUST detect prior_binding_lost,
+                // report candidate_error=invalid_arguments, publish bound=false + pending_confirmation,
+                // keep B's original display_id & foreground_verified intact, and make zero calls to B.
+                srv_a.close();
+                let r_dead = bridge
+                    .show_target_window(requested_target.clone(), Some("show_only".to_owned()))
+                    .unwrap()
+                    .reply
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(r_dead["ok"], false);
+                assert_eq!(r_dead["error"], "prior_binding_lost");
+                assert_eq!(r_dead["candidate_error"], "invalid_arguments");
+                assert_eq!(r_dead["prior_binding_preserved"], false);
+                assert_eq!(r_dead["prior_binding_lost"], true);
+
+                let st_dead = bridge.state();
+                assert_eq!(st_dead["bound"], false);
+                assert_eq!(st_dead["status"], "pending_confirmation");
+                assert_eq!(st_dead["error"], "prior_binding_lost");
+                assert_eq!(st_dead["prior_binding_preserved"], false);
+                assert_eq!(st_dead["prior_binding_lost"], true);
+                assert_eq!(st_dead["pending"]["target_id"], target_b_id);
+                assert_eq!(st_dead["pending"]["display_id"], id_b);
+                assert_eq!(st_dead["pending"]["foreground_verified"], true);
+                assert_eq!(b_calls.load(Ordering::SeqCst), 0);
+            });
+
+            bridge.stop();
+            worker_thread.join().unwrap();
+        }
     }
 }
