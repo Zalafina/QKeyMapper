@@ -55,7 +55,9 @@
 #include <QStyleOptionButton>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QToolTip>
 #include <QTranslator>
+#include <QHelpEvent>
 #include <QWindowStateChangeEvent>
 #include <QVector>
 #include <QtTest/QTest>
@@ -5848,9 +5850,67 @@ void McpControlTest::languageRefreshPreservesState()
         QVERIFY(widget<QCheckBox>(dialog, "mcpConfigure")->isChecked());
         QVERIFY(widget<QCheckBox>(dialog, "mcpRunMapping")->isChecked());
         QVERIFY(widget<QPushButton>(dialog, "mcpApprove")->isEnabled());
+        const QString expectedReadTip = ControlDialog::tr(
+            "Required base permission. Reads state, profiles, mappings, macros, diagnostics, and backups.\n"
+            "Does not change settings or send input.");
+        const QString expectedConfigureTip = ControlDialog::tr(
+            "Previews and applies mapping, macro, and setting edits (including global mapping when idle) to memory draft.\n"
+            "Saves only when explicitly requested; blocks Run(...) and start/stop triggers.");
+        const QString expectedRunTip = ControlDialog::tr(
+            "Starts eligible non-global profiles and runs bounded IbInput probes (blocks Run(...), triggers, FakerInput, auto-switch, FilterKeys).\n"
+            "Stops idle monitoring or MCP-started matches only; will not stop manually started global or matched mapping.");
+        QCOMPARE(widget<QCheckBox>(dialog, "mcpRead")->toolTip(), expectedReadTip);
+        QCOMPARE(widget<QCheckBox>(dialog, "mcpConfigure")->toolTip(), expectedConfigureTip);
+        QCOMPARE(widget<QCheckBox>(dialog, "mcpRunMapping")->toolTip(), expectedRunTip);
         QCOMPARE(widget<QLineEdit>(dialog, "mcpClientExecutable")->text(), executable);
         QVERIFY(widget<QLabel>(dialog, "mcpPairRequest")->text().contains(QString::number(child.processId())));
         QCOMPARE(child.state(), QProcess::Running);
+    }
+    // Verify real active-window tooltip behavior on enabled mcpConfigure and disabled mcpRead
+    // without bypassing Qt's disabled-child routing via direct sendEvent(readBox).
+    dialog.activateWindow();
+    QTRY_VERIFY_WITH_TIMEOUT(dialog.isActiveWindow(), 2000);
+    auto *configureBox = widget<QCheckBox>(dialog, "mcpConfigure");
+    auto *readBox = widget<QCheckBox>(dialog, "mcpRead");
+    auto *approvalBox = readBox->parentWidget();
+    QVERIFY(approvalBox != nullptr);
+    QVERIFY(readBox->isVisible() && !readBox->isEnabled());
+    QToolTip::hideText();
+    {
+        // Route tooltip through nearest enabled widget (Qt's real hover path for enabled child).
+        const QPoint cfgLocal = configureBox->rect().center();
+        const QPoint cfgGlobal = configureBox->mapToGlobal(cfgLocal);
+        QHelpEvent cfgHelp(QEvent::ToolTip, cfgLocal, cfgGlobal);
+        QApplication::sendEvent(configureBox, &cfgHelp);
+        QCOMPARE(QToolTip::text(), configureBox->toolTip());
+        QToolTip::hideText();
+        QTRY_VERIFY_WITH_TIMEOUT(!QToolTip::isVisible(), 1000);
+    }
+    {
+        // Route tooltip through nearest enabled ancestor m_approval (Qt's real hover path for disabled m_read),
+        // verify outside-geometry points do not trigger it, and confirm real mouseMove hover + leave auto-hide.
+        const QPoint readCenter = readBox->rect().center();
+        const QPoint readInApproval = readBox->mapTo(approvalBox, readCenter);
+        const QPoint readGlobal = readBox->mapToGlobal(readCenter);
+        QHelpEvent ancestorHelp(QEvent::ToolTip, readInApproval, readGlobal);
+        QVERIFY(QApplication::sendEvent(approvalBox, &ancestorHelp));
+        QCOMPARE(QToolTip::text(), readBox->toolTip());
+        QToolTip::hideText();
+        QTRY_VERIFY_WITH_TIMEOUT(!QToolTip::isVisible(), 1000);
+
+        const QPoint outsideInApproval(1, 1);
+        QVERIFY(!readBox->geometry().contains(outsideInApproval));
+        QHelpEvent outsideHelp(QEvent::ToolTip, outsideInApproval, approvalBox->mapToGlobal(outsideInApproval));
+        QApplication::sendEvent(approvalBox, &outsideHelp);
+        QVERIFY(!QToolTip::isVisible());
+
+        QTest::mouseMove(&dialog, readBox->mapTo(&dialog, readCenter));
+        QTRY_VERIFY_WITH_TIMEOUT(QToolTip::isVisible() && QToolTip::text() == readBox->toolTip(), 2000);
+        QMouseEvent leaveMove(QEvent::MouseMove, QPointF(outsideInApproval),
+                              QPointF(approvalBox->mapToGlobal(outsideInApproval)),
+                              Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(approvalBox, &leaveMove);
+        QTRY_VERIFY_WITH_TIMEOUT(!QToolTip::isVisible(), 1500);
     }
     QTest::mouseClick(widget<QPushButton>(dialog, "mcpReject"), Qt::LeftButton);
     QTRY_COMPARE_WITH_TIMEOUT(child.state(), QProcess::NotRunning, 3000);
@@ -8467,10 +8527,24 @@ void McpControlTest::diagnosticEventLogAndArtifacts()
 void McpControlTest::targetDisplayControllerLifecycle()
 {
     // 1. Argument validators (strict schema, zero unknown keys, 32-char lowercase hex display_id).
+    QString purposeOut;
     QString errCode;
     QString errMsg;
-    QVERIFY(validateShowTargetWindowArguments(QJsonObject{}, errCode, errMsg));
-    QVERIFY(!validateShowTargetWindowArguments(QJsonObject{{QStringLiteral("pid"), 123}}, errCode, errMsg));
+    QVERIFY(validateShowTargetWindowArguments(QJsonObject{}, purposeOut, errCode, errMsg));
+    QCOMPARE(purposeOut, QStringLiteral("confirm_binding"));
+    QVERIFY(validateShowTargetWindowArguments(
+        QJsonObject{{QStringLiteral("purpose"), QStringLiteral("confirm_binding")}}, purposeOut, errCode, errMsg));
+    QCOMPARE(purposeOut, QStringLiteral("confirm_binding"));
+    QVERIFY(validateShowTargetWindowArguments(
+        QJsonObject{{QStringLiteral("purpose"), QStringLiteral("show_only")}}, purposeOut, errCode, errMsg));
+    QCOMPARE(purposeOut, QStringLiteral("show_only"));
+    QVERIFY(!validateShowTargetWindowArguments(
+        QJsonObject{{QStringLiteral("purpose"), QStringLiteral("invalid")}}, purposeOut, errCode, errMsg));
+    QCOMPARE(errCode, QStringLiteral("invalid_arguments"));
+    QVERIFY(!validateShowTargetWindowArguments(
+        QJsonObject{{QStringLiteral("purpose"), 123}}, purposeOut, errCode, errMsg));
+    QCOMPARE(errCode, QStringLiteral("invalid_arguments"));
+    QVERIFY(!validateShowTargetWindowArguments(QJsonObject{{QStringLiteral("pid"), 123}}, purposeOut, errCode, errMsg));
     QCOMPARE(errCode, QStringLiteral("invalid_arguments"));
 
     QString displayIdOut;
@@ -8552,6 +8626,9 @@ void McpControlTest::targetDisplayControllerLifecycle()
     // Another session must be rejected with context_busy without activating.
     QJsonObject otherPayload;
     QVERIFY(!controller.startDisplay(ownerB, &fakeMain, [&]() { ++activateCalls; }, cfg, otherPayload, errCode, errMsg));
+    QCOMPARE(errCode, QStringLiteral("context_busy"));
+    QCOMPARE(activateCalls, 1);
+    QVERIFY(!controller.showWindowWithoutPrompt(ownerB, &fakeMain, [&]() { ++activateCalls; }, cfg, otherPayload, errCode, errMsg));
     QCOMPARE(errCode, QStringLiteral("context_busy"));
     QCOMPARE(activateCalls, 1);
 
@@ -8700,10 +8777,41 @@ void McpControlTest::targetDisplayControllerLifecycle()
     realWidget.close();
 
     // Capabilities sanity check.
-    QCOMPARE(targetWindowShowCapability().value(QStringLiteral("id")).toString(), QStringLiteral("target.window.show"));
-    QCOMPARE(targetWindowShowCapability().value(QStringLiteral("required_scopes")).toInt(), int(Read | ShowWindows));
+    const QJsonObject showCap = targetWindowShowCapability();
+    QCOMPARE(showCap.value(QStringLiteral("id")).toString(), QStringLiteral("target.window.show"));
+    QCOMPARE(showCap.value(QStringLiteral("required_scopes")).toInt(), int(Read | ShowWindows));
+    const QJsonArray purposeEnum = showCap.value(QStringLiteral("arguments_schema")).toObject()
+        .value(QStringLiteral("properties")).toObject()
+        .value(QStringLiteral("purpose")).toObject()
+        .value(QStringLiteral("enum")).toArray();
+    QCOMPARE(purposeEnum.size(), 2);
+    QVERIFY(purposeEnum.contains(QStringLiteral("confirm_binding")));
+    QVERIFY(purposeEnum.contains(QStringLiteral("show_only")));
     QCOMPARE(targetWindowObserveCapability().value(QStringLiteral("id")).toString(), QStringLiteral("target.window.observe"));
     QCOMPARE(targetWindowObserveCapability().value(QStringLiteral("read_only")).toBool(), true);
+
+    // 3. showWindowWithoutPrompt: clears same-owner stale prompt frame, activates window, leaves no active prompt record.
+    {
+        QJsonObject confirmPayload;
+        QVERIFY(controller.startDisplay(ownerA, &fakeMain, [&]() { ++activateCalls; }, cfg, confirmPayload, errCode, errMsg));
+        QCOMPARE(confirmPayload.value(QStringLiteral("purpose")).toString(), QStringLiteral("confirm_binding"));
+        QVERIFY(controller.isActive());
+
+        QJsonObject showOnlyPayload;
+        const int callsBefore = activateCalls;
+        QVERIFY(controller.showWindowWithoutPrompt(ownerA, &fakeMain, [&]() { ++activateCalls; }, cfg, showOnlyPayload, errCode, errMsg));
+        QCOMPARE(activateCalls, callsBefore + 1);
+        QVERIFY(!controller.isActive());
+        QVERIFY(controller.activeDisplayId().isEmpty());
+        QCOMPARE(showOnlyPayload.value(QStringLiteral("request_accepted")).toBool(), true);
+        QCOMPARE(showOnlyPayload.value(QStringLiteral("purpose")).toString(), QStringLiteral("show_only"));
+        QCOMPARE(showOnlyPayload.value(QStringLiteral("display_active")).toBool(), false);
+        QCOMPARE(showOnlyPayload.value(QStringLiteral("display_state")).toString(), QStringLiteral("shown_without_prompt"));
+        QVERIFY(!showOnlyPayload.contains(QStringLiteral("display_id")));
+        QCOMPARE(showOnlyPayload.value(QStringLiteral("prompt_frame")).toObject().value(QStringLiteral("active")).toBool(), false);
+        QCOMPARE(showOnlyPayload.value(QStringLiteral("current_configuration")).toObject().value(QStringLiteral("group")).toString(),
+                 QStringLiteral("Global"));
+    }
 }
 
 void McpControlTest::targetPromptFrameLifecycle()

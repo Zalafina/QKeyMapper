@@ -48485,23 +48485,23 @@ void QKeyMapper::handleAutomationShowTargetWindow(const QkmAutomation::Automatio
 {
     auto &server = m_McpControlDialog->server();
     if (!m_AutomationTargetDisplay || !server.isRequestCurrent(request)) return;
+    QString purpose;
     QString errorCode;
     QString errorMessage;
-    if (!QkmAutomation::validateShowTargetWindowArguments(request.arguments, errorCode, errorMessage)) {
+    if (!QkmAutomation::validateShowTargetWindowArguments(request.arguments, purpose, errorCode, errorMessage)) {
         server.replyError(request.connectionId, request.requestId, errorCode, errorMessage);
         return;
     }
     const QkmAutomation::TargetDisplayOwner owner{request.connectionId, request.pairId, request.permissionEpoch};
     QJsonObject payload;
     const QJsonObject currentConfig = collectAutomationCurrentConfigurationSummary();
-    if (!m_AutomationTargetDisplay->startDisplay(
-            owner,
-            this,
-            [this]() { showQKeyMapperWindowToTop(); },
-            currentConfig,
-            payload,
-            errorCode,
-            errorMessage)) {
+    const auto activateWindow = [this]() { showQKeyMapperWindowToTop(); };
+    const bool shown = (purpose == QLatin1String("show_only"))
+        ? m_AutomationTargetDisplay->showWindowWithoutPrompt(
+            owner, this, activateWindow, currentConfig, payload, errorCode, errorMessage)
+        : m_AutomationTargetDisplay->startDisplay(
+            owner, this, activateWindow, currentConfig, payload, errorCode, errorMessage);
+    if (!shown) {
         server.replyError(request.connectionId, request.requestId, errorCode, errorMessage);
         return;
     }
@@ -48516,6 +48516,7 @@ void QKeyMapper::handleAutomationShowTargetWindow(const QkmAutomation::Automatio
             : QStringLiteral("shown_not_foreground"),
         payload.value(QStringLiteral("failure_reason")).toString(),
         QJsonObject{
+            {QStringLiteral("purpose"), purpose},
             {QStringLiteral("display_generation"), payload.value(QStringLiteral("display_generation"))},
             {QStringLiteral("window_visible"), payload.value(QStringLiteral("window_visible"))},
             {QStringLiteral("window_minimized"), payload.value(QStringLiteral("window_minimized"))},

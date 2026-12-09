@@ -295,6 +295,10 @@ QJsonArray workflowsAndTargetsHelp()
                 {QStringLiteral("click_through"), true}}},
             {QStringLiteral("confirm_actions"), QJsonArray{
                 QStringLiteral("confirm"), QStringLiteral("deny"), QStringLiteral("cancel")}},
+            {QStringLiteral("show_window_purposes"), QJsonArray{
+                QStringLiteral("confirm_binding"), QStringLiteral("show_only")}},
+            {QStringLiteral("show_only_note"), QStringLiteral("show_only is restricted to already-bound targets, skips the 5-minute prompt frame, and requires explicit target_id when a pending target switch is also active.")},
+            {QStringLiteral("cancel_display_note"), QStringLiteral("Cancelling an active prompt frame on a bound target requires explicit target_id and display_id when no pending switch is active, and preserves the existing binding.")},
             {QStringLiteral("switch_invalidates_stale_previews"), true}},
         QJsonObject{
             {QStringLiteral("id"), QStringLiteral("permissions_and_pairing")},
@@ -352,7 +356,11 @@ QJsonArray workflowsAndTargetsHelp()
                 {QStringLiteral("required_arguments"), QJsonArray{
                     QStringLiteral("instance"), QStringLiteral("request_id")}},
                 {QStringLiteral("required_scopes"), int(Read | RunMapping)},
-                {QStringLiteral("returns_operation_id_from"), QStringLiteral("request_id")}}},
+                {QStringLiteral("returns_operation_id_from"), QStringLiteral("request_id")},
+                {QStringLiteral("eligible_states"), QJsonArray{
+                    QStringLiteral("stable_unmatched_monitoring"),
+                    QStringLiteral("mcp_started_matched_mapping")}},
+                {QStringLiteral("manual_stop_note"), QStringLiteral("Manually stopping user-started or auto-started global or matched mapping into idle allows MCP to preview, apply, and save QKeyMapperGlobalSetting.")}}},
             {QStringLiteral("post_stop_preview_chaining"), QJsonObject{
                 {QStringLiteral("consumer_tool"), QStringLiteral("qkm_preview_changes")},
                 {QStringLiteral("argument"), QStringLiteral("after_stop_operation_id")},

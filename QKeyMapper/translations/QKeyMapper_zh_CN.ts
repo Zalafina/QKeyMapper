@@ -7345,6 +7345,27 @@ Enable MCP, then connect from your AI / Agent tool to approve pairing here.</sou
         <source>A new MCP client is requesting pairing approval. Open Agent / MCP Control within 60 seconds.</source>
         <translation>有新的 MCP 客户端请求配对批准，请在 60 秒内打开“Agent / MCP 控制”处理。</translation>
     </message>
+    <message>
+        <location filename="../automation/qkm_control_dialog.cpp" line="531"/>
+        <source>Required base permission. Reads state, profiles, mappings, macros, diagnostics, and backups.
+Does not change settings or send input.</source>
+        <translation>必需的基础权限，用于读取状态、配置、映射、宏、诊断信息与备份。
+不会修改任何设定，也不会发送系统输入。</translation>
+    </message>
+    <message>
+        <location filename="../automation/qkm_control_dialog.cpp" line="533"/>
+        <source>Previews and applies mapping, macro, and setting edits (including global mapping when idle) to memory draft.
+Saves only when explicitly requested; blocks Run(...) and start/stop triggers.</source>
+        <translation>预览并将映射、宏与设定修改（空闲时含全局映射）应用到内存草稿。
+仅在显式请求时保存设定；阻止 Run(...) 与启停自动触发动作。</translation>
+    </message>
+    <message>
+        <location filename="../automation/qkm_control_dialog.cpp" line="535"/>
+        <source>Starts eligible non-global profiles and runs bounded IbInput probes (blocks Run(...), triggers, FakerInput, auto-switch, FilterKeys).
+Stops idle monitoring or MCP-started matches only; will not stop manually started global or matched mapping.</source>
+        <translation>启动受支持的普通配置（不含全局映射、Run(...)、启停触发、FakerInput、自动切换或筛选键）及受限 IbInput 探测。
+仅可停止未匹配监视或 MCP 启动的映射，不停止手动／自启的全局或已匹配映射。</translation>
+    </message>
 </context>
 <context>
     <name>QkmCrashMonitor</name>

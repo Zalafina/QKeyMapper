@@ -13,6 +13,7 @@
 #include <QFileInfo>
 #include <QGridLayout>
 #include <QGroupBox>
+#include <QHelpEvent>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -24,6 +25,7 @@
 #include <QSignalBlocker>
 #include <QShowEvent>
 #include <QStandardPaths>
+#include <QToolTip>
 #include <QVBoxLayout>
 #include <QtEndian>
 #include <utility>
@@ -339,8 +341,11 @@ ControlDialog::ControlDialog(QString storeDirectory, QByteArray binding, QWidget
     m_executable->setReadOnly(true);
     approvalLayout->addWidget(m_executable);
     m_read = new QCheckBox(m_approval);
+    m_read->setObjectName(QStringLiteral("mcpRead"));
     m_read->setChecked(true);
     m_read->setEnabled(false);
+    // Disabled child checkboxes do not receive QEvent::ToolTip directly; forward hover tips via m_approval.
+    m_approval->installEventFilter(this);
     m_configure = new QCheckBox(m_approval);
     m_configure->setObjectName(QStringLiteral("mcpConfigure"));
     m_run = new QCheckBox(m_approval);
@@ -527,8 +532,11 @@ void ControlDialog::retranslateUi()
     updateApprovalTitle();
     m_executable->setAccessibleName(tr("Verified client executable path"));
     m_read->setText(tr("Read state and configuration (required)"));
+    m_read->setToolTip(tr("Required base permission. Reads state, profiles, mappings, macros, diagnostics, and backups.\nDoes not change settings or send input."));
     m_configure->setText(tr("Change mappings and settings"));
+    m_configure->setToolTip(tr("Previews and applies mapping, macro, and setting edits (including global mapping when idle) to memory draft.\nSaves only when explicitly requested; blocks Run(...) and start/stop triggers."));
     m_run->setText(tr("Start and stop mapping (may send input)"));
+    m_run->setToolTip(tr("Starts eligible non-global profiles and runs bounded IbInput probes (blocks Run(...), triggers, FakerInput, auto-switch, FilterKeys).\nStops idle monitoring or MCP-started matches only; will not stop manually started global or matched mapping."));
     const auto windowText = [this](QCheckBox *show, QCheckBox *capture) {
         show->setText(tr("Show windows"));
         show->setToolTip(tr("May restore or focus this instance's windows. Does not grant mapping execution or system input."));
@@ -810,6 +818,22 @@ void ControlDialog::done(int result)
     if (!m_pending.requestId.isEmpty()) m_server.rejectPairing(m_pending.requestId);
     finishPending();
     QDialog::done(result);
+}
+
+bool ControlDialog::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched == m_approval && event->type() == QEvent::ToolTip
+        && m_read && !m_read->isEnabled() && m_read->isVisible()) {
+        const auto *helpEvent = static_cast<QHelpEvent *>(event);
+        if (m_read->geometry().contains(helpEvent->pos())) {
+            const QString tip = m_read->toolTip();
+            if (!tip.isEmpty()) {
+                QToolTip::showText(helpEvent->globalPos(), tip, m_approval, m_read->geometry());
+                return true;
+            }
+        }
+    }
+    return QDialog::eventFilter(watched, event);
 }
 
 } // namespace QkmAutomation

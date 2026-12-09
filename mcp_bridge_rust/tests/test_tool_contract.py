@@ -108,6 +108,8 @@ async def check_contract(exe):
                     "qkm_connect",
                     "qkm_get_connection_state",
                     "ShowWindows is not required",
+                    'purpose="show_only"',
+                    "QKeyMapperGlobalSetting",
                 ):
                     assert needle in client.instructions, client.instructions
             tools = (await client.list_tools()).tools
@@ -222,13 +224,30 @@ async def check_contract(exe):
                 assert denied.is_error is True and denied.structured_content is None, bad_import
             show_target_tool = next(tool for tool in tools if tool.name == "qkm_show_target_window")
             assert show_target_tool.annotations.read_only_hint is False
+            show_validator = Draft202012Validator(show_target_tool.input_schema)
+            tid = "a" * 32
+            did = "b" * 32
+            for valid_show in (
+                {},
+                {"target_id": tid},
+                {"purpose": "confirm_binding"},
+                {"purpose": "show_only"},
+                {"target_id": tid, "purpose": "show_only"},
+            ):
+                show_validator.validate(valid_show)
+            for bad_show in (
+                {"purpose": "invalid"},
+                {"purpose": 123},
+                {"target_id": tid, "purpose": "show_only", "extra": 1},
+            ):
+                assert not show_validator.is_valid(bad_show), bad_show
+                denied = await client.call_tool("qkm_show_target_window", bad_show)
+                assert denied.is_error is True and denied.structured_content is None, bad_show
             observe_target_tool = next(tool for tool in tools if tool.name == "qkm_observe_target_window")
             assert observe_target_tool.annotations.read_only_hint is True
             confirm_target_tool = next(tool for tool in tools if tool.name == "qkm_confirm_target_binding")
             assert confirm_target_tool.annotations.read_only_hint is False
             confirm_validator = Draft202012Validator(confirm_target_tool.input_schema)
-            tid = "a" * 32
-            did = "b" * 32
             for valid_confirm in (
                 {"action": "confirm", "target_id": tid, "display_id": did},
                 {"action": "deny"},

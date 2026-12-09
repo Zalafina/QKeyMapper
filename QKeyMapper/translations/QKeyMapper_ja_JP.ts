@@ -7345,6 +7345,27 @@ MCP を有効にして AI / Agent ツールから接続すると、ここで承�
         <source>A new MCP client is requesting pairing approval. Open Agent / MCP Control within 60 seconds.</source>
         <translation>新しい MCP クライアントがペアリング承認を要求しています。60 秒以内に「Agent / MCP コントロール」を開いて確認してください。</translation>
     </message>
+    <message>
+        <location filename="../automation/qkm_control_dialog.cpp" line="531"/>
+        <source>Required base permission. Reads state, profiles, mappings, macros, diagnostics, and backups.
+Does not change settings or send input.</source>
+        <translation>必須の基本権限です。状態・設定・マッピング・マクロ・診断・バックアップを読み取ります。
+設定の変更やシステム入力の送信は行いません。</translation>
+    </message>
+    <message>
+        <location filename="../automation/qkm_control_dialog.cpp" line="533"/>
+        <source>Previews and applies mapping, macro, and setting edits (including global mapping when idle) to memory draft.
+Saves only when explicitly requested; blocks Run(...) and start/stop triggers.</source>
+        <translation>マッピング・マクロ・設定の変更（アイドル時はグローバルマッピングを含む）をプレビューして下書きへ適用します。
+明示的な要求時のみ保存し、Run(...) や開始／停止時トリガーは拒否します。</translation>
+    </message>
+    <message>
+        <location filename="../automation/qkm_control_dialog.cpp" line="535"/>
+        <source>Starts eligible non-global profiles and runs bounded IbInput probes (blocks Run(...), triggers, FakerInput, auto-switch, FilterKeys).
+Stops idle monitoring or MCP-started matches only; will not stop manually started global or matched mapping.</source>
+        <translation>対象となる通常設定の開始と制限付き IbInput 診断を許可します（グローバル・Run(...)・トリガー・FakerInput・自動切替・フィルターキー除く）。
+未一致監視または MCP 開始済みマッピングのみ停止でき、手動／自動開始のグローバルや一致済みマッピングは停止しません。</translation>
+    </message>
 </context>
 <context>
     <name>QkmCrashMonitor</name>

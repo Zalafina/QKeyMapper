@@ -7345,6 +7345,27 @@ Enable MCP, then connect from your AI / Agent tool to approve pairing here.</tra
         <source>A new MCP client is requesting pairing approval. Open Agent / MCP Control within 60 seconds.</source>
         <translation>A new MCP client is requesting pairing approval. Open Agent / MCP Control within 60 seconds.</translation>
     </message>
+    <message>
+        <location filename="../automation/qkm_control_dialog.cpp" line="531"/>
+        <source>Required base permission. Reads state, profiles, mappings, macros, diagnostics, and backups.
+Does not change settings or send input.</source>
+        <translation>Required base permission. Reads state, profiles, mappings, macros, diagnostics, and backups.
+Does not change settings or send input.</translation>
+    </message>
+    <message>
+        <location filename="../automation/qkm_control_dialog.cpp" line="533"/>
+        <source>Previews and applies mapping, macro, and setting edits (including global mapping when idle) to memory draft.
+Saves only when explicitly requested; blocks Run(...) and start/stop triggers.</source>
+        <translation>Previews and applies mapping, macro, and setting edits (including global mapping when idle) to memory draft.
+Saves only when explicitly requested; blocks Run(...) and start/stop triggers.</translation>
+    </message>
+    <message>
+        <location filename="../automation/qkm_control_dialog.cpp" line="535"/>
+        <source>Starts eligible non-global profiles and runs bounded IbInput probes (blocks Run(...), triggers, FakerInput, auto-switch, FilterKeys).
+Stops idle monitoring or MCP-started matches only; will not stop manually started global or matched mapping.</source>
+        <translation>Starts eligible non-global profiles and runs bounded IbInput probes (blocks Run(...), triggers, FakerInput, auto-switch, FilterKeys).
+Stops idle monitoring or MCP-started matches only; will not stop manually started global or matched mapping.</translation>
+    </message>
 </context>
 <context>
     <name>QkmCrashMonitor</name>

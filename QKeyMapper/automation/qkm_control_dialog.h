@@ -37,6 +37,7 @@ signals:
 protected:
     void done(int result) override;
     void showEvent(QShowEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
     ControlDialog(PersistentTarget target, QWidget *parent);

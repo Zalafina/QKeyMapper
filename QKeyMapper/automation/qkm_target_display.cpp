@@ -118,12 +118,28 @@ bool isValidTargetDisplayId(const QString &displayId)
     return true;
 }
 
-bool validateShowTargetWindowArguments(const QJsonObject &arguments, QString &errorCodeOut, QString &messageOut)
+bool validateShowTargetWindowArguments(const QJsonObject &arguments, QString &purposeOut,
+                                       QString &errorCodeOut, QString &messageOut)
 {
-    if (!arguments.isEmpty()) {
-        errorCodeOut = QStringLiteral("invalid_arguments");
-        messageOut = QStringLiteral("qkm_show_target_window does not accept arguments.");
-        return false;
+    purposeOut = QStringLiteral("confirm_binding");
+    for (auto it = arguments.begin(); it != arguments.end(); ++it) {
+        if (it.key() != QLatin1String("purpose")) {
+            errorCodeOut = QStringLiteral("invalid_arguments");
+            messageOut = QStringLiteral("Unsupported argument for qkm_show_target_window.");
+            return false;
+        }
+        if (!it.value().isString()) {
+            errorCodeOut = QStringLiteral("invalid_arguments");
+            messageOut = QStringLiteral("purpose must be \"confirm_binding\" or \"show_only\".");
+            return false;
+        }
+        const QString purpose = it.value().toString();
+        if (purpose != QLatin1String("confirm_binding") && purpose != QLatin1String("show_only")) {
+            errorCodeOut = QStringLiteral("invalid_arguments");
+            messageOut = QStringLiteral("purpose must be \"confirm_binding\" or \"show_only\".");
+            return false;
+        }
+        purposeOut = purpose;
     }
     return true;
 }
@@ -390,6 +406,7 @@ bool TargetDisplayController::startDisplay(const TargetDisplayOwner &owner,
 
     payloadOut = {
         {QStringLiteral("request_accepted"), true},
+        {QStringLiteral("purpose"), QStringLiteral("confirm_binding")},
         {QStringLiteral("display_active"), true},
         {QStringLiteral("display_state"), QStringLiteral("active")},
         {QStringLiteral("display_id"), m_record.displayId},
@@ -406,6 +423,56 @@ bool TargetDisplayController::startDisplay(const TargetDisplayOwner &owner,
         {QStringLiteral("failure_reason"), obs.failureReason.isEmpty() ? QJsonValue(QJsonValue::Null)
                                                                        : QJsonValue(obs.failureReason)},
         {QStringLiteral("prompt_frame"), promptFrameState},
+        {QStringLiteral("observed_at_utc"), nowUtc.toString(Qt::ISODateWithMs)},
+    };
+    if (!currentConfiguration.isEmpty()) {
+        payloadOut.insert(QStringLiteral("current_configuration"), currentConfiguration);
+    }
+    return true;
+}
+
+bool TargetDisplayController::showWindowWithoutPrompt(const TargetDisplayOwner &owner,
+                                                      QWidget *mainWindow,
+                                                      const std::function<void()> &activateWindowFn,
+                                                      const QJsonObject &currentConfiguration,
+                                                      QJsonObject &payloadOut,
+                                                      QString &errorCodeOut,
+                                                      QString &messageOut)
+{
+    if (owner.isEmpty()) {
+        errorCodeOut = QStringLiteral("invalid_context");
+        messageOut = QStringLiteral("Target display requires an authenticated session owner.");
+        return false;
+    }
+    pruneIfExpired();
+
+    if (m_active && !m_record.owner.matches(owner)) {
+        errorCodeOut = QStringLiteral("context_busy");
+        messageOut = QStringLiteral("Another automation session currently holds the target confirmation display.");
+        return false;
+    }
+    if (m_active) {
+        resetActiveRecord(false);
+    }
+
+    if (activateWindowFn) activateWindowFn();
+
+    const TargetWindowObservation obs = runObservation(mainWindow);
+    const QDateTime nowUtc = QDateTime::currentDateTimeUtc();
+
+    payloadOut = {
+        {QStringLiteral("request_accepted"), true},
+        {QStringLiteral("purpose"), QStringLiteral("show_only")},
+        {QStringLiteral("display_active"), false},
+        {QStringLiteral("display_state"), QStringLiteral("shown_without_prompt")},
+        {QStringLiteral("window_visible"), obs.windowVisible},
+        {QStringLiteral("window_minimized"), obs.windowMinimized},
+        {QStringLiteral("foreground_verified"), obs.foregroundVerified},
+        {QStringLiteral("foreground_belongs_to_instance"), obs.foregroundBelongsToInstance},
+        {QStringLiteral("target_role"), obs.targetRole},
+        {QStringLiteral("failure_reason"), obs.failureReason.isEmpty() ? QJsonValue(QJsonValue::Null)
+                                                                       : QJsonValue(obs.failureReason)},
+        {QStringLiteral("prompt_frame"), TargetPromptFrame::inactiveStateJson()},
         {QStringLiteral("observed_at_utc"), nowUtc.toString(Qt::ISODateWithMs)},
     };
     if (!currentConfiguration.isEmpty()) {
@@ -633,13 +700,22 @@ QJsonObject targetWindowShowCapability()
         {QStringLiteral("read_only"), false},
         {QStringLiteral("arguments_schema"), QJsonObject{
             {QStringLiteral("type"), QStringLiteral("object")},
-            {QStringLiteral("properties"), QJsonObject()},
+            {QStringLiteral("properties"), QJsonObject{
+                {QStringLiteral("purpose"), QJsonObject{
+                    {QStringLiteral("type"), QStringLiteral("string")},
+                    {QStringLiteral("enum"), QJsonArray{
+                        QStringLiteral("confirm_binding"),
+                        QStringLiteral("show_only"),
+                    }},
+                }},
+            }},
             {QStringLiteral("additionalProperties"), false},
         }},
         {QStringLiteral("limitations"), QJsonArray{
             QStringLiteral("requires_show_windows_scope"),
             QStringLiteral("single_active_display_per_instance"),
             QStringLiteral("absolute_5_minute_ttl"),
+            QStringLiteral("show_only_requires_bound_target_and_skips_prompt_frame"),
             QStringLiteral("foreground_verified_uses_os_observation_only"),
             QStringLiteral("prompt_frame_not_foreground_proof"),
         }},

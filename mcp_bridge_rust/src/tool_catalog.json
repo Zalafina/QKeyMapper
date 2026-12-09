@@ -6478,7 +6478,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "按用户明确意图停止所选实例，需要Read+RunMapping。instance来自qkm_get_state；request_id也是operation_id。主动停止支持无配置停止动作的稳定未匹配监视，以及由MCP开启、已匹配且源身份仍相同的活动映射。空闲返回already_idle，已有停止仅观察原清理。在结果保留期间，同配对和权限代次重复同ID只返回原结果。waiting_cleanup及stop_timeout均须继续查询，completed表示已观察该次真实清理。断线后查询原ID；unknown时核对目标和状态，避免盲目重发。",
+      "description": "按用户明确意图停止所选实例，需要Read+RunMapping。instance来自qkm_get_state；request_id也是operation_id。主动停止仅支持无配置停止动作的稳定未匹配监视，以及由MCP开启、已匹配且源身份仍相同的活动映射；不会停止用户手动或开机自启的全局／已匹配映射（遇到此类运行态时请引导用户手动停止映射进入空闲，空闲后MCP可正常编辑并保存QKeyMapperGlobalSetting）。空闲返回already_idle，已有停止仅观察原清理。在结果保留期间，同配对和权限代次重复同ID只返回原结果。waiting_cleanup及stop_timeout均须继续查询，completed表示已观察该次真实清理。断线后查询原ID；unknown时核对目标和状态，避免盲目重发。",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -6518,7 +6518,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "按用户明确意图使用当前已加载普通配置开启监视，需要Read+RunMapping。使用qkm_get_state的实例及qkm_query mapping_sources返回的当前源版本和Tab引用。save_policy必须为start_only，只使用当前内存配置。接纳普通与安全扩展键映射行（支持组合键／序列／宏／SendText／连发／锁定／SendInput／SendMessage／IbInput，显式阻断直接或间接Run(...)、SendOnMapping*、FakerInput行及自动配置切换／FilterKeys修改）。结果表示已开启监视；使用qkm_wait_state分别验证匹配和映射生效。request_id也是operation_id，同实例同配对权限代次重放同参数只返回已保留结果，断线先查询同一操作。",
+      "description": "按用户明确意图使用当前已加载的受支持普通（非全局）配置开启监视，需要Read+RunMapping。使用qkm_get_state的实例及qkm_query mapping_sources返回的当前源版本和Tab引用。save_policy必须为start_only，只使用当前内存配置。接纳普通与安全扩展键映射行（支持组合键／序列／宏／SendText／连发／锁定／SendInput／SendMessage／IbInput，显式阻断全局配置QKeyMapperGlobalSetting、直接或间接Run(...)、SendOnMapping*、FakerInput行及自动配置切换／FilterKeys修改）。结果表示已开启监视；使用qkm_wait_state分别验证匹配和映射生效。request_id也是operation_id，同实例同配对权限代次重放同参数只返回已保留结果，断线先查询同一操作。",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -6721,10 +6721,19 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "在具备 Read | ShowWindows 权限时受限置顶显示目标 QKeyMapper 窗口并启动 5 分钟绝对期限的待确认展示记录，返回独立 OS 可见性与前台归属核验结果、系统核实路径及当前配置摘要。不启停映射、不改配置或 dirty；未核实前台不会伪报成功。",
+      "description": "在具备 Read | ShowWindows 权限时受限置顶显示目标 QKeyMapper 窗口并返回独立 OS 可见性与前台归属核验结果、系统核实路径及当前配置摘要。默认 purpose=confirm_binding 启动 5 分钟绝对期限的待确认展示与 4px #FFD400 闪烁外框（待确认目标必须使用此模式）；可选 purpose=show_only 仅适用于已绑定目标，直接唤出主窗且不挂 5 分钟闪烁外框（若同时存在待确认切换目标，须显式传已绑定目标的 target_id）。不启停映射、不改配置或 dirty；未核实前台不会伪报成功。",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "purpose": {
+            "default": "confirm_binding",
+            "enum": [
+              "confirm_binding",
+              "show_only"
+            ],
+            "title": "Purpose",
+            "type": "string"
+          },
           "target_id": {
             "maxLength": 32,
             "minLength": 32,
@@ -6786,7 +6795,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "提交用户对目标窗口显示的确认、否认或取消决策。action=confirm 须提供 target_id 与 display_id，复核实例存活、OS 身份一致、5 分钟期限未过且本展示代次曾核实过前台后一次性消费记录并建立／切换绑定；action=deny 或 cancel 清除待确认展示并保留既有绑定不变。",
+      "description": "提交用户对目标窗口显示的确认、否认或取消决策。action=confirm 须提供 target_id 与 display_id，复核实例存活、OS 身份一致、5 分钟期限未过且本展示代次曾核实过前台后一次性消费记录并建立／切换绑定；action=deny 或 cancel 清除待确认展示并保留既有绑定不变。对已绑定目标误开启的 5 分钟黄色外框，在无待确认切换目标时可携带该次 target_id 与 display_id 调用 action=cancel 立即消框且不解绑。",
       "inputSchema": {
         "additionalProperties": false,
         "oneOf": [

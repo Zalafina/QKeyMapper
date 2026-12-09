@@ -67,10 +67,26 @@ enum ConfirmBindingAction {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ShowTargetPurpose {
+    ConfirmBinding,
+    ShowOnly,
+}
+
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct OptionalTargetId {
     #[serde(skip_serializing_if = "Option::is_none")]
     target_id: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ShowTargetWindowArgs {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    purpose: Option<ShowTargetPurpose>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -3307,11 +3323,19 @@ pub fn parse(tool: &str, arguments: Object) -> Result<Object, InvalidMessage> {
         "qkm_capture_window" => typed(arguments, |v: &Capture| {
             revision(&v.window_ref) && revision(&v.source_revision) && tab_ref(&v.source_tab_ref)
         }),
-        "qkm_connect" | "qkm_request_pairing" | "qkm_show_target_window" => {
+        "qkm_connect" | "qkm_request_pairing" => {
             if arguments.values().any(Value::is_null) {
                 return Err(InvalidMessage);
             }
             typed(arguments, |v: &OptionalTargetId| {
+                v.target_id.as_deref().is_none_or(id)
+            })
+        }
+        "qkm_show_target_window" => {
+            if arguments.values().any(Value::is_null) {
+                return Err(InvalidMessage);
+            }
+            typed(arguments, |v: &ShowTargetWindowArgs| {
                 v.target_id.as_deref().is_none_or(id)
             })
         }
@@ -5358,6 +5382,10 @@ mod tests {
             ("qkm_import_target", json!({"discovery_file": r"C:\QKM\instance.json", "executable": r"C:\QKM\QKeyMapper.exe"})),
             ("qkm_show_target_window", json!({})),
             ("qkm_show_target_window", json!({"target_id": tid})),
+            ("qkm_show_target_window", json!({"purpose": "confirm_binding"})),
+            ("qkm_show_target_window", json!({"purpose": "show_only"})),
+            ("qkm_show_target_window", json!({"target_id": tid, "purpose": "confirm_binding"})),
+            ("qkm_show_target_window", json!({"target_id": tid, "purpose": "show_only"})),
             ("qkm_observe_target_window", json!({})),
             ("qkm_observe_target_window", json!({"target_id": tid, "display_id": did})),
             ("qkm_confirm_target_binding", json!({"action": "confirm", "target_id": tid, "display_id": did})),
@@ -5381,6 +5409,10 @@ mod tests {
             ("qkm_import_target", json!({"discovery_file": r"C:\QKM\instance.json", "executable": null})),
             ("qkm_show_target_window", json!({"pid": 123})),
             ("qkm_show_target_window", json!({"target_id": null})),
+            ("qkm_show_target_window", json!({"purpose": null})),
+            ("qkm_show_target_window", json!({"purpose": "preview"})),
+            ("qkm_show_target_window", json!({"purpose": 123})),
+            ("qkm_show_target_window", json!({"target_id": tid, "purpose": "show_only", "extra": true})),
             ("qkm_observe_target_window", json!({"display_id": "bad"})),
             ("qkm_observe_target_window", json!({"target_id": null})),
             ("qkm_confirm_target_binding", json!({"action": "confirm", "target_id": tid})),

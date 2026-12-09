@@ -59,6 +59,7 @@ enum Operation {
     },
     ShowTargetWindow {
         target_id: Option<String>,
+        purpose: Option<String>,
     },
     ObserveTargetWindow {
         target_id: Option<String>,
@@ -690,8 +691,12 @@ impl Bridge {
         })
     }
 
-    pub fn show_target_window(&self, target_id: Option<String>) -> Result<Pending> {
-        self.submit(Operation::ShowTargetWindow { target_id })
+    pub fn show_target_window(
+        &self,
+        target_id: Option<String>,
+        purpose: Option<String>,
+    ) -> Result<Pending> {
+        self.submit(Operation::ShowTargetWindow { target_id, purpose })
     }
 
     pub fn observe_target_window(
@@ -1249,9 +1254,23 @@ fn perform(
                 Ok(st)
             }
         }
-        Operation::ShowTargetWindow { target_id } => {
+        Operation::ShowTargetWindow { target_id, purpose } => {
+            const LEGACY_SHOW_WINDOW_NO_ARGS_MESSAGE: &str =
+                "qkm_show_target_window does not accept arguments.";
             let use_pending = select_display_slot(ctx, target_id.as_deref())?;
+            let is_show_only = purpose.as_deref() == Some("show_only");
+            if is_show_only && use_pending {
+                return Ok(json!({
+                    "ok": false,
+                    "error": "invalid_arguments",
+                    "message": "purpose=\"show_only\" 仅适用于已绑定目标；待确认目标必须使用默认 confirm_binding 展示黄色确认外框。",
+                    "next_steps": [
+                        "若需确认待绑定目标，请省略 purpose 调用 qkm_show_target_window 展示 4px #FFD400 黄色闪烁外框；若在切换期间仅需唤出先前已绑定目标，请显式传入已绑定目标的 target_id 与 purpose=\"show_only\"。"
+                    ],
+                }));
+            }
             let response = if use_pending {
+                // Omitted purpose and explicit confirm_binding both send {} to keep legacy compatibility.
                 let resp = match ctx
                     .pending
                     .as_mut()
@@ -1280,18 +1299,68 @@ fn perform(
                     return Err(err);
                 }
                 *touched_bound = true;
+                let pending_id = ctx.pending.as_ref().map(|p| p.identity.target_id.clone());
                 let b = ctx.bound.as_mut().unwrap();
+                let mut call_args = Object::new();
+                if is_show_only {
+                    call_args.insert("purpose".to_owned(), "show_only".into());
+                }
                 let resp = b
                     .connection
-                    .call("qkm_show_target_window", Object::new(), cancel)?;
-                decorate_and_update_display(
+                    .call("qkm_show_target_window", call_args, cancel)?;
+                if is_show_only
+                    && resp["ok"].as_bool() == Some(false)
+                    && resp["error"].as_str() == Some("invalid_arguments")
+                    && resp["message"].as_str() == Some(LEGACY_SHOW_WINDOW_NO_ARGS_MESSAGE)
+                {
+                    let bound_id = b.identity.target_id.clone();
+                    let step = if let Some(p_id) = pending_id {
+                        format!(
+                            "建议升级目标 QKeyMapper.exe 以支持无黄框 show_only；由于当前存在待确认切换目标 {p_id}，请勿在此时使用无参展示或「先展示再取消」变通（会干扰 {p_id}），请先完成或取消 {p_id} 的确认流程。"
+                        )
+                    } else {
+                        format!(
+                            "建议升级目标 QKeyMapper.exe 以支持无黄框 show_only；若暂不升级且当前无待确认目标，可省略 purpose 调用 qkm_show_target_window(target_id=\"{bound_id}\") 唤出主窗口，待该次展示成功后，使用返回的 target_id=\"{bound_id}\" 与 display_id 调用 qkm_confirm_target_binding(action=\"cancel\", target_id=\"{bound_id}\", display_id=\"<返回的display_id>\") 立即消除 5 分钟闪烁黄框（不会解除当前绑定）。"
+                        )
+                    };
+                    return Ok(json!({
+                        "ok": false,
+                        "error": "unsupported_capability",
+                        "legacy_product_error": "invalid_arguments",
+                        "message": "当前连接的 QKeyMapper.exe 为旧版本，不支持 qkm_show_target_window(purpose=\"show_only\")。",
+                        "next_steps": [step],
+                    }));
+                }
+                let mut decorated = decorate_and_update_display(
                     resp,
                     &b.identity,
                     &b.resolved,
                     &mut b.display,
                     true,
                     None,
-                )
+                );
+                if is_show_only {
+                    if decorated["ok"].as_bool() == Some(true)
+                        && decorated["result"]["display_active"].as_bool() == Some(false)
+                    {
+                        b.display = None;
+                    }
+                } else if decorated["ok"].as_bool() == Some(true) {
+                    let bound_id = b.identity.target_id.clone();
+                    let display_id_opt = decorated["result"]["display_id"]
+                        .as_str()
+                        .map(str::to_owned);
+                    if let Some(p_id) = pending_id {
+                        decorated["next_steps"] = json!([format!(
+                            "当前存在待确认切换目标 {p_id}，切勿调用无参 qkm_confirm_target_binding(action=\"cancel\")（会取消待确认目标 {p_id}）；如需仅唤出已绑定目标 {bound_id} 并消除其旧黄框而不影响 {p_id}，请显式调用 qkm_show_target_window(target_id=\"{bound_id}\", purpose=\"show_only\")，或先完成／取消 {p_id} 后再携带 target_id 与 display_id 取消展示。"
+                        )]);
+                    } else if let Some(did) = display_id_opt {
+                        decorated["next_steps"] = json!([format!(
+                            "已绑定目标 {bound_id} 当前正显示 5 分钟黄色闪烁外框；如果仅需唤出主窗口而非确认绑定，可调用 qkm_confirm_target_binding(action=\"cancel\", target_id=\"{bound_id}\", display_id=\"{did}\") 立即消除外框（不会解除当前目标绑定）。下次仅唤出已绑定主窗口时建议改传 purpose=\"show_only\"。"
+                        )]);
+                    }
+                }
+                decorated
             };
             let mut prior_lost = false;
             if use_pending {
@@ -2659,6 +2728,7 @@ mod tests {
         perform(
             Operation::ShowTargetWindow {
                 target_id: Some(target_p_id.clone()),
+                purpose: None,
             },
             &mut ctx,
             None,
@@ -2673,6 +2743,7 @@ mod tests {
         perform(
             Operation::ShowTargetWindow {
                 target_id: Some(target_p_id.clone()),
+                purpose: None,
             },
             &mut ctx,
             None,
@@ -2768,6 +2839,7 @@ mod tests {
         perform(
             Operation::ShowTargetWindow {
                 target_id: Some(target_p_id.clone()),
+                purpose: None,
             },
             &mut ctx,
             None,
@@ -3845,5 +3917,386 @@ mod tests {
             "{step_exp}"
         );
         assert!(!step_exp.contains(&disp_id), "{step_exp}");
+    }
+
+    #[test]
+    fn show_target_window_purpose_and_ab_coexistence_and_legacy_compatibility() {
+        use std::sync::{Arc, Mutex as StdMutex};
+
+        let mut inst_a = [0u8; 16];
+        let mut inst_b = [0u8; 16];
+        getrandom::fill(&mut inst_a).unwrap();
+        getrandom::fill(&mut inst_b).unwrap();
+
+        let a_seen_args: Arc<StdMutex<Vec<Object>>> = Arc::new(StdMutex::new(Vec::new()));
+        let b_seen_args: Arc<StdMutex<Vec<Object>>> = Arc::new(StdMutex::new(Vec::new()));
+        let a_seen_srv = a_seen_args.clone();
+        let b_seen_srv = b_seen_args.clone();
+        let id_a = "a".repeat(32);
+        let id_b = "b".repeat(32);
+        let id_a_srv = id_a.clone();
+        let id_b_srv = id_b.clone();
+
+        let (bound_a, _srv_a) = make_mock_bound(
+            inst_a,
+            PathBuf::from(r"C:\tmp\qkm-purpose-a\instance.json"),
+            move |method, args| {
+                if method == "qkm_show_target_window" {
+                    a_seen_srv.lock().unwrap().push(args.clone());
+                    if args.get("purpose").and_then(Value::as_str) == Some("show_only") {
+                        return json!({
+                            "ok": true,
+                            "result": {
+                                "request_accepted": true,
+                                "purpose": "show_only",
+                                "display_active": false,
+                                "display_state": "shown_without_prompt",
+                                "window_visible": true,
+                                "window_minimized": false,
+                                "foreground_verified": true,
+                                "foreground_belongs_to_instance": true,
+                                "target_role": "main_window",
+                                "prompt_frame": {"active": false}
+                            }
+                        });
+                    }
+                    return json!({
+                        "ok": true,
+                        "result": {
+                            "request_accepted": true,
+                            "purpose": "confirm_binding",
+                            "display_active": true,
+                            "display_state": "active",
+                            "display_id": id_a_srv,
+                            "display_generation": 1.0,
+                            "ttl_ms": 300000,
+                            "display_foreground_verified": true
+                        }
+                    });
+                }
+                json!({"ok": true, "result": {}})
+            },
+        );
+        let (mut pending_b, _srv_b) = make_mock_pending(
+            inst_b,
+            PathBuf::from(r"C:\tmp\qkm-purpose-b\instance.json"),
+            move |method, args| {
+                if method == "qkm_show_target_window" {
+                    b_seen_srv.lock().unwrap().push(args.clone());
+                    return json!({
+                        "ok": true,
+                        "result": {
+                            "request_accepted": true,
+                            "purpose": "confirm_binding",
+                            "display_active": true,
+                            "display_state": "active",
+                            "display_id": id_b_srv,
+                            "display_generation": 1.0,
+                            "ttl_ms": 300000,
+                            "display_foreground_verified": false
+                        }
+                    });
+                }
+                json!({"ok": true, "result": {}})
+            },
+        );
+        let target_a_id = bound_a.identity.target_id.clone();
+        let target_b_id = pending_b.identity.target_id.clone();
+        pending_b.display = Some(DisplayState {
+            display_id: id_b.clone(),
+            display_generation: 1,
+            expires_at: Instant::now() + Duration::from_secs(300),
+            foreground_verified: false,
+            last_observation: None,
+        });
+
+        let mut ctx = SessionContext::new(LaunchMode::MultiTarget {
+            discovery_root: None,
+        });
+        ctx.bound = Some(bound_a);
+        let state = Mutex::new(State::new(ctx.status_json()));
+        let cancel = Cancel::new().unwrap();
+        let mut touched = false;
+
+        // 1. Bound-only (pending=None): omitted purpose and explicit confirm_binding BOTH send {}
+        //    and return next_steps with explicit target_id + display_id for cancel.
+        for purpose in [None, Some("confirm_binding".to_owned())] {
+            let resp = perform(
+                Operation::ShowTargetWindow {
+                    target_id: None,
+                    purpose,
+                },
+                &mut ctx,
+                None,
+                &cancel,
+                &state,
+                None,
+                &mut touched,
+            )
+            .unwrap();
+            assert_eq!(resp["ok"], true);
+            assert!(touched);
+            assert_eq!(
+                ctx.bound.as_ref().unwrap().display.as_ref().unwrap().display_id,
+                id_a
+            );
+            let step = resp["next_steps"][0].as_str().unwrap();
+            assert!(
+                step.contains(&format!(
+                    "qkm_confirm_target_binding(action=\"cancel\", target_id=\"{target_a_id}\", display_id=\"{id_a}\")"
+                )),
+                "{step}"
+            );
+            assert!(step.contains("purpose=\"show_only\""), "{step}");
+        }
+        {
+            let seen = a_seen_args.lock().unwrap();
+            assert_eq!(seen.len(), 2);
+            assert!(seen[0].is_empty(), "omitted purpose must send empty object");
+            assert!(
+                seen[1].is_empty(),
+                "explicit confirm_binding must send empty object"
+            );
+        }
+
+        // 2. Bound-only show_only sends {"purpose":"show_only"} and clears stale b.display.
+        let show_only_resp = perform(
+            Operation::ShowTargetWindow {
+                target_id: None,
+                purpose: Some("show_only".to_owned()),
+            },
+            &mut ctx,
+            None,
+            &cancel,
+            &state,
+            None,
+            &mut touched,
+        )
+        .unwrap();
+        assert_eq!(show_only_resp["ok"], true);
+        assert_eq!(show_only_resp["result"]["purpose"], "show_only");
+        assert_eq!(show_only_resp["result"]["display_active"], false);
+        assert!(show_only_resp.get("next_steps").is_none());
+        assert!(
+            ctx.bound.as_ref().unwrap().display.is_none(),
+            "show_only must explicitly clear stale b.display"
+        );
+        assert_eq!(
+            a_seen_args.lock().unwrap().last().unwrap().get("purpose"),
+            Some(&json!("show_only"))
+        );
+
+        // 3. A bound + B pending coexistence matrix:
+        ctx.pending = Some(pending_b);
+
+        // 3a. Omitting target_id with show_only routes to pending B -> hard-rejected, A & B untouched.
+        let rejected_pending = perform(
+            Operation::ShowTargetWindow {
+                target_id: None,
+                purpose: Some("show_only".to_owned()),
+            },
+            &mut ctx,
+            None,
+            &cancel,
+            &state,
+            None,
+            &mut touched,
+        )
+        .unwrap();
+        assert_eq!(rejected_pending["ok"], false);
+        assert_eq!(rejected_pending["error"], "invalid_arguments");
+        assert!(rejected_pending["next_steps"][0].as_str().unwrap().contains("purpose=\"show_only\""));
+        assert_eq!(b_seen_args.lock().unwrap().len(), 0);
+        assert_eq!(
+            ctx.pending.as_ref().unwrap().display.as_ref().unwrap().display_id,
+            id_b
+        );
+
+        // 3b. Pending explicit confirm_binding sends {} (legacy safe).
+        let pending_confirm = perform(
+            Operation::ShowTargetWindow {
+                target_id: Some(target_b_id.clone()),
+                purpose: Some("confirm_binding".to_owned()),
+            },
+            &mut ctx,
+            None,
+            &cancel,
+            &state,
+            None,
+            &mut touched,
+        )
+        .unwrap();
+        assert_eq!(pending_confirm["ok"], true);
+        assert!(
+            b_seen_args.lock().unwrap()[0].is_empty(),
+            "pending explicit confirm_binding must send empty object"
+        );
+
+        // 3c. Explicit target_id=A with confirm_binding while B pending -> warns NOT to send bare cancel.
+        let bound_ab_confirm = perform(
+            Operation::ShowTargetWindow {
+                target_id: Some(target_a_id.clone()),
+                purpose: None,
+            },
+            &mut ctx,
+            None,
+            &cancel,
+            &state,
+            None,
+            &mut touched,
+        )
+        .unwrap();
+        assert_eq!(bound_ab_confirm["ok"], true);
+        assert!(ctx.bound.as_ref().unwrap().display.is_some());
+        let ab_step = bound_ab_confirm["next_steps"][0].as_str().unwrap();
+        assert!(ab_step.contains(&target_b_id), "{ab_step}");
+        assert!(ab_step.contains("切勿调用无参"), "{ab_step}");
+        assert!(
+            ab_step.contains(&format!(
+                "qkm_show_target_window(target_id=\"{target_a_id}\", purpose=\"show_only\")"
+            )),
+            "{ab_step}"
+        );
+        assert_eq!(
+            ctx.pending.as_ref().unwrap().display.as_ref().unwrap().display_id,
+            id_b
+        );
+
+        // 3d. Explicit target_id=A with show_only while B pending -> clears A's stale frame, leaves B untouched!
+        let bound_ab_show_only = perform(
+            Operation::ShowTargetWindow {
+                target_id: Some(target_a_id.clone()),
+                purpose: Some("show_only".to_owned()),
+            },
+            &mut ctx,
+            None,
+            &cancel,
+            &state,
+            None,
+            &mut touched,
+        )
+        .unwrap();
+        assert_eq!(bound_ab_show_only["ok"], true);
+        assert_eq!(bound_ab_show_only["result"]["display_active"], false);
+        assert!(ctx.bound.as_ref().unwrap().display.is_none());
+        assert_eq!(
+            ctx.pending.as_ref().unwrap().display.as_ref().unwrap().display_id,
+            id_b
+        );
+
+        // 4. Legacy QKeyMapper.exe rejection handling: exact match vs other invalid_arguments,
+        //    and pending=None vs pending=Some(B) next_steps gating.
+        let mut inst_legacy = [0u8; 16];
+        let mut inst_other_err = [0u8; 16];
+        getrandom::fill(&mut inst_legacy).unwrap();
+        getrandom::fill(&mut inst_other_err).unwrap();
+
+        let (bound_legacy, _srv_legacy) = make_mock_bound(
+            inst_legacy,
+            PathBuf::from(r"C:\tmp\qkm-legacy-a\instance.json"),
+            |method, args| {
+                if method == "qkm_show_target_window" && !args.is_empty() {
+                    return json!({
+                        "ok": false,
+                        "error": {
+                            "code": "invalid_arguments",
+                            "message": "qkm_show_target_window does not accept arguments."
+                        }
+                    });
+                }
+                json!({"ok": true, "result": {}})
+            },
+        );
+        let legacy_id = bound_legacy.identity.target_id.clone();
+
+        // 4a. Legacy bound + pending=Some(B): translates to unsupported_capability WITHOUT show-then-cancel workaround.
+        ctx.bound = Some(bound_legacy);
+        let legacy_with_pending = perform(
+            Operation::ShowTargetWindow {
+                target_id: Some(legacy_id.clone()),
+                purpose: Some("show_only".to_owned()),
+            },
+            &mut ctx,
+            None,
+            &cancel,
+            &state,
+            None,
+            &mut touched,
+        )
+        .unwrap();
+        assert_eq!(legacy_with_pending["ok"], false);
+        assert_eq!(legacy_with_pending["error"], "unsupported_capability");
+        assert_eq!(legacy_with_pending["legacy_product_error"], "invalid_arguments");
+        let lp_step = legacy_with_pending["next_steps"][0].as_str().unwrap();
+        assert!(lp_step.contains(&target_b_id), "{lp_step}");
+        assert!(!lp_step.contains("qkm_confirm_target_binding"), "{lp_step}");
+        assert!(ctx.pending.is_some());
+
+        // 4b. Legacy bound + pending=None: translates to unsupported_capability WITH explicit target_id + returned display_id guidance.
+        ctx.pending = None;
+        let legacy_no_pending = perform(
+            Operation::ShowTargetWindow {
+                target_id: None,
+                purpose: Some("show_only".to_owned()),
+            },
+            &mut ctx,
+            None,
+            &cancel,
+            &state,
+            None,
+            &mut touched,
+        )
+        .unwrap();
+        assert_eq!(legacy_no_pending["ok"], false);
+        assert_eq!(legacy_no_pending["error"], "unsupported_capability");
+        assert_eq!(legacy_no_pending["legacy_product_error"], "invalid_arguments");
+        let lnp_step = legacy_no_pending["next_steps"][0].as_str().unwrap();
+        assert!(
+            lnp_step.contains(&format!("qkm_show_target_window(target_id=\"{legacy_id}\")")),
+            "{lnp_step}"
+        );
+        assert!(lnp_step.contains("待该次展示成功后"), "{lnp_step}");
+        assert!(
+            lnp_step.contains(&format!(
+                "qkm_confirm_target_binding(action=\"cancel\", target_id=\"{legacy_id}\", display_id="
+            )),
+            "{lnp_step}"
+        );
+
+        // 4c. Different invalid_arguments message MUST NOT be misclassified as legacy unsupported_capability.
+        let (bound_other_err, _srv_other) = make_mock_bound(
+            inst_other_err,
+            PathBuf::from(r"C:\tmp\qkm-other-err\instance.json"),
+            |method, _| {
+                if method == "qkm_show_target_window" {
+                    return json!({
+                        "ok": false,
+                        "error": {
+                            "code": "invalid_arguments",
+                            "message": "Unsupported argument for qkm_show_target_window."
+                        }
+                    });
+                }
+                json!({"ok": true, "result": {}})
+            },
+        );
+        ctx.bound = Some(bound_other_err);
+        let non_legacy_err = perform(
+            Operation::ShowTargetWindow {
+                target_id: None,
+                purpose: Some("show_only".to_owned()),
+            },
+            &mut ctx,
+            None,
+            &cancel,
+            &state,
+            None,
+            &mut touched,
+        )
+        .unwrap();
+        assert_eq!(non_legacy_err["ok"], false);
+        assert_eq!(non_legacy_err["error"], "invalid_arguments");
+        assert!(non_legacy_err.get("legacy_product_error").is_none());
+        assert!(non_legacy_err.get("next_steps").is_none());
     }
 }

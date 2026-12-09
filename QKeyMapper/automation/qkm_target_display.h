@@ -68,6 +68,14 @@ public:
                       QString &errorCodeOut,
                       QString &messageOut);
 
+    bool showWindowWithoutPrompt(const TargetDisplayOwner &owner,
+                                 QWidget *mainWindow,
+                                 const std::function<void()> &activateWindowFn,
+                                 const QJsonObject &currentConfiguration,
+                                 QJsonObject &payloadOut,
+                                 QString &errorCodeOut,
+                                 QString &messageOut);
+
     bool observeDisplay(const TargetDisplayOwner &owner,
                         QWidget *mainWindow,
                         const QString &optionalDisplayId,
@@ -136,7 +144,8 @@ void resolveEffectiveTargetWindow(QWidget *mainWindow, void *excludedOverlayHwnd
                                   QWidget *&widgetOut, void *&hwndOut, QString *roleOut = nullptr);
 
 bool isValidTargetDisplayId(const QString &displayId);
-bool validateShowTargetWindowArguments(const QJsonObject &arguments, QString &errorCodeOut, QString &messageOut);
+bool validateShowTargetWindowArguments(const QJsonObject &arguments, QString &purposeOut,
+                                       QString &errorCodeOut, QString &messageOut);
 bool validateObserveTargetWindowArguments(const QJsonObject &arguments, QString &displayIdOut,
                                           QString &errorCodeOut, QString &messageOut);
 bool validateClearTargetDisplayArguments(const QJsonObject &arguments, QString &modeOut, QString &displayIdOut,
