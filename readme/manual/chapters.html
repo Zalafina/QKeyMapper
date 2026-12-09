@@ -999,7 +999,7 @@ args = []</code></pre></div>
 <p class="small">如只需临时连入某一次运行的非默认目录实例，也可将固定单目标参数中的 <code>--persistent-target</code> 替换为 <code>"--discovery-file", "复制的 instance.json 路径"</code>。</p>
 </section>
 
-<section id="mcp-pairing" data-search="配对 审批 60秒 倒计时 权限 核实程序 批准 拒绝 授权窗口权限 撤销配对 托盘通知 不抢焦点 待确认 绑定 target_not_bound 显示窗口">
+<section id="mcp-pairing" data-search="配对 审批 60秒 倒计时 权限 核实程序 批准 拒绝 授权窗口权限 撤销配对 托盘通知 不抢焦点 待确认 绑定 target_not_bound 显示窗口 开始与停止映射 全局按键映射 QKeyMapperGlobalSetting 手动停止 无黄框">
 <h2>第三步：配对审批与五项权限说明</h2>
 <p>重载 MCP 或重启 AI 客户端并确认已看到 <code>qkeymapper</code> 工具后，新开空白对话并复制下面这段提示词发给 AI，由它按当前接入模式自动引导连接、首次配对以及必要的目标绑定（真正拍板授权仍在 QKeyMapper 窗口里由你完成）：</p>
 <div class="copy-block prompt-block"><div class="copy-block-head"><span class="copy-block-title">提示词：发起首次连接、配对与绑定引导</span><button type="button" class="copy-block-btn" aria-label="复制首次连接与配对提示词">复制</button></div><pre><code>请检查你已接入的 qkeymapper MCP 服务，并按当前接入模式帮我完成连接：
@@ -1018,11 +1018,12 @@ args = []</code></pre></div>
 
 <div class="table-wrap"><table><thead><tr><th>权限复选框</th><th>允许 AI 做什么</th><th>建议勾选时机</th></tr></thead><tbody>
 <tr><td>读取状态与设定（必需）</td><td>读取配置、映射表、宏、状态与诊断信息，以及导出备份。</td><td>必需项，默认已勾选且不可取消。</td></tr>
-<tr><td>更改映射与软件设定</td><td>预览修改、将已审阅改动提交到内存草稿并执行显式保存。</td><td>需要 AI 协助增删改按键、宏或软件设定时勾选。</td></tr>
-<tr><td>开始与停止映射（可能发送输入）</td><td>在安全边界内启停映射，或对 IbInput 执行受限连接检查／探测。</td><td><b>默认不建议勾选</b>；仅在明确需要 AI 协助启停测试时授予。</td></tr>
-<tr><td>显示窗口</td><td>受限打开受支持编辑窗，或在零参数模式确认目标时置顶展示主窗口并点亮黄色外框（不授予映射执行或系统输入）。</td><td><b>零参数模式必需</b>（哪怕仅运行 1 个实例）；固定单目标模式普通读写可不勾选，仅需受限打开编辑窗时勾选。</td></tr>
+<tr><td>更改映射与软件设定</td><td>预览修改、将已审阅改动提交到内存草稿并执行显式保存（空闲时同样支持编辑与保存“全局按键映射”<code>QKeyMapperGlobalSetting</code>，但拦截 <code>Run(...)</code> 与启停自动触发行）。</td><td>需要 AI 协助增删改按键、宏或软件设定时勾选。</td></tr>
+<tr><td>开始与停止映射（可能发送输入）</td><td><b>启动：</b>仅限受支持的普通（非全局）配置（不含 <code>Run(...)</code>、启停触发、<code>FakerInput</code>、自动配置切换或系统筛选键）；<b>停止：</b>仅支持无停止动作的未匹配空转监视或由 MCP 启动的已匹配映射，<b>不会停止用户手动或开机自启的全局／已匹配映射</b>；另允许执行受限 IbInput 探测。</td><td><b>默认不建议勾选</b>；仅在明确需要 AI 协助启停测试或探测 IbInput 时授予。</td></tr>
+<tr><td>显示窗口</td><td>受限打开受支持编辑窗、在零参数模式确认目标时置顶展示主窗口并点亮黄色外框，或对已绑定实例以无黄框模式从托盘唤出主窗口（不授予映射执行或系统输入）。</td><td><b>零参数模式必需</b>（哪怕仅运行 1 个实例）；固定单目标模式普通读写可不勾选，仅需受限打开编辑窗或让 AI 唤出主窗口时勾选。</td></tr>
 <tr><td>截取窗口图像</td><td>仅截取当前 QKeyMapper 实例内受支持的窗口客户区画面（图片可能包含配置名与路径）。</td><td>仅在希望 AI 看界面布局或排查界面状态时勾选。</td></tr>
 </tbody></table></div>
+<p class="small"><b>编辑“全局按键映射”提示：</b>如果你的全局映射是通过界面手动启动或开机自启正在运行，即使授予了“开始与停止映射”，MCP 也不会代为停止它；只需先手动点击主窗口“映射停止”或按默认停止键（<b>左 Ctrl + F6</b>）进入空闲状态，AI 即可正常预览、新增 Tab／编辑普通映射行并显式保存全局按键映射（原有 <code>Run(...)</code> 与启停触发行会原样保留）。</p>
 
 <figure><button type="button" class="image-button"><img data-src="images/mcp-control-connected.png" alt="Agent / MCP 控制窗口显示已连接状态与已配对客户端列表，下方启用“授权窗口权限”与“撤销选中客户端的配对”按钮"></button><figcaption>配对并认证成功后，状态栏与列表项均会标出 <b>[已连接]</b> 及当前生效权限；关闭此窗口不影响连接。</figcaption></figure>
 <p class="small"><b>两种模式下的 [已连接] 差异：</b>采用<b>固定单目标模式</b>时，看到 <b>[已连接]</b> 即已自动绑定，可直接让 AI 查询与改配置；采用<b>零参数模式</b>时，<b>[已连接]</b> 表示配对通道已打通，新的 Sidecar 会话还需紧接着完成一次<a href="#mcp-multi-target">黄色闪烁外框目标确认</a>，AI 才能执行查询与编辑。</p>
@@ -1032,11 +1033,12 @@ args = []</code></pre></div>
 <figure><button type="button" class="image-button"><img data-src="images/mcp-window-permissions.png" alt="授权窗口权限弹窗，显示已选配对名称、配对ID以及显示窗口和截取窗口图像复选框"></button><figcaption>事后追加窗口权限弹窗：在保留原有读写权限基础上，按需补充“显示窗口”或“截取窗口图像”。</figcaption></figure>
 </section>
 
-<section id="mcp-multi-target" data-search="零参数 多实例 多副本 单实例 新会话 Sidecar 黄色外框 黄色闪烁外框 闪烁 确认绑定 目标窗口 target_not_bound 5分钟 鼠标穿透 切换实例">
+<section id="mcp-multi-target" data-search="零参数 多实例 多副本 单实例 新会话 Sidecar 黄色外框 黄色闪烁外框 闪烁 确认绑定 目标窗口 target_not_bound 5分钟 鼠标穿透 切换实例 无黄框 show_only 取消外框">
 <h2>零参数模式的目标确认与黄色闪烁外框</h2>
 <p>采用零参数模式（<code>args = []</code>）时，为了防止 AI 改错窗口，<b>即使本机当前只运行 1 个 QKeyMapper 副本，每个新的 Sidecar 会话首次操作目标前（及同一会话切换副本时）都需要重新通过黄色闪烁外框确认目标</b>（目标实例需已授予 <b>显示窗口</b> 权限）。如果你日常只固定使用 1 份 QKeyMapper、不希望每次新 Sidecar 会话都走确认外框，可在<a href="#mcp-setup-client">第二步</a>改用<b>固定单目标持久模式</b>（<code>--executable</code> + <code>--persistent-target</code>）：</p>
 <figure><button type="button" class="image-button"><img data-src="images/mcp-target-frame.png" alt="深色主窗口四周出现4像素宽的黄色外框提示，表明当前窗口正等待用户确认绑定给 AI"></button><figcaption>AI 请求确认目标时，对应 QKeyMapper 窗口外围会出现 4 像素宽的黄色闪烁外框。图中为受控演示配置。</figcaption></figure>
 <ol class="steps"><li><b>观察 4 像素黄色闪烁外框：</b>AI 调用窗口展示后，目标 QKeyMapper 窗口（或当前打开的所属模态对话框）四周会亮起 <b>4 像素宽的黄色闪烁外框</b>（亮／灭交替闪烁）。</li><li><b>外框完全鼠标穿透、不干扰操作：</b>你可以照常拖动、缩放、点击窗口内部或切换去别的软件，普通遮挡窗口压在上方时外框也不会抢焦点强行压到最前。如果系统策略当时阻止窗口置前，点击一下目标 QKeyMapper 窗口使其置前后，AI 复核一次前台状态即可继续。</li><li><b>5 分钟内切回 AI 确认或取消：</b>每次展示有效确认期限为 <b>5 分钟</b>。确认亮框的正是目标副本后，回到 AI 对话窗回复“确认绑定这个窗口”，AI 随即完成绑定并自动清除黄色外框；如果不是目标窗口，让 AI 取消或改展示另一个副本即可。</li><li><b>同一会话切换副本同样需要重新确认：</b>从副本 A 切换到副本 B 时，会清除 A 的外框、对 B 亮起新外框并重新等待确认；切换后 A 的旧预览自动失效，避免误改错实例。</li></ol>
+<p class="small"><b>已绑定主窗口的纯唤出与消框：</b>目标完成绑定后，若你只是想让 AI 把隐藏在系统托盘或最小化的主窗口显示出来（非确认绑定），具备“显示窗口”权限时可使用无黄框模式直接唤出，不会挂出 5 分钟闪烁黄框（若同时存在另一个待确认切换目标，需显式指定已绑定目标，避免干扰待确认流程）。如果对已绑定目标误开启了 5 分钟闪烁黄框且当前无待确认切换，让 AI 按该次目标与展示代次取消展示即可立即消框，不会解除既有绑定。</p>
 </section>
 
 <section id="mcp-daily-use" data-search="日常使用 实用提示词 预览 应用 保存设定 内存草稿 分类 备注 宏 排查 应急停止 虚拟手柄 vJoy Mouse2vJoy 窗口匹配 连发 锁定 长按 按键序列 多Tab IbInput 悬浮按钮 准星">
@@ -1107,11 +1109,13 @@ args = []</code></pre></div>
 <ul><li><b>单实例同时只接受一个活动会话：</b>如果另一个 AI 窗口正连着同一个 QKeyMapper，新会话会收到忙碌／占用提示，需先由占用端断开，或在控制窗直接撤销旧配对。</li><li><b>不会替你装驱动或提权：</b>MCP 无法自动安装／卸载 Interception、FakerInput、ViGEmBus、雷蛇驱动，也不会绕过 UAC 或修改开机自启动。</li><li><b>窗口截图只限 QKeyMapper 自身受支持界面：</b>即使授予“截取窗口图像”，AI 也无法截取你的游戏画面、浏览器或聊天软件窗口；但截图可能包含配置名、窗口规则与路径，分享截图前请留意隐私。</li><li><b>关窗不等于关闭接口：</b>关闭“Agent / MCP 控制”窗口后接口仍保持当前状态；彻底停用请取消勾选 <b>启用 MCP 接口</b>（如需下次启动也保持关闭，再点 <b>保存启动选择</b>）。</li></ul>
 </section>
 
-<section id="mcp-troubleshooting" data-search="MCP排错 找不到实例 连接失败 权限不足 permission_denied 60秒超时 被占用 黄色外框不显示 无法绑定 看不到MCP 服务未出现 重启AI客户端 重载MCP target_not_bound 已连接 待确认">
+<section id="mcp-troubleshooting" data-search="MCP排错 找不到实例 连接失败 权限不足 permission_denied 60秒超时 被占用 黄色外框不显示 无法绑定 看不到MCP 服务未出现 重启AI客户端 重载MCP target_not_bound 已连接 待确认 unsupported_capability 无法停止 停止映射 全局按键映射 手动停止 黄框闪不停 无黄框">
 <h2>常见连接与配对排查</h2>
 <div class="table-wrap"><table><thead><tr><th>现象</th><th>先检查什么</th><th>处理方式</th></tr></thead><tbody>
 <tr><td>AI 自动配置后，客户端里看不到 <code>qkeymapper</code> 服务或工具</td><td>客户端是否支持对改写后的配置文件热重载？是否还残留在系统托盘未彻底退出？</td><td>先在客户端内执行<b>重载／刷新 MCP 服务</b>；若仍未出现，请<b>完整退出（含托盘后台进程）并重启 AI 客户端，再新开一个空白对话</b>，详见<a href="#mcp-setup-client">第二步刷新提示</a>。</td></tr>
 <tr><td>QKeyMapper 显示 <b>[已连接]</b>，但 AI 仍提示未绑定目标（<code>target_not_bound</code>）</td><td>客户端是不是用了零参数模式（<code>args = []</code>），且当前新的 Sidecar 会话尚未完成黄色外框目标确认？</td><td>让 AI 查询连接状态并展示目标窗口，确认 4 像素黄色闪烁外框后回复确认（缺“显示窗口”权限先点 <b>授权窗口权限</b> 勾选并重连）；日常单实例可按<a href="#mcp-setup-client">第二步</a>改用固定单目标持久模式永久免黄框直连。</td></tr>
+<tr><td>已授予“开始与停止映射”，但 AI 无法停止正在运行的全局／手动映射（<code>unsupported_capability</code>）</td><td>当前运行的是不是用户手动点击或开机自启启动的全局映射／已匹配配置（而非未匹配空转监视或 MCP 自启映射）？</td><td>这是安全门禁的预期保护，MCP 不会停止非 MCP 启动的活跃全局或已匹配映射。请先手动点击主窗口“映射停止”或按默认 <b>左 Ctrl + F6</b> 进入空闲，空闲后 AI 即可正常预览、新增 Tab／编辑普通映射行并显式保存全局按键映射（<code>QKeyMapperGlobalSetting</code>）。</td></tr>
+<tr><td>主窗口四周的黄色闪烁外框一直闪不停</td><td>AI 是不是对已绑定主窗口调用了默认确认展示（默认有效期 5 分钟），或目标 <code>QKeyMapper.exe</code> 仍是尚未支持无黄框唤出的旧版本？</td><td>若当前没有待确认的多目标切换，让 AI 按该次目标与展示代次取消展示即可立即消除黄框且不会解除绑定（否则等待 5 分钟也会自动消失）；升级 <code>QKeyMapper.exe</code> 至支持无黄框模式的版本后，仅唤出已绑定主窗口将不再亮起 5 分钟闪烁外框。</td></tr>
 <tr><td>AI 找不到任何 QKeyMapper 实例</td><td>是否已在软件内勾选“启用 MCP 接口”？是否用了 64 位版本？AI 客户端与 QKeyMapper 是否在同一 Windows 用户下运行？</td><td>先按<a href="#mcp-enable">第一步</a>确认状态显示“MCP 接口已启用”，核实并非 <code>Qt5_x86</code>，且目录内存在 <code>qkeymapper_mcp.exe</code>。</td></tr>
 <tr><td>AI 说已发起配对，但软件里没看到审批区</td><td>是否错过了 60 秒审批倒计时？控制窗是不是被最小化或藏在托盘？</td><td>先看任务栏闪烁或系统托盘通知，或手动从托盘右键打开“Agent / MCP 控制”，再让 AI 重新发起一次配对。</td></tr>
 <tr><td>AI 提示权限不足（<code>permission_denied</code>）</td><td>核对当前配对已授予的权限列表。</td><td>缺少“显示窗口／截取窗口图像”时点 <b>授权窗口权限</b> 并让 AI 重连；缺少“更改设定”或“开始与停止映射”时撤销后重新配对勾选。</td></tr>

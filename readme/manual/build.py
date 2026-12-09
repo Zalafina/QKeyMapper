@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent
 MANUAL_VERSION = '1.2'
 MANUAL_STATUS = '正式版'
 SOFTWARE_BASELINE = 'v1.5.0.20261018 + IbInput + MCP'
-REVIEW_DATE = '2026-12-08'
+REVIEW_DATE = '2026-12-09'
 
 def favicon():
     data = (ROOT / 'images/QKeyMapper_icon_128px.png').read_bytes()
