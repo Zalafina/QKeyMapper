@@ -17838,6 +17838,7 @@ int QKeyMapper_Worker::detectCombinationKeys(const QString &keycodeString, int k
     QStringList pressedRealKeysSnapshot;
     QStringList pressedRealKeysRemoveMultiInputSnapshot;
     getPressedRealKeysSnapshots(pressedRealKeysSnapshot, pressedRealKeysRemoveMultiInputSnapshot);
+    bool handledCombinationKeyUp = false;
 
     for (const QString &combinationkey : std::as_const(combinationOriginalKeysList))
     {
@@ -17931,18 +17932,25 @@ int QKeyMapper_Worker::detectCombinationKeys(const QString &keycodeString, int k
 #endif
                     int findindex = QKeyMapper::findOriKeyInKeyMappingDataList(combinationkey);
                     CombinationKeyProc(findindex, combinationkey, KEY_UP);
+                    int candidateIntercept = KEY_INTERCEPT_NONE;
                     if (findindex >= 0) {
                         PassThrough = QKeyMapper::KeyMappingDataList->at(findindex).PassThrough;
-                        const int candidateIntercept = PassThrough
+                        candidateIntercept = PassThrough
                             ? KEY_INTERCEPT_PASSTHROUGH
                             : (keycodeString.startsWith(MOUSE_WHEEL_STR)
                                    ? KEY_INTERCEPT_BLOCK
                                    : KEY_INTERCEPT_BLOCK_COMBINATIONKEYUP);
-                        // Preserve first-matched combination intercept priority while still
-                        // letting a blocking wheel combination override passthrough.
-                        if (intercept == KEY_INTERCEPT_NONE || candidateIntercept == KEY_INTERCEPT_BLOCK) {
-                            intercept = candidateIntercept;
-                        }
+                    }
+                    if (!handledCombinationKeyUp) {
+                        // Preserve the exact return value of the first broken combination
+                        // (including KEY_INTERCEPT_NONE for timed-only combinations so Hook
+                        // virtual-key protection continues to run).
+                        intercept = candidateIntercept;
+                        handledCombinationKeyUp = true;
+                    }
+                    else if (candidateIntercept == KEY_INTERCEPT_BLOCK) {
+                        // Allow a later blocking mouse-wheel combination to override passthrough.
+                        intercept = KEY_INTERCEPT_BLOCK;
                     }
                     // Continue scanning so all active combinations broken by this KEY_UP
                     // (e.g., Space+F8⏲300 and Space+F9⏲300 when Space is released) clean up together.

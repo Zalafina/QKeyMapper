@@ -762,6 +762,95 @@ void runStateMachineScenarios(QList<EmittedEvent> &events)
               && Worker::isPressedRealKeysContains(QStringLiteral("L-Shift")),
               "S8D: overlapping wheel combinations clean up both and preserve KEY_INTERCEPT_BLOCK");
     }
+
+    // Scenario 8E: Mixed overlapping timed-only first (F8+Space⏲300 -> E) + plain second (Space+F9 -> R)
+    // while F10 -> Space holds virtual Space: first timed combo's KEY_INTERCEPT_NONE must be preserved
+    // so Hook reaches isPressedVirtualKeysContains("Space") guard while both E and R release once.
+    {
+        QList<MAP_KEYDATA> rows{
+            makeRow(lpKey(QStringLiteral("F8+Space"), 300), QStringLiteral("E")),
+            makeRow(QStringLiteral("Space+F9"), QStringLiteral("R"), false),
+            makeRow(QStringLiteral("F10"), QStringLiteral("Space"))
+        };
+        resetWorkerState(rows, events);
+        Worker::clearPressedVirtualKeysList();
+        Worker::appendPressedVirtualKeyIfAbsent(QStringLiteral("Space"));
+
+        replayHookOrder(QStringLiteral("F8"), KEY_DOWN);
+        replayHookOrder(QStringLiteral("Space"), KEY_DOWN);
+        replayHookOrder(QStringLiteral("F9"), KEY_DOWN);
+        Worker::clearAllLongPressTimers();
+        Worker::longPressKeyProc(rows[0].Original_Key, KEY_DOWN);
+        check(countEvents(events, QStringLiteral("E"), KEY_DOWN) == 1
+              && countEvents(events, QStringLiteral("R"), KEY_DOWN) == 1
+              && Worker::isPressedRealKeysContains(QStringLiteral("F8+Space"))
+              && Worker::isPressedRealKeysContains(QStringLiteral("Space+F9"))
+              && Worker::isPressedVirtualKeysContains(QStringLiteral("Space")),
+              "S8E: timed F8+Space⏲300, plain Space+F9, and virtual Space (from F10) are all active");
+
+        const int bareSpaceRow = QKeyMapper::findOriKeyInKeyMappingDataList(QStringLiteral("Space"));
+        const HookStepResult resSpaceUp = replayHookOrder(QStringLiteral("Space"), KEY_UP);
+        // Mirror LowLevelKeyboardHookProc virtual-key guard reached only when comboDetected == KEY_INTERCEPT_NONE:
+        const bool hookReachedVirtualKeyGuard = (!resSpaceUp.returnedEarlyFromTimed
+                                                 && resSpaceUp.comboDetected == KEY_INTERCEPT_NONE
+                                                 && bareSpaceRow < 0
+                                                 && Worker::isPressedVirtualKeysContains(QStringLiteral("Space")));
+        check(resSpaceUp.intercept == KEY_INTERCEPT_NONE
+              && !resSpaceUp.returnedEarlyFromTimed
+              && resSpaceUp.comboDetected == KEY_INTERCEPT_NONE
+              && hookReachedVirtualKeyGuard
+              && countEvents(events, QStringLiteral("E"), KEY_UP) == 1
+              && countEvents(events, QStringLiteral("R"), KEY_UP) == 1
+              && !Worker::isPressedRealKeysContains(QStringLiteral("F8+Space"))
+              && !Worker::isPressedRealKeysContains(QStringLiteral("Space+F9"))
+              && Worker::isPressedRealKeysContains(QStringLiteral("F8"))
+              && Worker::isPressedRealKeysContains(QStringLiteral("F9"))
+              && Worker::getPressedLongPressKeysListSnapshot().isEmpty(),
+              "S8E: releasing Space cleans up both E and R while preserving KEY_INTERCEPT_NONE for virtual Space protection");
+
+        replayHookOrder(QStringLiteral("F8"), KEY_UP);
+        replayHookOrder(QStringLiteral("F9"), KEY_UP);
+        Worker::removePressedVirtualKey(QStringLiteral("Space"));
+        check(countEvents(events, QStringLiteral("E"), KEY_UP) == 1
+              && countEvents(events, QStringLiteral("R"), KEY_UP) == 1
+              && Worker::getPressedRealKeysListSnapshot().isEmpty()
+              && !Worker::isPressedVirtualKeysContains(QStringLiteral("Space")),
+              "S8E: subsequent F8/F9 releases leave clean state with no duplicate E/R KEY_UP");
+    }
+
+    // Scenario 8F: Reverse mixed order (plain Space+F9 first, timed-only F8+Space⏲300 second)
+    // preserves first plain combination's KEY_INTERCEPT_BLOCK_COMBINATIONKEYUP while still releasing E.
+    {
+        QList<MAP_KEYDATA> rows{
+            makeRow(QStringLiteral("Space+F9"), QStringLiteral("R"), false),
+            makeRow(lpKey(QStringLiteral("F8+Space"), 300), QStringLiteral("E"))
+        };
+        resetWorkerState(rows, events);
+
+        replayHookOrder(QStringLiteral("F8"), KEY_DOWN);
+        replayHookOrder(QStringLiteral("Space"), KEY_DOWN);
+        replayHookOrder(QStringLiteral("F9"), KEY_DOWN);
+        Worker::clearAllLongPressTimers();
+        Worker::longPressKeyProc(rows[1].Original_Key, KEY_DOWN);
+
+        const HookStepResult resSpaceUp = replayHookOrder(QStringLiteral("Space"), KEY_UP);
+        check(resSpaceUp.comboDetected == KEY_INTERCEPT_BLOCK_COMBINATIONKEYUP
+              && countEvents(events, QStringLiteral("R"), KEY_UP) == 1
+              && countEvents(events, QStringLiteral("E"), KEY_UP) == 1
+              && !Worker::isPressedRealKeysContains(QStringLiteral("Space+F9"))
+              && !Worker::isPressedRealKeysContains(QStringLiteral("F8+Space"))
+              && Worker::isPressedRealKeysContains(QStringLiteral("F8"))
+              && Worker::isPressedRealKeysContains(QStringLiteral("F9"))
+              && Worker::getPressedLongPressKeysListSnapshot().isEmpty(),
+              "S8F: plain-first mixed combinations release both R and E and preserve KEY_INTERCEPT_BLOCK_COMBINATIONKEYUP");
+
+        replayHookOrder(QStringLiteral("F8"), KEY_UP);
+        replayHookOrder(QStringLiteral("F9"), KEY_UP);
+        check(countEvents(events, QStringLiteral("R"), KEY_UP) == 1
+              && countEvents(events, QStringLiteral("E"), KEY_UP) == 1
+              && Worker::getPressedRealKeysListSnapshot().isEmpty(),
+              "S8F: subsequent F8/F9 releases leave clean state without duplicate KEY_UP");
+    }
 }
 
 } // namespace
