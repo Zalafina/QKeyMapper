@@ -17933,24 +17933,19 @@ int QKeyMapper_Worker::detectCombinationKeys(const QString &keycodeString, int k
                     CombinationKeyProc(findindex, combinationkey, KEY_UP);
                     if (findindex >= 0) {
                         PassThrough = QKeyMapper::KeyMappingDataList->at(findindex).PassThrough;
-                        if (PassThrough) {
-                            intercept = KEY_INTERCEPT_PASSTHROUGH;
+                        const int candidateIntercept = PassThrough
+                            ? KEY_INTERCEPT_PASSTHROUGH
+                            : (keycodeString.startsWith(MOUSE_WHEEL_STR)
+                                   ? KEY_INTERCEPT_BLOCK
+                                   : KEY_INTERCEPT_BLOCK_COMBINATIONKEYUP);
+                        // Preserve first-matched combination intercept priority while still
+                        // letting a blocking wheel combination override passthrough.
+                        if (intercept == KEY_INTERCEPT_NONE || candidateIntercept == KEY_INTERCEPT_BLOCK) {
+                            intercept = candidateIntercept;
                         }
-                        else {
-                            if (keycodeString.startsWith(MOUSE_WHEEL_STR)) {
-                                intercept = KEY_INTERCEPT_BLOCK;
-                            }
-                            else {
-                                intercept = KEY_INTERCEPT_BLOCK_COMBINATIONKEYUP;
-                            }
-                        }
-
-//                         pressedCombinationRealKeysList.removeAll(getKeycodeStringRemoveMultiInput(keycodeString));
-// #ifdef DEBUG_LOGOUT_ON
-//                         qDebug() << "[detectCombinationKeys]" << "CombinationKey Up pressedCombinationRealKeys ->" << pressedCombinationRealKeys;
-// #endif
                     }
-                    break;
+                    // Continue scanning so all active combinations broken by this KEY_UP
+                    // (e.g., Space+F8⏲300 and Space+F9⏲300 when Space is released) clean up together.
                 }
             }
         }

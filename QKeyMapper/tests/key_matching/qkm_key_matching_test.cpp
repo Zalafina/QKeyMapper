@@ -615,6 +615,153 @@ void runStateMachineScenarios(QList<EmittedEvent> &events)
                   "S7: clearDoublePressTimer(\"Space@1\") removes Space@1✖ and preserves F10✖");
         }
     }
+
+    // Scenario 8A: Overlapping active long-press combinations sharing Space WITH single-key Space⏲300 early return
+    // (Space⏲300 -> W, Space+F8⏲300 -> E, Space+F9⏲300 -> R, plus unrelated F8+F9 -> Q)
+    {
+        QList<MAP_KEYDATA> rows{
+            makeRow(lpKey(QStringLiteral("Space"), 300), QStringLiteral("W")),
+            makeRow(lpKey(QStringLiteral("Space+F8"), 300), QStringLiteral("E")),
+            makeRow(lpKey(QStringLiteral("Space+F9"), 300), QStringLiteral("R")),
+            makeRow(QStringLiteral("F8+F9"), QStringLiteral("Q"))
+        };
+        resetWorkerState(rows, events);
+
+        replayHookOrder(QStringLiteral("Space"), KEY_DOWN);
+        replayHookOrder(QStringLiteral("F8"), KEY_DOWN);
+        replayHookOrder(QStringLiteral("F9"), KEY_DOWN);
+        // Activate F8+F9 explicitly as well since F9 KEY_DOWN hit Space+F9 first by table order.
+        Worker::CombinationKeyProc(3, QStringLiteral("F8+F9"), KEY_DOWN);
+        Worker::clearAllLongPressTimers();
+        Worker::longPressKeyProc(rows[0].Original_Key, KEY_DOWN);
+        Worker::longPressKeyProc(rows[1].Original_Key, KEY_DOWN);
+        Worker::longPressKeyProc(rows[2].Original_Key, KEY_DOWN);
+        check(countEvents(events, QStringLiteral("W"), KEY_DOWN) == 1
+              && countEvents(events, QStringLiteral("E"), KEY_DOWN) == 1
+              && countEvents(events, QStringLiteral("R"), KEY_DOWN) == 1
+              && countEvents(events, QStringLiteral("Q"), KEY_DOWN) == 1
+              && Worker::isPressedRealKeysContains(QStringLiteral("Space+F8"))
+              && Worker::isPressedRealKeysContains(QStringLiteral("Space+F9"))
+              && Worker::isPressedRealKeysContains(QStringLiteral("F8+F9")),
+              "S8A: Space⏲300, Space+F8⏲300, Space+F9⏲300, and F8+F9 are all active");
+
+        const HookStepResult resSpaceUp = replayHookOrder(QStringLiteral("Space"), KEY_UP);
+        check(resSpaceUp.intercept == KEY_INTERCEPT_LONGPRESS_HANDLED
+              && resSpaceUp.returnedEarlyFromTimed && !resSpaceUp.timedBlocked
+              && countEvents(events, QStringLiteral("W"), KEY_UP) == 1
+              && countEvents(events, QStringLiteral("E"), KEY_UP) == 1
+              && countEvents(events, QStringLiteral("R"), KEY_UP) == 1
+              && countEvents(events, QStringLiteral("Q"), KEY_UP) == 0
+              && !Worker::isPressedRealKeysContains(QStringLiteral("Space"))
+              && !Worker::isPressedRealKeysContains(QStringLiteral("Space+F8"))
+              && !Worker::isPressedRealKeysContains(QStringLiteral("Space+F9"))
+              && Worker::isPressedRealKeysContains(QStringLiteral("F8"))
+              && Worker::isPressedRealKeysContains(QStringLiteral("F9"))
+              && Worker::isPressedRealKeysContains(QStringLiteral("F8+F9"))
+              && Worker::getPressedLongPressKeysListSnapshot().isEmpty(),
+              "S8A: releasing Space releases W, E, and R once, preserves passthrough, and keeps F8/F9/F8+F9 held");
+
+        replayHookOrder(QStringLiteral("F8"), KEY_UP);
+        replayHookOrder(QStringLiteral("F9"), KEY_UP);
+        check(countEvents(events, QStringLiteral("W"), KEY_UP) == 1
+              && countEvents(events, QStringLiteral("E"), KEY_UP) == 1
+              && countEvents(events, QStringLiteral("R"), KEY_UP) == 1
+              && countEvents(events, QStringLiteral("Q"), KEY_UP) == 1
+              && Worker::getPressedRealKeysListSnapshot().isEmpty()
+              && Worker::getPressedLongPressKeysListSnapshot().isEmpty(),
+              "S8A: subsequent F8 and F9 releases clean up Q without duplicate W/E/R KEY_UP");
+    }
+
+    // Scenario 8B: Overlapping active long-press combinations sharing Space WITHOUT single-key timed early return
+    {
+        QList<MAP_KEYDATA> rows{
+            makeRow(lpKey(QStringLiteral("Space+F8"), 300), QStringLiteral("E")),
+            makeRow(lpKey(QStringLiteral("Space+F9"), 300), QStringLiteral("R"))
+        };
+        resetWorkerState(rows, events);
+
+        replayHookOrder(QStringLiteral("Space"), KEY_DOWN);
+        replayHookOrder(QStringLiteral("F8"), KEY_DOWN);
+        replayHookOrder(QStringLiteral("F9"), KEY_DOWN);
+        Worker::clearAllLongPressTimers();
+        Worker::longPressKeyProc(rows[0].Original_Key, KEY_DOWN);
+        Worker::longPressKeyProc(rows[1].Original_Key, KEY_DOWN);
+        check(countEvents(events, QStringLiteral("E"), KEY_DOWN) == 1
+              && countEvents(events, QStringLiteral("R"), KEY_DOWN) == 1
+              && Worker::isPressedRealKeysContains(QStringLiteral("Space+F8"))
+              && Worker::isPressedRealKeysContains(QStringLiteral("Space+F9")),
+              "S8B: Space+F8⏲300 and Space+F9⏲300 both active without single-key timed mapping");
+
+        const HookStepResult resSpaceUp = replayHookOrder(QStringLiteral("Space"), KEY_UP);
+        check(resSpaceUp.intercept == KEY_INTERCEPT_NONE
+              && !resSpaceUp.returnedEarlyFromTimed
+              && countEvents(events, QStringLiteral("E"), KEY_UP) == 1
+              && countEvents(events, QStringLiteral("R"), KEY_UP) == 1
+              && !Worker::isPressedRealKeysContains(QStringLiteral("Space+F8"))
+              && !Worker::isPressedRealKeysContains(QStringLiteral("Space+F9"))
+              && Worker::isPressedRealKeysContains(QStringLiteral("F8"))
+              && Worker::isPressedRealKeysContains(QStringLiteral("F9"))
+              && Worker::getPressedLongPressKeysListSnapshot().isEmpty(),
+              "S8B: releasing Space cleans up both Space+F8⏲300 and Space+F9⏲300 while keeping F8 and F9 held");
+
+        replayHookOrder(QStringLiteral("F8"), KEY_UP);
+        replayHookOrder(QStringLiteral("F9"), KEY_UP);
+        check(countEvents(events, QStringLiteral("E"), KEY_UP) == 1
+              && countEvents(events, QStringLiteral("R"), KEY_UP) == 1
+              && Worker::getPressedRealKeysListSnapshot().isEmpty(),
+              "S8B: subsequent F8 and F9 releases do not duplicate E/R KEY_UP");
+    }
+
+    // Scenario 8C: Overlapping plain combinations preserve intercept semantics on shared KEY_UP
+    {
+        QList<MAP_KEYDATA> rows{
+            makeRow(QStringLiteral("Space+F8"), QStringLiteral("E"), false),
+            makeRow(QStringLiteral("Space+F9"), QStringLiteral("R"), true)
+        };
+        resetWorkerState(rows, events);
+
+        replayHookOrder(QStringLiteral("Space"), KEY_DOWN);
+        replayHookOrder(QStringLiteral("F8"), KEY_DOWN);
+        replayHookOrder(QStringLiteral("F9"), KEY_DOWN);
+        const HookStepResult resSpaceUp = replayHookOrder(QStringLiteral("Space"), KEY_UP);
+        check(resSpaceUp.comboDetected == KEY_INTERCEPT_BLOCK_COMBINATIONKEYUP
+              && countEvents(events, QStringLiteral("E"), KEY_UP) == 1
+              && countEvents(events, QStringLiteral("R"), KEY_UP) == 1
+              && Worker::isPressedRealKeysContains(QStringLiteral("F8"))
+              && Worker::isPressedRealKeysContains(QStringLiteral("F9"))
+              && !Worker::isPressedRealKeysContains(QStringLiteral("Space+F8"))
+              && !Worker::isPressedRealKeysContains(QStringLiteral("Space+F9")),
+              "S8C: overlapping plain combinations release both E and R and preserve first-match intercept");
+
+        replayHookOrder(QStringLiteral("F8"), KEY_UP);
+        replayHookOrder(QStringLiteral("F9"), KEY_UP);
+        check(countEvents(events, QStringLiteral("E"), KEY_UP) == 1
+              && countEvents(events, QStringLiteral("R"), KEY_UP) == 1
+              && Worker::getPressedRealKeysListSnapshot().isEmpty(),
+              "S8C: later F8/F9 releases leave clean state with no duplicate KEY_UP");
+    }
+
+    // Scenario 8D: Overlapping wheel combinations let blocking combo override passthrough on KEY_UP
+    {
+        QList<MAP_KEYDATA> rows{
+            makeRow(QStringLiteral("L-Ctrl+Mouse-WheelUp"), QStringLiteral("E"), true),
+            makeRow(QStringLiteral("L-Shift+Mouse-WheelUp"), QStringLiteral("R"), false)
+        };
+        resetWorkerState(rows, events);
+
+        Worker::updatePressedRealKeysList(QStringLiteral("L-Ctrl"), KEY_DOWN);
+        Worker::updatePressedRealKeysList(QStringLiteral("L-Shift"), KEY_DOWN);
+        Worker::updatePressedRealKeysList(QStringLiteral("Mouse-WheelUp"), KEY_DOWN);
+        Worker::CombinationKeyProc(0, QStringLiteral("L-Ctrl+Mouse-WheelUp"), KEY_DOWN);
+        Worker::CombinationKeyProc(1, QStringLiteral("L-Shift+Mouse-WheelUp"), KEY_DOWN);
+        const HookStepResult resWheelUp = replayHookOrder(QStringLiteral("Mouse-WheelUp"), KEY_UP);
+        check(resWheelUp.comboDetected == KEY_INTERCEPT_BLOCK
+              && countEvents(events, QStringLiteral("E"), KEY_UP) == 1
+              && countEvents(events, QStringLiteral("R"), KEY_UP) == 1
+              && Worker::isPressedRealKeysContains(QStringLiteral("L-Ctrl"))
+              && Worker::isPressedRealKeysContains(QStringLiteral("L-Shift")),
+              "S8D: overlapping wheel combinations clean up both and preserve KEY_INTERCEPT_BLOCK");
+    }
 }
 
 } // namespace
