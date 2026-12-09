@@ -1,15 +1,15 @@
 # 中文使用手册维护说明
 
-当前手册：v1.2（正式版），2026-12-09。MCP 章节已完成启停映射精确边界、手动停止后编辑全局映射及已绑定主窗无黄框唤出／消框说明修订（版本保持 v1.2、核对日期更新为 2026-12-09，源码核对基线 `ccce1129`、`v1.5.0.20261018 + IbInput + MCP`，软件仍显示 `v1.5.0.20261018`）。用户已审阅批准修订稿、正式发布 HTML 生成及本地提交；发布副本已从同一维护源生成，不推送。
+当前手册：v1.2（正式版），2026-12-09。MCP 章节已完成启停映射精确边界、手动停止后编辑全局映射及已绑定主窗无黄框唤出／消框说明修订（版本保持 v1.2、核对日期更新为 2026-12-09，源码核对基线 `05c1a743`、`v1.5.0.20261018 + IbInput + MCP`，软件仍显示 `v1.5.0.20261018`）。用户已审阅批准修订稿、正式发布 HTML 生成及本地提交；发布副本已从同一维护源生成，不推送。
 
 ## MCP 启停边界、全局映射编辑与无黄框唤出说明修订（2026-12-09，已审阅通过）
 
-结合单实例日常运行反馈与 `1-B + 2-A` 定案（代码基线 `ccce1129`），修订 `chapters.html` 的 `mcp` 章节 3 处小节（保留全部 240 个稳定 ID、既有 57 处内嵌 PNG 与原样式／脚本，零新增截图）：
+结合单实例日常运行反馈、`1-B + 2-A` 定案（代码基线 `05c1a743`）与评审 P3 排错文案补充，修订 `chapters.html` 的 `mcp` 章节 3 处小节（保留全部 240 个稳定 ID、既有 57 处内嵌 PNG 与原样式／脚本，零新增截图）：
 - **`#mcp-pairing`（第三步权限表与提示）**：在权限表中明确「更改映射与软件设定」空闲时支持编辑与保存全局按键映射（`QKeyMapperGlobalSetting`，拦截 `Run(...)` 与启停触发行）、「开始与停止映射」的精确启停边界（不停止手动／自启的全局或已匹配映射），以及「显示窗口」支持已绑定实例无黄框唤出；并在表下方补充“手动停止全局映射进入空闲后可由 AI 编辑保存”的简明提示。
 - **`#mcp-multi-target`（目标确认与外框）**：补充已绑定主窗纯唤出的无黄框模式说明（存在待确认切换目标时显式指定已绑定目标），以及无待确认切换时按目标与展示代次取消黄框不解绑的边界说明。
-- **`#mcp-troubleshooting`（排错）**：新增两行高频排错条目（“已授予启停权限但无法停止全局／手动映射 `unsupported_capability`”与“主窗口黄色闪烁外框一直闪不停”），并同步更新检索关键词。
+- **`#mcp-troubleshooting`（排错）**：新增两行高频排错条目（“已授予启停权限但无法停止全局／手动映射 `unsupported_capability`”与“主窗口黄色闪烁外框一直闪不停”，并明确需同时升级 `QKeyMapper.exe` 与配套 `qkeymapper_mcp.exe` 并以无黄框模式 `purpose="show_only"` 唤出已绑定主窗口，默认确认展示仍亮 5 分钟闪烁外框），同步更新检索关键词。
 
-正式发布核对：`readme/QKeyMapper使用手册.html` 与已审阅预览 `out/user_manual/mcp_show_only_20261209/QKeyMapper使用手册.html` 及 `out/user_manual/release/QKeyMapper使用手册.html` 逐字节一致（`1,973,475` 字节、`SHA256` 前 8 位 `490BD26F`，240 个唯一锚点、57 处内嵌 PNG、零断链、零外部脚本／样式）。Chrome `158.0.8127.108` 与 Edge `158.0.4370.61` 经仓库内 `out/tools/playwright/node_modules/playwright-core` 离线回归覆盖 `mcp`、`troubleshooting`、深浅主题、390px 窄屏、5 组新检索词（`QKeyMapperGlobalSetting`／`unsupported_capability`／`无黄框`／`黄框闪不停`／`手动停止`）、图片放大／Esc、返回按钮与 `.copy-block-btn` 隔离剪贴板检查，页面错误与外部请求均为 0，受改小节深浅主题截图（`out/user_manual/mcp_show_only_20261209/section_shots/`）已自主审阅。未覆盖范围：第三方 AI 客户端真实交互、未改章节全册逐节重测。
+正式发布核对：`readme/QKeyMapper使用手册.html` 与 `out/user_manual/release/QKeyMapper使用手册.html` 逐字节一致（`1,973,649` 字节、`SHA256` 前 8 位 `59F63B6D`，240 个唯一锚点、57 处内嵌 PNG、零断链、零外部脚本／样式）。Chrome `158.0.8127.108` 与 Edge `158.0.4370.61` 经仓库内 `out/tools/playwright/node_modules/playwright-core` 离线回归覆盖 `mcp`、`troubleshooting`、深浅主题、390px 窄屏、新检索词（`QKeyMapperGlobalSetting`／`unsupported_capability`／`无黄框`／`黄框闪不停`／`手动停止`／`show_only`）、图片放大／Esc、返回按钮与 `.copy-block-btn` 隔离剪贴板检查，页面错误与外部请求均为 0，受改小节截图（`out/user_manual/mcp_show_only_20261209/section_shots/` 与 `out/user_manual/mcp_show_only_p3_20261209/`）已自主审阅。未覆盖范围：第三方 AI 客户端真实交互、未改章节全册逐节重测。
 
 ## 此前 MCP 首次接入与单实例配对引导修订（2026-12-08，已审阅通过）
 
