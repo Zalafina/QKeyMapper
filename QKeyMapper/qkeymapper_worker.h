@@ -1341,8 +1341,8 @@ public:
 #endif
 
 signals:
-    void setKeyHook_Signal(QSharedPointer<SendInputWorkItem> work);
-    void setKeyUnHook_Signal(QSharedPointer<SendInputWorkItem> work);
+    void setKeyHook_Signal(quint64 generation, QSharedPointer<SendInputWorkItem> work);
+    void setKeyUnHook_Signal(quint64 generation, QSharedPointer<SendInputWorkItem> work);
     void setKeyMappingRestart_Signal(quint64 generation, QSharedPointer<SendInputWorkItem> work);
     void allMappingKeysReleased_Signal(void);
     void sessionLockStateChanged_Signal(bool locked, QSharedPointer<SendInputWorkItem> work);
@@ -1421,8 +1421,8 @@ signals:
 public slots:
     void threadStarted(void);
     void threadFinished(void);
-    void setWorkerKeyHook(void);
-    void setWorkerKeyUnHook(void);
+    void setWorkerKeyHook(quint64 generation = 0);
+    void setWorkerKeyUnHook(quint64 generation = 0);
     void setKeyMappingRestart(quint64 generation);
     void allMappingKeysReleased(void);
     void sessionLockStateChanged(bool locked);
@@ -1877,6 +1877,7 @@ private:
     quint64 m_lastSendInputDrainGeneration = 0;
     int m_sendInputDrainTimeoutMs = 0;
     bool m_ibInputCloseQueued = false;
+    quint64 m_ibInputCloseAckGeneration = 0;
     bool prepareIbInputRun(quint64 generation);
     bool finishIbInputRun(bool notify=true);
     void tryFinishIbInputRun();

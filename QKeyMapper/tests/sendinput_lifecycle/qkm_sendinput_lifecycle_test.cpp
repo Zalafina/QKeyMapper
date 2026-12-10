@@ -89,6 +89,12 @@ public:
     {
         mapper->finishMappingStop(operation, generation);
     }
+    static bool ibInputStopPending(QKeyMapper *mapper) { return mapper->m_IbInputStopPending; }
+    static void callSetKeyHook(QKeyMapper *mapper, HWND hwnd) { mapper->setKeyHook(hwnd); }
+    static void callSetKeyUnHook(QKeyMapper *mapper) { mapper->setKeyUnHook(); }
+    static void callSetKeyMappingRestart(QKeyMapper *mapper) { mapper->setKeyMappingRestart(); }
+    static void callCheckGlobalSwitchTimeout(QKeyMapper *mapper) { mapper->checkGlobalSettingSwitchTimeout(); }
+    static void callSetKeyMapStatus(QKeyMapper *mapper, QKeyMapper::KeyMapStatus status) { mapper->setKeyMapStatus(status); }
 };
 
 class QkmMappingAdditionTestAccess {
@@ -225,6 +231,7 @@ struct LifecycleResult {
     QJsonObject settingsGeneralEvidence;
     QJsonObject commonCommentsEvidence;
     QJsonObject uiLocalizationEvidence;
+    QJsonObject ibInputLifecycleEvidence;
 };
 LifecycleResult *result = nullptr;
 QString demoHostFixturePath;
@@ -486,6 +493,664 @@ bool prepareGuiStopReturnFixture()
     ini.sync();
     return ini.status() == QSettings::NoError;
 }
+
+#ifdef QKM_IBINPUT_OUTPUT_PROBE
+bool prepareIbInputLifecycleFixture()
+{
+    QSettings ini(QString::fromLatin1(CONFIG_FILENAME), QSettings::IniFormat);
+    ini.setValue(QString::fromLatin1(SETTINGSELECT), QString::fromLatin1(GROUPNAME_GLOBALSETTING));
+    ini.setValue(QStringLiteral("GlobalSettingSwitchTimeout"), 0);
+    ini.setValue(QStringLiteral("GlobalMappingDisableInFullscreen"), false);
+    ini.setValue(QStringLiteral("MappingStartActionMode"), 0);
+    ini.setValue(QStringLiteral("IbInputPreferredBackend"), QStringLiteral("auto"));
+    ini.setValue(QStringLiteral("IbInputUnavailablePolicy"), QStringLiteral("block"));
+    ini.setValue(QStringLiteral("StartupAutoMonitoring"), false);
+    ini.setValue(QString::fromLatin1(CLOSETO_SYSTEMTRAY), false);
+    ini.setValue(QString::fromLatin1(CLOSETO_SYSTEMTRAY_DECIDED), true);
+    ini.beginGroup(QString::fromLatin1(GROUPNAME_GLOBALSETTING));
+    ini.setValue(QString::fromLatin1(KEYMAPDATA_ORIGINALKEYS), QString());
+    ini.setValue(QString::fromLatin1(KEYMAPDATA_MAPPINGKEYS), QString());
+    ini.setValue(QStringLiteral("MappingTable_TabNameList"), QStringList{QStringLiteral("GlobalTab")});
+    ini.setValue(QString::fromLatin1(AUTOSTARTMAPPING_CHECKED), int(Qt::Checked));
+    ini.setValue(QStringLiteral("EnableSystemFilterKeyChecked"), false);
+    ini.setValue(QStringLiteral("DisableFilterKeyClickSoundChecked"), false);
+    ini.endGroup();
+    ini.sync();
+    return ini.status() == QSettings::NoError;
+}
+
+MAP_KEYDATA makeIbInputLifecycleRow(const QString &oriKey, const QString &mapKey, int method)
+{
+    MAP_KEYDATA row;
+    row.Original_Key = oriKey;
+    row.Mapping_Keys = splitMappingKeyString(mapKey, SPLIT_WITH_NEXT);
+    row.MappingKeys_KeyUp = row.Mapping_Keys;
+    row.Pure_OriginalKeys = QStringList{oriKey};
+    row.Pure_MappingKeys = row.Mapping_Keys;
+    row.Pure_MappingKeys_KeyUp = row.Pure_MappingKeys;
+    row.SendMappingKeyMethod = method;
+    return row;
+}
+
+QList<MAP_KEYDATA> makeQInputReceiverIbRows()
+{
+    return {
+        makeIbInputLifecycleRow(QStringLiteral("W"), QStringLiteral("Mouse-L:W(175,55)"), SENDMAPPINGKEY_METHOD_IBINPUT),
+        makeIbInputLifecycleRow(QStringLiteral("S"), QStringLiteral("Mouse-L:W(166,192)"), SENDMAPPINGKEY_METHOD_IBINPUT),
+        makeIbInputLifecycleRow(QStringLiteral("A"), QStringLiteral("Mouse-L:W(37,76)"), SENDMAPPINGKEY_METHOD_IBINPUT),
+        makeIbInputLifecycleRow(QStringLiteral("D"), QStringLiteral("Mouse-L:W(252,103)"), SENDMAPPINGKEY_METHOD_IBINPUT),
+    };
+}
+
+QString currentPopupMessageText()
+{
+    for (QWidget *widget : QApplication::topLevelWidgets()) {
+        if (auto *label = qobject_cast<QPopupMessageLabel *>(widget)) {
+            return label->text();
+        }
+    }
+    return {};
+}
+
+void clearPopupMessageWidget()
+{
+    for (QWidget *widget : QApplication::topLevelWidgets()) {
+        if (auto *label = qobject_cast<QPopupMessageLabel *>(widget)) {
+            label->hide();
+            label->clear();
+        }
+    }
+}
+
+void installIbInputLifecycleTest(QKeyMapper_Worker *worker, const QString &mode)
+{
+    QMetaObject::invokeMethod(QCoreApplication::instance(), [worker, mode] {
+        auto *mapper = QKeyMapper::getInstance();
+        auto *button = mapper->findChild<QToolButton *>(QStringLiteral("keymapButton"));
+        auto *editor = mapper->findChild<QLineEdit *>(QStringLiteral("settingNameLineEdit"));
+        auto *combo = mapper->findChild<QComboBox *>(QStringLiteral("settingselectComboBox"));
+        const int tab = QKeyMapper::s_KeyMappingTabWidgetCurrentIndex;
+        if (!button || !editor || !combo || mapper->m_KeyMapStatus != QKeyMapper::KEYMAP_IDLE
+            || QkmMappingStopTestAccess::ibInputStopPending(mapper)
+            || QkmIbInputClient::instance().busy()
+            || tab < 0 || tab >= QKeyMapper::s_KeyMappingTabInfoList.size()) {
+            result->ibInputLifecycleEvidence.insert(QStringLiteral("precondition_failed"), true);
+            finish(false);
+            return;
+        }
+        auto *source = QKeyMapper::s_KeyMappingTabInfoList.at(tab).KeyMappingData;
+        const auto backup = QSharedPointer<QList<MAP_KEYDATA>>::create(*source);
+        auto *context = new QObject(mapper);
+        const auto stage = QSharedPointer<int>::create(0);
+        const auto gen1 = QSharedPointer<quint64>::create(0);
+        const auto gen2 = QSharedPointer<quint64>::create(0);
+        const auto gen3 = QSharedPointer<quint64>::create(0);
+        const auto faults = QSharedPointer<QStringList>::create();
+        const auto hold = QSharedPointer<QSemaphore>::create();
+        const auto entered = QSharedPointer<QSemaphore>::create();
+        const auto workerFenceDone = QSharedPointer<bool>::create(false);
+        const auto deadline = QSharedPointer<QElapsedTimer>::create();
+        deadline->start();
+
+        QObject::connect(worker, &QKeyMapper_Worker::ibInputFault_Signal, context,
+            [faults](const QString &detail, quint64 generation) {
+                faults->append(QStringLiteral("g%1:%2").arg(generation).arg(detail));
+            }, Qt::QueuedConnection);
+
+        const auto finalize = [context, source, backup, faults](bool ok, QJsonObject info) {
+            info.insert(QStringLiteral("faults"), QJsonArray::fromStringList(*faults));
+            info.insert(QStringLiteral("passed"), ok);
+            result->ibInputLifecycleEvidence = info;
+            *source = *backup;
+            QKeyMapper::restoreKeyMappingDataListPointer();
+            context->deleteLater();
+            finish(ok);
+        };
+
+        // Start initial IbInput run (Global Tab7, QInputReceiver Tab1, or Codex regression fixture).
+        if (mode == QStringLiteral("ibinput_direct_switch_deadlock")
+            || mode == QStringLiteral("ibinput_seamless_to_sendinput_leak")) {
+            *source = QList<MAP_KEYDATA>{makeIbInputLifecycleRow(
+                QStringLiteral("Q"), QStringLiteral("Mouse-L(564,335)"), SENDMAPPINGKEY_METHOD_IBINPUT)};
+        } else if (mode == QStringLiteral("ibinput_duplicate_unhook_preserves_stop_action")) {
+            *source = QList<MAP_KEYDATA>{
+                makeIbInputLifecycleRow(QStringLiteral("W"), QStringLiteral("A"), SENDMAPPINGKEY_METHOD_IBINPUT),
+                makeIbInputLifecycleRow(QString::fromLatin1(SENDON_MAPPINGSTOP_STR),
+                    QStringLiteral("B⏱150»C"), SENDMAPPINGKEY_METHOD_IBINPUT),
+            };
+        } else if (mode == QStringLiteral("ibinput_mixed_switch_releases_outputs")) {
+            *source = QList<MAP_KEYDATA>{
+                makeIbInputLifecycleRow(QStringLiteral("Q"), QStringLiteral("X"), SENDMAPPINGKEY_METHOD_SENDINPUT),
+                makeIbInputLifecycleRow(QStringLiteral("W"), QStringLiteral("Y"), SENDMAPPINGKEY_METHOD_IBINPUT),
+            };
+        } else {
+            *source = makeQInputReceiverIbRows();
+        }
+        mapper->refreshKeyMappingDataTableByTabIndex(tab);
+        clearPopupMessageWidget();
+        mapper->MappingSwitch(QKeyMapper::MAPPINGSTART_BUTTONCLICK);
+
+        auto *poll = new QTimer(context);
+        QObject::connect(poll, &QTimer::timeout, context,
+            [worker, mapper, button, editor, combo, source, tab, mode, stage, gen1, gen2, gen3, faults, hold, entered, workerFenceDone, deadline, poll, finalize] {
+                auto &client = QkmIbInputClient::instance();
+                const auto status = client.statusSnapshot();
+                if (deadline->elapsed() > 10000) {
+                    hold->release(2);
+                    poll->stop();
+                    finalize(false, QJsonObject{
+                        {QStringLiteral("timeout_stage"), *stage},
+                        {QStringLiteral("gui_status"), int(mapper->m_KeyMapStatus)},
+                        {QStringLiteral("stop_pending"), QkmMappingStopTestAccess::ibInputStopPending(mapper)},
+                        {QStringLiteral("connected"), status.connected},
+                        {QStringLiteral("ib_gen"), QString::number(qkmCurrentIbInputGeneration())},
+                        {QStringLiteral("requested_gen"), QString::number(client.requestedGeneration())},
+                        {QStringLiteral("worker_state"), QKeyMapper_Worker::s_AtomicHookProcState.loadAcquire()},
+                    });
+                    return;
+                }
+
+                if (*stage == 0) {
+                    if (status.connected && qkmCurrentIbInputGeneration() != 0
+                        && QKeyMapper_Worker::s_AtomicHookProcState.loadAcquire() == HOOKPROC_STATE_STARTED
+                        && mapper->m_KeyMapStatus == QKeyMapper::KEYMAP_MAPPING_GLOBAL) {
+                        *gen1 = qkmCurrentIbInputGeneration();
+                        *stage = 1;
+                    }
+                    return;
+                }
+
+                if (mode == QStringLiteral("ibinput_direct_switch_deadlock")) {
+                    if (*stage == 1) {
+                        // Simulate matchForegroundWindow() direct GLOBAL -> MATCHED setKeyHook without setKeyUnHook.
+                        *source = makeQInputReceiverIbRows();
+                        mapper->refreshKeyMappingDataTableByTabIndex(tab);
+                        clearPopupMessageWidget();
+                        QkmMappingStopTestAccess::callSetKeyHook(mapper, nullptr);
+                        QkmMappingStopTestAccess::callSetKeyMapStatus(mapper, QKeyMapper::KEYMAP_MAPPING_MATCHED);
+                        *gen2 = client.requestedGeneration();
+                        *workerFenceDone = false;
+                        QMetaObject::invokeMethod(worker, [mapper, workerFenceDone] {
+                            QMetaObject::invokeMethod(mapper, [workerFenceDone] {
+                                *workerFenceDone = true;
+                            }, Qt::QueuedConnection);
+                        }, Qt::QueuedConnection);
+                        *stage = 2;
+                        return;
+                    }
+                    if (*stage == 2) {
+                        if (!*workerFenceDone) return;
+                        // If a fault triggered beginMappingStop(), wait until finishMappingStop() settles to KEYMAP_IDLE.
+                        if (mapper->m_KeyMapStatus == QKeyMapper::KEYMAP_STOPPING) return;
+                        if (mapper->m_KeyMapStatus == QKeyMapper::KEYMAP_IDLE) {
+                            // Unpatched bug path: observe exact Image-1 split-brain state & click popup!
+                            QCoreApplication::processEvents();
+                            const bool pendingBeforeClick = QkmMappingStopTestAccess::ibInputStopPending(mapper);
+                            const bool btnEnabledBeforeClick = button->isEnabled();
+                            const bool editorEnabledBeforeClick = editor->isEnabled();
+                            const bool comboEnabledBeforeClick = combo->isEnabled();
+                            const QString btnTextBeforeClick = button->text();
+                            const QString faultPopup = currentPopupMessageText();
+                            clearPopupMessageWidget();
+                            mapper->MappingSwitch(QKeyMapper::MAPPINGSTART_BUTTONCLICK);
+                            const QString clickPopup = currentPopupMessageText();
+                            poll->stop();
+                            finalize(false, QJsonObject{
+                                {QStringLiteral("reproduced_deadlock"), pendingBeforeClick && btnEnabledBeforeClick && !editorEnabledBeforeClick},
+                                {QStringLiteral("gen1"), QString::number(*gen1)},
+                                {QStringLiteral("gen2"), QString::number(*gen2)},
+                                {QStringLiteral("requested_gen"), QString::number(client.requestedGeneration())},
+                                {QStringLiteral("ib_gen"), QString::number(qkmCurrentIbInputGeneration())},
+                                {QStringLiteral("client_connected"), status.connected},
+                                {QStringLiteral("client_busy"), client.busy()},
+                                {QStringLiteral("stop_pending"), pendingBeforeClick},
+                                {QStringLiteral("keymap_button_enabled"), btnEnabledBeforeClick},
+                                {QStringLiteral("keymap_button_text"), btnTextBeforeClick},
+                                {QStringLiteral("editor_enabled"), editorEnabledBeforeClick},
+                                {QStringLiteral("combo_enabled"), comboEnabledBeforeClick},
+                                {QStringLiteral("fault_popup"), faultPopup},
+                                {QStringLiteral("click_popup"), clickPopup},
+                            });
+                            return;
+                        }
+                        // Patched path: direct switch succeeded cleanly to G2, now stop mapping and verify restart!
+                        const bool switchedCleanly = faults->isEmpty() && status.connected
+                            && qkmCurrentIbInputGeneration() == *gen2 && *gen2 > *gen1
+                            && QKeyMapper_Worker::s_AtomicHookProcState.loadAcquire() == HOOKPROC_STATE_STARTED;
+                        if (!switchedCleanly) {
+                            poll->stop();
+                            finalize(false, QJsonObject{
+                                {QStringLiteral("switched_cleanly"), false},
+                                {QStringLiteral("gen1"), QString::number(*gen1)},
+                                {QStringLiteral("gen2"), QString::number(*gen2)},
+                                {QStringLiteral("ib_gen"), QString::number(qkmCurrentIbInputGeneration())},
+                                {QStringLiteral("connected"), status.connected},
+                                {QStringLiteral("worker_state"), QKeyMapper_Worker::s_AtomicHookProcState.loadAcquire()},
+                            });
+                            return;
+                        }
+                        mapper->MappingSwitch(QKeyMapper::MAPPINGSTART_BUTTONCLICK);
+                        *stage = 3;
+                        return;
+                    }
+                    if (*stage == 3) {
+                        if (mapper->m_KeyMapStatus != QKeyMapper::KEYMAP_IDLE) return;
+                        QCoreApplication::processEvents();
+                        const bool idleClean = !QkmMappingStopTestAccess::ibInputStopPending(mapper)
+                            && !client.busy() && !status.connected && qkmCurrentIbInputGeneration() == 0
+                            && button->isEnabled() && editor->isEnabled() && combo->isEnabled();
+                        if (!idleClean) {
+                            poll->stop();
+                            finalize(false, QJsonObject{
+                                {QStringLiteral("idle_clean"), false},
+                                {QStringLiteral("stop_pending"), QkmMappingStopTestAccess::ibInputStopPending(mapper)},
+                                {QStringLiteral("keymap_button_enabled"), button->isEnabled()},
+                                {QStringLiteral("editor_enabled"), editor->isEnabled()},
+                            });
+                            return;
+                        }
+                        // Verify starting again works with zero popup/fault, then stop cleanly.
+                        clearPopupMessageWidget();
+                        mapper->MappingSwitch(QKeyMapper::MAPPINGSTART_BUTTONCLICK);
+                        *stage = 4;
+                        return;
+                    }
+                    if (*stage == 4) {
+                        if (!status.connected || qkmCurrentIbInputGeneration() <= *gen2
+                            || QKeyMapper_Worker::s_AtomicHookProcState.loadAcquire() != HOOKPROC_STATE_STARTED) return;
+                        *gen3 = qkmCurrentIbInputGeneration();
+                        mapper->MappingSwitch(QKeyMapper::MAPPINGSTART_BUTTONCLICK);
+                        *stage = 5;
+                        return;
+                    }
+                    if (*stage == 5) {
+                        if (mapper->m_KeyMapStatus != QKeyMapper::KEYMAP_IDLE) return;
+                        QCoreApplication::processEvents();
+                        const bool ok = faults->isEmpty() && !QkmMappingStopTestAccess::ibInputStopPending(mapper)
+                            && !client.busy() && !status.connected && qkmCurrentIbInputGeneration() == 0
+                            && button->isEnabled() && editor->isEnabled() && combo->isEnabled()
+                            && currentPopupMessageText().isEmpty();
+                        poll->stop();
+                        finalize(ok, QJsonObject{
+                            {QStringLiteral("gen1"), QString::number(*gen1)},
+                            {QStringLiteral("gen2"), QString::number(*gen2)},
+                            {QStringLiteral("gen3"), QString::number(*gen3)},
+                            {QStringLiteral("stop_pending"), QkmMappingStopTestAccess::ibInputStopPending(mapper)},
+                            {QStringLiteral("keymap_button_enabled"), button->isEnabled()},
+                            {QStringLiteral("editor_enabled"), editor->isEnabled()},
+                            {QStringLiteral("click_popup"), currentPopupMessageText()},
+                        });
+                        return;
+                    }
+                } else if (mode == QStringLiteral("ibinput_restart_stop_deadlock")) {
+                    if (*stage == 1) {
+                        // Hold Worker while GUI queues setKeyMappingRestart() then immediately begins stop.
+                        QMetaObject::invokeMethod(worker, [hold, entered] {
+                            entered->release();
+                            hold->tryAcquire(1, 5000);
+                        }, Qt::QueuedConnection);
+                        *stage = 2;
+                        return;
+                    }
+                    if (*stage == 2) {
+                        if (entered->available() == 0) return;
+                        QkmMappingStopTestAccess::callSetKeyMappingRestart(mapper);
+                        *gen2 = client.requestedGeneration();
+                        mapper->MappingSwitch(QKeyMapper::MAPPINGSTART_BUTTONCLICK);
+                        hold->release();
+                        *stage = 3;
+                        return;
+                    }
+                    if (*stage == 3) {
+                        if (mapper->m_KeyMapStatus != QKeyMapper::KEYMAP_IDLE) return;
+                        QCoreApplication::processEvents();
+                        const bool pending = QkmMappingStopTestAccess::ibInputStopPending(mapper);
+                        const bool btnEnabled = button->isEnabled();
+                        const bool editorEnabled = editor->isEnabled();
+                        clearPopupMessageWidget();
+                        mapper->MappingSwitch(QKeyMapper::MAPPINGSTART_BUTTONCLICK);
+                        const QString clickPopup = currentPopupMessageText();
+                        if (pending || !btnEnabled || !editorEnabled || !clickPopup.isEmpty()) {
+                            poll->stop();
+                            finalize(false, QJsonObject{
+                                {QStringLiteral("reproduced_deadlock"), pending || !btnEnabled || !editorEnabled},
+                                {QStringLiteral("gen1"), QString::number(*gen1)},
+                                {QStringLiteral("gen2"), QString::number(*gen2)},
+                                {QStringLiteral("requested_gen"), QString::number(client.requestedGeneration())},
+                                {QStringLiteral("ib_gen"), QString::number(qkmCurrentIbInputGeneration())},
+                                {QStringLiteral("client_connected"), status.connected},
+                                {QStringLiteral("client_busy"), client.busy()},
+                                {QStringLiteral("stop_pending"), pending},
+                                {QStringLiteral("keymap_button_enabled"), btnEnabled},
+                                {QStringLiteral("editor_enabled"), editorEnabled},
+                                {QStringLiteral("click_popup"), clickPopup},
+                            });
+                            return;
+                        }
+                        *stage = 4;
+                        return;
+                    }
+                    if (*stage == 4) {
+                        if (!status.connected || qkmCurrentIbInputGeneration() <= *gen2
+                            || QKeyMapper_Worker::s_AtomicHookProcState.loadAcquire() != HOOKPROC_STATE_STARTED) return;
+                        *gen3 = qkmCurrentIbInputGeneration();
+                        mapper->MappingSwitch(QKeyMapper::MAPPINGSTART_BUTTONCLICK);
+                        *stage = 5;
+                        return;
+                    }
+                    if (*stage == 5) {
+                        if (mapper->m_KeyMapStatus != QKeyMapper::KEYMAP_IDLE) return;
+                        QCoreApplication::processEvents();
+                        const bool ok = faults->isEmpty() && !QkmMappingStopTestAccess::ibInputStopPending(mapper)
+                            && !client.busy() && !status.connected && qkmCurrentIbInputGeneration() == 0
+                            && button->isEnabled() && editor->isEnabled();
+                        poll->stop();
+                        finalize(ok, QJsonObject{
+                            {QStringLiteral("gen1"), QString::number(*gen1)},
+                            {QStringLiteral("gen2"), QString::number(*gen2)},
+                            {QStringLiteral("gen3"), QString::number(*gen3)},
+                            {QStringLiteral("stop_pending"), QkmMappingStopTestAccess::ibInputStopPending(mapper)},
+                            {QStringLiteral("keymap_button_enabled"), button->isEnabled()},
+                            {QStringLiteral("editor_enabled"), editor->isEnabled()},
+                        });
+                        return;
+                    }
+                } else if (mode == QStringLiteral("ibinput_seamless_to_sendinput_leak")) {
+                    if (*stage == 1) {
+                        // Direct setKeyHook from IbInput(G1) to SendInput-only profile(G2).
+                        *source = QList<MAP_KEYDATA>{makeIbInputLifecycleRow(
+                            QStringLiteral("A"), QStringLiteral("B"), SENDMAPPINGKEY_METHOD_SENDINPUT)};
+                        mapper->refreshKeyMappingDataTableByTabIndex(tab);
+                        QkmMappingStopTestAccess::callSetKeyHook(mapper, nullptr);
+                        QkmMappingStopTestAccess::callSetKeyMapStatus(mapper, QKeyMapper::KEYMAP_MAPPING_MATCHED);
+                        *gen2 = client.requestedGeneration();
+                        *workerFenceDone = false;
+                        QMetaObject::invokeMethod(worker, [mapper, workerFenceDone] {
+                            QMetaObject::invokeMethod(mapper, [workerFenceDone] {
+                                *workerFenceDone = true;
+                            }, Qt::QueuedConnection);
+                        }, Qt::QueuedConnection);
+                        *stage = 2;
+                        return;
+                    }
+                    if (*stage == 2) {
+                        if (!*workerFenceDone) return;
+                        const bool leaked = status.connected;
+                        result->ibInputLifecycleEvidence.insert(QStringLiteral("connected_during_sendinput"), leaked);
+                        result->ibInputLifecycleEvidence.insert(QStringLiteral("ib_gen_during_sendinput"),
+                            QString::number(qkmCurrentIbInputGeneration()));
+                        // Now seamlessly switch back to IbInput(G3).
+                        *source = makeQInputReceiverIbRows();
+                        mapper->refreshKeyMappingDataTableByTabIndex(tab);
+                        QkmMappingStopTestAccess::callSetKeyHook(mapper, nullptr);
+                        *gen3 = client.requestedGeneration();
+                        *workerFenceDone = false;
+                        QMetaObject::invokeMethod(worker, [mapper, workerFenceDone] {
+                            QMetaObject::invokeMethod(mapper, [workerFenceDone] {
+                                *workerFenceDone = true;
+                            }, Qt::QueuedConnection);
+                        }, Qt::QueuedConnection);
+                        *stage = 3;
+                        return;
+                    }
+                    if (*stage == 3) {
+                        if (!*workerFenceDone) return;
+                        if (mapper->m_KeyMapStatus == QKeyMapper::KEYMAP_STOPPING) return;
+                        const bool leaked = result->ibInputLifecycleEvidence.value(QStringLiteral("connected_during_sendinput")).toBool();
+                        if (leaked || !faults->isEmpty() || !status.connected || qkmCurrentIbInputGeneration() != *gen3) {
+                            QCoreApplication::processEvents();
+                            QJsonObject info = result->ibInputLifecycleEvidence;
+                            info.insert(QStringLiteral("gen1"), QString::number(*gen1));
+                            info.insert(QStringLiteral("gen2"), QString::number(*gen2));
+                            info.insert(QStringLiteral("gen3"), QString::number(*gen3));
+                            info.insert(QStringLiteral("connected_after_return"), status.connected);
+                            info.insert(QStringLiteral("ib_gen_after_return"), QString::number(qkmCurrentIbInputGeneration()));
+                            info.insert(QStringLiteral("gui_status"), int(mapper->m_KeyMapStatus));
+                            info.insert(QStringLiteral("stop_pending"), QkmMappingStopTestAccess::ibInputStopPending(mapper));
+                            if (mapper->m_KeyMapStatus != QKeyMapper::KEYMAP_IDLE) {
+                                mapper->MappingSwitch(QKeyMapper::MAPPINGSTART_BUTTONCLICK);
+                                *stage = 99;
+                                result->ibInputLifecycleEvidence = info;
+                                return;
+                            }
+                            poll->stop();
+                            finalize(false, info);
+                            return;
+                        }
+                        mapper->MappingSwitch(QKeyMapper::MAPPINGSTART_BUTTONCLICK);
+                        *stage = 4;
+                        return;
+                    }
+                    if (*stage == 4 || *stage == 99) {
+                        if (mapper->m_KeyMapStatus != QKeyMapper::KEYMAP_IDLE) return;
+                        QCoreApplication::processEvents();
+                        const bool ok = (*stage == 4) && faults->isEmpty()
+                            && !QkmMappingStopTestAccess::ibInputStopPending(mapper)
+                            && !client.busy() && !status.connected && qkmCurrentIbInputGeneration() == 0
+                            && button->isEnabled() && editor->isEnabled();
+                        QJsonObject info = result->ibInputLifecycleEvidence;
+                        info.insert(QStringLiteral("gen1"), QString::number(*gen1));
+                        info.insert(QStringLiteral("gen2"), QString::number(*gen2));
+                        info.insert(QStringLiteral("gen3"), QString::number(*gen3));
+                        info.insert(QStringLiteral("stop_pending_final"), QkmMappingStopTestAccess::ibInputStopPending(mapper));
+                        poll->stop();
+                        finalize(ok, info);
+                        return;
+                    }
+                } else if (mode == QStringLiteral("ibinput_zero_timeout_global_switch")) {
+                    if (*stage == 1) {
+                        // Treat active IbInput run as matched window, hold Worker, unhook, and run 0ms global switch.
+                        QkmMappingStopTestAccess::callSetKeyMapStatus(mapper, QKeyMapper::KEYMAP_MAPPING_MATCHED);
+                        QMetaObject::invokeMethod(worker, [hold, entered] {
+                            entered->release();
+                            hold->tryAcquire(1, 5000);
+                        }, Qt::QueuedConnection);
+                        *stage = 2;
+                        return;
+                    }
+                    if (*stage == 2) {
+                        if (entered->available() == 0) return;
+                        QkmMappingStopTestAccess::callSetKeyUnHook(mapper);
+                        QkmMappingStopTestAccess::callSetKeyMapStatus(mapper, QKeyMapper::KEYMAP_CHECKING);
+                        QkmMappingStopTestAccess::callCheckGlobalSwitchTimeout(mapper);
+                        result->ibInputLifecycleEvidence.insert(QStringLiteral("status_while_pending"), int(mapper->m_KeyMapStatus));
+                        result->ibInputLifecycleEvidence.insert(QStringLiteral("stop_pending_during_switch"),
+                            QkmMappingStopTestAccess::ibInputStopPending(mapper));
+                        hold->release();
+                        *stage = 3;
+                        return;
+                    }
+                    if (*stage == 3) {
+                        if (QkmMappingStopTestAccess::ibInputStopPending(mapper)) return;
+                        // Wait one more Worker roundtrip for any deferred setKeyHook to finish.
+                        *workerFenceDone = false;
+                        QMetaObject::invokeMethod(worker, [mapper, workerFenceDone] {
+                            QMetaObject::invokeMethod(mapper, [workerFenceDone] {
+                                *workerFenceDone = true;
+                            }, Qt::QueuedConnection);
+                        }, Qt::QueuedConnection);
+                        *stage = 4;
+                        return;
+                    }
+                    if (*stage == 4) {
+                        if (!*workerFenceDone) return;
+                        // Allow one extra queued tick in case scheduleGlobalSettingSwitchCheck() fired with timeout=0.
+                        if (mapper->m_KeyMapStatus == QKeyMapper::KEYMAP_CHECKING) return;
+                        *workerFenceDone = false;
+                        QMetaObject::invokeMethod(worker, [mapper, workerFenceDone] {
+                            QMetaObject::invokeMethod(mapper, [workerFenceDone] {
+                                *workerFenceDone = true;
+                            }, Qt::QueuedConnection);
+                        }, Qt::QueuedConnection);
+                        *stage = 5;
+                        return;
+                    }
+                    if (*stage == 5) {
+                        if (!*workerFenceDone) return;
+                        const int guiStatus = int(mapper->m_KeyMapStatus);
+                        const int workerState = QKeyMapper_Worker::s_AtomicHookProcState.loadAcquire();
+                        result->ibInputLifecycleEvidence.insert(QStringLiteral("status_after_drain"), guiStatus);
+                        result->ibInputLifecycleEvidence.insert(QStringLiteral("worker_state_after_drain"), workerState);
+                        mapper->MappingSwitch(QKeyMapper::MAPPINGSTART_BUTTONCLICK);
+                        *stage = 6;
+                        return;
+                    }
+                    if (*stage == 6) {
+                        if (mapper->m_KeyMapStatus != QKeyMapper::KEYMAP_IDLE) return;
+                        QCoreApplication::processEvents();
+                        QJsonObject info = result->ibInputLifecycleEvidence;
+                        const bool ok = faults->isEmpty()
+                            && info.value(QStringLiteral("status_while_pending")).toInt() == int(QKeyMapper::KEYMAP_CHECKING)
+                            && info.value(QStringLiteral("status_after_drain")).toInt() == int(QKeyMapper::KEYMAP_MAPPING_GLOBAL)
+                            && info.value(QStringLiteral("worker_state_after_drain")).toInt() == HOOKPROC_STATE_STARTED
+                            && !QkmMappingStopTestAccess::ibInputStopPending(mapper)
+                            && !client.busy() && button->isEnabled() && editor->isEnabled();
+                        poll->stop();
+                        finalize(ok, info);
+                        return;
+                    }
+                } else if (mode == QStringLiteral("ibinput_duplicate_unhook_preserves_stop_action")) {
+                    if (*stage == 1) {
+                        QkmNativeOutputProbe::reset();
+                        QkmMappingStopTestAccess::callSetKeyUnHook(mapper);
+                        *stage = 2;
+                        return;
+                    }
+                    if (*stage == 2) {
+                        if (client.stopActionAllowed(*gen1)) {
+                            // Fire a duplicate unhook while stop-action sequence B⏱150»C is active.
+                            QkmMappingStopTestAccess::callSetKeyUnHook(mapper);
+                            result->ibInputLifecycleEvidence.insert(QStringLiteral("stop_action_allowed_after_duplicate"),
+                                client.stopActionAllowed(*gen1));
+                            *stage = 3;
+                            return;
+                        }
+                        if (!status.connected && !QkmMappingStopTestAccess::ibInputStopPending(mapper)) {
+                            result->ibInputLifecycleEvidence.insert(QStringLiteral("stop_action_never_observed"), true);
+                            *stage = 3;
+                        }
+                        return;
+                    }
+                    if (*stage == 3) {
+                        if (status.connected || client.busy() || QkmMappingStopTestAccess::ibInputStopPending(mapper)) return;
+                        const auto probeCounts = QkmNativeOutputProbe::counts();
+                        result->ibInputLifecycleEvidence.insert(QStringLiteral("probe_counts"), probeCounts);
+                        result->ibInputLifecycleEvidence.insert(QStringLiteral("gen1"), QString::number(*gen1));
+                        result->ibInputLifecycleEvidence.insert(QStringLiteral("requested_gen"),
+                            QString::number(client.requestedGeneration()));
+                        mapper->MappingSwitch(QKeyMapper::MAPPINGSTART_BUTTONCLICK);
+                        *stage = 4;
+                        return;
+                    }
+                    if (*stage == 4) {
+                        if (mapper->m_KeyMapStatus != QKeyMapper::KEYMAP_IDLE) return;
+                        QCoreApplication::processEvents();
+                        QJsonObject info = result->ibInputLifecycleEvidence;
+                        const auto probeCounts = info.value(QStringLiteral("probe_counts")).toObject();
+                        const bool allowedAfterDup = info.value(QStringLiteral("stop_action_allowed_after_duplicate")).toBool();
+                        const int ibInputs = probeCounts.value(QStringLiteral("IbSendInput")).toInt();
+                        const int ibDestroys = probeCounts.value(QStringLiteral("IbSendDestroy")).toInt();
+                        const bool ok = faults->isEmpty() && allowedAfterDup && ibInputs >= 4 && ibDestroys >= 1
+                            && !QkmMappingStopTestAccess::ibInputStopPending(mapper)
+                            && !client.busy() && button->isEnabled() && editor->isEnabled();
+                        poll->stop();
+                        finalize(ok, info);
+                        return;
+                    }
+                } else if (mode == QStringLiteral("ibinput_mixed_switch_releases_outputs")) {
+                    if (*stage == 1) {
+                        // Seed held-down SendInput 'X' and held-down IbInput 'Y' on Worker before direct switch.
+                        *workerFenceDone = false;
+                        const quint64 activeGen = *gen1;
+                        QMetaObject::invokeMethod(worker, [mapper, workerFenceDone, activeGen] {
+                            QkmNativeOutputProbe::reset();
+                            QKeyMapper_Worker::appendPressedVirtualKeyIfAbsent(QStringLiteral("X"));
+                            INPUT downY{};
+                            downY.type = INPUT_KEYBOARD;
+                            downY.ki.wVk = 'Y';
+                            const bool ibDownOk = QkmIbInputClient::instance().sendEvent(downY, activeGen);
+                            QMetaObject::invokeMethod(mapper, [workerFenceDone, ibDownOk] {
+                                result->ibInputLifecycleEvidence.insert(QStringLiteral("seed_ib_down_ok"), ibDownOk);
+                                result->ibInputLifecycleEvidence.insert(QStringLiteral("before_counts"),
+                                    QkmNativeOutputProbe::counts());
+                                result->ibInputLifecycleEvidence.insert(QStringLiteral("before_sendinput_up_x"),
+                                    QkmNativeOutputProbe::sendInputUpCount('X'));
+                                *workerFenceDone = true;
+                            }, Qt::QueuedConnection);
+                        }, Qt::QueuedConnection);
+                        *stage = 2;
+                        return;
+                    }
+                    if (*stage == 2) {
+                        if (!*workerFenceDone) return;
+                        // Directly switch via setKeyHook() to QInputReceiver IbInput table (G2).
+                        *source = makeQInputReceiverIbRows();
+                        mapper->refreshKeyMappingDataTableByTabIndex(tab);
+                        QkmMappingStopTestAccess::callSetKeyHook(mapper, nullptr);
+                        QkmMappingStopTestAccess::callSetKeyMapStatus(mapper, QKeyMapper::KEYMAP_MAPPING_MATCHED);
+                        *gen2 = client.requestedGeneration();
+                        *workerFenceDone = false;
+                        QMetaObject::invokeMethod(worker, [mapper, workerFenceDone] {
+                            QMetaObject::invokeMethod(mapper, [workerFenceDone] {
+                                *workerFenceDone = true;
+                            }, Qt::QueuedConnection);
+                        }, Qt::QueuedConnection);
+                        *stage = 3;
+                        return;
+                    }
+                    if (*stage == 3) {
+                        if (!*workerFenceDone) return;
+                        if (mapper->m_KeyMapStatus == QKeyMapper::KEYMAP_STOPPING) return;
+                        const auto afterCounts = QkmNativeOutputProbe::counts();
+                        const int upX = QkmNativeOutputProbe::sendInputUpCount('X');
+                        result->ibInputLifecycleEvidence.insert(QStringLiteral("after_counts"), afterCounts);
+                        result->ibInputLifecycleEvidence.insert(QStringLiteral("after_sendinput_up_x"), upX);
+                        result->ibInputLifecycleEvidence.insert(QStringLiteral("gen1"), QString::number(*gen1));
+                        result->ibInputLifecycleEvidence.insert(QStringLiteral("gen2"), QString::number(*gen2));
+                        result->ibInputLifecycleEvidence.insert(QStringLiteral("ib_gen_after"),
+                            QString::number(qkmCurrentIbInputGeneration()));
+                        result->ibInputLifecycleEvidence.insert(QStringLiteral("connected_after"), status.connected);
+                        result->ibInputLifecycleEvidence.insert(QStringLiteral("gui_status_after"), int(mapper->m_KeyMapStatus));
+                        if (mapper->m_KeyMapStatus != QKeyMapper::KEYMAP_IDLE) {
+                            mapper->MappingSwitch(QKeyMapper::MAPPINGSTART_BUTTONCLICK);
+                            *stage = 4;
+                            return;
+                        }
+                        QCoreApplication::processEvents();
+                        result->ibInputLifecycleEvidence.insert(QStringLiteral("stop_pending_final"),
+                            QkmMappingStopTestAccess::ibInputStopPending(mapper));
+                        poll->stop();
+                        finalize(false, result->ibInputLifecycleEvidence);
+                        return;
+                    }
+                    if (*stage == 4) {
+                        if (mapper->m_KeyMapStatus != QKeyMapper::KEYMAP_IDLE) return;
+                        QCoreApplication::processEvents();
+                        QJsonObject info = result->ibInputLifecycleEvidence;
+                        const auto afterCounts = info.value(QStringLiteral("after_counts")).toObject();
+                        const bool ok = faults->isEmpty()
+                            && info.value(QStringLiteral("seed_ib_down_ok")).toBool()
+                            && info.value(QStringLiteral("before_sendinput_up_x")).toInt() == 0
+                            && info.value(QStringLiteral("after_sendinput_up_x")).toInt() >= 1
+                            && afterCounts.value(QStringLiteral("IbSendInput")).toInt() >= 2
+                            && afterCounts.value(QStringLiteral("IbSendDestroy")).toInt() >= 1
+                            && afterCounts.value(QStringLiteral("IbSendInit")).toInt() >= 1
+                            && info.value(QStringLiteral("connected_after")).toBool()
+                            && info.value(QStringLiteral("ib_gen_after")).toString() == QString::number(*gen2)
+                            && !QkmMappingStopTestAccess::ibInputStopPending(mapper)
+                            && !client.busy() && button->isEnabled() && editor->isEnabled();
+                        info.insert(QStringLiteral("stop_pending_final"),
+                            QkmMappingStopTestAccess::ibInputStopPending(mapper));
+                        poll->stop();
+                        finalize(ok, info);
+                        return;
+                    }
+                }
+            });
+        poll->start(20);
+    }, Qt::QueuedConnection);
+}
+#endif
 
 void installGuiStopTest(QKeyMapper_Worker *worker, const QString &mode, int cycle = 1)
 {
@@ -876,12 +1541,12 @@ void installQueuedLifecycleWorkTest(QKeyMapper_Worker *worker, bool discard)
     replace(hook, &QKeyMapper_Hook_Proc::setKeyMappingRestart_Signal, &QKeyMapper_Hook_Proc::onSetHookProcKeyMappingRestart, hookReceiver);
     {
         const auto work = QSharedPointer<SendInputWorkItem>::create();
-        emit worker->setKeyHook_Signal(work);
+        emit worker->setKeyHook_Signal(QkmIbInputClient::instance().requestRun(), work);
         emit hook->setKeyHook_Signal(work);
     }
     {
         const auto work = QSharedPointer<SendInputWorkItem>::create();
-        emit worker->setKeyUnHook_Signal(work);
+        emit worker->setKeyUnHook_Signal(QkmIbInputClient::instance().requestedGeneration(), work);
         emit hook->setKeyUnHook_Signal(work);
     }
     {
@@ -1558,6 +2223,12 @@ void installLifecycleTest()
                 installGuiStopTest(worker, mode);
                 return;
             }
+#ifdef QKM_IBINPUT_OUTPUT_PROBE
+            if (mode.startsWith(QStringLiteral("ibinput_"))) {
+                installIbInputLifecycleTest(worker, mode);
+                return;
+            }
+#endif
             if (mode.startsWith(QStringLiteral("drain_"))) {
                 installSendInputDrainTest(worker, mode);
                 return;
@@ -7651,7 +8322,16 @@ int main(int argc, char *argv[])
         QStringLiteral("settings_save_apply"), QStringLiteral("settings_save_gui"), QStringLiteral("settings_remove_gui"),
         QStringLiteral("settings_remove_shared"), QStringLiteral("settings_edit_gui"), QStringLiteral("settings_disabled_gui"),
         QStringLiteral("settings_original_conflict_gui"),
-        QStringLiteral("demo_management_probe")};
+        QStringLiteral("demo_management_probe"),
+#ifdef QKM_IBINPUT_OUTPUT_PROBE
+        QStringLiteral("ibinput_direct_switch_deadlock"),
+        QStringLiteral("ibinput_restart_stop_deadlock"),
+        QStringLiteral("ibinput_seamless_to_sendinput_leak"),
+        QStringLiteral("ibinput_zero_timeout_global_switch"),
+        QStringLiteral("ibinput_duplicate_unhook_preserves_stop_action"),
+        QStringLiteral("ibinput_mixed_switch_releases_outputs"),
+#endif
+    };
     bool knownCase = cases.contains(mode);
     for (const auto &spec : repeatSpecs()) { knownCase = knownCase || mode == spec.name; }
     if (!knownCase || path.isEmpty()) { return 2; }
@@ -7661,6 +8341,9 @@ int main(int argc, char *argv[])
     result = new LifecycleResult;
     if ((mode == QStringLiteral("gui_stop_restore") || mode == QStringLiteral("gui_stop_restore_timeout"))
         && !prepareGuiStopReturnFixture()) { return 2; }
+#ifdef QKM_IBINPUT_OUTPUT_PROBE
+    if (mode.startsWith(QStringLiteral("ibinput_")) && !prepareIbInputLifecycleFixture()) { return 2; }
+#endif
     QStringList startupArguments;
     for (int index = 1; index < argc; ++index) startupArguments.append(QString::fromLocal8Bit(argv[index]));
     const bool demoMode = QkmAutomation::parseStartupPurpose(startupArguments) == QkmAutomation::StartupPurpose::ConfigurationOnly;
@@ -7751,6 +8434,7 @@ int main(int argc, char *argv[])
         {QStringLiteral("settingsGeneral"), result->settingsGeneralEvidence},
         {QStringLiteral("commonComments"), result->commonCommentsEvidence},
         {QStringLiteral("uiLocalization"), result->uiLocalizationEvidence},
+        {QStringLiteral("ibInputLifecycle"), result->ibInputLifecycleEvidence},
         {QStringLiteral("repeatRounds"), result->repeatRounds.loadAcquire()},
         {QStringLiteral("repeatRuns"), result->repeatRuns},
         {QStringLiteral("repeatTrace"), QJsonArray::fromStringList(result->repeatTrace)}};

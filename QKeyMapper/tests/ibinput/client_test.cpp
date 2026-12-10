@@ -225,6 +225,8 @@ void stopActionCase() {
     check(!client.beginStopAction(token),"stop action began before owned inputs drained");
     check(client.releaseOwnedInputs(token) && events.size()==2,"old report did not release before stop action");
     check(client.beginStopAction(token) && client.stopActionAllowed(token),"drained stop scope was not granted");
+    client.stopAccepting(token);
+    check(client.stopActionAllowed(token) && !client.acceptingInput(),"stopAccepting revoked an active stop-action scope");
     check(!client.sendEvent(key('G'),token),"ordinary DOWN bypassed cancellation");
     check(client.sendEvent(key('G'),token,true),"explicit stop DOWN rejected");
     check(client.sendEvent(mouse(MOUSEEVENTF_LEFTDOWN),token,true),"explicit stop button rejected");

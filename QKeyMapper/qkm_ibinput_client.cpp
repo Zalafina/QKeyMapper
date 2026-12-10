@@ -120,6 +120,10 @@ bool QkmIbInputClient::busy() const {
 void QkmIbInputClient::publish() { m_status.sampledAt=QDateTime::currentDateTimeUtc(); QMutexLocker lock(&m_statusMutex); m_published=m_status; }
 bool QkmIbInputClient::fail(const QString &detail,quint64 generation) { m_status.detail=detail; m_status.failed=true; cancelRun(generation); publish(); return false; }
 quint64 QkmIbInputClient::requestRun() { if (QkmAutomation::denyDemoEffect()) return 0; m_stopGeneration.store(0); const quint64 generation=m_requested.fetch_add(1)+1; m_acceptingGeneration.store(generation); return generation; }
+void QkmIbInputClient::stopAccepting(quint64 generation) {
+    if (!generation) { m_acceptingGeneration.store(0); }
+    else { m_acceptingGeneration.compare_exchange_strong(generation,0); }
+}
 void QkmIbInputClient::cancelRun(quint64 generation) {
     if (!generation) { m_acceptingGeneration.store(0); m_stopGeneration.store(0); }
     else {

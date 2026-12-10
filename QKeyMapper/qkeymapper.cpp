@@ -3281,10 +3281,23 @@ QKeyMapper::QKeyMapper(QWidget *parent) :
     connect(QKeyMapper_Worker::getInstance(),&QKeyMapper_Worker::ibInputClosed_Signal,this,[this](bool released,const QString &detail,quint64 generation) {
         const auto &client=QkmIbInputClient::instance();
         if ((generation && generation!=client.requestedGeneration()) || (!generation && client.busy())) return;
+        const bool cleanReleased=released && !client.statusSnapshot().releaseIncomplete;
         const bool wasPending=m_IbInputStopPending;
-        m_IbInputStopPending=!released;
-        if (wasPending && released && m_KeyMapStatus==KEYMAP_IDLE) { ui->keymapButton->setEnabled(true); changeControlEnableStatus(true); }
-        if (wasPending && !released) showFailurePopup(detail);
+        m_IbInputStopPending=!cleanReleased;
+        if (wasPending && cleanReleased) {
+            if (m_KeyMapStatus==KEYMAP_IDLE) {
+                ui->keymapButton->setEnabled(true);
+                changeControlEnableStatus(true);
+            } else if (m_KeyMapStatus!=KEYMAP_STOPPING && m_IbInputMatchDeferred) {
+                m_IbInputMatchDeferred=false;
+                matchForegroundWindow();
+                if (m_KeyMapStatus==KEYMAP_CHECKING) scheduleGlobalSettingSwitchCheck();
+            }
+        }
+        if (wasPending && !cleanReleased) {
+            m_IbInputMatchDeferred=false;
+            showFailurePopup(detail.isEmpty() ? client.statusSnapshot().detail : detail);
+        }
         refreshIbInputUi();
     },Qt::QueuedConnection);
     initSettingBackupActionPopup();
@@ -3293,7 +3306,14 @@ QKeyMapper::QKeyMapper(QWidget *parent) :
         if (client.statusSnapshot().releaseIncomplete || (!generation && client.busy()) || generation!=qkmCurrentIbInputGeneration()
             || (generation && (generation!=client.requestedGeneration() || !client.acceptingInput()))) return;
         m_IbInputStopPending=false;
-        ui->keymapButton->setEnabled(true);
+        if (m_KeyMapStatus!=KEYMAP_STOPPING) {
+            ui->keymapButton->setEnabled(true);
+            if (m_KeyMapStatus!=KEYMAP_IDLE && m_IbInputMatchDeferred) {
+                m_IbInputMatchDeferred=false;
+                matchForegroundWindow();
+                if (m_KeyMapStatus==KEYMAP_CHECKING) scheduleGlobalSettingSwitchCheck();
+            }
+        }
         refreshIbInputUi();
     },Qt::QueuedConnection);
     connect(ui->ibInputSettingsButton,&QPushButton::clicked,this,[this] { showIbInputSettings(ui->ibInputSettingsButton); });
@@ -5093,6 +5113,11 @@ void QKeyMapper::matchForegroundWindow()
             if (KEYMAP_CHECKING == m_KeyMapStatus || KEYMAP_MAPPING_GLOBAL == m_KeyMapStatus){
                 if (GlobalMappingFlag) {
                     if (m_KeyMapStatus != KEYMAP_MAPPING_GLOBAL) {
+                        const bool ibReleaseIncomplete = QkmIbInputClient::instance().statusSnapshot().releaseIncomplete;
+                        if (m_IbInputStopPending || ibReleaseIncomplete) {
+                            m_IbInputMatchDeferred = m_IbInputStopPending && !ibReleaseIncomplete;
+                            return;
+                        }
 #ifdef DEBUG_LOGOUT_ON
                         qDebug().nospace() << "[matchForegroundWindow]" << " GlobalMappingFlag = " << GlobalMappingFlag << "," << " KeyMapStatus need to change [" << keymapstatusEnum.valueToKey(m_KeyMapStatus) << "] -> [" << keymapstatusEnum.valueToKey(KEYMAP_MAPPING_GLOBAL) << "]";
 #endif
@@ -5150,6 +5175,12 @@ void QKeyMapper::matchForegroundWindow()
 #endif
                     }
 
+                    const bool ibReleaseIncomplete = QkmIbInputClient::instance().statusSnapshot().releaseIncomplete;
+                    if (m_IbInputStopPending || ibReleaseIncomplete) {
+                        m_IbInputMatchDeferred = m_IbInputStopPending && !ibReleaseIncomplete;
+                        return;
+                    }
+
                     playStartSound();
                     if (matchResult == MatchResult::IgnoreAllChecks || matchResult == MatchResult::SendToSameWindows) {
                         setKeyHook(NULL);
@@ -5192,6 +5223,9 @@ void QKeyMapper::matchForegroundWindow()
                         if (curSettingSelectStr != newAutoMatchSetting) {
                             // Check if seamless switching should be allowed for this window type
                             bool allowSeamlessSwitching = true;
+                            if (m_IbInputStopPending || QkmIbInputClient::instance().statusSnapshot().releaseIncomplete) {
+                                allowSeamlessSwitching = false;
+                            }
                             if (isInVisibleExToolWidow) {
                                 allowSeamlessSwitching = false;
 #if 0
@@ -5341,6 +5375,11 @@ void QKeyMapper::checkGlobalSettingSwitchTimeout()
     qDebug().nospace().noquote() << debugmessage;
 #endif
     if (m_KeyMapStatus == KEYMAP_CHECKING) {
+        const bool ibReleaseIncomplete = QkmIbInputClient::instance().statusSnapshot().releaseIncomplete;
+        if (m_IbInputStopPending || ibReleaseIncomplete) {
+            m_IbInputMatchDeferred = m_IbInputStopPending && !ibReleaseIncomplete;
+            return;
+        }
         if (checkGlobalSettingAutoStart()) {
             HWND hwnd = GetForegroundWindow();
             const QString filename = (hwnd != NULL) ? getWindowProcessFileName(hwnd) : QString();
@@ -5471,9 +5510,10 @@ void QKeyMapper::changeLanguage(const QString &langCode)
 void QKeyMapper::setKeyHook(HWND hWnd)
 {
     if (QkmAutomation::denyDemoEffect()) return;
-    if (KEYMAP_STOPPING == m_KeyMapStatus || m_IbInputStopPending) { return; }
+    if (KEYMAP_STOPPING == m_KeyMapStatus || m_IbInputStopPending
+        || QkmIbInputClient::instance().statusSnapshot().releaseIncomplete) { return; }
     const auto lifecycleWork = QSharedPointer<SendInputWorkItem>::create();
-    QkmIbInputClient::instance().requestRun();
+    const quint64 generation = QkmIbInputClient::instance().requestRun();
     // updateShortcutsMap();
 
     applySystemFilterKeysForCurrentSetting();
@@ -5488,15 +5528,17 @@ void QKeyMapper::setKeyHook(HWND hWnd)
         s_CurrentMappingHWND = hWnd;
     }
     emit QKeyMapper_Hook_Proc::getInstance()->setKeyHook_Signal(lifecycleWork);
-    emit QKeyMapper_Worker::getInstance()->setKeyHook_Signal(lifecycleWork);
+    emit QKeyMapper_Worker::getInstance()->setKeyHook_Signal(generation, lifecycleWork);
 }
 
 void QKeyMapper::setKeyUnHook(void)
 {
     if (QkmAutomation::denyDemoEffect()) return;
     const auto lifecycleWork = QSharedPointer<SendInputWorkItem>::create();
-    if (QkmIbInputClient::instance().busy() || qkmCurrentIbInputGeneration()) m_IbInputStopPending=true;
-    QkmIbInputClient::instance().cancelRun();
+    auto &client = QkmIbInputClient::instance();
+    const quint64 cancelGeneration = client.requestedGeneration();
+    if (client.busy() || qkmCurrentIbInputGeneration() != 0) m_IbInputStopPending = true;
+    client.stopAccepting(cancelGeneration);
 
     // freeShortcuts();
 
@@ -5507,7 +5549,7 @@ void QKeyMapper::setKeyUnHook(void)
         s_CurrentMappingHWND = NULL;
     }
     emit QKeyMapper_Hook_Proc::getInstance()->setKeyUnHook_Signal(lifecycleWork);
-    emit QKeyMapper_Worker::getInstance()->setKeyUnHook_Signal(lifecycleWork);
+    emit QKeyMapper_Worker::getInstance()->setKeyUnHook_Signal(cancelGeneration, lifecycleWork);
 }
 
 void QKeyMapper::setKeyMappingRestart()
@@ -17367,10 +17409,11 @@ void QKeyMapper::beginMappingStop()
         m_mappingStopRestoreSetting = m_LastAutoMatchedSetting;
     }
     clearLastAutoMatchedSetting();
+    m_IbInputMatchDeferred = false;
     setKeyMapStatus(KEYMAP_STOPPING);
     QKeyMapper_Worker::s_MappingInputClosed.storeRelease(true);
     m_mappingStopTimedOut = false;
-    m_mappingStopButtonWasEnabled = ui->keymapButton->isEnabled();
+    m_mappingStopButtonWasEnabled = ui->keymapButton->isEnabled() || m_IbInputStopPending;
     m_mappingStopButtonTooltip = ui->keymapButton->toolTip();
     ui->keymapButton->setEnabled(false);
     updateMappingStopButtonTooltip();
@@ -17490,9 +17533,16 @@ void QKeyMapper::finishMappingStop(quint64 operation, quint64 generation)
 {
     if (m_mappingStopPhase != MappingStopPhase::GuiTail || operation != m_mappingStopOperation
         || generation != m_mappingStopFenceGeneration) { return; }
+    const auto ibInputCleanupPending = [this] {
+        const auto &client = QkmIbInputClient::instance();
+        const auto ibState = client.statusSnapshot();
+        return m_IbInputStopPending || ibState.connected || ibState.stopping || ibState.releaseIncomplete
+            || client.busy() || qkmCurrentIbInputGeneration() != 0;
+    };
     if (SendInputWorkItem::outstanding() != 0 || InputProducerWorkItem::outstanding() != 0
         || !SendInputTask::poolsFinished()
-        || QKeyMapper_Worker::s_AtomicHookProcState.loadAcquire() != HOOKPROC_STATE_STOPPED) {
+        || QKeyMapper_Worker::s_AtomicHookProcState.loadAcquire() != HOOKPROC_STATE_STOPPED
+        || ibInputCleanupPending()) {
         requestMappingStopFence(MappingStopPhase::AfterWorker);
         return;
     }
@@ -17511,17 +17561,18 @@ void QKeyMapper::finishMappingStop(quint64 operation, quint64 generation)
             m_AutomationSourceCleanupGeneration = operation;
         }
     }
-    if (sourceActivityPending) {
+    if (sourceActivityPending || ibInputCleanupPending()) {
         requestMappingStopFence(MappingStopPhase::AfterWorker);
         return;
     }
     m_mappingStopDeadline->stop();
     m_mappingStopPhase = MappingStopPhase::None;
+    m_IbInputMatchDeferred = false;
     setKeyMapStatus(KEYMAP_IDLE);
     QKeyMapper_Worker::s_MappingInputClosed.storeRelease(false);
-    changeControlEnableStatus(true);
     ui->keymapButton->setToolTip(m_mappingStopButtonTooltip);
-    ui->keymapButton->setEnabled(m_mappingStopButtonWasEnabled);
+    ui->keymapButton->setEnabled(m_mappingStopButtonWasEnabled && !m_IbInputStopPending);
+    changeControlEnableStatus(true);
     updateMappingStartButtonText();
     updateSysTrayIconMenuText();
     emit updateLockStatus_Signal();

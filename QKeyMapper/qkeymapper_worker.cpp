@@ -244,10 +244,16 @@ bool QKeyMapper_Worker::prepareIbInputRun(quint64 generation) {
 }
 bool QKeyMapper_Worker::finishIbInputRun(bool notify) {
     m_ibInputCloseQueued=false;
+    const quint64 ackGeneration=m_ibInputCloseAckGeneration;
+    m_ibInputCloseAckGeneration=0;
     const auto generation=qkmCurrentIbInputGeneration();
     auto &client=QkmIbInputClient::instance();
-    client.cancelRun(generation);
-    if (generation) {
+    const auto stateBefore=client.statusSnapshot();
+    const quint64 closeGeneration=generation ? generation : stateBefore.generation;
+    if (closeGeneration!=0) {
+        client.cancelRun(closeGeneration);
+    }
+    if (generation!=0 || stateBefore.connected || stateBefore.stopping) {
         QList<QThreadPool *> pools;
         { QMutexLocker lock(&SendInputTask::s_SendInputTaskControllerMapMutex);
           for (const auto &controller:std::as_const(SendInputTask::s_SendInputTaskControllerMap)) if (controller.task_threadpool) pools.append(controller.task_threadpool); }
@@ -261,7 +267,10 @@ bool QKeyMapper_Worker::finishIbInputRun(bool notify) {
     const bool released=state.generation ? client.closeAfterDrain(state.generation) : true;
     ibInputGeneration.store(0);
     { QMutexLocker lock(ibInputSnapshotMutex()); ibInputSnapshot()->clear(); }
-    if (notify) emit ibInputClosed_Signal(released,client.statusSnapshot().detail,generation);
+    if (notify) {
+        const quint64 notifyGeneration=qMax(generation,ackGeneration);
+        emit ibInputClosed_Signal(released,client.statusSnapshot().detail,notifyGeneration);
+    }
     return released;
 }
 
@@ -10414,14 +10423,88 @@ void QKeyMapper_Worker::finishSendInputDrain(const QString &outcome)
     if (generation != 0) { emit sendInputDrainObserved_Signal(generation, outcome); }
 }
 
-void QKeyMapper_Worker::setWorkerKeyHook()
+void QKeyMapper_Worker::setWorkerKeyHook(quint64 generation)
 {
     if (QkmAutomation::denyDemoEffect()) return;
     s_SourceReadAccess.observeRuntimeLifecycle();
     if (s_MappingInputClosed.loadAcquire()) { return; }
-    if (m_ibInputCloseQueued) {
-        emit ibInputFault_Signal(QCoreApplication::translate("QkmIbInputClient","Wait for IbInput cleanup before starting."),QkmIbInputClient::instance().requestedGeneration());
+    auto &client = QkmIbInputClient::instance();
+    if (generation != 0 && (generation != client.requestedGeneration() || !client.acceptingInput())) {
         return;
+    }
+    if (m_ibInputCloseQueued) {
+        emit ibInputFault_Signal(QCoreApplication::translate("QkmIbInputClient","Wait for IbInput cleanup before starting."),
+            generation ? generation : client.requestedGeneration());
+        return;
+    }
+
+    const auto priorIbState = client.statusSnapshot();
+    const bool hadPriorIbRun = qkmCurrentIbInputGeneration() != 0 || priorIbState.connected || priorIbState.stopping;
+    if (hadPriorIbRun) {
+        // Release active outputs of the previous table across backends before destroying the prior IbInput run.
+        s_AtomicHookProcState = HOOKPROC_STATE_STOPPING;
+        clearAllBurstKeyTimersAndLockKeys();
+        breakAllRunningKeySequence();
+        clearAllNormalPressedMappingKeys();
+        clearAllPressedRealCombinationKeys();
+        s_KeySequenceRepeatCount.clear();
+        s_OnlyOnceFilteredCache.clear();
+        {
+            QMutexLocker locker(&s_PressedVButtonKeysListMutex);
+            pressedVButtonKeysList.clear();
+        }
+        {
+            QMutexLocker locker(&s_PressedTimedKeysListMutex);
+            pressedLongPressKeysList.clear();
+            pressedDoublePressKeysList.clear();
+        }
+        clearAllLongPressTimers();
+        clearAllDoublePressTimers();
+        combinationOriginalKeysList.clear();
+        longPressOriginalKeysMap.clear();
+        doublePressOriginalKeysMap.clear();
+        emit QKeyMapper_Worker::getInstance()->vbuttonClearAllLockStates_Signal();
+        pressedLockKeysMap.clear();
+        exchangeKeysList.clear();
+        clearRunningKeySequenceOriginalKeys();
+        clearGlobalSendInputTaskControllerThreadPool();
+        SendInputTask::clearSendInputTaskControllerThreadPool();
+#ifdef VIGEM_CLIENT_SUPPORT
+        stopMouse2vJoyResetTimerMap();
+        if (!s_isWorkerDestructing) {
+            ViGEmClient_AllGamepadReset();
+        }
+#endif
+        clearAllPressedVirtualKeys();
+        clearPressedVirtualKeysList();
+        SendInputTask::clearSendInputTaskControllerMap();
+        resetGlobalSendInputTaskController();
+        if (!s_isWorkerDestructing) {
+            clearCustomKeyFlags();
+        }
+#ifdef FAKERINPUT_SUPPORT
+        {
+            QMutexLocker locker(&s_FakerInputClient_Mutex);
+            if (s_FakerInputClient != Q_NULLPTR && s_FakerInputClient_ConnectState == FAKERINPUT_CONNECT_SUCCESS) {
+                FakerInputClient_ReleaseAll();
+            }
+        }
+#endif
+        if (!finishIbInputRun(false)) {
+            s_AtomicHookProcState = HOOKPROC_STATE_STOPPED;
+            const auto detail = client.statusSnapshot().detail;
+            const quint64 faultGeneration = generation ? generation : client.requestedGeneration();
+            emit ibInputClosed_Signal(false, detail, faultGeneration);
+            emit ibInputFault_Signal(detail, faultGeneration);
+            return;
+        }
+        emit ibInputStatusChanged_Signal();
+        // Re-check admission and stop barriers after draining the previous run.
+        if (s_MappingInputClosed.loadAcquire()
+            || (generation != 0 && (generation != client.requestedGeneration() || !client.acceptingInput()))) {
+            s_AtomicHookProcState = HOOKPROC_STATE_STOPPED;
+            return;
+        }
     }
 
 #ifdef DEBUG_LOGOUT_ON
@@ -10437,7 +10520,8 @@ void QKeyMapper_Worker::setWorkerKeyHook()
     // Build active key mapping data list (filtering out disabled items)
     // and point KeyMappingDataList to it
     QKeyMapper::buildActiveKeyMappingDataList();
-    if (!prepareIbInputRun(QkmIbInputClient::instance().requestedGeneration())) return;
+    const quint64 effectiveGeneration = generation ? generation : client.requestedGeneration();
+    if (!prepareIbInputRun(effectiveGeneration)) return;
 
 
     // Q_UNUSED(hWnd);
@@ -10651,14 +10735,29 @@ void QKeyMapper_Worker::setWorkerKeyHook()
 #endif
 }
 
-void QKeyMapper_Worker::setWorkerKeyUnHook()
+void QKeyMapper_Worker::setWorkerKeyUnHook(quint64 cancelGeneration)
 {
     if (QkmAutomation::denyDemoEffect()) return;
     s_SourceReadAccess.observeRuntimeLifecycle();
-    if (m_ibInputCloseQueued) return;
-    const auto ibState=QkmIbInputClient::instance().statusSnapshot();
-    const bool needsIbDrain=qkmCurrentIbInputGeneration()!=0 || ibState.connected || ibState.stopping;
-    QkmIbInputClient::instance().cancelRun();
+    auto &client = QkmIbInputClient::instance();
+    const quint64 activeIbGeneration = qkmCurrentIbInputGeneration();
+    const quint64 ackGeneration = cancelGeneration ? cancelGeneration : qMax(activeIbGeneration, client.requestedGeneration());
+    if (m_ibInputCloseQueued) {
+        m_ibInputCloseAckGeneration = qMax(m_ibInputCloseAckGeneration, ackGeneration);
+        if (s_isWorkerDestructing) {
+            client.cancelRun();
+        } else {
+            client.stopAccepting(cancelGeneration);
+        }
+        return;
+    }
+    const auto ibState = client.statusSnapshot();
+    const bool needsIbDrain = activeIbGeneration != 0 || ibState.connected || ibState.stopping;
+    if (s_isWorkerDestructing) {
+        client.cancelRun();
+    } else {
+        client.stopAccepting(cancelGeneration);
+    }
 #ifdef DEBUG_LOGOUT_ON
     qDebug("\033[1;34m[QKeyMapper_Worker::setWorkerKeyUnHook] WorkerThread Unhookproc Start.\033[0m");
 #endif
@@ -10881,10 +10980,11 @@ void QKeyMapper_Worker::setWorkerKeyUnHook()
 #endif
     // Queue behind accepted stop actions; completion requires the actual pools, not STOPPED.
     if (needsIbDrain) {
+        m_ibInputCloseAckGeneration=qMax(m_ibInputCloseAckGeneration,ackGeneration);
         m_ibInputCloseQueued=true;
         QMetaObject::invokeMethod(this,[this] { tryFinishIbInputRun(); },Qt::QueuedConnection);
     } else {
-        emit ibInputClosed_Signal(true,QString(),0);
+        emit ibInputClosed_Signal(true,QString(),ackGeneration);
     }
 
 }
@@ -10923,7 +11023,8 @@ void QKeyMapper_Worker::setKeyMappingRestart(quint64 generation)
     if (s_MappingInputClosed.loadAcquire()) { return; }
     const auto &client=QkmIbInputClient::instance();
     if (m_ibInputCloseQueued || generation!=client.requestedGeneration() || !client.acceptingInput()) return;
-    const bool hadIbRun=qkmCurrentIbInputGeneration()!=0;
+    const auto priorIbState=client.statusSnapshot();
+    const bool hadIbRun=qkmCurrentIbInputGeneration()!=0 || priorIbState.connected || priorIbState.stopping;
 #ifdef DEBUG_LOGOUT_ON
     qDebug("\033[1;34m[QKeyMapper_Worker::setKeyMappingRestart] KeyMapping Restart Start.>>>\033[0m");
     qDebug().nospace().noquote() << "[QKeyMapper_Worker::setKeyMappingRestart] begin"
@@ -11069,7 +11170,7 @@ void QKeyMapper_Worker::setKeyMappingRestart(quint64 generation)
     if (hadIbRun && !finishIbInputRun(false)) {
         const auto detail=QkmIbInputClient::instance().statusSnapshot().detail;
         emit ibInputClosed_Signal(false,detail,generation);
-        emit ibInputFault_Signal(detail);
+        emit ibInputFault_Signal(detail,generation);
         return;
     }
 

@@ -42,6 +42,7 @@ public:
     Status statusSnapshot() const;
     quint64 preferencesRevision() const;
     quint64 requestRun();
+    void stopAccepting(quint64 generation=0);
     void cancelRun(quint64 generation=0);
     quint64 requestedGeneration() const { return m_requested.load(); }
     bool acceptingInput() const { const auto generation=m_requested.load(); return generation && m_acceptingGeneration.load()==generation; }

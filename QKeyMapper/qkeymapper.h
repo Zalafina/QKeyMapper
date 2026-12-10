@@ -3116,6 +3116,7 @@ private:
     int m_Current_UIPalette = QKeyMapperConstants::UI_PALETTE_INITIAL;
     QkmIbInputPopup *m_IbInputPopup = Q_NULLPTR;
     bool m_IbInputStopPending = false;
+    bool m_IbInputMatchDeferred = false;
     bool m_IbInputProbePending = false;
     bool m_IbInputProbeTimedOut = false;
     std::shared_ptr<std::atomic<int>> m_IbInputProbeGate;
