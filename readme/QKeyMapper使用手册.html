@@ -632,6 +632,44 @@ footer a { margin-left: 12px; }
 </section>
 <section id="timing-options" data-search="发送时机 正常 按下 抬起 按下+抬起 正常+抬起 抬起映射">
 <h2>发送时机：什么时候发送哪一行</h2>
+<figure><div class="diagram-scroll" tabindex="0"><svg class="concept-svg" style="min-width:740px" viewBox="0 0 820 332" role="img" aria-labelledby="svg-timing-title">
+<title id="svg-timing-title">四种常见发送时序示意：正常跟随、长按 500ms 触发、连发按下 40ms 抬起 20ms、以及随机区间序列</title>
+<rect class="d-box" x="14" y="14" width="792" height="68" rx="8"/>
+<text class="d-title" x="30" y="42">1. 正常（A → B）</text>
+<text class="d-sub" x="30" y="64">跟随物理按住与松手</text>
+<text class="d-sub" x="232" y="39">按 A</text><rect class="d-code-bg" x="278" y="24" width="280" height="20" rx="4"/>
+<text class="d-accent-txt" x="232" y="67">发 B</text><rect class="d-accent" x="278" y="52" width="280" height="20" rx="4"/>
+<text class="d-sub" x="576" y="56">同时按下、松手释放</text>
+
+<rect class="d-box" x="14" y="92" width="792" height="68" rx="8"/>
+<text class="d-title" x="30" y="120">2. 长按（A⏲500）</text>
+<text class="d-sub" x="30" y="142">满判定时间才触发</text>
+<text class="d-sub" x="232" y="117">按 A</text><rect class="d-code-bg" x="278" y="102" width="320" height="20" rx="4"/>
+<rect class="d-amber" x="278" y="130" width="160" height="20" rx="4"/><text class="d-amber-txt" x="358" y="145" text-anchor="middle">等待 500ms</text>
+<text class="d-accent-txt" x="232" y="145">发 B</text><rect class="d-accent" x="442" y="130" width="156" height="20" rx="4"/><text class="d-sub" x="614" y="134">中途松手不触发</text>
+
+<rect class="d-box" x="14" y="170" width="792" height="68" rx="8"/>
+<text class="d-title" x="30" y="198">3. 连发（40 / 20）</text>
+<text class="d-sub" x="30" y="220">按住期间反复按抬</text>
+<text class="d-sub" x="232" y="195">按 A</text><rect class="d-code-bg" x="278" y="180" width="360" height="20" rx="4"/>
+<text class="d-accent-txt" x="232" y="223">发 B</text>
+<rect class="d-ok" x="278" y="208" width="54" height="20" rx="4"/>
+<rect class="d-ok" x="354" y="208" width="54" height="20" rx="4"/>
+<rect class="d-ok" x="430" y="208" width="54" height="20" rx="4"/>
+<rect class="d-ok" x="506" y="208" width="54" height="20" rx="4"/>
+<rect class="d-ok" x="582" y="208" width="54" height="20" rx="4"/>
+<text class="d-sub" x="652" y="212">按 40ms / 抬 20ms</text>
+
+<rect class="d-box" x="14" y="248" width="792" height="70" rx="8"/>
+<text class="d-title" x="30" y="276">4. 随机区间序列</text>
+<text class="d-sub" x="30" y="298">每次执行重新抽样</text>
+<text class="d-sub" x="232" y="273">按触发</text><rect class="d-code-bg" x="292" y="258" width="44" height="20" rx="4"/>
+<text class="d-accent-txt" x="232" y="302">输出</text>
+<rect class="d-accent" x="292" y="286" width="118" height="22" rx="4"/><text class="d-mono" x="351" y="302" text-anchor="middle">A⏱(50~70)</text>
+<rect class="d-code-bg" x="416" y="286" width="162" height="22" rx="4" stroke-dasharray="4 3"/><text class="d-mono" x="497" y="302" text-anchor="middle">NONE⏱(120~180)</text>
+<rect class="d-accent" x="584" y="286" width="52" height="22" rx="4"/><text class="d-mono" x="610" y="302" text-anchor="middle">B</text>
+<text class="d-sub" x="650" y="302">含 ⏱ 禁连发/锁定</text>
+</svg></div><figcaption><b>一张图区分长按、连发与 <code>⏱</code> 延时。</b>横轴代表时间推进（非严格等比例像素），长按 <code>⏲</code> 控制何时触发，<code>⏱</code> 控制输出步骤持续／等待。</figcaption></figure>
 <p>“发送时机”和“长按／双击”解决不同问题：后者决定怎样触发，这里决定在触发输入的哪个阶段发送。第一次练习保留“正常”。</p>
 <div class="table-wrap"><table><thead><tr><th>选项</th><th>阅读方法</th></tr></thead><tbody><tr><td>正常</td><td>常规的按下／释放跟随处理（按住原键期间保持输出键按下，松手后释放）。从最简单的 A → B 开始理解。</td></tr><tr><td>按下</td><td>在原始输入按下阶段一次性触发映射内容，不随物理键持续保持普通单键态。</td></tr><tr><td>抬起</td><td>在原始输入释放阶段使用“抬起映射”内容。</td></tr><tr><td>按下+抬起</td><td>按下阶段使用“映射按键”，释放阶段使用“抬起映射”。</td></tr><tr><td>正常+抬起</td><td>保留正常映射处理，同时在释放阶段使用“抬起映射”。</td></tr></tbody></table></div>
 <p>选择需要抬起内容的时机后，上方“抬起映射”编辑区才会启用；若“抬起映射”留空，运行时会自动回退复制主“映射按键”的内容。不要把灰色的抬起区域误认为故障，也不要只改普通映射行就期待释放时发送另一套内容。</p>
@@ -815,6 +853,44 @@ footer a { margin-left: 12px; }
 <header><p class="eyebrow">先分清试用、保存与文件备份</p><h1>配置与备份</h1><p class="lead">编辑界面的内容、已经保存的配置和导出的文件，是三件不同的事。先保存需要保留的改动，再切换、分享或导入。</p><span class="tag green">日常操作</span></header>
 <section id="profile-basics" data-search="配置 设定 全局配置 空白设定 General 通用设定 未保存 脏状态 便携 keymapdata.ini keymapdata_latest.ini keymapdata_backup.ini 自动副本">
 <h2>一套配置里保存了什么？</h2>
+<figure><div class="diagram-scroll" tabindex="0"><svg class="concept-svg" style="min-width:740px" viewBox="0 0 820 264" role="img" aria-labelledby="svg-storage-title">
+<title id="svg-storage-title">配置包含层级与内存草稿、工作 INI、导出备份三层数据流示意图</title>
+<defs><marker id="arr-s" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1.5 L9 5 L1 8.5 z" fill="currentColor"/></marker></defs>
+<text class="d-accent-txt" x="18" y="32">包含层级（从大到小）</text>
+<rect class="d-box" x="16" y="44" width="236" height="68" rx="8"/>
+<text class="d-title" x="134" y="72" text-anchor="middle">设定 Profile</text>
+<text class="d-sub" x="134" y="95" text-anchor="middle">如“全局”或某游戏专属配置</text>
+<rect class="d-box" x="292" y="44" width="246" height="68" rx="8"/>
+<text class="d-title" x="415" y="72" text-anchor="middle">多张 Tab ＋ 共通表</text>
+<text class="d-sub" x="415" y="95" text-anchor="middle">同配置内按场景分组切换</text>
+<rect class="d-box" x="578" y="44" width="226" height="68" rx="8"/>
+<text class="d-title" x="691" y="72" text-anchor="middle">单条映射项 Row</text>
+<text class="d-sub" x="691" y="95" text-anchor="middle">一行 原始按键 → 映射按键</text>
+<g style="color:var(--accent)">
+  <path class="d-line" d="M252 78 L288 78" marker-end="url(#arr-s)"/>
+  <path class="d-line" d="M538 78 L574 78" marker-end="url(#arr-s)"/>
+</g>
+<line class="d-muted-line" x1="16" y1="134" x2="804" y2="134"/>
+<text class="d-accent-txt" x="18" y="162">保存与备份三层数据流</text>
+<rect class="d-warn" x="16" y="176" width="220" height="74" rx="8"/>
+<text class="d-warn-txt" x="126" y="204" text-anchor="middle">① 当前内存草稿</text>
+<text class="d-sub" x="126" y="226" text-anchor="middle">添加／更新／开始在此生效</text>
+<text class="d-sub" x="126" y="244" text-anchor="middle">切配置或关软件未保存会丢</text>
+<rect class="d-accent" x="300" y="176" width="228" height="74" rx="8"/>
+<text class="d-accent-txt" x="414" y="204" text-anchor="middle">② keymapdata.ini</text>
+<text class="d-sub" x="414" y="226" text-anchor="middle">软件目录工作配置文件</text>
+<text class="d-sub" x="414" y="244" text-anchor="middle">同步更新 _latest.ini 副本</text>
+<rect class="d-ok" x="588" y="176" width="216" height="74" rx="8"/>
+<text class="d-ok-txt" x="696" y="204" text-anchor="middle">③ 独立备份 INI</text>
+<text class="d-sub" x="696" y="226" text-anchor="middle">多版本留底／分享／换机</text>
+<text class="d-sub" x="696" y="244" text-anchor="middle">外部图标与脚本另行携带</text>
+<g style="color:var(--accent)">
+  <path class="d-line" d="M236 213 L296 213" marker-end="url(#arr-s)"/>
+  <path class="d-line" d="M528 213 L584 213" marker-end="url(#arr-s)"/>
+</g>
+<text class="d-sub" x="266" y="202" text-anchor="middle">保存</text>
+<text class="d-sub" x="556" y="202" text-anchor="middle">导出</text>
+</svg></div><figcaption><b>理解“内存 → 磁盘 → 备份”三层，就能避免绝大多数配置丢失。</b>自动匹配与导出操作读取的都是第 ② 层已保存文件。</figcaption></figure>
 <p>配置包含多张Tab、映射项及相关匹配和行为设定；语言、主题等通用设置另有作用范围。QKeyMapper 采用便携式配置布局，工作配置文件 <code>keymapdata.ini</code> 直接保存在程序目录（开机自启动写入 Windows 任务计划，MCP 发现文件与凭据分别存放在 <code>%LOCALAPPDATA%\QKeyMapper\MCP\</code> 与 Windows 凭据管理器）。不建议初学者直接编辑 INI 中的编码字段。</p>
 <p class="small"><strong>两个自动安全副本：</strong>每次“保存设定”成功后，软件会自动复制一份 <code>keymapdata_latest.ini</code>；遇到旧版配置格式升级转换前，会自动留存一份 <code>keymapdata_backup.ini</code>。它们有助于排查异常损坏，但仍不能替代多版本手动备份。</p>
 <div class="table-wrap"><table><thead><tr><th>名称</th><th>含义</th></tr></thead><tbody>
@@ -916,7 +992,27 @@ footer a { margin-left: 12px; }
 <h2>在QKeyMapper里怎样填写</h2><ol class="steps"><li><strong>选字段，再选“正则匹配”。</strong>在“窗口信息”的进程、标题或类名旁选择；忽略规则的对应字段也可选择。</li><li><strong>输入表达式本身。</strong>不要加代码块标记、引号或JavaScript风格的两端斜线。表达式作用于该字段的完整原始文本；进程字段是完整路径。</li><li><strong>用一个会命中和一个不应命中的窗口核对。</strong>有合法格式不代表范围正确。保存后，再按正常监测流程观察；先保留停止快捷键。</li></ol>
 <p>默认<strong>区分大小写</strong>。<code>Game</code>不会命中<code>game</code>，需要时写<code>(?i)Game</code>。默认可在文本任意位置找到匹配；需要整个字段都符合时加<code>^</code>和<code>$</code>。</p><p><code>^$</code>用于空标题；<code>^我的游戏</code>用于以该文字开头；<code>我的游戏</code>只要求任意位置包含。不要把“任意位置匹配”误认为“等于”。</p></section>
 <section id="regex-symbols" data-search="正则符号 点号 星号 加号 问号 转义 锚点 分组 或 字符集合 非捕获组 负向前瞻">
-<h2>常用符号</h2><div class="table-wrap"><table><thead><tr><th>符号</th><th>用途</th><th>示例及含义</th></tr></thead><tbody>
+<h2>常用符号</h2>
+<figure><div class="diagram-scroll" tabindex="0"><svg class="concept-svg" style="min-width:740px" viewBox="0 0 820 206" role="img" aria-labelledby="svg-regex-title">
+<title id="svg-regex-title">Windows 路径正则表达式 (?i)^D:\Games\Game\.exe$ 各片段含义解剖图</title>
+<rect class="d-amber" x="24" y="28" width="90" height="48" rx="8"/><text class="d-mono" x="69" y="58" text-anchor="middle">(?i)</text>
+<rect class="d-accent" x="128" y="28" width="58" height="48" rx="8"/><text class="d-mono" x="157" y="58" text-anchor="middle">^</text>
+<rect class="d-box" x="200" y="28" width="268" height="48" rx="8"/><text class="d-mono" x="334" y="58" text-anchor="middle">D:\\Games\\</text>
+<rect class="d-ok" x="482" y="28" width="234" height="48" rx="8"/><text class="d-mono" x="599" y="58" text-anchor="middle">Game\.exe</text>
+<rect class="d-accent" x="730" y="28" width="66" height="48" rx="8"/><text class="d-mono" x="763" y="58" text-anchor="middle">$</text>
+<line class="d-line" x1="69" y1="76" x2="69" y2="122"/>
+<line class="d-line" x1="157" y1="76" x2="157" y2="152"/>
+<line class="d-line" x1="334" y1="76" x2="334" y2="122"/>
+<line class="d-line" x1="599" y1="76" x2="599" y2="122"/>
+<line class="d-line" x1="763" y1="76" x2="763" y2="152"/>
+<text class="d-amber-txt" x="69" y="142" text-anchor="middle">忽略大小写</text>
+<text class="d-accent-txt" x="157" y="174" text-anchor="middle">从开头匹配</text>
+<text class="d-title" x="334" y="142" text-anchor="middle">反斜杠须双写为 \\</text>
+<text class="d-sub" x="334" y="164" text-anchor="middle">单个 \ 会被当作转义符</text>
+<text class="d-ok-txt" x="599" y="142" text-anchor="middle">点号须转义为 \.</text>
+<text class="d-sub" x="599" y="164" text-anchor="middle">否则 . 会匹配任意字符</text>
+<text class="d-accent-txt" x="763" y="174" text-anchor="middle">到末尾结束</text>
+</svg></div><figcaption><b>拆开看路径正则其实只有 5 块。</b>普通文本匹配默认区分大小写；Windows 路径写进正则时最易漏掉双反斜杠 <code>\\</code> 与转义点号 <code>\.</code>。</figcaption></figure><div class="table-wrap"><table><thead><tr><th>符号</th><th>用途</th><th>示例及含义</th></tr></thead><tbody>
 <tr><td><code>.</code></td><td>通常匹配任意一个非换行字符</td><td><code>Game.exe</code>可命中<code>GameAexe</code>；要实际点号用<code>Game\.exe</code>，不要把它理解为自动补出数字。</td></tr>
 <tr><td><code>*</code>／<code>+</code>／<code>?</code></td><td>前一项出现0次以上／1次以上／0或1次</td><td><code>^Game.*$</code>允许Game后面为空；<code>^Game.+$</code>至少再有一个字符；<code>^Games?$</code>匹配Game或Games。</td></tr>
 <tr><td><code>\</code></td><td>转义</td><td><code>\.</code>表示点号，<code>\\</code>表示一个路径反斜杠。详见下节。</td></tr>
@@ -1057,7 +1153,39 @@ footer a { margin-left: 12px; }
 <section id="mouse-safety" data-search="鼠标左键不能点击 应急停止 左Ctrl F6 鼠标映射">
 <h2>先保留停止入口</h2><div class="emergency-card"><strong>默认停止映射：左Ctrl+F6。</strong><p>初学先用键盘键触发鼠标输出，不要先把鼠标左键本身映射掉，否则可能无法点击“停止映射”。开始前核对实际停止快捷键。<a href="#emergency">查看应急停止</a>。</p></div></section>
 <section id="mouse-coordinates" data-search="屏幕坐标 窗口坐标 客户区 原点 多屏 负坐标 DPI 缩放">
-<h2>屏幕坐标与窗口坐标</h2><div class="table-wrap"><table><thead><tr><th>参考范围</th><th>原点与变化</th><th>适用情况</th></tr></thead><tbody><tr><td>屏幕坐标</td><td>Windows桌面的坐标系；多屏可能出现负数。移动窗口后，同一坐标仍指向原桌面位置。</td><td>固定位置的桌面操作；显示器、分辨率或缩放变化后要重取。</td></tr><tr><td>窗口坐标（<code>:W</code>）</td><td>目标窗口<strong>客户区</strong>左上角，不含标题栏和外边框。移动窗口时可跟随它的位置，窗口大小或内容布局变化仍会影响目标。</td><td>固定窗口内部控件；先配置并确认目标窗口，不能把任意活动窗当作预期目标。</td></tr><tr><td>相对移动（<code>:R</code>）</td><td>从当前鼠标位置偏移dx、dy；正x向右、正y向下。</td><td>按方向挪动指针，不是指定一个绝对目标点。</td></tr></tbody></table></div><p>软件界面的缩放比例只改变编辑界面呈现，不会替你换算业务坐标。不要把手册图片中的像素位置直接复制到自己的屏幕；应在实际环境重新拾取，尤其是混合DPI、多屏或窗口移动之后。</p></section>
+<h2>屏幕坐标与窗口坐标</h2>
+<figure><div class="diagram-scroll" tabindex="0"><svg class="concept-svg" style="min-width:740px" viewBox="0 0 820 278" role="img" aria-labelledby="svg-mouse-title">
+<title id="svg-mouse-title">屏幕坐标、窗口客户区坐标 :W 与相对位移 :R 的原点与方向示意图</title>
+<defs><marker id="arr-m" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1.5 L9 5 L1 8.5 z" fill="currentColor"/></marker></defs>
+<rect class="d-code-bg" x="18" y="20" width="510" height="240" rx="10"/>
+<circle cx="30" cy="40" r="5" fill="var(--emergency-title)"/>
+<text class="d-amber-txt" x="44" y="45">屏幕原点 (0, 0)　→ 无后缀：Mouse-L(x, y)</text>
+<rect class="d-box" x="136" y="76" width="356" height="162" rx="8"/>
+<rect class="d-amber" x="136" y="76" width="356" height="32" rx="6"/>
+<text class="d-amber-txt" x="314" y="98" text-anchor="middle">目标窗口标题栏（不计入 :W 客户区）</text>
+<circle cx="144" cy="116" r="5" fill="var(--accent)"/>
+<text class="d-accent-txt" x="158" y="130">客户区原点 (0, 0)　→ :W</text>
+<line class="d-muted-line" x1="30" y1="45" x2="352" y2="192"/>
+<line class="d-muted-line" x1="144" y1="121" x2="352" y2="192"/>
+<circle cx="352" cy="192" r="7" fill="var(--success-border)"/>
+<text class="d-ok-txt" x="366" y="197">同一点击点</text>
+<text class="d-sub" x="314" y="225" text-anchor="middle">窗口移动后，:W 坐标相对不变</text>
+
+<rect class="d-box" x="554" y="20" width="248" height="240" rx="10"/>
+<text class="d-title" x="678" y="54" text-anchor="middle">相对位移（:R）</text>
+<text class="d-mono" x="678" y="80" text-anchor="middle">Mouse-Move:R(dx,dy)</text>
+<circle cx="622" cy="136" r="6" fill="var(--accent)"/>
+<text class="d-sub" x="622" y="122" text-anchor="middle">当前指针</text>
+<g style="color:var(--accent)">
+  <path class="d-line" d="M628 136 L732 136" marker-end="url(#arr-m)"/>
+  <path class="d-line" d="M736 142 L736 204" marker-end="url(#arr-m)"/>
+</g>
+<circle cx="736" cy="210" r="6" fill="var(--success-border)"/>
+<text class="d-sub" x="684" y="156" text-anchor="middle">+dx 向右</text>
+<text class="d-sub" x="768" y="178" text-anchor="middle">+dy</text>
+<text class="d-sub" x="768" y="196" text-anchor="middle">向下</text>
+<text class="d-sub" x="678" y="242" text-anchor="middle">负值向左 / 向上，不看原点</text>
+</svg></div><figcaption><b>同一按钮在屏幕坐标和 <code>:W</code> 窗口坐标里的数字完全不同。</b>先选对模式再拾取；多屏扩展桌面可能出现负的屏幕坐标。</figcaption></figure><div class="table-wrap"><table><thead><tr><th>参考范围</th><th>原点与变化</th><th>适用情况</th></tr></thead><tbody><tr><td>屏幕坐标</td><td>Windows桌面的坐标系；多屏可能出现负数。移动窗口后，同一坐标仍指向原桌面位置。</td><td>固定位置的桌面操作；显示器、分辨率或缩放变化后要重取。</td></tr><tr><td>窗口坐标（<code>:W</code>）</td><td>目标窗口<strong>客户区</strong>左上角，不含标题栏和外边框。移动窗口时可跟随它的位置，窗口大小或内容布局变化仍会影响目标。</td><td>固定窗口内部控件；先配置并确认目标窗口，不能把任意活动窗当作预期目标。</td></tr><tr><td>相对移动（<code>:R</code>）</td><td>从当前鼠标位置偏移dx、dy；正x向右、正y向下。</td><td>按方向挪动指针，不是指定一个绝对目标点。</td></tr></tbody></table></div><p>软件界面的缩放比例只改变编辑界面呈现，不会替你换算业务坐标。不要把手册图片中的像素位置直接复制到自己的屏幕；应在实际环境重新拾取，尤其是混合DPI、多屏或窗口移动之后。</p></section>
 <section id="mouse-picker" data-search="坐标采集 显示坐标采集悬浮窗 坐标拾取器 显示坐标拾取器 L-Ctrl 鼠标左键 L-Alt 拖动 右键取消 复制坐标">
 <h2>取得坐标，再添加映射</h2><ol class="steps"><li><strong>先选参考范围与目标窗口。</strong>窗口坐标需要正确目标；先完成<a href="#windows">窗口信息匹配</a>。不要从QKeyMapper自己的按钮位置推算游戏位置。</li><li><strong>使用拾取快捷方式或坐标拾取器。</strong>屏幕点使用左Ctrl＋鼠标左键，窗口点使用左Alt＋鼠标左键。也可在“视图”勾选“显示坐标采集悬浮窗”，打开标题为“坐标采集”的拾取器，选择屏幕／窗口模式，将拾取工具拖到目标再释放；拖动中右键或按 <kbd>Esc</kbd> 可取消／关闭窗口，拖拽取点完成后按 <kbd>Ctrl+C</kbd> 可快速复制坐标文本。</li><li><strong>核对坐标值与目标。</strong>窗口模式若没有匹配目标、坐标显示不可用，先修正目标信息。选取框的数值是给自己环境使用的，不是本书中的通用推荐值。</li><li><strong>选择对应映射按键并添加。</strong>例如列表的Mouse-L_ScreenPoint或Mouse-L_WindowPoint会根据已拾取值生成标准格式。添加后检查表格里的完整名称，再保存。</li></ol>
 <figure><button type="button" class="image-button"><img data-src="data:image/png;base64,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" alt="坐标拾取器界面：屏幕与窗口模式、拖动拾取工具、当前与已拾取坐标" width="236" height="121"></button><figcaption><b>先看参考模式。</b>这是拾取器入口截图；没有匹配目标时，不应把窗口模式的坐标当作有效游戏位置。</figcaption></figure><p class="small">坐标拾取不是点击映射已执行的证明。选择列表里的_ScreenPoint／_WindowPoint是辅助生成入口；保存到映射行的是下一节的标准坐标写法。</p></section>
@@ -1337,7 +1465,41 @@ footer a { margin-left: 12px; }
 </article>
 
 <article id="drivers" data-title="驱动选择与安装入口">
+
 <header><p class="eyebrow">按需要安装，不把所有驱动当成入门必选</p><h1>驱动选择与安装入口</h1><p class="lead">先判断自己需要读取什么、输出什么，再考虑驱动。驱动会改变Windows设备环境，不能仅凭软件截图里显示“可用”就照着全部安装。</p><span class="tag amber">安装前必看</span></header>
+<figure><div class="diagram-scroll" tabindex="0"><svg class="concept-svg" style="min-width:740px" viewBox="0 0 820 356" role="img" aria-labelledby="svg-drivers-title">
+<title id="svg-drivers-title">驱动与发送方式选型决策树：普通改键与物理手柄无需装驱动，虚拟手柄用 ViGEmBus，特殊游戏发送选 FakerInput 或 IbInput，多键鼠才考虑高风险 Interception</title>
+<defs><marker id="arr-d" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1.5 L9 5 L1 8.5 z" fill="currentColor"/></marker></defs>
+<rect class="d-accent" x="16" y="138" width="166" height="78" rx="10"/>
+<text class="d-title" x="99" y="172" text-anchor="middle">你的目标场景</text>
+<text class="d-sub" x="99" y="196" text-anchor="middle">按需求选最小方案</text>
+<g style="color:var(--accent)">
+  <path class="d-line" d="M182 177 L218 177 L218 42 L252 42" marker-end="url(#arr-d)"/>
+  <path class="d-line" d="M218 110 L252 110" marker-end="url(#arr-d)"/>
+  <path class="d-line" d="M218 177 L252 177" marker-end="url(#arr-d)"/>
+  <path class="d-line" d="M218 244 L252 244" marker-end="url(#arr-d)"/>
+  <path class="d-line" d="M218 177 L218 312 L252 312" marker-end="url(#arr-d)"/>
+  <path class="d-line" d="M476 42 L514 42" marker-end="url(#arr-d)"/>
+  <path class="d-line" d="M476 110 L514 110" marker-end="url(#arr-d)"/>
+  <path class="d-line" d="M476 177 L514 177" marker-end="url(#arr-d)"/>
+  <path class="d-line" d="M476 244 L514 244" marker-end="url(#arr-d)"/>
+  <path class="d-line" d="M476 312 L514 312" marker-end="url(#arr-d)"/>
+</g>
+<rect class="d-box" x="256" y="16" width="220" height="52" rx="8"/><text class="d-text" x="366" y="48" text-anchor="middle">普通键鼠改键 / 连发 / 宏</text>
+<rect class="d-ok" x="518" y="14" width="286" height="56" rx="8"/><text class="d-ok-txt" x="661" y="38" text-anchor="middle">免装驱动（默认 SendInput）</text><text class="d-sub" x="661" y="59" text-anchor="middle">最安全，90% 日常场景首选</text>
+
+<rect class="d-box" x="256" y="84" width="220" height="52" rx="8"/><text class="d-text" x="366" y="116" text-anchor="middle">物理手柄 → 键鼠输入</text>
+<rect class="d-ok" x="518" y="82" width="286" height="56" rx="8"/><text class="d-ok-txt" x="661" y="106" text-anchor="middle">免装驱动（内置 SDL2）</text><text class="d-sub" x="661" y="127" text-anchor="middle">若游戏双响应，另配 HidHide</text>
+
+<rect class="d-box" x="256" y="151" width="220" height="52" rx="8"/><text class="d-text" x="366" y="183" text-anchor="middle">键鼠 / 手柄 → 虚拟手柄</text>
+<rect class="d-accent" x="518" y="149" width="286" height="56" rx="8"/><text class="d-accent-txt" x="661" y="173" text-anchor="middle">安装 ViGEmBus</text><text class="d-sub" x="661" y="194" text-anchor="middle">不建议与旧版 vJoy 同时安装</text>
+
+<rect class="d-box" x="256" y="218" width="220" height="52" rx="8"/><text class="d-text" x="366" y="250" text-anchor="middle">记事本正常、游戏无反应</text>
+<rect class="d-amber" x="518" y="216" width="286" height="56" rx="8"/><text class="d-amber-txt" x="661" y="240" text-anchor="middle">FakerInput 或 IbInput</text><text class="d-sub" x="661" y="261" text-anchor="middle">IbInput 仅限 64 位 Win10/11</text>
+
+<rect class="d-box" x="256" y="286" width="220" height="52" rx="8"/><text class="d-text" x="366" y="318" text-anchor="middle">区分多把键盘 / 多只鼠标</text>
+<rect class="d-warn" x="518" y="284" width="286" height="56" rx="8"/><text class="d-warn-txt" x="661" y="308" text-anchor="middle">Interception（高风险）</text><text class="d-sub" x="661" y="329" text-anchor="middle">安装前务必先读完整风险警示</text>
+</svg></div><figcaption><b>先看图再决定是否装驱动。</b>基础改键与读取物理手柄都无需额外驱动；窄屏可左右滑动查看完整决策树。</figcaption></figure>
 <section id="driver-choose" data-search="驱动区别 ViGEmBus Interception FakerInput IbInput G HUB Razer HidHide 需要安装哪个 SDL2 Win7 Win10 Win11">
 <h2>先选功能，再选驱动</h2>
 <div class="table-wrap"><table><thead><tr><th>用途</th><th>对应组件</th></tr></thead><tbody><tr><td>普通键鼠映射</td><td>不要求为了基础练习安装Interception／ViGEmBus；先使用正常输入路径。</td></tr><tr><td>读取物理手柄、转键鼠</td><td>SDL2读取；不等于屏蔽游戏收到的物理输入。</td></tr><tr><td>创建虚拟X360／DS4手柄</td><td>ViGEmBus；这是输出设备，与物理手柄检测不同。</td></tr><tr><td>区分多套键盘／鼠标</td><td>Interception；<strong>先读<a href="#interception-risk">严重输入失效风险</a></strong>，普通用户无需为基础映射启用。</td></tr><tr><td>通过虚拟HID键鼠发送输入</td><td>FakerInput；需同时在相应映射项选择发送方式，不是安装后所有条目自动改走该路径。</td></tr><tr><td>通过兼容罗技／雷蛇驱动发送键鼠</td><td><a href="#ibinput">IbInput</a>；按映射行选择发送方式，再在IbInput设置统一选择后端。雷蛇包有单独的系统／架构条件。</td></tr><tr><td>减少物理＋虚拟手柄双重输入</td><td>HidHide等独立工具；需要保持QKeyMapper可见物理设备。见<a href="#double-input">能力边界</a>。</td></tr></tbody></table></div>
@@ -1926,7 +2088,36 @@ args = []</code></pre></div></div>
 
 <article id="troubleshooting" data-title="常见问题与排错"><header><p class="eyebrow">从症状找到最短排查路径</p><h1>常见问题与排错</h1><p class="lead">先停止映射，保留当前配置与备份，再每次只改变一个条件。普通改键优先在空白记事本或测试工具中验证，不用安装驱动来排查所有问题。</p><span class="tag amber">排错指南</span></header>
 <section id="faq-first" data-search="映射没用 不生效 按A还是A 发错键 反了 游戏无效 找不到原因 权限 无反应 管理员权限 改键不生效 游戏里没反应 关闭映射 封号 杀毒 误报 云同步 压枪 随机延迟 VoiceAttack 第三方模拟键">
-<h2>没有按预期输出</h2><div class="table-wrap"><table><thead><tr><th>现象</th><th>先检查</th><th>继续阅读</th></tr></thead><tbody>
+<h2>没有按预期输出</h2>
+<figure><div class="diagram-scroll" tabindex="0"><svg class="concept-svg" style="min-width:740px" viewBox="0 0 820 302" role="img" aria-labelledby="svg-ts-title">
+<title id="svg-ts-title">排错最短分流流程图：先在空白记事本用英文输入测试 A 映射为 B，再按无反应、仅游戏无效、双重输出或停不下来四路定位</title>
+<defs><marker id="arr-t" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1.5 L9 5 L1 8.5 z" fill="currentColor"/></marker></defs>
+<rect class="d-accent" x="14" y="106" width="184" height="88" rx="10"/>
+<text class="d-title" x="106" y="138" text-anchor="middle">第一步：隔离复现</text>
+<text class="d-sub" x="106" y="162" text-anchor="middle">英文输入 · 空白记事本</text>
+<text class="d-sub" x="106" y="182" text-anchor="middle">测试全局 A → B</text>
+<g style="color:var(--accent)">
+  <path class="d-line" d="M198 150 L230 150 L230 44 L262 44" marker-end="url(#arr-t)"/>
+  <path class="d-line" d="M230 115 L262 115" marker-end="url(#arr-t)"/>
+  <path class="d-line" d="M230 186 L262 186" marker-end="url(#arr-t)"/>
+  <path class="d-line" d="M230 150 L230 256 L262 256" marker-end="url(#arr-t)"/>
+  <path class="d-line" d="M472 44 L506 44" marker-end="url(#arr-t)"/>
+  <path class="d-line" d="M472 115 L506 115" marker-end="url(#arr-t)"/>
+  <path class="d-line" d="M472 186 L506 186" marker-end="url(#arr-t)"/>
+  <path class="d-line" d="M472 256 L506 256" marker-end="url(#arr-t)"/>
+</g>
+<rect class="d-box" x="266" y="18" width="206" height="52" rx="8"/><text class="d-text" x="369" y="50" text-anchor="middle">记事本也没反应</text>
+<rect class="d-box" x="510" y="16" width="296" height="56" rx="8"/><text class="d-text" x="658" y="40" text-anchor="middle">查配置与启停</text><text class="d-sub" x="658" y="61" text-anchor="middle">左右方向 / 是否开始 / 禁用行 / 筛选</text>
+
+<rect class="d-box" x="266" y="89" width="206" height="52" rx="8"/><text class="d-text" x="369" y="121" text-anchor="middle">仅游戏内没反应</text>
+<rect class="d-amber" x="510" y="87" width="296" height="56" rx="8"/><text class="d-amber-txt" x="658" y="111" text-anchor="middle">查匹配、权限与发送方式</text><text class="d-sub" x="658" y="132" text-anchor="middle">窗口焦点 / 规则 / FakerInput·IbInput</text>
+
+<rect class="d-box" x="266" y="160" width="206" height="52" rx="8"/><text class="d-text" x="369" y="192" text-anchor="middle">同时收到两份输入</text>
+<rect class="d-accent" x="510" y="158" width="296" height="56" rx="8"/><text class="d-accent-txt" x="658" y="182" text-anchor="middle">查穿透与双重手柄</text><text class="d-sub" x="658" y="203" text-anchor="middle">键鼠关“穿透” / 手柄配 HidHide</text>
+
+<rect class="d-box" x="266" y="230" width="206" height="52" rx="8"/><text class="d-text" x="369" y="262" text-anchor="middle">停不下来 / 崩溃卡死</text>
+<rect class="d-warn" x="510" y="228" width="296" height="56" rx="8"/><text class="d-warn-txt" x="658" y="252" text-anchor="middle">先按左 Ctrl+F6 停止</text><text class="d-sub" x="658" y="273" text-anchor="middle">崩溃查 log\ 下成对 .dmp 与 .txt</text>
+</svg></div><figcaption><b>先做一次记事本隔离，能省掉大半弯路。</b>把“配置没生效”和“目标游戏不接收”分开后，再查下方详细表格。</figcaption></figure><div class="table-wrap"><table><thead><tr><th>现象</th><th>先检查</th><th>继续阅读</th></tr></thead><tbody>
 <tr><td>按A想得到B，却没有效果</td><td>左边是A、右边是B；已添加到当前表、未禁用、确已开始。先英文输入状态在空白记事本试。</td><td><a href="#first-direction">核对映射方向</a></td></tr>
 <tr><td>只有游戏没反应，记事本正常</td><td>核对目标焦点、权限、实际匹配配置及发送方式；SendMessage、FakerInput与<a href="#ibinput">IbInput</a>各有条件，不保证任何游戏／反作弊环境都接受。</td><td><a href="#item-other-options">发送方式与限制</a></td></tr>
 <tr><td>A和B都出现</td><td>检查原始按键穿透；手柄还要考虑物理／虚拟双重输入，不能套用键鼠屏蔽。</td><td><a href="#double-input">手柄双重输入</a></td></tr>
