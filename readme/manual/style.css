@@ -216,7 +216,7 @@ details.fold[open] > summary:after { content: "收起 ▾"; }
 /* Lightweight accessible tabs */
 .tabs { margin: 18px 0 24px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); overflow: hidden; }
 .tab-list { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 10px 0; background: var(--raised); border-bottom: 1px solid var(--line); }
-.tab-btn { min-height: 38px; padding: 6px 14px; font-size: 16px; border: 1px solid transparent; border-bottom: 3px solid transparent; border-radius: 6px 6px 0 0; background: transparent; color: var(--muted); }
+.tab-btn { min-height: 38px; padding: 6px 10px; font-size: 16px; border: 1px solid transparent; border-bottom: 3px solid transparent; border-radius: 6px 6px 0 0; background: transparent; color: var(--muted); white-space: nowrap; }
 .tab-btn:hover { background: var(--hover); color: var(--heading); }
 .tab-btn[aria-selected=true] { background: var(--surface); color: var(--accent); border-color: var(--line); border-bottom-color: var(--accent); font-weight: 600; }
 .tab-panel { padding: 16px 18px; }
