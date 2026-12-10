@@ -1632,7 +1632,7 @@ private:
     void initViGEmKeyMap(void);
     bool isCursorAtBottomRight(void);
 #endif
-    void clearAllBurstKeyTimersAndLockKeys(void);
+    void clearAllBurstKeyTimersAndLockKeys(QList<MAP_KEYDATA> *keyMappingDataListToClear = Q_NULLPTR);
     void clearAllPressedVirtualKeys(void);
     void clearPressedVirtualKeysOfMappingKeys(const QString &mappingkeys, int rowindex,
         SendInputTaskController rowController, QList<MAP_KEYDATA> *keyMappingDataList, quint64 ibInputGeneration);
@@ -1640,7 +1640,7 @@ private:
         SendInputTaskController rowController, QList<MAP_KEYDATA> *keyMappingDataList, quint64 ibInputGeneration);
     void clearPressedVirtualKeysOfMappingKeysImpl(const QString &mappingkeys, const QStringList &pendingPressedKeys, bool limitToPendingKeys, int rowindex,
         SendInputTaskController rowController, QList<MAP_KEYDATA> *keyMappingDataList, quint64 ibInputGeneration);
-    void clearAllNormalPressedMappingKeys(bool restart = false, QList<MAP_KEYDATA> *keyMappingDataListToCheck = Q_NULLPTR);
+    void clearAllNormalPressedMappingKeys(bool restart = false, QList<MAP_KEYDATA> *keyMappingDataListToCheck = Q_NULLPTR, QList<MAP_KEYDATA> *keyMappingDataListToClear = Q_NULLPTR);
     void clearCustomKeyFlags(bool restart = false);
     void clearAllPressedRealCombinationKeys(void);
     void collectExchangeKeysList(void);
