@@ -62,25 +62,31 @@
 
 <article id="add-mapping" data-title="添加映射">
 <header><p class="eyebrow">建立你需要的输入关系</p><h1>添加映射</h1><p class="lead">先确定“按什么、发送什么”，再选择触发方式。每次添加后，都到映射表中核对一遍。</p><span class="tag green">操作教程</span></header>
-<section id="add-controls" data-search="A映射为B 添加 原始按键 映射按键 分类筛选 按钮 键盘 鼠标 手柄 特殊功能">
+<section id="add-controls" data-search="A映射为B 添加 原始按键 映射按键 分类筛选 按钮 键盘 鼠标 手柄 特殊功能 常用项 Favorites 最近使用 Recent Ctrl+F Ctrl+R Ctrl+C 中键追加 追加到 Add New Save & Start">
 <h2>找到原始按键和映射按键</h2>
 <figure><button type="button" class="image-button"><img data-src="images/entry.png" alt="添加映射区域：左侧原始按键为A，右侧映射按键为B，右上角为添加按钮"></button><figcaption><b>从左到右读。</b>实际按 A → 希望发送 B → 点击“添加”。上方四个分类按钮控制对应按键列表的显示范围。</figcaption></figure>
 <ol class="steps"><li><strong>左侧选触发输入</strong>在“原始按键”中选择自己实际按下的键。找不到时，检查键盘、鼠标、游戏手柄、特殊功能的分类按钮是否显示了需要的类别。</li><li><strong>右侧选输出</strong>在“映射按键”中选择希望目标软件收到的输入。键名并不都同时支持作为原始键与映射键；以对应列表和<a href="#keynames">按键名称速查</a>为准。</li><li><strong>检查原始按键记录区</strong>如果“原始按键记录”里已有内容，添加时会优先使用它。需要改用下拉列表选 A 时，先清除之前的记录，避免添加成另一个组合。</li><li><strong>添加并核对</strong>点击“添加”，核对映射表左列／右列和触发方式。如果进入默认新建编辑流程，继续在映射项设定里填写并点击“映射更新”；始终以表格最终内容为准。</li></ol>
 <div class="callout"><strong>最常见的填反：</strong><p>“我要发送 B”并不意味着左边选 B。只有“自己实际按 B”时，B才应放在原始按键一侧。</p></div>
+<details class="fold"><summary>效率技巧：按键下拉列表搜索、常用项、最近使用与快速追加</summary><div class="fold-body">
+<ul><li><strong>实时搜索与快捷键：</strong>展开原始／映射按键下拉列表后可直接打字筛选，用 <kbd>↑</kbd>／<kbd>↓</kbd> 切换高亮，按 <kbd>Ctrl+C</kbd> 复制当前高亮键名。</li><li><strong>常用项与最近使用：</strong>顶部工具栏支持<strong>常用项（Favorites，<kbd>Ctrl+F</kbd>）</strong>与<strong>最近使用（Recent，<kbd>Ctrl+R</kbd>，最多保留 20 条）</strong>。常用项按“原始按键／映射按键”分别随 <code>keymapdata.ini</code> 保存；右键“常用项”按钮可管理或清空，右键列表条目可加入／移出常用项或复制键名。</li><li><strong>快速追加到输入框：</strong>在“映射项设定”的下拉列表中，右键条目选择“将键名追加到编辑框”或<strong>直接鼠标中键点击</strong>即可追加；映射按键侧按住 <kbd>Ctrl</kbd> 可切换拼接符（组合 <code>+</code> 与序列 <code>»</code>）。</li><li><strong>11 个特殊符号项：</strong>映射列表中的 <code>⏱</code>、<code>»</code>、<code>↓</code>、<code>↑</code>、<code>↕</code>、<code>⇧</code>、<code>⇳</code>、<code>⇵</code>、<code>！</code>、<code>Repeat</code>、<code>OnlyOnce</code> 不能直接作为整条映射添加，需右键列表复制到剪贴板后再组合使用。</li><li><strong>主窗口按住 <kbd>Ctrl</kbd> 的临时按钮：</strong>主窗口处于空闲且激活状态时，按住 <kbd>Ctrl</kbd> 会把“添加”临时变为 <strong>Add New（添加新映射）</strong>（直接插入一条 <code>A → A</code> 并打开映射项设定），把“映射开始”临时变为 <strong>Save &amp; Start（保存并映射开始）</strong>。</li></ul>
+</div></details>
 </section>
 <section id="add-combination" data-search="组合键 Ctrl+C 同时按 原始按键记录 按键编辑 A+B 顺序">
 <h2>一个组合，与一段序列不是一回事</h2>
 <div class="split"><div><h3>组合键：一起按</h3><p><code>L-Ctrl+C</code> 表示左 Ctrl 与 C 的组合。<code>+</code>连接同一步中共同按下的键。</p></div><div><h3>按键序列：依次做</h3><p><code>A»B</code> 表示先处理 A，再处理 B。需要逐步编辑和等待时，使用“序列编辑”，不要混成一个组合。</p></div></div>
 <p>输入组合时，可使用记录区或“按键编辑”录入；在映射项设定中也可以直接编辑对应键名。使用软件识别的名称，例如左 Ctrl 为 <code>L-Ctrl</code>。输入后核对生成的内容，尤其是左右修饰键和组合顺序。</p>
-<p>若勾选“检查组合键按下顺序”，按键先后可能影响触发。先从简单组合练习，再决定是否需要顺序检查。实际操作前保留独立、好记的停止快捷键。</p>
+<p>“检查组合键按下顺序”在包含 <code>+</code> 的组合键上<strong>默认开启</strong>，按键先后会影响触发；希望不区分先后顺序时再在映射项设定中取消勾选。长按、双击、组合键与热键均按<strong>精确完整键名及 <code>@N</code> 设备编号</strong>匹配（不会因键名前缀相同而误打断）；松开同时属于多个重叠组合键的共享键时，软件会一并清理这些被打断的组合键。实际操作前保留独立、好记的停止快捷键。</p>
+<details class="fold"><summary>查看原始按键组合键的校验边界</summary><div class="fold-body">
+<ul><li>同一组合键内不允许重复按键；12 项特殊转换原始键（如 <code>vJoy-Mouse2LS</code>、<code>Joy-LS_2vJoyLS</code> 等）、3 项软件事件（<code>SendOnMappingStart</code>／<code>SendOnMappingStop</code>／<code>SendOnSwitchTab</code>）以及 <code>VButton{标签}</code> 均不能用 <code>+</code> 拼进组合键。</li><li>12 项特殊转换原始键在去掉 <code>@N</code> 后缀后，左右两列必须保持同名配对。</li><li>时间后缀 <code>⏲&lt;ms&gt;</code>（长按）与 <code>✖&lt;ms&gt;</code>（双击）只能加在整条原始键末尾（如 <code>L-Ctrl+A⏲500</code>），不能加在单个组合子键上。</li></ul>
+</div></details>
 <p class="small">不要把软件的停止快捷键本身作为第一条改键练习。涉及鼠标左键或大范围输入屏蔽的功能，先阅读<a href="#emergency">应急停止</a>。</p>
 </section>
-<section id="add-trigger" data-search="正常 长按 双击 触发类型 500毫秒 延时 轻推值 参数">
+<section id="add-trigger" data-search="正常 长按 双击 触发类型 500毫秒 A✖500 A⏲500 互斥 共存 延时 延迟 随机 轻推值 参数">
 <h2>触发类型与下方辅助输入</h2>
 <div class="table-wrap"><table><thead><tr><th>项目</th><th>含义与上手建议</th></tr></thead><tbody>
 <tr><td>正常</td><td>常规触发方式。第一次A → B练习保持此项。</td></tr>
-<tr><td>长按</td><td>原始输入按住达到指定时间后触发；旁边的毫秒值是判定时间，不是连发间隔。</td></tr>
-<tr><td>双击</td><td>在指定时间范围内两次按下原始输入时触发。先与普通单次触发分开练习。</td></tr>
+<tr><td>长按</td><td>原始输入按住达到指定时间后触发，写作 <code>A⏲500</code>（整数 <code>1～9999</code> 毫秒，默认 <code>500</code>，禁止前导零）。旁边的毫秒值是判定时间，不是连发间隔。<strong>不同长按时长可共存</strong>（如 <code>Q⏲200</code> 与 <code>Q⏲500</code> 可同时启用）。</td></tr>
+<tr><td>双击</td><td>在指定时间范围内两次按下原始输入时触发，映射表写作 <code>A✖500</code>（整数 <code>1～9999</code> 毫秒，默认 <code>500</code>，禁止前导零）。<strong>同一基础键的双击条目互斥</strong>（<code>Q✖300</code> 与 <code>Q✖500</code> 不能同时启用）；多设备 <code>@N</code> 彼此独立。</td></tr>
 <tr><td>延时</td><td>与映射按键的持续／等待时间有关（主窗口仅支持单个整数毫秒；映射项设定、序列编辑器或宏编辑框中还支持随机区间写法，如 <code>A⏱(50~70)</code>，详见<a href="#sequence-basics">序列与延时符号</a>），不等于“长按多久才触发”。</td></tr>
 <tr><td>坐标、参数、轻推值</td><td>用于需要这些信息的特殊按键。普通A → B不需要填写；不要为凑齐所有框而随意设置。</td></tr>
 <tr><td>键盘／鼠标／游戏手柄选择</td><td>用于限定输入设备。多键鼠需要先了解<a href="#interception">Interception风险</a>；普通练习保持通用输入。</td></tr>
@@ -110,7 +116,7 @@
 <p>以A → B为例：勾选“连发”，按住A时会反复按下和抬起B。两个时间共同决定一次循环，不是只看其中一个值。</p>
 <div class="table-wrap"><table><thead><tr><th>设置</th><th>示例值</th><th>含义</th></tr></thead><tbody><tr><td>连发按下</td><td>50毫秒</td><td>每次把B按住多久。</td></tr><tr><td>连发抬起</td><td>100毫秒</td><td>每次释放B后，到下一次按下前的间隔。</td></tr></tbody></table></div>
 <figure><button type="button" class="image-button"><img data-src="images/burst.png" alt="连发示例：勾选连发，连发按下50毫秒，连发抬起100毫秒，锁定未勾选"></button><figcaption><b>先试容易观察的节奏。</b>这里只演示设置；实际游戏能否识别、是否允许使用，需按目标游戏和规则判断。测试完停止映射，再调整数值。</figcaption></figure>
-<p>不要一开始就把间隔设得极短。文本编辑器自身的键盘重复也可能影响观察，必要时用<a href="#tools">按键测试工具</a>查看按下／抬起。</p>
+<p>不要一开始就把间隔设得极短（两项有效范围均为 <code>1～99999</code> 毫秒；默认值：连发按下 <code>40</code> 毫秒、连发抬起 <code>20</code> 毫秒）。文本编辑器自身的键盘重复也可能影响观察，必要时用<a href="#tools">按键测试工具</a>查看按下／抬起。在“映射项设定”的三个键名输入框中直接按 <kbd>Enter</kbd>，会以当前焦点框优先触发“映射更新”。</p>
 </section>
 <section id="lock-options" data-search="锁定 自动连发 松手仍然触发 解锁 映射按键解锁 禁用原始按键解锁 Fn">
 <h2>锁定：按一次保持，再按一次解除</h2>
@@ -121,24 +127,28 @@
 <section id="timing-options" data-search="发送时机 正常 按下 抬起 按下+抬起 正常+抬起 抬起映射">
 <h2>发送时机：什么时候发送哪一行</h2>
 <p>“发送时机”和“长按／双击”解决不同问题：后者决定怎样触发，这里决定在触发输入的哪个阶段发送。第一次练习保留“正常”。</p>
-<div class="table-wrap"><table><thead><tr><th>选项</th><th>阅读方法</th></tr></thead><tbody><tr><td>正常</td><td>常规的按下／释放处理，从最简单的A → B开始理解。</td></tr><tr><td>按下</td><td>在原始输入按下阶段触发映射内容。</td></tr><tr><td>抬起</td><td>在原始输入释放阶段使用“抬起映射”内容。</td></tr><tr><td>按下+抬起</td><td>按下阶段使用“映射按键”，释放阶段使用“抬起映射”。</td></tr><tr><td>正常+抬起</td><td>保留正常映射处理，同时在释放阶段使用“抬起映射”。</td></tr></tbody></table></div>
-<p>选择需要抬起内容的时机后，上方“抬起映射”编辑区才会启用。不要把灰色的抬起区域误认为故障，也不要只改普通映射行就期待释放时发送另一套内容。</p>
+<div class="table-wrap"><table><thead><tr><th>选项</th><th>阅读方法</th></tr></thead><tbody><tr><td>正常</td><td>常规的按下／释放跟随处理（按住原键期间保持输出键按下，松手后释放）。从最简单的 A → B 开始理解。</td></tr><tr><td>按下</td><td>在原始输入按下阶段一次性触发映射内容，不随物理键持续保持普通单键态。</td></tr><tr><td>抬起</td><td>在原始输入释放阶段使用“抬起映射”内容。</td></tr><tr><td>按下+抬起</td><td>按下阶段使用“映射按键”，释放阶段使用“抬起映射”。</td></tr><tr><td>正常+抬起</td><td>保留正常映射处理，同时在释放阶段使用“抬起映射”。</td></tr></tbody></table></div>
+<p>选择需要抬起内容的时机后，上方“抬起映射”编辑区才会启用；若“抬起映射”留空，运行时会自动回退复制主“映射按键”的内容。不要把灰色的抬起区域误认为故障，也不要只改普通映射行就期待释放时发送另一套内容。</p>
 </section>
-<section id="item-other-options" data-search="原始按键穿透 SendInput SendMessage FakerInput IbInput PasteText 禁用 循环 次数 不可打断 固定虚拟键码 映射码">
+<section id="item-other-options" data-search="原始按键穿透 检查组合键按下顺序 CheckCombKeyOrder SendInput SendMessage FakerInput IbInput PasteText 禁用 循环 次数 无上限 Unlimited 不可打断 固定虚拟键码 映射码 KMC1">
 <h2>其余区域怎么选择</h2>
 <div class="table-wrap"><table><thead><tr><th>区域／选项</th><th>用途与建议</th></tr></thead><tbody>
 <tr><td>原始按键列表／映射按键列表</td><td>选择键名；旁边的分类按钮缩小列表范围。最终内容以上方键名编辑区和表格为准。</td></tr>
 <tr><td>连续按键录制、按键记录区</td><td>辅助采集输入；“按键编辑”切换记录区的编辑方式，“复制”复制记录。录制和正式运行映射是不同操作。</td></tr>
-<tr><td>发送方式</td><td>普通练习保持SendInput。SendMessage面向消息方式的目标程序；FakerInput与<a href="#ibinput">IbInput</a>依赖各自兼容驱动，不是所有目标都通用的“加强模式”。</td></tr>
-<tr><td>固定虚拟键码</td><td>用于有明确需求的键码覆盖；不了解时保持0x0，不要为普通字母练习修改。</td></tr>
+<tr><td>发送方式／<code>IbInput...</code></td><td>普通练习保持 SendInput。SendMessage 面向消息方式的目标程序；FakerInput 与<a href="#ibinput">IbInput</a>依赖各自兼容驱动，不是所有目标都通用的“加强模式”。旁边提供 <code>IbInput...</code> 快捷按钮便于查看或调整后端。</td></tr>
+<tr><td>固定虚拟键码</td><td>范围 <code>0x00～0xFF</code>（默认 <code>0x00</code>），用于有明确需求的键码覆盖。<strong>重要副作用：</strong>设为非 <code>0</code> 时，普通键盘发送会强制改走 <code>SendInput</code>（从而绕过 <code>FakerInput</code> 与 <code>IbInput</code>）；在 <code>SendMessage</code> 模式下仍发送原键码。不了解时保持 <code>0x00</code>。</td></tr>
 <tr><td>原始按键穿透</td><td>保留原始输入的同时执行映射；勾选后目标可能同时收到A和B，不要误以为映射失效。</td></tr>
-<tr><td>按键按住时序列循环／序列循环次数</td><td>控制序列重复条件或次数，不等于单键连发。先学会单次序列再启用。</td></tr>
-<tr><td>按住时保持序列最后按键／按键序列不可打断</td><td>改变序列末尾保持或中断行为。不要与多个循环选项一起盲目开启。</td></tr>
+<tr><td>检查组合键按下顺序</td><td>仅当原始按键包含 <code>+</code> 组合时启用，且<strong>默认勾选</strong>。启用后须按书写顺序按下各键才触发；取消勾选则不限顺序。</td></tr>
+<tr><td>按键按住时序列循环／序列循环次数</td><td>控制序列重复条件或次数（范围 <code>0～99,999,999</code>，默认 <code>1</code>；设为 <strong><code>0</code> 表示无上限循环</strong>），不等于单键连发。两项互相排斥；先学会单次序列再启用。</td></tr>
+<tr><td>按住时保持序列最后按键／按键序列不可打断</td><td>改变序列末尾保持或中断行为。勾选“按住时保持序列最后按键”会禁用并重置序列循环选项（且仅在发送时机为“正常”的序列映射下可用）。</td></tr>
 <tr><td>PasteText模式</td><td>选择粘贴文本使用Shift+Insert还是Ctrl+V。只对相关文本粘贴功能有意义。</td></tr>
 <tr><td>禁用</td><td>保留映射条目，但不让它作为有效映射参与运行。不是删除条目。</td></tr>
 <tr><td>十字准星设定／悬浮按钮</td><td>打开相关外观或按钮设置，详见<a href="#crosshair">十字准星</a>与<a href="#floating-buttons">悬浮按钮</a>。</td></tr>
-<tr><td>映射码／复制映射码／应用映射码</td><td>用文本形式复制或应用映射项配置。只应用可信且理解用途的内容；应用后核对结果并按需保存。</td></tr>
+<tr><td>映射码／复制映射码／应用映射码</td><td>以 <code>KMC1</code> 开头的文本形式复制或应用单条映射配置。只应用可信且理解用途的内容；应用后核对结果并按需保存。</td></tr>
 </tbody></table></div>
+<details class="fold"><summary>查看连发／锁定与发送时机的联动禁用条件</summary><div class="fold-body">
+<ul><li><strong>同时禁用连发与锁定：</strong>12 项特殊转换原始键、3 项 <code>SendOn*</code> 事件、鼠标滚轮原始键（<code>Mouse-Wheel*</code>）、多步按键序列、包含 <code>⏱</code> 的单步映射、<code>BLOCKED</code>、<code>Repeat</code>、<code>Macro</code>／<code>UniversalMacro</code>、<code>OnlyOnce</code> 及 Forza 自动扳机。</li><li><strong>仅禁用连发（允许锁定）：</strong><code>Mouse2vJoy-Hold</code>、<code>Gyro2Mouse-*</code>、<code>vJoy-LS/RS-Radius</code>、<code>vJoy-LT/RT-Max</code>。</li><li><strong>锁定子项依赖：</strong>“映射按键解锁”与“禁用原始按键解锁”仅在允许且已勾选“锁定”时可用。</li><li><strong>发送时机锁定为“正常”：</strong>特殊转换原始键、<code>SendOn*</code> 事件、<code>Mouse-Wheel*</code> 原始键、<code>BLOCKED</code> 与 Forza 自动扳机强制回退“正常”且不可更改。</li></ul>
+</div></details>
 <div class="related"><a href="#first-mapping">回到基础练习</a><a href="#glossary">查术语</a><a href="#roadmap">查看全册目录</a></div>
 </section>
 </article>
@@ -151,10 +161,11 @@
 <figure><button type="button" class="image-button"><img data-src="images/stage1-table.png" alt="基础练习、常用操作和共通三个Tab，普通行下方有分隔提示与C1共通映射F9到F10"></button><figcaption><b>看行号与分隔提示。</b>示例中普通表有C → D、A → B、E → F；分隔提示下的C1是追加显示的共通条目F9 → F10，不是复制进普通表的一行。</figcaption></figure>
 <p>先停止映射再整理数据；运行期间部分编辑和菜单动作不可用。操作前查看当前Tab名称及选中行，不只看屏幕上能看到的内容。</p>
 </section>
-<section id="table-select" data-search="选择条目 多选 连续选择 Shift Enter 回车 Delete 删除 全选 行号 高亮 取消选中">
+<section id="table-select" data-search="选择条目 多选 连续选择 Shift Enter 回车 Delete 删除 全选 行号 高亮 取消选中 分隔栏 内联备注 【】 梅红色 禁用行 右键触发子菜单 添加新映射">
 <h2>选择、打开和删除条目</h2>
 <ol class="steps"><li><strong>选择一行或一段连续行。</strong>点击需要的映射行；连续多选可从第一行按住Shift选择末行，或使用Shift + ↑／↓调整范围。先用高亮核对实际选区。</li><li><strong>打开映射项设定。</strong>选中一行后按Enter，或使用右键中的“映射项设定”。双击不同列可能进入对应字段的编辑或切换状态，不要把每种双击都当作同一操作。</li><li><strong>删除前再次确认来源。</strong>选中目标行，按Delete或在右键菜单选择“删除”。这与“禁用”不同：删除会移除数据，禁用则保留条目。</li></ol>
 <p>Home／End可定位首行／末行；无修饰键的空格或Backspace可清除当前选区。快捷键应在映射表或其Tab区域有焦点时使用；输入框中的同名按键可能用于文字编辑。</p>
+<ul><li><strong>快捷视觉与列操作：</strong>被禁用的映射行会以<strong>整行梅红色背景</strong>区分；拖动左侧进程列表与右侧映射表之间的<strong>可拖拽分隔栏</strong>可自由调宽视图。在“原始按键”列右键可直接展开<strong>选择触发类型</strong>子菜单（即时切换正常／长按／双击及毫秒数）或点击“添加新映射”。</li><li><strong>内联备注语法：</strong>开启“显示备注”后，直接编辑映射表的“原始按键”单元格可使用全角方头括号 <code>原始键【备注】</code> 同步更新原始键与备注文字。</li></ul>
 <div class="callout"><strong>有筛选或共通条目时，先核对选区。</strong><p>隐藏行不会因为看不见就被删除；普通与共通之间的分隔提示不是数据行，不应跨它批量选择。删除前可先<a href="#table-copy">复制</a>或<a href="#table-transfer">导出当前表</a>留底，不依赖撤销恢复删除。</p></div>
 </section>
 <section id="table-copy" data-search="复制映射 粘贴映射 Ctrl+C Ctrl+V Ctrl+Shift+V 插入复制项 复制映射码 应用剪贴板映射码 表格插入模式">
@@ -215,6 +226,7 @@
 </tbody></table></div>
 <figure><button type="button" class="image-button"><img data-src="images/stage1-table-setup.png" alt="映射表设定对话框的名称更新、快捷键更新、导入导出和追加共通映射表复选框"></button><figcaption><b>留意“更新”。</b>表名与快捷键有各自的更新按钮；更新当前界面后，还要保存整套设定。下半部分自定义图片及悬浮窗口见<a href="#tab-image">Tab 自定义图片</a>与<a href="#floating-window">悬浮窗口</a>。</figcaption></figure>
 <p>Tab只属于当前配置；把当前表命名为某游戏不会自动建立窗口匹配。先整理好表，再学习后续的进程与窗口匹配。</p>
+<div class="callout"><strong>Tab 切换热键前缀：<code>$</code> 透传与 <code>💾</code> 记住表名</strong><p>在“映射表设定”的快捷键前可添加两个可选前缀：加 <strong><code>$</code></strong> 表示触发切表时不拦截原键、继续透传给前台窗口；加 <strong><code>💾</code></strong> 表示用快捷键切到该表时同步记住为上次使用的 Tab（与 <code>SwitchTab💾(Tab名)</code> 语义一致，不等于完整保存整份配置）。两者联用时 <strong><code>$</code> 必须在 <code>💾</code> 之前</strong>（如 <code>$💾L-Ctrl+1</code>），反写会校验失败。</p><p class="small">多个 Tab 绑定相同热键主体时，每次按下按 Tab 索引升序循环切换。软件热键不支持 <code>@N</code> 设备后缀、禁止重复键，且多键须按书写顺序按下。对话框输入框中按 <kbd>Enter</kbd> 等效点击“更新”；自定义图片支持 <code>*.ico</code>、<code>*.png</code>、<code>*.svg</code>；在共通映射表（Common）中仅“导出映射表”“导入映射表”“选择自定义图片”三项可用。</p></div>
 </section>
 <section id="table-common" data-search="Common 共通映射 共通映射表 全局映射区别 追加共通映射表 共通优先 冲突 禁用 C1">
 <h2>共通映射：在当前配置的多张表中复用</h2>
@@ -234,9 +246,10 @@
 
 <article id="profiles" data-title="配置与备份">
 <header><p class="eyebrow">先分清试用、保存与文件备份</p><h1>配置与备份</h1><p class="lead">编辑界面的内容、已经保存的配置和导出的文件，是三件不同的事。先保存需要保留的改动，再切换、分享或导入。</p><span class="tag green">日常操作</span></header>
-<section id="profile-basics" data-search="配置 设定 全局配置 空白设定 General 通用设定 未保存 脏状态 keymapdata.ini">
+<section id="profile-basics" data-search="配置 设定 全局配置 空白设定 General 通用设定 未保存 脏状态 便携 keymapdata.ini keymapdata_latest.ini keymapdata_backup.ini 自动副本">
 <h2>一套配置里保存了什么？</h2>
-<p>配置包含多张Tab、映射项及相关匹配和行为设定；语言、主题等通用设置另有作用范围。软件的工作配置文件为程序使用的<code>keymapdata.ini</code>。不建议初学者直接编辑其中的编码字段。</p>
+<p>配置包含多张Tab、映射项及相关匹配和行为设定；语言、主题等通用设置另有作用范围。QKeyMapper 采用便携式配置布局，工作配置文件 <code>keymapdata.ini</code> 直接保存在程序目录（开机自启动写入 Windows 任务计划，MCP 发现文件与凭据分别存放在 <code>%LOCALAPPDATA%\QKeyMapper\MCP\</code> 与 Windows 凭据管理器）。不建议初学者直接编辑 INI 中的编码字段。</p>
+<p class="small"><strong>两个自动安全副本：</strong>每次“保存设定”成功后，软件会自动复制一份 <code>keymapdata_latest.ini</code>；遇到旧版配置格式升级转换前，会自动留存一份 <code>keymapdata_backup.ini</code>。它们有助于排查异常损坏，但仍不能替代多版本手动备份。</p>
 <div class="table-wrap"><table><thead><tr><th>名称</th><th>含义</th></tr></thead><tbody>
 <tr><td>空白设定</td><td>用于新建和临时试用的空白编辑状态；未保存成命名配置前，不当作已经留存</td></tr><tr><td>全局按键映射</td><td>一套无需指定某个游戏窗口的配置。自动匹配是否开启会影响切换行为，基础练习先关闭自动匹配</td></tr><tr><td>普通命名配置</td><td>例如“练习方案”，有自己的映射表，也可在后续设置窗口匹配</td></tr><tr><td>通用设定／导出列表中的General</td><td>语言、界面及启动等通用数据；不是共通Tab，也不是全局按键映射配置</td></tr><tr><td>保存按钮上的未保存标记</td><td>表示还有未保存的改动，应检查实际保存结果；不是自动备份的标志</td></tr>
 </tbody></table></div>
@@ -255,7 +268,7 @@
 <div class="warning"><strong>切换之前，先保存当前改动。</strong><p>配置切换会重新载入对应内容；没有保存的映射、排序或编辑可能丢失。不要用“先切过去看看，再切回来”代替保存。自动前台匹配载入另一份配置时，同样需要提前保护当前编辑。<a href="#save-before-switch">查看保存提醒</a>。</p></div>
 
 <figure><button type="button" class="image-button"><img data-src="images/stage1-profile-list.png" alt="设定列表包含搜索框、上下移动按钮、重新排序以及空白设定和两个演示配置"></button><figcaption>先用“过滤设定项”查找名称，再点击目标配置。“空白设定”和“全局按键映射”是特殊入口，不按普通命名配置任意删除或排序。</figcaption></figure>
-<p>列表上方提供上移、下移、顶部、底部以及“重新排序”。可用来把常用配置放在容易找到的位置；列表顺序不是映射触发优先级。右键菜单随对象和运行状态提供相应管理操作。</p>
+<p>列表上方提供上移、下移、顶部、底部以及“重新排序”；下拉列表展开时也支持键盘排序（<kbd>Ctrl+↑</kbd>／<kbd>↓</kbd> 上下移，<kbd>Ctrl+Home</kbd>／<kbd>End</kbd> 及 <kbd>Ctrl+Shift+↑</kbd>／<kbd>↓</kbd> 移至首尾）及右键菜单（上移／下移／顶部／底部／移除设定）。列表顺序不是映射触发优先级。</p>
 <p><strong>“移除设定”会删除对应的已保存配置。</strong>先备份，再核对名称；它不同于删除Tab或删除表格几行。列表管理可能直接写入配置文件，不能以“我还没按保存”为理由认为删除尚未生效。</p>
 <p>手动选中一个配置不等于已经把它保存为下次启动的选择。需要保留映射及启动恢复内容时，完成一次有效保存；再次启动还受实际启动设置影响。</p>
 </section>
@@ -267,14 +280,15 @@
 </tbody></table></div>
 <p>保存不是历史版本管理。需要随时回到旧方案时，先用新配置名留一份，或导出一个独立备份；不要反复覆盖唯一的一份工作配置。</p>
 </section>
-<section id="profile-backup" data-search="设定备份 设定导出 配置导出 备份INI General 通用设定 全局按键映射 已保存内容">
+<section id="profile-backup" data-search="设定备份 设定导出 配置导出 备份INI 换电脑 新电脑 备份到新电脑 迁移 完整迁移 云同步 分享配置 General 通用设定 全局按键映射 已保存内容">
 <h2>导出一套或多套配置</h2>
 <p>点击主窗口“设定备份”，选择“设定导出”。<strong>导出读取已保存的配置文件，不会自动把当前未保存草稿一起带走。</strong>先完成保存，再开始备份。</p>
 <figure><button type="button" class="image-button"><img data-src="images/stage1-profile-export.png" alt="设定导出对话框选择全局按键映射与练习方案，通用设定和备用方案没有勾选"></button><figcaption><b>只导出勾选的内容。</b>图为窗口上部；本例选了“全局按键映射”和“练习方案”，没有自动包含“通用设定”。确认／取消按钮位于窗口底部。</figcaption></figure>
 <ol class="steps"><li><strong>选择新文件。</strong>点击“文件选择”，用清楚的名称保存到方便找到的位置。建议使用新的备份文件名，避免多次导出混入同一个旧INI。</li><li><strong>勾选需要的配置。</strong>分享给别人时通常只选相关命名配置；需要迁移界面／启动等通用设置时，再考虑“通用设定”。</li><li><strong>确认导出并检查文件。</strong>点击“确定”，确认目标文件存在。重要备份建议在另一份隔离运行目录试读并检查内容，而不是只依赖完成提示。</li></ol>
 <p>配置导出可以覆盖该配置的多张Tab与共通数据，比“导出映射表”范围更大；但它不是整个软件目录的镜像，外部图片、脚本和其他引用文件还应单独保留。</p>
-<h3>需要完整留底时</h3>
-<p>正常退出QKeyMapper后，复制实际使用的<code>keymapdata.ini</code>到独立备份目录，并保留配置引用的外部文件。覆盖恢复前也先保留当前文件；不要在软件仍运行时直接替换工作INI。</p>
+<h3>需要完整留底或换新电脑迁移时</h3>
+<p>正常退出 QKeyMapper 后，按下面清单复制到新目录／备份位置（软件暂不内置云同步；若使用第三方网盘同步，注意避免运行期间占用冲突）：</p>
+<ul><li><strong>必带核心：</strong>程序目录下的 <code>keymapdata.ini</code>（建议顺手保留 <code>keymapdata_latest.ini</code>）。</li><li><strong>按需携带外部资源：</strong>自定义托盘图标文件夹 <code>custom_trayicons\</code>、配置／Tab 自定义图标原图、以及 <code>Run(...)</code> 引用的本地脚本或 <code>utils\</code> 修改副本（迁移后需核对盘符与绝对路径）。</li><li><strong>不可跨机直接复制：</strong>AI / MCP 配对凭据与本机 Windows 账户及程序路径绑定，换电脑或更换解压目录后按 <a href="#mcp-setup-client">MCP 接入说明</a> 重新配对／更新路径即可。</li></ul>
 </section>
 <section id="profile-import" data-search="设定导入 配置导入 导入INI 同名配置 重复配置 红色配置 覆盖设定 导入直接生效">
 <h2>导入配置：先备份，再检查同名项</h2>
@@ -305,10 +319,11 @@
 <section id="window-conditions" data-search="窗口进程 完整路径 等于 包含 以开头 以结尾 恢复 窗口类名 显示模式 全屏 窗口化 区分大小写 AND">
 <h2>匹配条件怎样组合？</h2><p>位置：主窗口左下“窗口信息”。进程、标题、类名分别选择比较方式；<strong>所有启用且非空的文本条件，以及启用的显示模式条件，都要同时满足</strong>。不是任意一个满足就生效。</p>
 <figure><button type="button" class="image-button"><img data-src="images/stage2-window-info.png" alt="窗口信息页：进程以QkmManualUiProbe.exe结尾、标题以星际练习场开头，类名和显示模式忽略，并配置演示图标"></button><figcaption><b>先用少量稳定条件。</b>示例限定进程结尾与标题开头；类名、显示模式保持“忽略”。“设定描述”和图标帮助辨认配置，不参与窗口匹配。</figcaption></figure>
-<table><thead><tr><th>字段</th><th>比较的内容与建议</th></tr></thead><tbody><tr><td>窗口进程</td><td>实际比较<strong>可执行文件完整路径</strong>。选“等于”时不能只写文件名；跨安装目录使用时，可选“以…结尾”并填<code>\Game.exe</code>，或在包含方式下填写具有辨识度的文件名。</td></tr><tr><td>窗口标题</td><td>可能随关卡、存档、帧率变化。先用稳定前缀或关键词，避免把本次关卡编号写进“等于”条件。</td></tr><tr><td>窗口类名</td><td>Windows窗口类别，不是标题。不同程序可能共用同一类名；需要时与进程条件一起使用，不依赖网上示例猜测。</td></tr><tr><td>显示模式</td><td>“忽略”不限定；“全屏／窗口化”增加一道条件。这里依据程序对窗口覆盖显示器的检测，不是游戏渲染API或独占模式认证；无边框全屏应以实际匹配效果核对。</td></tr><tr><td>设定描述</td><td>给配置加简短说明，方便自己识别；不是匹配文本。</td></tr></tbody></table>
+<table><thead><tr><th>字段</th><th>比较的内容与建议</th></tr></thead><tbody><tr><td>窗口进程</td><td>实际比较<strong>可执行文件完整路径</strong>。选“等于”时不能只写文件名；跨安装目录使用时，可选“以…结尾”并填<code>\Game.exe</code>，或在包含方式下填写具有辨识度的文件名。</td></tr><tr><td>窗口标题</td><td>可能随关卡、存档、帧率变化。先用稳定前缀或关键词，避免把本次关卡编号写进“等于”条件。</td></tr><tr><td>窗口类名</td><td>Windows窗口类别，不是标题。不同程序可能共用同一类名；需要时与进程条件一起使用，不依赖网上示例猜测。</td></tr><tr><td>显示模式</td><td>“忽略”不限定；“全屏／窗口化”增加一道条件。这里依据程序对窗口覆盖显示器的检测，不是游戏渲染API或独占模式认证；无边框全屏应以实际匹配效果核对。</td></tr><tr><td>设定描述</td><td>给配置加简短说明，方便自己识别；不参与窗口匹配。<strong>非空时会在“开始映射”通知弹窗中替代“设定名称”显示。</strong></td></tr></tbody></table>
 <table><thead><tr><th>比较方式</th><th>填写示例</th><th>含义</th></tr></thead><tbody><tr><td>忽略</td><td>不需要该条件</td><td>不参与这项比较；不是排除匹配到的窗口。</td></tr><tr><td>等于</td><td><code>我的游戏</code></td><td>整个文本一致；标题多出关卡名就不满足。</td></tr><tr><td>包含</td><td><code>我的游戏</code></td><td>任意位置出现这段文字。</td></tr><tr><td>以…开头／结尾</td><td><code>我的游戏</code>／<code>\Game.exe</code></td><td>只检查对应一端。</td></tr><tr><td>正则匹配</td><td><code>^我的游戏(?: - .*)?$</code></td><td>按表达式匹配，见<a href="#regex">正则入门与速查</a>。</td></tr></tbody></table>
 <p>上述文本比较默认<strong>区分大小写</strong>；正则可用<code>(?i)</code>显式忽略大小写。空文本不构成有效文本条件，想匹配空标题请使用正则<code>^$</code>。不要把所有条件都清空来表达“仅此游戏”，那会失去窗口限定。</p>
-<p>修改过进程文本后，“恢复”可在确认后重新填回已取得的绝对路径。它不是恢复整份配置，也不会撤回其他匹配条件。</p></section>
+<p>修改过进程文本后，“恢复”可在确认后重新填回已取得的绝对路径。它不是恢复整份配置，也不会撤回其他匹配条件。</p>
+<p class="small"><strong>关于“发送到同名窗口”：</strong>该复选框位于“映射设定”页，在“全局按键映射”与“空白设定”下默认禁用，仅对普通命名窗口配置可用；勾选后用于在后台消息发送场景下向同名窗口同步输出，与“自动匹配前台进程”是两个独立功能（兼容性边界见<a href="#mouse-background">后台消息说明</a>）。</p></section>
 <section id="window-auto" data-search="自动匹配前台进程 自动选择配置 等待匹配 开始监测 自动映射 保存条件 优先级">
 <h2>让配置随前台窗口自动选择</h2>
 <div class="warning"><strong>开始监测前，先保存刚编写的映射。</strong><p>自动匹配可能在切换前台应用时载入另一份已保存配置。即使没有手动点配置列表，当前未保存编辑也可能被替换；“映射开始”本身不会保存它。先点击“保存设定”并确认成功，再开始监测。<a href="#save-before-switch">查看保存提醒</a>。</p></div>
@@ -377,13 +392,17 @@
 <h2>连续录制：先得到草稿，再检查</h2><p>入口：双击映射行打开“映射项设定” → “连续按键录制”。先停止实际映射，只在受控练习环境中录制，不在聊天、工作文档或重要操作中随意试键。</p>
 <ol class="steps"><li><strong>先选择录制选项。</strong>“合并按键动作”尽可能把按下／抬起整理为较紧凑的按键或组合；“忽略按键时长”去掉录入的等待时长。需要保留原始节奏时不要勾选忽略时长。</li><li><strong>按F11或点“开始录制”。</strong>按下需要的测试键；录制窗口需要保持可用，失去激活时可能关闭。它不是默认后台游戏操作记录器。</li><li><strong>按F12或点“停止录制”。</strong>有录制结果时会显示并复制到剪贴板。检查是否包含不想录入的按键、长等待或没有对应释放的动作。</li><li><strong>粘贴到映射按键，再用序列编辑器整理。</strong>录制结束不会自动替换映射行。把结果粘贴到目标“映射按键”输入框，完成编辑后点击“映射更新”，最后“保存设定”。</li></ol>
 <figure><button type="button" class="image-button"><img data-src="images/stage3-record.png" alt="连续按键录制窗口：等待F11开始，包含合并按键动作、忽略按键时长和开始录制按钮"></button><figcaption><b>这是等待录制的入口。</b>F11开始，F12结束录制；录制开关不等于开始／停止实际映射。</figcaption></figure>
-<p><strong>停止录制F12，与停止映射的默认左Ctrl+F6不同。</strong>录制内容可能包括敏感输入，练习时不要输入密码。重新打开录制窗会清理该窗当前记录，先保留需要的结果。</p><p class="small">录制是辅助录入，不保证所有设备或目标软件的动作都能原样重放。特别是手柄记录，仍需核对输出名称、设备编号和虚拟设备条件。</p></section>
+<p><strong>停止录制F12，与停止映射的默认左Ctrl+F6不同。</strong>录制内容可能包括敏感输入，练习时不要输入密码。重新打开录制窗会清理该窗当前记录，先保留需要的结果。</p><p class="small">录制编辑框最大长度 <code>1,000,000</code> 字符。同时勾选“合并按键动作”与“忽略按键时长”时，对称嵌套的按下／抬起会尝试折叠为 <code>A+B</code> 组合，相邻配对 <code>↓X»↑X</code> 会折叠为 <code>X</code>。录制是辅助录入，不保证所有设备或目标软件的动作都能原样重放；特别是手柄记录，仍需核对输出名称、设备编号和虚拟设备条件。</p></section>
 <section id="sequence-editor" data-search="序列编辑 拆分 备注 插入 右键 Ctrl+Z Ctrl+Y 撤销 恢复 确认 取消 映射更新">
 <h2>用序列编辑器逐步整理</h2><ol class="steps"><li><strong>在映射项设定中填写一段序列。</strong>例如<code>B⏱50»NONE⏱200»C⏱50</code>，点它旁边的“序列编辑”。抬起映射有自己的序列入口，注意编辑的是哪一栏。</li><li><strong>在表格中查看每一步与备注。</strong>选中或双击相应步骤载入下方输入区，编辑后插入；插入位置沿用当前插入模式。若是替换，核对旧步骤是否仍留着，避免重复。</li><li><strong>整理顺序、删除或撤销。</strong>可以选行拖动，或使用右键菜单、Ctrl+Up／Down、Ctrl+Home／End调整顺序；Delete删除选中步骤。Ctrl+Z撤销，Ctrl+Y恢复，旁边按钮也可使用。备注跟随步骤，不会作为按键发送。</li><li><strong>点击“确认”回填，再完成上层更新。</strong>从映射项输入框打开时，确认先回填输入框，还需“映射更新”；再保存主窗口配置。点“取消”不把本次编辑回填。宏输入区打开时，还需在宏列表添加／更新对应宏。</li></ol>
 <figure><button type="button" class="image-button"><img data-src="images/stage3-sequence.png" alt="序列编辑器将B延时50、NONE等待200、C延时50拆为三行，并提供确认、取消、删除、撤销和恢复"></button><figcaption><b>一行看一步。</b>这段序列来自实际映射项输入框；确认回填不等于已经保存配置文件。</figcaption></figure>
-<p>序列编辑器复用在多个位置。宏列表右键直接编辑已有宏时，“确认”可直接更新内存中的宏；这与从宏输入框打开后回填草稿不同。无论从哪里编辑，最后都要明确保存配置。不要同时打开多个来源后，凭窗口位置猜测当前编辑对象。</p></section>
-<section id="sequence-repeat" data-search="Repeat OnlyOnce 循环 按住循环 次数 首轮 99999 不可打断 保持最后按键">
-<h2>循环整段，还是只重复其中几步？</h2><table><thead><tr><th>需求</th><th>设置／写法</th><th>要点</th></tr></thead><tbody><tr><td>按住触发键时循环整段</td><td>映射项设定：“按键按住时序列循环”</td><td>与单键连发不同；先确认松开后的行为，再考虑保持最后按键等选项。</td></tr><tr><td>整段按指定次数循环</td><td>映射项设定：“序列循环次数”</td><td>先从2～3次开始，不要一上来设很大。</td></tr><tr><td>只重复其中一块</td><td><code>Repeat{B⏱50»C⏱50}x3</code></td><td>括号内B、C作为一块执行3次。次数范围1～99999，使用英文小写x。</td></tr><tr><td>整段循环时只在第一轮执行准备动作</td><td><code>OnlyOnce{B⏱50}»C⏱50</code></td><td>在循环序列中，OnlyOnce部分后续轮次跳过；不是跨进程、跨配置的永久“一生只执行一次”。</td></tr><tr><td>第一轮将准备动作执行N次</td><td><code>OnlyOnce{B⏱50}x2»C⏱50</code></td><td>x2限定首轮该部分的展开次数，不能解释为整段都重复两次。</td></tr></tbody></table>
+<p>序列编辑器复用在多个位置：撤销／重做历史最多保留 <strong>20 步</strong>；右键支持在顶部／底部／上方／下方插入空白行，点击“确认”时空白行及其备注会被自动移除，步骤备注中的换行符也会被去除。宏列表右键直接编辑已有宏时，“确认”可直接更新内存中的宏；这与从宏输入框打开后回填草稿不同。无论从哪里编辑，最后都要明确保存配置。</p></section>
+<section id="sequence-repeat" data-search="Repeat OnlyOnce 循环 按住循环 次数 无上限 无限循环 Unlimited 宏映射 嵌套 99999 不可打断 保持最后按键">
+<h2>循环整段，还是只重复其中几步？</h2><table><thead><tr><th>需求</th><th>设置／写法</th><th>要点</th></tr></thead><tbody><tr><td>按住触发键时循环整段</td><td>映射项设定：“按键按住时序列循环”</td><td>与单键连发不同；先确认松开后的行为，再考虑保持最后按键等选项。</td></tr><tr><td>整段按指定次数循环</td><td>映射项设定：“序列循环次数”</td><td>范围 <code>0～99,999,999</code>（默认 <code>1</code>）；设为 <strong><code>0</code> 显示“无上限（Unlimited）”</strong>，持续循环直至被打断或停止映射。初次测试先从 2～3 次开始。</td></tr><tr><td>只重复其中一块</td><td><code>Repeat{B⏱50»C⏱50}x3</code></td><td>括号内B、C作为一块执行3次。次数范围 <code>1～99999</code>（禁止前导零），使用英文小写 <code>x</code>。</td></tr><tr><td>整段循环时只在第一轮执行准备动作</td><td><code>OnlyOnce{B⏱50}»C⏱50</code></td><td>在循环序列中，OnlyOnce部分后续轮次跳过；不是跨进程、跨配置的永久“一生只执行一次”。</td></tr><tr><td>第一轮将准备动作执行N次</td><td><code>OnlyOnce{B⏱50}x2»C⏱50</code></td><td><code>x2</code> 限定首轮该部分的展开次数（可选，范围 <code>1～99999</code>、禁前导零）。</td></tr></tbody></table>
+<p><strong>单条宏映射同样参与序列循环：</strong>即使整行只写了一段 <code>Macro(名称)</code> 或 <code>UniversalMacro(名称)x3</code>，软件也会将其视为序列，支持“按住循环”、与“序列循环次数”叠加（含 <code>0 = 无上限</code>），并在后续轮次跳过宏体内部嵌套的 <code>OnlyOnce{...}</code>。</p>
+<details class="fold"><summary>查看 Repeat／OnlyOnce／Macro 硬上限与展开规则</summary><div class="fold-body">
+<ul><li><strong>嵌套深度上限：</strong><code>Repeat</code>、<code>OnlyOnce</code> 与 <code>Macro</code>／<code>UniversalMacro</code> 嵌套均最多 <strong>5 层</strong>。</li><li><strong>长度上限：</strong>序列分段数校验上限 <code>&lt; 1,000,000</code>（展开后 <code>≤ 1,000,000</code> 步）；单步 <code>+</code> 组合键上限 <code>10,000</code>；映射按键与抬起映射输入框上限均为 <code>1,000,000</code> 字符。</li><li><strong>禁止与 <code>+</code> 拼进组合键：</strong><code>Repeat{...}</code>、<code>OnlyOnce{...}</code>、<code>Macro(...)</code>、<code>UniversalMacro(...)</code>，以及 <code>BLOCKED</code>、4 项 Forza 自动扳机、6 项 <code>GamepadTouchpad*</code>、3 项 <code>KeyRecord*</code>、<code>ShowVButtonPanel</code>／<code>HideVButtonPanel</code>、<code>ShowAllFButtons</code>／<code>HideAllFButtons</code> 均不能用 <code>+</code> 组合。</li><li><strong>展开顺序与空轮终止：</strong>运行时先展开宏（同时展开宏体内的 <code>Repeat</code>），再展开顶层 <code>Repeat</code>；检测到宏循环递归时会静默跳过该次递归；若 <code>OnlyOnce</code> 在后续轮次过滤掉了全部顶层步骤，循环会自动结束不会空转。</li></ul>
+</div></details>
 <p>“按键序列不可打断”“按住时保持序列最后按键”等选项会改变停止与保持体验。先单独学习<a href="#item-other-options">映射项选项</a>，不要同时叠加连发、锁定、循环和不可打断来排查一个基础问题。</p></section>
 <section id="sequence-controls" data-search="KeySequenceBreak KeySequenceToggle KeySequencePause KeySequenceContinue Unlock 暂停 继续 打断 解锁">
 <h2>打断、暂停与解锁速查</h2><p>这些名称填在<strong>映射按键</strong>一侧，左侧仍是你实际按下的控制键。建议另设易记的控制键，不与被控序列使用同一个原始键。</p><table><thead><tr><th>输出命令</th><th>作用</th></tr></thead><tbody><tr><td><code>KeySequenceBreak</code></td><td>请求打断正在运行的全部按键序列；不是退出程序。</td></tr><tr><td><code>KeySequenceBreak(A)</code></td><td>只针对原始按键A对应的运行中序列。</td></tr><tr><td><code>KeySequenceToggle</code>／<code>KeySequenceToggle(A)</code></td><td>无参数切换运行中序列集合的暂停／继续，带<code>(A)</code>只针对原始按键A对应的序列；不是开始／结束整个映射。</td></tr><tr><td><code>KeySequencePause(A)</code>／<code>KeySequenceContinue(A)</code></td><td>明确暂停／继续A序列。无参数形式作用于运行中的序列集合。</td></tr><tr><td><code>Unlock(A)</code></td><td>解除原始按键A对应的映射锁定。长按带毫秒，如<code>Unlock(A⏲500)</code>；双击<strong>不带毫秒</strong>，须写<code>Unlock(A✖)</code>。</td></tr></tbody></table>
@@ -399,13 +418,13 @@
 <figure><button type="button" class="image-button"><img data-src="images/stage3-macro.png" alt="映射宏列表的宏页中已添加字母练习，内容为B、等待、C，并带分类和备注"></button><figcaption><b>宏名用于引用，分类和备注帮助管理。</b>这是一份专用练习配置中的实际添加结果，没有执行其中的按键。</figcaption></figure></section>
 <section id="macro-call" data-search="Macro UniversalMacro 宏调用 宏名不存在 x3 通用宏 引用 更新名称">
 <h2>在映射项中调用</h2><table><thead><tr><th>宏所在位置</th><th>映射按键填写</th><th>例子</th></tr></thead><tbody><tr><td>当前配置的“宏”页</td><td><code>Macro(宏名)</code></td><td><code>Macro(字母练习)</code></td></tr><tr><td>跨配置的“通用宏”页</td><td><code>UniversalMacro(宏名)</code></td><td><code>UniversalMacro(通用问候)</code></td></tr><tr><td>调用多次</td><td>调用后加小写x和次数</td><td><code>Macro(字母练习)x3</code></td></tr></tbody></table>
-<p>例如希望按A执行该宏，左边原始按键填A，右边映射按键填<code>Macro(字母练习)</code>。添加／更新映射行并保存后，再在安全窗口测试。</p><p><strong>格式有效不保证同名宏一定存在。</strong>名称、所在页与所属配置都要对应；宏被删掉、改名或切到另一个配置后，原来的引用可能失效。不要只看输入框没有格式报错就认为宏已正确绑定。</p><p class="small">复制含Macro调用的映射行，不等于一起复制被引用宏。交换配置时核对普通宏、通用宏及所有依赖；也不要把宏相互循环调用当成无限循环方法。</p></section>
+<p>例如希望按A执行该宏，左边原始按键填A，右边映射按键填<code>Macro(字母练习)</code>（可选 <code>xN</code> 范围为 <code>1～99999</code>、禁前导零；宏名不能包含英文右括号 <code>)</code>，保存规范化时会自动移除宏名内空白字符）。单条宏映射也支持“序列循环”叠加与嵌套上限规则（最多 5 层，见<a href="#sequence-repeat">循环与硬上限</a>）。</p><p><strong>格式有效不保证同名宏一定存在。</strong>名称、所在页与所属配置都要对应；宏被删掉、改名或切到另一个配置后，原来的引用可能失效。</p><p class="small">复制含Macro调用的映射行，不等于一起复制被引用宏。交换配置时核对普通宏、通用宏及所有依赖；循环宏引用会被跳过，不能靠互调实现无限循环。</p></section>
 <section id="macro-universal" data-search="通用宏 共享 跨配置 General 覆盖 全局宏">
 <h2>什么时候用通用宏？</h2><p>不同游戏配置都需要同一段问候文本或简单序列时，使用通用宏可以减少重复维护。只属于某个游戏的连招，优先放普通宏，避免修改后影响其他配置。</p>
 <figure><button type="button" class="image-button"><img data-src="images/stage3-universal.png" alt="通用宏页中添加通用问候，内容为SendText发送你好世界"></button><figcaption><b>通用宏单独引用。</b>图中内容是文本示例；普通Macro与UniversalMacro不能混用名称前缀。</figcaption></figure>
 <p>通用宏保存在全局设定范围。备份／导出时，普通配置组与General全局组的范围不同；只导出游戏配置可能没有带走通用宏。见<a href="#profile-backup">配置备份</a>。更新通用宏前，考虑所有引用它的配置。</p></section>
 <section id="macro-manage" data-search="宏删除 宏排序 宏复制 粘贴 导入 导出 宏分类 清空编辑区">
-<h2>管理、整理和交换宏</h2><ul><li>双击宏行载入编辑区，核对宏名后更新。换一个新名称再添加通常是在建立另一个宏，不代表所有旧引用自动改名。</li><li>分类、备注用于检索与说明；分类筛选只改变显示范围，不会暂停宏。先清除筛选，再进行需要完整顺序的整理。</li><li>使用右键菜单或快捷键复制、粘贴、删除和排序；常用移动为Ctrl+Up／Down、Ctrl+Home／End。操作前确认选中行和当前“宏／通用宏”页。</li><li>宏列表菜单提供导入／导出。遇到同名提示先核对覆盖范围；宏依赖的图片、脚本或程序仍是外部文件，不会因导出宏就自动打包。</li><li>“清空编辑区”针对下方草稿，不是删除上方全部宏。删除已有宏或批量覆盖前先备份，完成后在主窗口保存。</li></ul><p class="small">宏内容使用与映射按键相同的序列、文本和鼠标格式。忘记写法时，直接查<a href="#parameters">参数与格式索引</a>，不必在各章寻找重复说明。</p></section>
+<h2>管理、整理和交换宏</h2><ul><li>双击宏行载入编辑区，核对宏名后更新。换一个新名称再添加通常是在建立另一个宏，不代表所有旧引用自动改名。</li><li>映射宏列表<strong>无独立关键词搜索框</strong>；按分类筛选请<strong>左键点击“分类”列表头</strong>，在弹出的多选复选框菜单（含三态“全选”）中勾选。分类筛选只改变显示范围，不会暂停宏。</li><li>右键菜单包含：编辑（单元格）、载入（下方编辑区）、映射序列编辑、四向移动、复制、四方位插入复制项、删除及<strong>宏列表备份</strong>。常用移动快捷键为 <kbd>Ctrl+↑</kbd>／<kbd>↓</kbd>、<kbd>Ctrl+Home</kbd>／<kbd>End</kbd>。</li><li>导入／导出位于<strong>宏列表右键 → “宏列表备份” → “导出／导入”</strong>（界面无独立备份按钮）。遇到同名提示先核对覆盖范围；宏依赖的图片、脚本或程序仍是外部文件，不会随导出打包。</li><li>“清空编辑区”针对下方草稿，不是删除上方全部宏。删除已有宏或批量覆盖前先备份，完成后在主窗口保存。</li></ul><p class="small">宏内容使用与映射按键相同的序列、文本和鼠标格式。忘记写法时，直接查<a href="#parameters">参数与格式索引</a>，不必在各章寻找重复说明。</p></section>
 <div class="related"><a href="#sequences">序列与循环</a><a href="#commands">文本与常用命令</a><a href="#profiles">保存与备份</a></div>
 </article>
 
@@ -415,13 +434,30 @@
 <h2>在哪里填写参数？</h2><p>主窗口的映射按键列表选择相应功能后，在“参数”区填写内容，再“添加新映射”。也可在映射项设定的“映射按键”栏直接填写完整格式，然后“映射更新”。</p><p>主窗口选了SendText时，参数区只写<code>Hello World</code>；在完整映射按键栏则写<code>SendText(Hello World)</code>。不要把完整函数名再套一遍，变成<code>SendText(SendText(...))</code>。</p><p class="small">以下示例为参数语法和操作预期。执行前先确认目标窗口，停用其他复杂规则；发送文本、运行命令或系统控制都会真实作用于当前环境。</p></section>
 <section id="command-text" data-search="SendText PasteText 文本发送 粘贴 Shift+Insert Ctrl+V 剪贴板 CLIPBOARD_TEXT 中文">
 <h2>发送文字：SendText还是PasteText？</h2><table><thead><tr><th>写法</th><th>用途</th><th>注意点</th></tr></thead><tbody><tr><td><code>SendText(Hello World)</code></td><td>按文本发送机制输入文字</td><td>不是按键组合；目标是否接受仍取决于应用，不能代替所有游戏中的真实按键。</td></tr><tr><td><code>SendText(你好世界)</code></td><td>输入中文等文本</td><td>先在空白记事本练习，不在聊天、命令终端或密码框随意测试。</td></tr><tr><td><code>PasteText(Hello World)</code></td><td>通过剪贴板和粘贴快捷键发送</td><td>在映射项设定中选择PasteText模式：默认Shift+Insert，也可选Ctrl+V；目标不支持粘贴时不会得到预期结果。</td></tr><tr><td><code>SendText({{CLIPBOARD_TEXT}})</code></td><td>读取当前剪贴板文字再发送</td><td>使用前先确认剪贴板内容，避免发出上一次复制的敏感文本。</td></tr><tr><td><code>PasteText({{CLIPBOARD_TEXT}})</code></td><td>按粘贴方式使用当前剪贴板文字</td><td>同样依赖目标粘贴支持。</td></tr></tbody></table>
-<p>练习：原始键选一个不影响正常输入的测试键，映射到<code>SendText(Hello World)</code>，在空白记事本开始映射、触发一次、停止。确认文本符合预期后再使用组合和序列。软件的剪贴板恢复处理不等于保证与所有剪贴板管理器完全一致，重要内容应先留存。</p></section>
+<p>练习：原始键选一个不影响正常输入的测试键，映射到<code>SendText(Hello World)</code>，在空白记事本开始映射、触发一次、停止。<strong>边界细节：</strong><code>{{CLIPBOARD_TEXT}}</code> 必须作为<strong>整段参数</strong>单独填写，不能与普通文字混写（如 <code>SendText(前缀{{CLIPBOARD_TEXT}})</code> 会按字面量发送）；当前仅实现 <code>CLIPBOARD_TEXT</code> 占位符，剪贴板无可用文本时静默跳过；<code>SendText</code> 发送前会自动释放 <code>Ctrl</code> 修饰键；软件对剪贴板的恢复不保证与所有第三方剪贴板管理器完全一致。</p></section>
 <section id="command-run" data-search="Run 运行程序 命令 WorkingDir Wait ShowOption runas explore properties 路径 引号">
 <h2>运行本地程序或命令</h2><p><code>Run(C:\Windows\notepad.exe)</code>用于启动记事本。路径含空格时给程序路径加双引号，例如<code>Run("C:\Program Files\Example\App.exe")</code>；路径必须实际存在。不要把不理解的下载命令或他人提供的脚本直接加入映射。</p><table><thead><tr><th>附加参数</th><th>作用</th><th>例子</th></tr></thead><tbody><tr><td><code>WorkingDir="路径"</code></td><td>指定工作目录</td><td><code>Run(E:\Game.exe WorkingDir="E:\Game")</code></td></tr><tr><td><code>Wait=true</code>／<code>Wait=false</code></td><td>是否等待启动的程序结束；默认不等待</td><td><code>Run(C:\script.bat Wait=true)</code></td></tr><tr><td><code>ShowOption=Max</code>／<code>Min</code>／<code>Hide</code></td><td>请求最大化／最小化／隐藏启动</td><td><code>Run(E:\Game.exe ShowOption=Max)</code>；实际显示由目标程序决定。</td></tr></tbody></table>
-<p>系统动作可置于命令开头，如<code>Run(explore C:\MyGame)</code>打开目录、<code>Run(properties C:\MyGame\game.exe)</code>显示属性。还支持find、open、edit、openas、print、runas等系统动作，是否可用取决于Windows与目标文件；runas可能出现UAC，print会真正发起打印，不适合随意练习。</p><p class="small">Wait=true会等待外部进程结束；目标长期不退出时可能使相应任务持续等待，并延迟停止或退出。不能把停止映射理解为一定会终止该外部程序，不建议用等待模式管理长时间或可能挂起的任务。文件名、脚本与工作目录是外部依赖，导出配置不会自动携带这些文件。</p></section>
+<p>系统动作可置于命令开头，如<code>Run(explore C:\MyGame)</code>打开目录、<code>Run(properties C:\MyGame\game.exe)</code>显示属性。还支持 <code>find</code>、<code>open</code>、<code>edit</code>、<code>openas</code>、<code>print</code>、<code>runas</code> 等共 8 个动作；动词以及 <code>Wait</code>、<code>WorkingDir</code>、<code>ShowOption</code> 参数名和值均<strong>大小写不敏感</strong>。<code>WorkingDir="..."</code> 必须带英文双引号，若目录不存在会被静默忽略。<code>runas</code> 可能触发 UAC，<code>print</code> 会真正发起打印。</p><p class="small"><code>Wait=true</code> 会一直等待外部进程结束（<strong>无超时上限</strong>）；目标长期不退出时可能持续阻塞该任务。停止映射不会自动结束已启动的外部程序；文件名、脚本与工作目录是外部依赖，导出配置不会自动携带。</p></section>
+<section id="command-utils" data-search="utils ahk vbs 辅助脚本 active_window mouse_position config_window 窗口置顶 透明度 鼠标穿透 move_window winmove winmove_ex switch_ime 切换输入法 show_ime_hkl hidden_window 隐藏窗口 kill.vbs 结束进程">
+<h2>随包 utils 辅助工具脚本速查</h2>
+<p>正式发布包根目录的 <code>utils\</code> 附带一组即用型 AutoHotkey／VBS 脚本（完整参数与输入法 HKL 对照表见包内 <code>utils\readme.txt</code>），可直接配合 <code>Run(...)</code> 调用（以下路径均以程序目录为基准）：</p>
+<div class="table-wrap"><table><thead><tr><th>脚本文件</th><th>主要用途</th><th>调用示例</th></tr></thead><tbody>
+<tr><td><code>active_window.ahk</code></td><td>按进程／标题激活切换窗口（支持 <code>launch=true</code>、<code>loopSwitch</code>）</td><td><code data-copy>Run(utils\ahk\AutoHotkey64.exe utils\script\active_window.ahk process=notepad.exe)</code></td></tr>
+<tr><td><code>mouse_position.ahk</code></td><td>按名称保存／还原鼠标位置（<code>save=名称</code>／<code>restore=名称</code>，保存后建议稍等再移动）</td><td><code data-copy>Run(utils\ahk\AutoHotkey64.exe utils\script\mouse_position.ahk save=pos1)</code></td></tr>
+<tr><td><code>config_window.ahk</code></td><td>调整指向／前台窗口透明度（<code>opacity=20~255</code> 或 <code>+N/-N</code>）、置顶（<code>alwaysontop</code>）、穿透（<code>passthrough</code>）</td><td><code data-copy>Run(utils\ahk\AutoHotkey64.exe utils\script\config_window.ahk alwaysontop)</code></td></tr>
+<tr><td><code>move_window.ahk</code></td><td>窗口跟随鼠标拖动（<code>start</code>／<code>stop</code>，拖动中按 <kbd>Esc</kbd> 还原，适合配合“正常+抬起”）</td><td><code data-copy>Run(utils\ahk\AutoHotkey64.exe utils\script\move_window.ahk start)</code></td></tr>
+<tr><td><code>winmove.ahk</code></td><td>按 <code>wintitle=</code> 调整窗口坐标尺寸（<code>x/y/w/h</code>）或居中（<code>center</code>／<code>center:N</code>）</td><td><code data-copy>Run(utils\ahk\AutoHotkey64.exe utils\script\winmove.ahk wintitle=记事本 center)</code></td></tr>
+<tr><td><code>winmove_ex.ahk</code></td><td>在 <code>winmove</code> 基础上新增 <code>process=</code>、<code>title=</code> 与 <code>active=true</code>（默认不抢焦点，按工作区居中）</td><td><code data-copy>Run(utils\ahk\AutoHotkey64.exe utils\script\winmove_ex.ahk process=notepad.exe center)</code></td></tr>
+<tr><td><code>switch_ime.ahk</code></td><td>按 HKL 编码（<code>ime=0xXXXXXXXX</code>）切换输入法及中／英／日模式（支持 <code>target=activewin|allwin</code>）</td><td><code data-copy>Run(utils\ahk\AutoHotkey64.exe utils\script\switch_ime.ahk off)</code></td></tr>
+<tr><td><code>show_ime_hkl.ahk</code></td><td>查看当前系统已安装输入法的十六进制 HKL 编码，配合 <code>switch_ime.ahk</code> 使用</td><td><code data-copy>Run(utils\ahk\AutoHotkey64.exe utils\script\show_ime_hkl.ahk)</code></td></tr>
+<tr><td><code>hidden_window.ahk</code></td><td>按进程／标题／类名（含正则与分组）一键隐藏或恢复多窗口</td><td><code data-copy>Run(utils\ahk\AutoHotkey64.exe utils\script\hidden_window.ahk process=notepad.exe)</code></td></tr>
+<tr><td><code>kill.vbs</code></td><td>按可执行文件名结束指定进程（请确认无未保存工作）</td><td><code data-copy>Run(wscript utils\script\kill.vbs notepad.exe)</code></td></tr>
+</tbody></table></div>
+<p class="small">32 位环境请按包内实际文件选用对应的 AutoHotkey 可执行文件（或直接查看 <code>utils\readme.txt</code>）。迁移配置到新电脑时，若自行改动过脚本请一并备份 <code>utils\</code>。</p>
+</section>
 <section id="command-volume" data-search="SetVolume SetMicVolume Mute MuteOn MuteOff 音量 麦克风 静音 通知">
 <h2>音量与麦克风</h2><table><thead><tr><th>目标</th><th>写法</th><th>预期</th></tr></thead><tbody><tr><td>输出音量</td><td><code>SetVolume(30.8)</code></td><td>设为约30.8%，实际精度由设备支持决定。</td></tr><tr><td>增加／降低</td><td><code>SetVolume(+5)</code>／<code>SetVolume(-20)</code></td><td>相对增加5／降低20个百分点，不是当前值乘百分比。</td></tr><tr><td>静音</td><td><code>SetVolume(Mute)</code>、<code>MuteOn</code>、<code>MuteOff</code></td><td>切换／明确静音／明确取消静音；后两者也写在SetVolume括号里。</td></tr><tr><td>麦克风</td><td><code>SetMicVolume(50.5)</code>、<code>SetMicVolume(-5.5)</code></td><td>更改麦克风音量；静音参数同理。</td></tr><tr><td>同时显示提示</td><td><code>SetVolume🔊(+10)</code>、<code>SetMicVolume🎤(Mute)</code></td><td>在名称中保留相应图标字符，附带软件通知。</td></tr></tbody></table>
-<p>绝对值按0～100范围使用；<code>+5</code>和<code>5</code>含义不同。先用小幅度变化确认当前音频设备，不要把测试值设为突然很大的音量。</p></section>
+<p>绝对值与相对增减值均须在 <code>0～100</code> 范围内，<strong>最多 2 位小数</strong>；<code>+5</code> 和 <code>5</code> 含义不同。通知图标必须与命令配对：<code>SetVolume</code> 仅允许 <code>🔊</code>，<code>SetMicVolume</code> 仅允许 <code>🎤</code>（混用会被校验拒绝）。先用小幅度变化确认当前音频设备。</p></section>
 <section id="command-tabs" data-search="SwitchTab SwitchTab💾 切换映射表 记住表名 保存标记">
 <h2>用按键切换映射表</h2><p><code>SwitchTab(Tab1)</code>切换到当前配置中同名的映射表。中文名也可以，例如<code>SwitchTab(战斗模式)</code>，前提是该表实际存在，名称一致。</p><p><code>SwitchTab💾(Tab1)</code>还会按该命令的流程记住切换后的表名。不要把它当成完整“保存设定”：其他未保存条目和全局设置仍需要明确保存。普通切表与持久记住表名不同，试用前先<a href="#profile-backup">备份</a>。</p><p>如果只是手动切表，也可使用<a href="#table-tabs">映射表快捷键</a>。序列控制、解锁命令见<a href="#sequence-controls">序列控制速查</a>；悬浮按钮、设备及其他格式见<a href="#parameters">参数索引</a>。</p></section>
 
@@ -435,10 +471,13 @@
 </section>
 <section id="command-fn-block" data-search="QKeyMapper-Fn Fn功能键 BLOCKED Block-Keyboard Block-Mouse Block-Keyboard⌨ Block-Mouse🖱 禁用全部键盘 禁用鼠标 @编号">
 <h2>屏蔽输入与QKeyMapper-Fn：熟悉基础操作后再用</h2><table><thead><tr><th>右侧名称</th><th>用途与边界</th></tr></thead><tbody><tr><td><code>BLOCKED</code></td><td>只屏蔽这条映射的原始输入；不是禁用整台设备。物理手柄不能因此获得键鼠同样的拦截能力。</td></tr><tr><td><code>QKeyMapper-Fn</code></td><td>按住映射出来的程序Fn键，再按已有映射项的原始键，可切换该项连发／锁定状态；该项“禁用Fn键切换”会阻止此操作。它不是笔记本硬件Fn键。</td></tr><tr><td><code>Block-Keyboard</code>／<code>Block-Mouse</code></td><td>按住输出时拦截映射项和快捷键以外的相应键盘／鼠标输入，松开时解除；影响范围远大于BLOCKED。</td></tr><tr><td><code>Block-Keyboard⌨</code>／<code>Block-Mouse🖱</code></td><td>同类屏蔽，并显示启用／解除提示。</td></tr></tbody></table>
-<p>需要按设备编号限定时，可在Block命令后加<code>@0</code>～<code>@9</code>，例如<code>Block-Keyboard⌨@0</code>。按设备区分依赖<a href="#interception">多键鼠与Interception</a>，不要仅为试这个后缀安装驱动。</p><div class="warning"><strong>先确认停止快捷键仍可用，不要先用鼠标左键或唯一操作入口试屏蔽。</strong><p>运行时Fn切换不是磁盘保存；想长期保留调整需核对表格并保存设定。强制释放／屏蔽不应当作驱动故障的救援手段。</p></div>
+<p><strong>补充规则：</strong>① 当一条映射同时允许连发与锁定时，按住 <code>QKeyMapper-Fn</code> 再按其原始键会按 <strong>“关闭 → 仅连发 → 连发＋锁定 → 关闭”</strong> 三态循环（不会经由 Fn 切出“仅锁定”；若仅支持其一则单独翻转）。② <code>BLOCKED</code> 不能用于手柄键，也不能用于带 <code>⏲</code>／<code>✖</code> 时间后缀的原始键。③ <code>Block-*</code> 参数顺序固定为 <code>命令名 → [通知图标] → [@0～@9]</code>（禁前导零），且图标不可混用（<code>Block-Keyboard</code> 仅配 <code>⌨</code>，<code>Block-Mouse</code> 仅配 <code>🖱</code>）；按设备区分依赖<a href="#interception">多键鼠与Interception</a>。</p><div class="warning"><strong>先确认停止快捷键仍可用，不要先用鼠标左键或唯一操作入口试屏蔽。</strong><p>运行时Fn切换不是磁盘保存；想长期保留调整需核对表格并保存设定。强制释放／屏蔽不应当作驱动故障的救援手段。</p></div>
 </section>
 <section id="command-prefixes" data-search="↓ ↑ ↕ ⇧ ⇳ ⇵ ！ 单独按下 强制抬起 强制切换 状态反转 后覆盖 前缀 叹号">
-<h2>特殊发送前缀</h2><p>这些符号加在<strong>右侧具体按键名称前</strong>，例如<code>↓B</code>，不是左侧触发类型。普通改键不需要它们；先读<a href="#sequence-basics">发送步骤与释放配对</a>。</p><table><thead><tr><th>前缀</th><th>含义</th></tr></thead><tbody><tr><td><code>↓B</code></td><td>单独发送B按下。必须安排对应释放，不能只留下按下。</td></tr><tr><td><code>↑B</code></td><td>单独发送B抬起。</td></tr><tr><td><code>↕B</code></td><td>根据程序记录的虚拟按下状态反转按下／抬起，不等于切换整个映射。</td></tr><tr><td><code>⇧B</code></td><td>强制发送抬起；即使相应物理键仍按住，也允许走强制释放路径。</td></tr><tr><td><code>⇳B</code></td><td>状态反转，释放时使用强制释放路径。</td></tr><tr><td><code>⇵B</code></td><td>发送一次按下后抬起，不保持按住。</td></tr><tr><td><code>！B</code></td><td>后覆盖／排除控制：对支持的键临时抑制已有输入，结束时按当前状态恢复。它受原始输入、透传及输出类型影响，不等于BLOCKED或禁用整个键盘。</td></tr></tbody></table><p>例：<code>↓B⏱50»↑B</code>明确按下B、等待再释放。强制释放和覆盖会影响目标看到的状态；先用普通键小范围练习，不给系统组合键、鼠标左键或不明特殊命令随意加前缀。<code>！</code>是全角符号，不能用英文<code>!</code>替代；不是所有前缀都适用于所有命令或发送后端。</p>
+<h2>特殊发送前缀</h2><p>这些符号加在<strong>右侧具体按键名称前</strong>，例如<code>↓B</code>，不是左侧触发类型。普通改键不需要它们；先读<a href="#sequence-basics">发送步骤与释放配对</a>。</p><table><thead><tr><th>前缀</th><th>含义</th></tr></thead><tbody><tr><td><code>↓B</code></td><td>单独发送B按下。必须安排对应释放，不能只留下按下。</td></tr><tr><td><code>↑B</code></td><td>单独发送B抬起。</td></tr><tr><td><code>↕B</code></td><td>根据程序记录的虚拟按下状态反转按下／抬起，不等于切换整个映射。</td></tr><tr><td><code>⇧B</code></td><td>强制发送抬起；即使相应物理键仍按住，也允许走强制释放路径。</td></tr><tr><td><code>⇳B</code></td><td>状态反转，释放时使用强制释放路径。</td></tr><tr><td><code>⇵B</code></td><td>发送一次按下后抬起，不保持按住。</td></tr><tr><td><code>！B</code></td><td>后覆盖／排除控制：对支持的键临时抑制已有输入，结束时按当前状态恢复。它受原始输入、透传及输出类型影响，不等于BLOCKED或禁用整个键盘。</td></tr></tbody></table><p>例：<code>↓B⏱50»↑B</code>明确按下B、等待再释放。<code>！</code>是全角符号，不能用英文<code>!</code>替代；不是所有前缀都适用于所有命令或发送后端。</p>
+<details class="fold"><summary>查看特殊发送前缀与组合释放的精确边界</summary><div class="fold-body">
+<ul><li><strong><code>！</code>（后覆盖／排除）：</strong>禁止用于多步按键序列；键盘／鼠标键需开启 <code>原始按键穿透</code> 且目标键处于按下态才触发强制释放（并走 <code>SendInput</code>）；虚拟手柄仅支持标准按钮与 <code>LS/RS</code> 四方向。</li><li><strong><code>⇵</code> 与滚轮固定间隔：</strong><code>⇵</code> 按下与抬起之间固定间隔约 <code>20</code> 毫秒；以 <code>Mouse-Wheel*</code> 为原始键的非序列映射在抬起前同样固定等待约 <code>20</code> 毫秒。</li><li><strong>不适用范围：</strong><code>↕</code>／<code>⇳</code> 不支持 <code>vJoy-LS/RS-Move</code>、Forza 自动扳机与 <code>Func-*</code>；坐标点击 <code>Mouse-*(x,y)</code> 仅处理 <code>↑</code>／<code>⇧</code>（作抬起）与 <code>⇵</code>（按＋抬），不处理 <code>↕</code>／<code>⇳</code>／<code>！</code>。</li><li><strong>同步组合去重与释放：</strong>同一 <code>+</code> 组合内禁止重复键（去除前缀、<code>[力度]</code> 与 <code>⏱</code> 后相同即非法，如 <code>↓A+↑A</code>、<code>A+A⏱50</code>）；组合键抬起按书写顺序<strong>逆序释放</strong>。</li></ul>
+</div></details>
 </section>
 <section id="command-system" data-search="Func-Refresh Func-LockScreen Func-Shutdown Func-Reboot Func-Logoff Func-Sleep Func-Hibernate 系统刷新 锁屏 关机 重启 注销 睡眠 休眠">
 <h2>系统动作：避免误触</h2><p>右侧的<code>Func-Refresh</code>用于Windows刷新；<code>Func-LockScreen</code>锁屏；<code>Func-Shutdown</code>关机；<code>Func-Reboot</code>重启；<code>Func-Logoff</code>注销；<code>Func-Sleep</code>睡眠；<code>Func-Hibernate</code>休眠。实际可用性受系统策略、权限和电源能力影响。</p><div class="warning"><strong>关机、重启、注销会中断其他程序，可能损失未保存工作。</strong><p>不要把它们放进新手练习、连发／循环、事件自动发送或容易误触的按键。本手册不演示执行，也不保证目标程序会先提示保存。</p></div>
@@ -453,7 +492,7 @@
 <section id="mouse-coordinates" data-search="屏幕坐标 窗口坐标 客户区 原点 多屏 负坐标 DPI 缩放">
 <h2>屏幕坐标与窗口坐标</h2><table><thead><tr><th>参考范围</th><th>原点与变化</th><th>适用情况</th></tr></thead><tbody><tr><td>屏幕坐标</td><td>Windows桌面的坐标系；多屏可能出现负数。移动窗口后，同一坐标仍指向原桌面位置。</td><td>固定位置的桌面操作；显示器、分辨率或缩放变化后要重取。</td></tr><tr><td>窗口坐标（<code>:W</code>）</td><td>目标窗口<strong>客户区</strong>左上角，不含标题栏和外边框。移动窗口时可跟随它的位置，窗口大小或内容布局变化仍会影响目标。</td><td>固定窗口内部控件；先配置并确认目标窗口，不能把任意活动窗当作预期目标。</td></tr><tr><td>相对移动（<code>:R</code>）</td><td>从当前鼠标位置偏移dx、dy；正x向右、正y向下。</td><td>按方向挪动指针，不是指定一个绝对目标点。</td></tr></tbody></table><p>软件界面的缩放比例只改变编辑界面呈现，不会替你换算业务坐标。不要把手册图片中的像素位置直接复制到自己的屏幕；应在实际环境重新拾取，尤其是混合DPI、多屏或窗口移动之后。</p></section>
 <section id="mouse-picker" data-search="坐标采集 显示坐标采集悬浮窗 坐标拾取器 显示坐标拾取器 L-Ctrl 鼠标左键 L-Alt 拖动 右键取消 复制坐标">
-<h2>取得坐标，再添加映射</h2><ol class="steps"><li><strong>先选参考范围与目标窗口。</strong>窗口坐标需要正确目标；先完成<a href="#windows">窗口信息匹配</a>。不要从QKeyMapper自己的按钮位置推算游戏位置。</li><li><strong>使用拾取快捷方式或坐标拾取器。</strong>屏幕点使用左Ctrl＋鼠标左键，窗口点使用左Alt＋鼠标左键。也可在“视图”勾选“显示坐标采集悬浮窗”，打开标题为“坐标采集”的拾取器，选择屏幕／窗口模式，将拾取工具拖到目标再释放；拖动中右键可取消。</li><li><strong>核对坐标值与目标。</strong>窗口模式若没有匹配目标、坐标显示不可用，先修正目标信息。选取框的数值是给自己环境使用的，不是本书中的通用推荐值。</li><li><strong>选择对应映射按键并添加。</strong>例如列表的Mouse-L_ScreenPoint或Mouse-L_WindowPoint会根据已拾取值生成标准格式。添加后检查表格里的完整名称，再保存。</li></ol>
+<h2>取得坐标，再添加映射</h2><ol class="steps"><li><strong>先选参考范围与目标窗口。</strong>窗口坐标需要正确目标；先完成<a href="#windows">窗口信息匹配</a>。不要从QKeyMapper自己的按钮位置推算游戏位置。</li><li><strong>使用拾取快捷方式或坐标拾取器。</strong>屏幕点使用左Ctrl＋鼠标左键，窗口点使用左Alt＋鼠标左键。也可在“视图”勾选“显示坐标采集悬浮窗”，打开标题为“坐标采集”的拾取器，选择屏幕／窗口模式，将拾取工具拖到目标再释放；拖动中右键或按 <kbd>Esc</kbd> 可取消／关闭窗口，拖拽取点完成后按 <kbd>Ctrl+C</kbd> 可快速复制坐标文本。</li><li><strong>核对坐标值与目标。</strong>窗口模式若没有匹配目标、坐标显示不可用，先修正目标信息。选取框的数值是给自己环境使用的，不是本书中的通用推荐值。</li><li><strong>选择对应映射按键并添加。</strong>例如列表的Mouse-L_ScreenPoint或Mouse-L_WindowPoint会根据已拾取值生成标准格式。添加后检查表格里的完整名称，再保存。</li></ol>
 <figure><button type="button" class="image-button"><img data-src="images/stage3-picker.png" alt="坐标拾取器界面：屏幕与窗口模式、拖动拾取工具、当前与已拾取坐标"></button><figcaption><b>先看参考模式。</b>这是拾取器入口截图；没有匹配目标时，不应把窗口模式的坐标当作有效游戏位置。</figcaption></figure><p class="small">坐标拾取不是点击映射已执行的证明。选择列表里的_ScreenPoint／_WindowPoint是辅助生成入口；保存到映射行的是下一节的标准坐标写法。</p></section>
 <section id="mouse-click" data-search="Mouse-L Mouse-R Mouse-M Mouse-X1 Mouse-X2 ScreenPoint WindowPoint 点击">
 <h2>坐标点击格式</h2><table><thead><tr><th>需求</th><th>映射按键示例</th><th>作用</th></tr></thead><tbody><tr><td>屏幕点左键</td><td><code>Mouse-L(500,100)</code></td><td>将指针移到该屏幕点并发送左键动作。</td></tr><tr><td>窗口内右键</td><td><code>Mouse-R:W(500,100)</code></td><td>将指针移到目标客户区相对点并发送右键。</td></tr><tr><td>中键与侧键</td><td><code>Mouse-M(500,100)</code>、<code>Mouse-X1:W(500,100)</code>、<code>Mouse-X2(500,100)</code></td><td>L、R、M、X1、X2分别表示左、右、中、侧键1、侧键2；均可按支持格式选择屏幕／窗口参考。</td></tr></tbody></table><p>普通按键动作还受触发的按下／抬起及发送时机影响。只想单次点击时，先使用普通触发和明确释放的练习，不要同时开启锁定或连发。IbInput的G HUB近似精度见<a href="#ibinput-position">绝对定位说明</a>。</p></section>
@@ -462,40 +501,47 @@
 <section id="mouse-keyboard" data-search="Key2Mouse-Up Key2Mouse-Down Key2Mouse-Left Key2Mouse-Right 键盘移动鼠标 X轴速度 Y轴速度">
 <h2>用键盘持续移动鼠标指针</h2><ol class="steps"><li>选择一个练习用原始键，例如<code>I</code>；右侧选择<code>Key2Mouse-Up</code>，添加并保存。</li><li>在安全的空白桌面区域开始映射，按住I时预期指针持续上移，松开后停止；先确认停止快捷键。</li><li>其他三个方向使用<code>Key2Mouse-Down</code>、<code>Key2Mouse-Left</code>和<code>Key2Mouse-Right</code>。它们是按住控制方向，不是跳到一个绝对坐标。</li><li>在“映射高级设定”核对X轴／Y轴鼠标移动速度，分别影响水平／垂直节奏；先小幅调整，再保存配置。</li></ol><p>这个用途不要求先装Interception或创建虚拟手柄。不要同时混用坐标移动、鼠标转摇杆、锁定和连发来排查基础移动问题。这里描述操作预期，未发送真实鼠标输入。</p></section>
 <section id="mouse-background" data-search=":BG PostMessage 后台 同名窗口 鼠标不动 不支持后台点击">
-<h2>高阶：不移动指针的后台消息</h2><p><code>:BG</code>通过窗口消息方式发送，屏幕上的指针不按普通坐标点击那样移动。常用格式：</p><table><thead><tr><th>写法</th><th>含义</th></tr></thead><tbody><tr><td><code>Mouse-L:BG(500,100)</code></td><td>以屏幕坐标描述点击点，再转换到目标窗口消息所需坐标。</td></tr><tr><td><code>Mouse-L:W:BG(500,100)</code></td><td>以目标客户区坐标发送左键消息。</td></tr><tr><td><code>Mouse-R:W:BG(500,100)</code></td><td>右键；M、X1、X2使用相同修饰顺序。</td></tr><tr><td><code>Mouse-Move:BG(800,600)</code>／<code>Mouse-Move:W:BG(500,400)</code></td><td>发送对应鼠标移动消息，不是将真实桌面指针挪到那里。</td></tr></tbody></table><p>与“发送到同名窗口”有关的使用方式，需要先确认目标窗口范围；它与自动匹配前台进程不是同一个开关。<strong>很多游戏不接受后台窗口消息</strong>，权限、窗口实现和输入机制也会影响结果，不能把:BG理解为适用于所有游戏的后台控制。</p><p class="small">后台消息不会自动模拟硬件、绕过游戏限制或保证对最小化窗口有效。先用普通发送和单窗口验证，确有需要再尝试这一高阶路径。</p></section>
+<h2>高阶：不移动指针的后台消息</h2><p><code>:BG</code>通过窗口消息方式发送，屏幕上的指针不按普通坐标点击那样移动。常用格式：</p><table><thead><tr><th>写法</th><th>含义</th></tr></thead><tbody><tr><td><code>Mouse-L:BG(500,100)</code></td><td>以屏幕坐标描述点击点，再转换到目标窗口消息所需坐标。</td></tr><tr><td><code>Mouse-L:W:BG(500,100)</code></td><td>以目标客户区坐标发送左键消息。</td></tr><tr><td><code>Mouse-R:W:BG(500,100)</code></td><td>右键；M、X1、X2使用相同修饰顺序。</td></tr><tr><td><code>Mouse-Move:BG(800,600)</code>／<code>Mouse-Move:W:BG(500,400)</code></td><td>发送对应鼠标移动消息，不是将真实桌面指针挪到那里。</td></tr></tbody></table><p><strong>修饰顺序固定为 <code>(:W)?(:BG)?</code></strong>（不能反写为 <code>:BG:W</code>）；<code>Mouse-Move:R(dx,dy)</code> 不支持 <code>:W</code> 与 <code>:BG</code>，且 <code>(0,0)</code> 运行时会静默跳过。坐标与位移均为带符号 32 位整数；若映射项本身的“发送方式”已设为 <code>SendMessage</code>，窗口坐标点击即便不写 <code>:BG</code> 也会走窗口消息。与“发送到同名窗口”配合时，请先在普通窗口配置中确认目标范围；<strong>很多游戏不接受后台窗口消息</strong>，不能把 <code>:BG</code> 理解为适用于所有游戏的后台控制。</p><p class="small">后台消息不会自动模拟硬件、绕过游戏限制或保证对最小化窗口有效。先用普通发送和单窗口验证，确有需要再尝试这一高阶路径。</p></section>
 <div class="related"><a href="#sequences">序列与节奏</a><a href="#windows">目标窗口</a><a href="#emergency">停止映射</a></div>
 </article>
 
 <article id="interface" data-title="界面、启动与托盘">
 <header><p class="eyebrow">让界面顺手，也知道软件还在做什么</p><h1>界面、启动与托盘</h1><p class="lead">调整语言、比例和外观；分清隐藏窗口、停止映射与退出程序。常用入口集中在主窗口左下的“通用设定”页。</p><span class="tag">配图：中文／深色</span></header>
-<section id="interface-overview" data-search="通用设定 语言 中文 English 日本語 外观颜色 更新网站 检查更新">
+<section id="interface-overview" data-search="通用设定 语言 中文 English 日本語 外观颜色 深色 浅色 暗黑 Fusion 更新网站 Github Gitee 检查更新 update_files settings_backup 自动备份">
 <h2>先找到通用设定页</h2>
 <figure><button type="button" class="image-button"><img data-src="images/stage4-general.png" alt="通用设定页：显示切换、四项启动选项、语言、提示信息、更新、缩放、外观和托盘图标入口"></button><figcaption>界面选项不改变A → B的含义。修改后需要保留的设定，记得点击主窗口的“保存设定”。</figcaption></figure>
-<div class="table-wrap"><table><thead><tr><th>入口</th><th>怎样使用</th></tr></thead><tbody><tr><td>语言</td><td>切换中文、English或日本語。文字长度不同，窗口布局可能随之调整；不会把已经填写的按键名称翻译成任意自然语言。</td></tr><tr><td>外观颜色</td><td>选择默认、浅色或深色；默认参考系统外观。手册的深／浅阅读主题只影响手册，不修改软件外观。</td></tr><tr><td>更新网站／检查更新</td><td>选择更新来源后主动检查；需要联网。先保存并备份配置，再按实际更新提示操作。更新可用性取决于网络和发布资源。</td></tr><tr><td>提示信息／提示高级设定</td><td>选择提示位置及样式，见<a href="#notifications">提示信息</a>。</td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>入口</th><th>怎样使用</th></tr></thead><tbody><tr><td>语言</td><td>切换中文、English或日本語。文字长度不同，窗口布局可能随之调整；不会把已经填写的按键名称翻译成任意自然语言。</td></tr><tr><td>外观颜色</td><td>基于 Qt <code>Fusion</code> 样式，提供默认（跟随系统）、浅色、深色三项。手册的深／浅阅读主题只影响手册，不修改软件外观。</td></tr><tr><td>更新网站／检查更新</td><td>提供 <strong>Github</strong> 与 <strong>Gitee</strong> 两个更新源（需联网）。下载包存入程序目录 <code>update_files\</code>；下载完成后点“是”会先将 <code>keymapdata_latest.ini</code> 自动备份至 <code>settings_backup\keymapdata_&lt;版本&gt;_&lt;平台&gt;_&lt;时间&gt;.ini</code>，再自动退出并解压升级；点“否”则保留 ZIP 供手动处理。</td></tr><tr><td>提示信息／提示高级设定</td><td>选择提示位置及样式，见<a href="#notifications">提示信息</a>。</td></tr></tbody></table></div>
 </section>
-<section id="interface-scale" data-search="缩放比例 默认100% 字太小 字太大 视图菜单 50% 60% 70% 80% 90% 125% 150% 175% 200% 系统DPI">
+<section id="interface-scale" data-search="缩放比例 即时缩放 --scale QT_SCALE_FACTOR PassThrough 模糊 DPI 默认100% 字太小 字太大 视图菜单 50% 60% 70% 80% 90% 125% 150% 175% 200% 系统DPI">
 <h2>字号太小：先调整软件缩放</h2>
 <ol class="steps"><li><strong>先停止映射。</strong>运行／监测期间，比例入口可能不可用。</li><li><strong>选择适合自己的比例。</strong>在“通用设定”→“缩放比例”，或顶部“视图”→“缩放比例”选择。两处同步；共有默认、100%、125%、150%、175%、200%、50%、60%、70%、80%、90%这11项。</li><li><strong>检查常用编辑窗。</strong>打开映射项设定，确认在当前屏幕上可阅读、可操作；不合适时改回默认，不必重新建立映射。</li><li><strong>保存偏好。</strong>希望下次启动沿用时，点击“保存设定”；仅选择比例不等于已经保存。</li></ol>
-<div class="callout"><strong>“默认”和“100%”是两个独立选项，即使当前看起来一样。</strong><p>软件比例与Windows系统缩放是两层设置；不是把150%的系统再改成某个固定物理像素。跨屏时还会受到目标屏幕DPI影响。</p></div>
+<div class="callout"><strong>缩放比例切换后即时生效（无需重启），且“默认”和“100%”是两个独立选项。</strong><p>软件启用 <code>PassThrough</code> 线性分数缩放（如遵循系统 150%），软件比例与 Windows 系统缩放是两层设置；跨屏时还会受到目标屏幕 DPI 影响。</p></div>
+<details class="fold"><summary>高阶：启动命令行 <code>--scale=</code> 与环境变量 <code>QT_SCALE_FACTOR</code></summary><div class="fold-body">
+<ul><li><strong>命令行 <code>--scale=&lt;倍率&gt;</code>：</strong>必须作为<strong>第一个参数</strong>传入（如 <code>QKeyMapper.exe --scale=1.25</code>），优先级高于 INI 中的 <code>DisplayScale</code> 与环境变量 <code>QT_SCALE_FACTOR</code>；非法值（≤0 或非有限数）回退 <code>1</code>。特例：传入 <code>--scale=1.0</code> 时内部缩放读数仍参考系统 DPI。</li><li><strong>环境变量 <code>QT_SCALE_FACTOR</code>：</strong>仅当软件内“缩放比例”为“默认”且未传入 <code>--scale=</code> 时读取。</li></ul>
+</div></details>
 <p>界面缩放不负责换算映射里的鼠标坐标，也不为屏幕过小自动选择合适比例。原生文件／颜色对话框可能采用系统自己的DPI外观。已经手动调整过的窗口大小与保存选项，见<a href="#general-advanced">通用高级设定</a>。</p>
 </section>
-<section id="display-switch" data-search="显示切换 主窗口不见 托盘隐藏 任务栏 最小化 召回 前台 L-Ctrl+` Ctrl反引号 游戏中打开">
+<section id="display-switch" data-search="显示切换 热键透传 $ 主窗口不见 托盘隐藏 任务栏 最小化 召回 前台 L-Ctrl+` Ctrl反引号 游戏中打开 双击托盘">
 <h2>显示切换：找回主窗口，不是停止映射</h2>
-<p>默认显示切换键是 <code>L-Ctrl+`</code>：按住左Ctrl，再按反引号键（常见键盘Esc下方、数字1左边）。不同键盘布局应以“显示切换键”框中的实际设定为准。</p>
+<p>默认显示切换键是 <code>L-Ctrl+`</code>：按住左Ctrl，再按反引号键（常见键盘Esc下方、数字1左边）。在系统托盘图标上<strong>左键双击</strong>也可快速切换显示／隐藏主窗口。不同键盘布局应以“显示切换键”框中的实际设定为准。</p>
+<p class="small"><strong>软件热键透传前缀 <code>$</code>：</strong>在“显示切换键”“映射开始键”“映射停止键”（以及 <a href="#table-tabs">Tab 切换热键</a>）前加英文美元符号 <code>$</code>（如 <code>$L-Ctrl+F6</code>），触发热键时不会拦截原键、继续透传给前台窗口。热键不支持 <code>@N</code> 后缀、禁止重复键，且多键须按书写顺序按下。</p>
 <ol class="steps"><li>主窗口隐藏、最小化或被其他窗口盖住时，按显示切换键，尝试召回窗口。</li><li>主窗口已经在前台时，再按可切换隐藏／最小化状态；具体显示方式随当前窗口状态而定。</li><li>有模态对话框打开时，先处理那个对话框；显示切换不会替你点击确认或解除主窗口禁用。</li></ol>
 <table><thead><tr><th>想做什么</th><th>使用哪个入口</th></tr></thead><tbody><tr><td>只把主窗口藏起来／再找回来</td><td>显示切换快捷键，或托盘菜单的“显示／隐藏”。映射可能仍在运行。</td></tr><tr><td>停止发送映射</td><td>“停止映射”或实际停止快捷键，默认 <code>L-Ctrl+F6</code>。<a href="#emergency">查看应急停止</a>。</td></tr><tr><td>结束程序</td><td>先保存、停止映射，再使用托盘菜单“退出”；不要把隐藏当成退出。</td></tr></tbody></table>
 <p class="small">Windows前台限制、独占全屏及目标程序的输入处理可能影响召回表现；这不是覆盖所有游戏／系统状态的强制置顶保证。找不到托盘图标时，也检查Windows通知区域的折叠图标。</p>
 </section>
-<section id="startup-tray" data-search="开机自启动 启动时最小化 启动时自动开始 关闭时最小化到托盘 关闭按钮 退出 托盘菜单">
+<section id="startup-tray" data-search="开机自启动 启动时最小化 启动时自动开始 关闭时最小化到托盘 单实例 多开 多目录 高优先级 HIGH_PRIORITY 管理员权限 Win7 关闭按钮 退出 托盘菜单">
 <h2>启动与关闭：四个选项分别管什么？</h2>
 <table><thead><tr><th>选项</th><th>作用与注意事项</th></tr></thead><tbody><tr><td>开机自启动</td><td>设置Windows登录后启动QKeyMapper。此项会调用系统任务计划，可能出现UAC；不是普通的外观选项。不要在演示或临时目录随手启用，移动软件后需重新核对启动路径。</td></tr><tr><td>启动时最小化</td><td>软件启动时不直接展开主窗口；先确认自己会用托盘或显示切换找回它。</td></tr><tr><td>启动时自动开始</td><td>启动后进入开始／监测流程；可能很快应用保存的映射。建议先在手动模式练习并确认停止键，再启用。</td></tr><tr><td>关闭时最小化到托盘</td><td>点击右上角关闭按钮时保留后台实例，而不是退出。首次关闭可能询问“最小化到托盘／直接退出”；按自己需要选择。</td></tr></tbody></table>
-<p>托盘右键菜单提供开始／停止、显示／隐藏、<a href="#mcp-enable">Agent / MCP 控制</a>和退出；文字随当前状态改变。<strong>最小化、关闭到托盘、自动开始都不是保存映射的替代操作。</strong>开机自启动和首次关闭选择有各自的即时系统／记录行为；不要把所有设置都理解为关闭窗口即可撤销。</p>
+<p>托盘右键菜单提供开始／停止、显示／隐藏、<a href="#mcp-enable">Agent / MCP 控制</a>和退出；<strong>左键双击托盘图标</strong>直接切换显示／隐藏。<strong>最小化、关闭到托盘、自动开始都不是保存映射的替代操作。</strong></p>
+<details class="fold"><summary>了解运行机制：单实例规则、进程优先级、权限与旧系统兼容</summary><div class="fold-body">
+<ul><li><strong>按目录隔离单实例：</strong>同一解压目录同时只能运行一个 QKeyMapper 实例（再次打开会自动唤出原窗口）；将软件解压到<strong>不同目录</strong>则允许同时运行多个独立副本。启动后工作目录会自动切至 EXE 所在目录。</li><li><strong>权限与优先级：</strong>正式版程序清单要求管理员权限（<code>requireAdministrator</code>），以便与较高权限窗口协同；普通模式启动时进程优先级自动设为高（<code>HIGH_PRIORITY_CLASS</code>）。</li><li><strong>驱动状态指示：</strong>主窗口下方对应页提供 4 个驱动状态框（FakerInput、IbInput、ViGEmBus、多键鼠），用于快速确认可用状态。</li><li><strong>Windows 7 与版本提醒：</strong>低于 Windows 10 时自动启用软件 OpenGL／ANGLE D3D9 兼容渲染；在 64 位 Windows 10／11 上运行 Qt5 版时会弹出改用 <code>Qt6_x64</code> 的推荐提示（可勾选“不再提示”）。</li></ul>
+</div></details>
 </section>
 <section id="tray-icons" data-search="选择系统托盘图标 新图标43 三套 Q1 Q2 Q3 空闲 监测 全局映射 匹配映射 自定义ico custom_trayicons 图标没变">
 <h2>选择系统托盘图标</h2>
 <p>入口：“通用设定”→“选择托盘图标”。它设置的是通知区域的状态图标；不是更改程序EXE主图标，也不是<a href="#window-icons">配置列表图标</a>。</p>
 <figure><button type="button" class="image-button"><img data-src="images/stage4-tray.png" alt="选择系统托盘图标窗口，四个状态分别演示新Q1、Q2和Q3资源中的图标"></button><figcaption>图示使用新增内置图标组合。原有14个仍保留；新增Q1／Q2／Q3共43个（14／14／15），可以按状态自由搭配。</figcaption></figure>
-<ol class="steps"><li><strong>分别选四种状态。</strong>空闲＝未开始；监测中＝等待符合条件的窗口；全局映射／匹配映射＝对应映射正在执行。颜色和名称可自选，不应仅凭颜色猜状态。</li><li><strong>关窗后观察，再保存。</strong>关闭选择窗，正常使用时观察状态变化；确认喜欢这套组合后点击“保存设定”。更新软件保留原图标及已保存选择，不要求重新选择。</li><li><strong>需要自定义时再添加。</strong>使用“添加自定义托盘图标”选择 <code>.ico</code>。软件会复制到程序目录的 <code>custom_trayicons</code> 文件夹；重名时先确认是否覆盖。复制后再到对应状态下拉框选择并保存。</li></ol>
+<ol class="steps"><li><strong>分别选四种状态。</strong>空闲＝未开始（默认蓝 <code>Blue1</code>）；监测中＝等待符合条件的窗口（默认红 <code>Red</code>）；全局映射（默认绿 <code>Green1</code>）／匹配映射（默认紫 <code>Purple</code>）＝对应映射正在执行。颜色和名称可自选，不应仅凭颜色猜状态。</li><li><strong>关窗后观察，再保存。</strong>关闭选择窗，正常使用时观察状态变化；确认喜欢这套组合后点击“保存设定”。更新软件保留原图标及已保存选择，不要求重新选择。</li><li><strong>需要自定义时再添加。</strong>使用“添加自定义托盘图标”选择 <code>.ico</code>（<strong>支持一次多选多个文件批量导入</strong>）。软件会复制到程序目录的 <code>custom_trayicons</code> 文件夹；重名时先确认是否覆盖。复制后再到对应状态下拉框选择并保存。</li></ol>
 <div class="callout"><strong>选了状态图标，运行时为什么看起来没变？</strong><p>当前Tab的自定义图片若启用了“显示为托盘图标”，会优先使用它；否则“映射高级设定”中的“进程图标作为托盘图标”也可能覆盖全局／匹配状态图标。先核对这些设置，再判断选择是否生效。</p></div>
 <p>迁移软件时一并保留 <code>custom_trayicons</code>；只导出INI不会自动打包该文件夹。找不到或无法读取自定义文件时，软件可能回退默认图标。不要删除正在使用的资源来整理目录。</p>
 <div class="related"><a href="#general-advanced">通用高级设定 →</a><a href="#tab-image">Tab图片与悬浮图标</a></div>
@@ -508,14 +554,20 @@
 <h2>通用高级设定：窗口与编辑习惯</h2>
 <p>入口：“通用设定”→“通用高级设定”。先停止映射，再打开调整。</p>
 <figure><button type="button" class="image-button"><img data-src="images/stage4-general-advanced.png" alt="通用高级设定窗口，包含启动位置、窗口和分界线保存、表格编辑、全屏全局映射限制、提示音、切换计时与底部的Agent / MCP 控制入口"></button><figcaption>图示为编辑入口，不是已经保存到磁盘的证明；调整上方设定后回主窗口点击“保存设定”。底部按钮用于打开 <a href="#mcp-enable">Agent / MCP 控制</a>。</figcaption></figure>
-<table><thead><tr><th>设置</th><th>用途与边界</th></tr></thead><tbody><tr><td>启动窗口位置／X、Y</td><td>默认、上次保存位置或指定坐标。选择指定位置后才需要填写坐标。多屏断开后不应继续依赖原副屏坐标；屏幕布局变化时重新检查窗口能否找到。</td></tr><tr><td>保存窗口大小</td><td>希望重启沿用手动调整的主窗口大小时启用；它与软件缩放比例不是同一个设置。</td></tr><tr><td>保存主窗口分界线位置</td><td>保留左侧进程列表与右侧映射表之间的分隔位置。隐藏进程列表与改变分界线宽度是两种操作。</td></tr><tr><td>编辑模式</td><td>选择表格单元格直接编辑的触发方式：“Alt+双击”或“左键双击”。它会影响普通双击和Alt+双击进入直接编辑／映射项设定的分工；若习惯改变，可从条目右键的设定入口进入完整编辑窗。</td></tr><tr><td>插入位置</td><td>决定相关新增／粘贴操作放在当前行上方还是下方；添加后核对顺序。<a href="#table-order">查看排序与插入</a>。</td></tr><tr><td>全屏模式下禁用全局按键映射</td><td>用于避免全屏应用误触全局配置；不等于禁用所有已匹配配置。需要例外时在下方填写允许的进程名，用英文分号分隔，如 <code>a.exe;b.exe</code>。这里不是正则编辑器，不要照搬窗口正则。</td></tr><tr><td>提示音</td><td>控制相关操作提示音；不是电脑总音量或麦克风音量。</td></tr><tr><td>全局映射切换计时</td><td>影响自动匹配流程回到全局映射的等待时间；不是按键延时、连发间隔或自动保存周期。</td></tr><tr><td>Agent / MCP 控制</td><td>打开本机 MCP 控制窗口，用于启用或关闭 MCP 接口、管理已配对的 AI 客户端及权限。<a href="#mcp-enable">查看完整 MCP 教程</a>。</td></tr></tbody></table>
-<p class="small">跨DPI移动同时持续拖拽边框等组合操作仍可能有尺寸恢复限制；不要为此反复调整业务坐标。日常先移动到目标屏幕，稳定后再调整大小。</p>
+<table><thead><tr><th>设置</th><th>用途与边界</th></tr></thead><tbody><tr><td>启动窗口位置／X、Y</td><td>默认、上次保存位置或指定坐标。选择指定位置后才需要填写坐标。<strong>多屏断开自动回中：</strong>若保存的坐标与当前所有可用屏幕工作区都不相交，软件启动时会自动居中恢复到主屏幕可见区域。</td></tr><tr><td>保存窗口大小</td><td>希望重启沿用手动调整的主窗口大小时启用；它与软件缩放比例不是同一个设置。</td></tr><tr><td>保存主窗口分界线位置</td><td>保留左侧进程列表与右侧映射表之间的分隔位置。隐藏进程列表与改变分界线宽度是两种操作。</td></tr><tr><td>编辑模式</td><td>选择表格单元格直接编辑的触发方式：“Alt+双击”或“左键双击”。它会影响普通双击和Alt+双击进入直接编辑／映射项设定的分工；若习惯改变，可从条目右键的设定入口进入完整编辑窗。</td></tr><tr><td>插入位置</td><td>决定相关新增／粘贴操作放在当前行上方还是下方；添加后核对顺序。<a href="#table-order">查看排序与插入</a>。</td></tr><tr><td>全屏模式下禁用全局按键映射</td><td>用于避免全屏应用误触全局配置；不等于禁用所有已匹配配置。需要例外时在下方填写允许的进程名，用英文分号分隔，如 <code>a.exe;b.exe</code>。这里不是正则编辑器，不要照搬窗口正则。</td></tr><tr><td>提示音</td><td>控制相关操作提示音；不是电脑总音量或麦克风音量。</td></tr><tr><td>全局映射切换计时</td><td>影响自动匹配流程回到全局映射的等待时间；不是按键延时、连发间隔或自动保存周期。</td></tr><tr><td>Agent / MCP 控制</td><td>打开本机 MCP 控制窗口，用于启用或关闭 MCP 接口、管理已配对的 AI 客户端及权限。<a href="#mcp-enable">查看完整 MCP 教程</a>。</td></tr></tbody></table>
+<p class="small">“通用高级设定”窗口失去焦点时会自动关闭。跨DPI移动同时持续拖拽边框等组合操作仍可能有尺寸恢复限制；日常先移动到目标屏幕，稳定后再调整大小。</p>
+<details class="fold"><summary>查看通用高级设定默认值与数值范围</summary><div class="fold-body">
+<p>启动窗口位置默认“上次保存”，指定坐标范围 <code>±50000</code>（默认 <code>0, 0</code>）；“保存窗口大小”默认关闭，“保存主窗口分界线位置”默认开启；插入位置默认“当前行上方”；提示音默认开启；全局映射切换计时范围 <code>0～999,999,999</code> 毫秒（默认 <code>2000</code> 毫秒）。</p>
+</div></details>
 </section>
 <section id="mapping-advanced" data-search="映射高级设定 鼠标速度 轮询间隔 共通映射 进程图标作为托盘图标 接受虚拟手柄输入 触摸板 轻推 重推 轻按 重按 释放">
 <h2>映射高级设定：当前配置的行为</h2>
 <p>入口：“映射设定”→“映射高级设定”。这些参数不是每条A → B都需要调整；先用默认值完成练习。</p>
 <figure><button type="button" class="image-button"><img data-src="images/stage4-mapping-advanced.png" alt="映射高级设定窗口：鼠标速度和轮询、进程托盘图标、虚拟输入和共通、坐标点快捷键、自定义通知及手柄阈值"></button><figcaption>涉及手柄和触摸板的项目先看含义，不需要为普通键盘映射全部启用；完整说明见<a href="#gamepad">物理手柄与输入</a>、<a href="#virtual-gamepad">虚拟手柄与参数</a>及<a href="#motion">陀螺仪与触摸板</a>。</figcaption></figure>
 <table><thead><tr><th>区域</th><th>用途</th></tr></thead><tbody><tr><td>鼠标速度：水平／垂直／轮询间隔</td><td>调整相应按键转鼠标移动的速度与更新节奏；不是Windows全局鼠标指针速度，也不是实体鼠标DPI。间隔越小不代表体验必然更好。</td></tr><tr><td>进程图标作为托盘图标</td><td>映射时使用当前配置的进程／配置图标；注意<a href="#tray-icons">图标优先级</a>。</td></tr><tr><td>接受虚拟手柄输入</td><td>需要将虚拟手柄也作为输入时才启用。若输出又成为自己的输入，可能产生重复触发；普通物理手柄练习先保持默认。</td></tr><tr><td>启用共通映射表</td><td>启用当前配置的Common功能；还需核对各Tab是否追加。详细步骤集中在<a href="#table-common">共通映射</a>。</td></tr><tr><td>手柄重按／轻按／释放、重推／轻推／复位</td><td>按模拟量比例划分触发门槛。先保留默认，避免阈值过近引起临界来回触发；它们不是长按的毫秒数。具体设备键名见<a href="#gamepad-keynames">手柄键名说明</a>。</td></tr><tr><td>触摸板鼠标速度／反转X、Y</td><td>影响支持的手柄触摸板转鼠标路径；反转改变移动方向。没有对应设备时不用填写，不能使普通无触摸板手柄获得触摸板。</td></tr></tbody></table>
+<details class="fold"><summary>查看映射高级设定默认值与阈值联动约束</summary><div class="fold-body">
+<p>鼠标 X／Y 速度范围 <code>1～99</code>（默认 <code>3</code>），轮询间隔 <code>1～99</code> 毫秒（默认 <code>2</code> 毫秒）；手柄扳机／摇杆三阈值默认 <code>50% / 30% / 15%</code>，且界面强制联动约束 <strong>释放 ≤ 轻按（轻推）≤ 重按（重推）</strong>；触摸板 X／Y 速度范围 <code>0.00～200.00</code>（步进 <code>0.10</code>，默认 <code>0.50</code>）；显示坐标点默认热键 <code>F8</code>（窗口）／<code>F9</code>（屏幕），均可选 <code>None</code> 关闭。</p>
+</div></details>
 </section>
 <section id="coordinate-markers" data-search="显示窗口内坐标点 显示屏幕内坐标点 F8 F9 坐标标记 与坐标采集区别">
 <h2>F8／F9坐标点，与坐标采集有什么区别？</h2>
@@ -533,13 +585,21 @@
 <h2>提示信息：位置、字体与显示时间</h2>
 <p>“通用设定”页的“提示信息”选择显示位置；“提示高级设定”编辑通用样式。开始映射、切换映射表等提示有助于确认当前状态，但不能代替检查实际映射结果。</p>
 <figure><button type="button" class="image-button"><img data-src="images/stage4-notification.png" alt="通用提示信息高级设定：字体、显示和淡入淡出时长、背景和边距、不透明度与偏移"></button><figcaption>图为样式编辑窗。提示气泡的内容和颜色还可能由当前Tab或具体操作决定，不是所有系统对话框都使用这一套样式。</figcaption></figure>
-<ol class="steps"><li>先选择容易看到、不遮住游戏关键信息的位置；不需要相应状态提示时可选择不显示。</li><li>调整字体、大小、粗细、斜体与颜色；再调整背景、圆角、文字边距及不透明度。字体较大时给足边距，不要只把时长设得很长。</li><li>用显示时长、淡入／淡出时长控制停留节奏；这些是毫秒，不是映射按键延时。X／Y偏移用于微调所选位置附近的显示。</li><li>关闭编辑窗，保存设定；下一次出现相关提示时观察实际效果。</li></ol>
+<ol class="steps"><li>先选择容易看到、不遮住游戏关键信息的位置；不需要相应状态提示时可选择不显示。</li><li>调整字体、大小、粗细、斜体与颜色；再调整背景、圆角、文字边距及不透明度。字体较大时给足边距，不要只把时长设得很长。</li><li>用显示时长、淡入／淡出时长控制停留节奏；这些是毫秒，不是映射按键延时。X／Y偏移用于微调所选位置附近的显示。</li><li>关闭编辑窗，保存设定；下一次出现相关提示时观察实际效果。字体旁提供恢复默认字体按钮；<strong>提示：软件内 17 类颜色选择按钮均支持右键点击选择“恢复默认颜色”</strong>（覆盖 Tab、悬浮窗、通知、准星、虚拟按钮面板与悬浮按钮常规配色；悬浮按钮自定义悬停色除外）。</li></ol>
+<details class="fold"><summary>查看提示信息高级设定默认值与范围</summary><div class="fold-body">
+<p>字号 <code>1～72</code>（默认 <code>16</code>），粗细支持 Light／Normal／Bold（默认 <code>Bold</code>）；显示时长默认 <code>3000</code> 毫秒、淡入 <code>0</code> 毫秒、淡出 <code>500</code> 毫秒（范围 <code>0～99999</code> 毫秒）；圆角默认 <code>5</code>、边距默认 <code>15</code>（范围 <code>0～1000</code>）；不透明度 <code>0.0～1.0</code>（默认 <code>1.0</code>）；偏移范围 <code>±5000</code>（默认 <code>0</code>）。</p>
+</div></details>
 </section>
-<section id="notification-custom" data-search="提示信息自定义 自定义通知 当前配置 Tab提示字体颜色 Tab提示背景色 不显示提示信息">
+<section id="notification-custom" data-search="提示信息自定义 自定义通知 当前配置 Tab提示字体颜色 Tab提示背景色 不显示提示信息 三态 半选 恢复默认颜色">
 <h2>只给一个配置或Tab使用不同提示</h2>
 <p>入口：“映射高级设定”→勾选“提示信息自定义”→“自定义设定”。在这里选择当前配置的提示位置与样式，不必改变其他配置的通用习惯。</p>
 <figure><button type="button" class="image-button"><img data-src="images/stage4-custom-notification.png" alt="提示信息自定义设定，标题包含当前配置全局按键映射，控件与通用样式一致"></button><figcaption>标题中的配置名帮助区分两个相似窗口：通用样式与当前配置自定义样式。</figcaption></figure>
-<p>Tab的“映射表设定”还提供提示字体色、背景色和“不显示提示信息”。它们针对该Tab的相关提示；不显示并不代表映射停止。当前配置的自定义样式、Tab颜色及单项提示各有作用，不要假设一处字体颜色能覆盖所有操作提示。</p>
+<p>Tab 的“映射表设定”还提供提示字体色、背景色（均支持右键恢复默认颜色）和<strong>三态复选框“不显示提示信息”</strong>（隐藏提示不等于停止映射）：</p>
+<div class="table-wrap"><table><thead><tr><th>勾选状态</th><th>开始映射提示</th><th>切换 Tab 提示</th></tr></thead><tbody>
+<tr><td>未勾选</td><td>显示</td><td>显示</td></tr>
+<tr><td>半选（中间态）</td><td>隐藏</td><td>仍显示</td></tr>
+<tr><td>全选</td><td>隐藏</td><td>隐藏</td></tr>
+</tbody></table></div>
 <div class="warning"><strong>高级设定改完，也需要保存。</strong><p>大多数设定窗直接更新当前内存设置；关窗不是撤销。要保留时点击“保存设定”，不要在未保存状态下切换配置或开始自动匹配。<a href="#save-before-switch">为什么必须先保存？</a></p></div>
 <div class="related"><a href="#overlays">准星、悬浮与面板 →</a><a href="#profile-save">配置保存与备份</a></div>
 </section>
@@ -558,6 +618,7 @@
 <figure><button type="button" class="image-button"><img data-src="images/stage4-crosshair.png" alt="十字准星设定：中心点大小和颜色，四方向线段、线宽线长不透明度及偏移"></button><figcaption>这是外观设定窗，不是游戏中的实际准星画面。只打开设定窗不会自动开启准星。</figcaption></figure>
 <p><code>Crosshair-Normal</code>绘制普通十字线；<code>Crosshair-TypeA</code>主要绘制较外侧的线段，形成中心留空的形状。位置结合当前匹配窗口客户区或默认屏幕区域计算；偏移用于微调，不是修改游戏内部瞄准逻辑。</p>
 <p>准星是外部叠加显示，不替游戏自动瞄准，也不保证满足所有游戏规则或全屏显示方式。测试结束后停止映射，核对准星已消失。</p>
+<details class="fold"><summary>查看十字准星默认值与范围</summary><div class="fold-body"><p>线宽 <code>1～500</code>（默认 <code>2</code>）、线长 <code>1～900</code>（默认 <code>30</code>）、线段不透明度默认 <code>200</code>、偏移范围 <code>±5000</code>（默认 <code>0</code>）。颜色按钮右键可恢复默认颜色。</p></div></details>
 </section>
 <section id="tab-image" data-search="映射表自定义图片 显示为托盘图标 图片间距 图标选择 Tab图片 选择自定义图片 删除图片">
 <h2>Tab自定义图片：提示、托盘和悬浮三种用途</h2>
@@ -568,7 +629,7 @@
 </section>
 <section id="floating-window" data-search="悬浮窗口设定 图片指示 大小 圆角 鼠标穿透 穿透切换键 F3 坐标基准点 屏幕窗口">
 <h2>悬浮窗口：显示图片，不是点击执行按钮</h2>
-<p>在“映射表设定”→“悬浮窗口设定”中，调整图片指示窗口的背景、大小、圆角、不透明度、坐标基准点及X／Y偏移。</p>
+<p>在“映射表设定”→“悬浮窗口设定”中，调整图片指示窗口的背景（支持 Alpha 透明通道）、大小、圆角、不透明度、坐标基准点（12 项：屏幕 6 方位＋窗口 6 方位）及 X／Y 偏移。</p>
 <figure><button type="button" class="image-button"><img data-src="images/stage4-floating-window.png" alt="悬浮窗口设定：背景、64大小、圆角、不透明度、屏幕左上角基准点和偏移、鼠标穿透及F3切换键"></button><figcaption>先定参考点，再调偏移。屏幕参考点与目标窗口参考点不是同一坐标系。</figcaption></figure>
 <p>“鼠标穿透”表示鼠标操作传到下面的窗口，避免图片挡住游戏；它不等于映射项的“原始按键穿透”。图示穿透切换键为F3，实际以当前设定为准。<strong>关闭鼠标穿透时</strong>，可在显示出来的悬浮窗口上直接<strong>左键拖动</strong>移动位置（无需按住Ctrl）、拖动<strong>右下角缩放柄</strong>调整尺寸，或按<strong>左Ctrl＋左键双击</strong>直接保存设定。</p>
 <p>此窗口与当前Tab及映射状态关联；没有有效图片或未启用显示时，不会因为打开设定窗就出现运行效果。若希望点图片执行动作，使用下面的悬浮按钮。</p>
@@ -577,9 +638,11 @@
 <h2>悬浮按钮：一条映射，一个独立按钮</h2>
 <ol class="steps"><li>先准备好一条可用映射，例如 <code>A → B</code>；打开该条“映射项设定”→“悬浮按钮设定”。</li><li>勾选“启用悬浮按钮”，填写易懂的标签；为空时使用原始按键名。希望开始时立即出现，勾选“映射开始时显示”。</li><li>设置尺寸、字体、普通／按下／锁定颜色及位置；按需要启用拖拽移动、置顶、提示和状态同步。</li><li>回到主窗口保存设定，再开始映射。用按钮触发这条映射；映射自身的连发、锁定、发送时机仍需同时考虑。</li></ol>
 <figure><button type="button" class="image-button"><img data-src="images/stage4-floating-button.png" alt="悬浮按钮设定完整窗口：基础、三种状态样式、悬停动画、样式代码、坐标与分组及恢复应用"></button><figcaption>图示尚未勾选启用，展示编辑项目；不是按钮已经在桌面运行的证明。可点击原图查看细项。</figcaption></figure>
-<table><thead><tr><th>设置组</th><th>怎样选择</th></tr></thead><tbody><tr><td>显示提示／同步显示按下状态</td><td>用于提示按钮对应内容和按下、锁定状态；颜色反馈不是输入一定到达游戏的回执。</td></tr><tr><td>鼠标穿透／穿透切换键</td><td>开启穿透后鼠标点不到按钮；需要点击操作时关闭穿透。相关切换键与当前Tab的悬浮窗口设置有共享关系，修改后两处一起核对。</td></tr><tr><td>尺寸、字体、边框与不透明度</td><td>分别调整普通、按下、锁定状态；先确保标签清晰，再追求装饰。</td></tr><tr><td>渐变与悬停效果</td><td>控制鼠标经过时的填充、光晕、对比与动画时长；不影响映射的按键保持时间。</td></tr><tr><td>样式码／复制／应用剪贴板样式码</td><td>复用按钮外观；不是复制整条映射或备份整个配置。应用前确认剪贴板是可信的按钮样式码。</td></tr><tr><td>坐标基准点与偏移</td><td>先选屏幕／目标窗口参考点，再设置X、Y。启用拖拽后可移动按钮；需要保留位置时再保存配置。</td></tr><tr><td>组ID／组内按钮同步移动</td><td>将相关按钮分组后一起移动；有Common参与时也要注意共通按钮的联动范围。先用少量按钮试排，避免一次带走不相关按钮。</td></tr><tr><td>拖拽中显示坐标（全局）</td><td>便于摆放时读数；是全局辅助选项，不是当前按钮输出的鼠标坐标。</td></tr></tbody></table>
+<table><thead><tr><th>设置组</th><th>怎样选择</th></tr></thead><tbody><tr><td>显示提示／同步显示按下状态</td><td>用于提示按钮对应内容和按下、锁定状态；颜色反馈不是输入一定到达游戏的回执。</td></tr><tr><td>鼠标穿透／穿透切换键</td><td>开启穿透后鼠标点不到按钮；需要点击操作时关闭穿透。相关切换键与当前Tab的悬浮窗口设置有共享关系，修改后两处一起核对。</td></tr><tr><td>尺寸、字体、边框与不透明度</td><td>分别调整普通、按下、锁定状态；先确保标签清晰，再追求装饰。</td></tr><tr><td>渐变与悬停效果</td><td>控制鼠标经过时的填充、光晕、动画时长及 4 种悬停对比模式（<code>Auto</code>／<code>Lighten</code>／<code>Darken</code>／<code>Custom</code>，选 <code>Custom</code> 时使用右侧自定义悬停色选择器）；不影响映射的按键保持时间。</td></tr><tr><td>样式码／复制／应用剪贴板样式码</td><td>以 <code>FBS1</code> 开头的文本复用按钮外观；不是复制整条映射或备份整个配置。应用前确认剪贴板是可信的按钮样式码。</td></tr><tr><td>坐标基准点与偏移</td><td>先选屏幕／目标窗口参考点，再设置X、Y。启用拖拽后可移动按钮；需要保留位置时再保存配置。</td></tr><tr><td>组ID／组内按钮同步移动</td><td>组 ID 范围 <code>1～999</code>（<code>0</code> 显示无分组），旁侧提供只读“组内按钮数量”与可选“组备注”。<strong>“组内按钮同步移动”仅对本次打开窗口生效</strong>（每次重开重置为未勾选），勾选后调整 X／Y 会将变化差值同步应用到同组按钮。</td></tr><tr><td>拖拽中显示坐标（全局）</td><td>便于摆放时读数；是全局辅助选项，不是当前按钮输出的鼠标坐标。</td></tr></tbody></table>
 <p>运行中的按钮可右键打开设定、复制／应用样式码、保存、移动、切换穿透／置顶或显示／隐藏。启用拖拽后，<strong>Ctrl＋左键拖动</strong>移动单个按钮；有组ID时可用<strong>Alt＋左键拖动</strong>联动组内按钮，也可先从右键菜单选择移动方式。普通左键点击用于触发映射，不要把它当成随意拖动的空白装饰。</p>
 <div class="callout"><strong>“应用／恢复”与“保存设定”分两层。</strong><p>设定修改会更新当前内存；“应用”把当前值设为本次可恢复的检查点。“恢复”返回本次打开或最近一次应用的检查点，不是读取磁盘备份。关闭窗口不保证撤销；想跨重启保留，仍要回主窗口保存。</p></div>
+<p class="small"><strong>布局提示：</strong>拖拽“悬浮按钮设定”窗口右侧边框可切换横向／纵向排版，该偏好随“保存设定”持久化。</p>
+<details class="fold"><summary>查看悬浮按钮默认值与数值范围</summary><div class="fold-body"><p>宽高 <code>4～640</code>（默认 <code>80×30</code>）、边框宽 <code>0～50</code>（默认 <code>1</code>，<code>0</code> 无边框）、圆角 <code>0～1000</code>（默认 <code>0</code>）、三态不透明度 <code>0.01～1.00</code>（默认 <code>1.00</code>）、字号 <code>1～72</code>（默认 <code>13</code>）、悬停效果／辉光 <code>0～200%</code>（默认 <code>100%</code>）、动画时长 <code>80～500</code> 毫秒（默认 <code>190</code> 毫秒）、偏移 <code>±50000</code>；“映射开始时显示”默认开启，“显示提示”默认关闭。</p></div></details>
 </section>
 <section id="floating-commands" data-search="ShowFButton HideFButton ShowAllFButtons HideAllFButtons 显示隐藏悬浮按钮 参数格式">
 <h2>用另一条映射显示／隐藏悬浮按钮</h2>
@@ -592,9 +655,10 @@
 <div class="callout"><strong><code>VButton{标签}</code>填在左侧“原始按键”。</strong><p>它是用鼠标点面板来触发的虚拟输入，不是虚拟手柄按键，也不是要发送给游戏的文字。右侧仍填写实际输出。</p></div>
 <ol class="steps"><li>原始按键选择或填写 <code>VButton{练习B}</code>，映射按键填 <code>B</code>，添加并核对。</li><li>打开“映射设定”→“虚拟按钮面板设定”，选择列数、最大行数、按钮大小、边距、字体和颜色；按需启用“映射开始时显示”、拖拽和置顶。</li><li>保存设定，开始映射。在面板上点击“练习B”，应触发对应的B映射；不需要按键盘上一个叫“练习B”的键。</li><li>停止映射后结束相应运行显示；布局和位置偏好与当前配置一起保存。</li></ol>
 <figure><button type="button" class="image-button"><img data-src="images/stage4-button-panel.png" alt="虚拟按钮面板设定：五种颜色、列数和行数、大小边距、显示拖拽置顶、字体、位置及恢复应用"></button><figcaption>设定窗用来编辑整块面板，不代表已经存在可显示的VButton条目。没有有效按钮时，要求显示也不会凭空创建面板内容。</figcaption></figure>
-<p>标签不能为空，例如 <code>VButton{开火}</code>；这类输入不能再拼接设备后缀、组合键或长按／双击时间标记。若某个VButton条目同时启用独立“悬浮按钮”，它以独立按钮显示，不再在面板重复显示。</p>
-<p>启用拖拽后，用<strong>Ctrl＋左键拖动</strong>移动整块面板，也可右键使用移动／设定等入口；普通左键用于点击按钮。最大行数限制同时显示的行数，按钮较多时注意面板滚动区域，不是超出行数就自动删除配置。</p>
-<p>右侧命令 <code>ShowVButtonPanel</code>、<code>HideVButtonPanel</code> 可由其他原始键触发，用于显示／隐藏面板。隐藏面板不等于停止映射，也不删除VButton配置。“应用／恢复”与悬浮按钮类似，只管理本次编辑检查点；最终仍需“保存设定”。</p>
+<p>标签不能为空，例如 <code>VButton{开火}</code>；在主窗口直接选通用项 <code>VButton</code> 添加时会自动分配首个未占用的 <code>VButton{Button1}</code>～<code>VButton{Button999}</code>（上限 999）。这类输入不能再拼接设备后缀、组合键或长按／双击时间标记。若某个 VButton 条目同时启用独立“悬浮按钮”，它以独立按钮显示，不再在面板重复显示。</p>
+<p>启用拖拽后，用<strong>Ctrl＋左键拖动</strong>移动整块面板；运行态面板右键菜单包含“虚拟按钮面板设定”“保存设定”“移动”3 项；普通左键用于点击按钮。最大行数限制同时显示的行数，按钮较多时注意面板滚动区域。</p>
+<p>右侧命令 <code>ShowVButtonPanel</code>、<code>HideVButtonPanel</code> 可由其他原始键触发，用于显示／隐藏面板。隐藏面板不等于停止映射，也不删除 VButton 配置。“应用／恢复”与悬浮按钮类似，只管理本次编辑检查点；最终仍需“保存设定”。</p>
+<details class="fold"><summary>查看虚拟按钮面板默认值与数值范围</summary><div class="fold-body"><p>列数 <code>1～20</code>（默认 <code>3</code>）、最大行数 <code>2～999</code>（默认 <code>10</code>）、圆角 <code>0～100</code>（默认 <code>0</code>）、不透明度 <code>0.10～1.00</code>（默认 <code>1.00</code>）、边距 <code>0～50</code>（默认 <code>2</code>）、按钮宽高 <code>4～640</code>（默认 <code>80×30</code>）、字号 <code>1～72</code>（默认 <code>12</code>）、偏移 <code>±50000</code>（默认 <code>50, 50</code>）；默认隐藏等待显示，默认允许拖拽与置顶。</p></div></details>
 <div class="related"><a href="#save-before-switch">离开前先保存</a><a href="#item-settings">返回映射项设定</a><a href="#gamepad">手柄与设备教程</a></div>
 </section>
 </article>
@@ -706,7 +770,7 @@
 <section id="virtual-special-names" data-search="vJoy完整命令 参数名称 限幅 半径 移动 自动扳机 鼠标转摇杆 左侧原始入口">
 <h2>参数命令与vJoy前缀例外</h2>
 <p>这些名称没有独立的实体按钮位置。需要参数的条目列出完整基础名称和可照做的例子；详细范围与行为由链接教程统一说明。</p>
-<table class="controller-keys"><thead><tr><th>图中位置／用途</th><th>完整名称（注意填写侧）</th><th>说明</th></tr></thead><tbody><tr><td>右侧：扳机限幅</td><td><a href="#virtual-analog"><code>vJoy-LT-Max</code></a><br><a href="#virtual-analog"><code>vJoy-RT-Max</code></a></td><td>例：<code>vJoy-LT-Max[150]</code>；限制最大按压。</td></tr><tr><td>右侧：摇杆半径</td><td><a href="#virtual-analog"><code>vJoy-LS-Radius</code></a><br><a href="#virtual-analog"><code>vJoy-RS-Radius</code></a></td><td>例：<code>vJoy-LS-Radius[150,U=100,R=200]</code>。</td></tr><tr><td>右侧：摇杆移动</td><td><a href="#virtual-move"><code>vJoy-LS-Move</code></a><br><a href="#virtual-move"><code>vJoy-RS-Move</code></a></td><td>例：<code>vJoy-RS-Move[X=-60,RY=-10]</code>；绝对／相对偏移。</td></tr><tr><td>右侧：Forza自动扳机</td><td><a href="#forza-keys"><code>vJoy-Key11(LT)_BRAKE</code></a><br><a href="#forza-keys"><code>vJoy-Key12(RT)_BRAKE</code></a><br><a href="#forza-keys"><code>vJoy-Key11(LT)_ACCEL</code></a><br><a href="#forza-keys"><code>vJoy-Key12(RT)_ACCEL</code></a></td><td>BRAKE为自动刹车，ACCEL为自动油门；依赖遥测。</td></tr><tr><td>右侧：Forza参数模板</td><td><a href="#forza-keys"><code>vJoy-Key11(LT)_BRAKE[]</code></a><br><a href="#forza-keys"><code>vJoy-Key12(RT)_BRAKE[]</code></a><br><a href="#forza-keys"><code>vJoy-Key11(LT)_ACCEL[]</code></a><br><a href="#forza-keys"><code>vJoy-Key12(RT)_ACCEL[]</code></a></td><td>列表中的空方括号是待填写模板，不能原样作为完整配置。例：<code>vJoy-Key12(RT)_ACCEL[INIT=100,THR=7]</code>。</td></tr><tr><td>左侧：鼠标转虚拟摇杆</td><td><a href="#mouse-virtual-stick"><code>vJoy-Mouse2LS</code></a><br><a href="#mouse-virtual-stick"><code>vJoy-Mouse2RS</code></a></td><td>虽然以vJoy开头，却在原始按键侧选择；左侧支持多鼠标设备后缀<code>@0～@9</code>，右侧同名映射项支持虚拟手柄目标后缀<code>@0～@3</code>（省略时默认0号）。</td></tbody></table>
+<table class="controller-keys"><thead><tr><th>图中位置／用途</th><th>完整名称（注意填写侧）</th><th>说明</th></tr></thead><tbody><tr><td>右侧：扳机限幅</td><td><a href="#virtual-analog"><code>vJoy-LT-Max</code></a><br><a href="#virtual-analog"><code>vJoy-RT-Max</code></a></td><td>例：<code>vJoy-LT-Max[150]</code>；限制最大按压。</td></tr><tr><td>右侧：摇杆半径</td><td><a href="#virtual-analog"><code>vJoy-LS-Radius</code></a><br><a href="#virtual-analog"><code>vJoy-RS-Radius</code></a></td><td>例：<code>vJoy-LS-Radius[150,U=100,R=200]</code>。</td></tr><tr><td>右侧：摇杆移动</td><td><a href="#virtual-move"><code>vJoy-LS-Move</code></a><br><a href="#virtual-move"><code>vJoy-RS-Move</code></a></td><td>例：<code>vJoy-RS-Move[X=-60,RY=-10]</code>；绝对／相对偏移。</td></tr><tr><td>右侧：Forza自动扳机</td><td><a href="#forza-keys"><code>vJoy-Key11(LT)_BRAKE</code></a><br><a href="#forza-keys"><code>vJoy-Key12(RT)_BRAKE</code></a><br><a href="#forza-keys"><code>vJoy-Key11(LT)_ACCEL</code></a><br><a href="#forza-keys"><code>vJoy-Key12(RT)_ACCEL</code></a></td><td>BRAKE为自动刹车，ACCEL为自动油门；依赖遥测。</td></tr><tr><td>右侧：Forza参数模板</td><td><a href="#forza-keys"><code>vJoy-Key11(LT)_BRAKE[]</code></a><br><a href="#forza-keys"><code>vJoy-Key12(RT)_BRAKE[]</code></a><br><a href="#forza-keys"><code>vJoy-Key11(LT)_ACCEL[]</code></a><br><a href="#forza-keys"><code>vJoy-Key12(RT)_ACCEL[]</code></a></td><td>列表中的空方括号是待填写模板，不能原样作为完整配置。例：<code>vJoy-Key12(RT)_ACCEL[INIT=100,THR=7]</code>。</td></tr><tr><td>左侧：鼠标转虚拟摇杆</td><td><a href="#mouse-virtual-stick"><code>vJoy-Mouse2LS</code></a><br><a href="#mouse-virtual-stick"><code>vJoy-Mouse2RS</code></a></td><td>虽然以vJoy开头，却在原始按键侧选择；左侧支持多鼠标设备后缀<code>@0～@9</code>，右侧同名映射项支持虚拟手柄目标后缀<code>@0～@3</code>（省略时默认0号）。</td></tr></tbody></table>
 <p><code>Mouse2vJoy-Hold</code>不以vJoy开头，是右侧用于保持鼠标所控摇杆偏移的<a href="#mouse-virtual-stick">辅助命令</a>。物理模拟量直连则使用左侧的<a href="#gamepad-special-inputs">Joy专用入口</a>。</p>
 </section>
 <section id="virtual-targets" data-search="虚拟手柄编号 @0 @1 @2 @3 多虚拟手柄 默认0号 4台">
@@ -725,6 +789,9 @@
 <p><code>vJoy-LS-Move</code> 控制左摇杆，<code>vJoy-RS-Move</code> 控制右摇杆。X／Y按中心参考设置位置；RX／RY在当前偏移上继续移动。</p>
 <table><thead><tr><th>例子</th><th>如何读</th></tr></thead><tbody><tr><td><code>vJoy-LS-Move[X=-60,Y=100]</code></td><td>以中心为参考，向左60、向下100</td></tr><tr><td><code>vJoy-RS-Move[RX=-6,RY=-10]</code></td><td>以当前位置为参考，继续向左6、向上10</td></tr><tr><td><code>vJoy-LS-Move[RX=6,Y=200]</code></td><td>水平方向相对增加6，垂直方向绝对设为下200</td></tr></tbody></table>
 <p>方向值按虚拟摇杆的-255～255偏移尺度理解，不是桌面像素；输出还可能受到半径限定等设置影响。相对指令重复发送会累积到边界，不能把它当作同一固定位置。先确认目标摇杆与回中策略，再用于长序列。</p>
+<details class="fold"><summary>查看 vJoy 参数校验细节</summary><div class="fold-body">
+<ul><li>目标后缀 <code>@0～@3</code> 同样适用于 <code>vJoy-LT/RT-Max</code>、<code>vJoy-LS/RS-Radius</code>、<code>vJoy-LS/RS-Move</code> 与 Forza 自动扳机，位置固定在 <code>[...]</code> 之后、<code>⏱</code> 之前。</li><li>参数关键字（<code>Radius</code> 的 <code>U/D/L/R</code>、<code>Move</code> 的 <code>X/Y/RX/RY</code>、Forza 的 <code>INIT/THR</code>）均<strong>大小写不敏感</strong>，同一键不可重复。</li><li><code>vJoy-LS/RS-Move</code> <strong>不可省略 <code>[...]</code></strong>，且同轴绝对与相对互斥（<code>X</code> 与 <code>RX</code> 互斥、<code>Y</code> 与 <code>RY</code> 互斥）。</li><li>轻推值、<code>LT-Max</code>／<code>RT-Max</code> 与 <code>Radius</code> 数值范围为 <code>0～255</code>、<strong>禁止前导零</strong>（<code>0</code> 本身合法）；<code>Radius</code> 与普通轻推省略 <code>[...]</code> 时默认 <code>255</code>。</li></ul>
+</div></details>
 </section>
 <section id="mouse-virtual-stick" data-search="vJoy-Mouse2LS vJoy-Mouse2RS Mouse2vJoy-Hold 回中延时 直控模式 锁定光标 X轴灵敏度 Y轴灵敏度">
 <h2>鼠标转摇杆：从低灵敏度与回中开始</h2>
@@ -891,7 +958,7 @@
 <h2>自动扳机格式与参数</h2>
 <p>右侧映射键可使用 <code>vJoy-Key11(LT)_BRAKE</code>、<code>vJoy-Key12(RT)_BRAKE</code>，或把末尾改为 <code>_ACCEL</code> 控制自动油门。LT／RT选择输出扳机，BRAKE／ACCEL选择控制含义；不要只看LT就认定一定是刹车。</p>
 <table><thead><tr><th>示例</th><th>含义</th></tr></thead><tbody><tr><td><code>vJoy-Key11(LT)_BRAKE</code></td><td>不带方括号时使用页面中的相应阈值和程序默认初始值</td></tr><tr><td><code>vJoy-Key11(LT)_BRAKE[INIT=150,THR=1]</code></td><td>为这一输出指定初始扳机值150和刹车阈值1</td></tr><tr><td><code>vJoy-Key12(RT)_ACCEL[INIT=100,THR=7]</code></td><td>为这一输出指定初始值100和油门阈值7</td></tr></tbody></table>
-<p><code>INIT</code>为整数0～255；<code>THR</code>为0.00001～1000，最多5位小数。带方括号时至少写一个参数；未写INIT使用程序默认初始值，未写THR使用该类型的默认阈值，不是当前页面另行改过的值。旧参数表中的THR范围0～10000不适用于当前校验，不能写0或10000。</p>
+<p><code>INIT</code> 为整数 <code>0～255</code>；<code>THR</code> 为 <code>0.00001～1000</code>，最多 5 位小数（除 <code>0.xxx</code> 外，<code>INIT</code> 与 <code>THR</code> 均禁止前导零且键不可重复）。带方括号时至少写一个参数；未写 <code>INIT</code>／<code>THR</code> 时使用程序内置默认值（<strong>不是</strong>当前页面另行改过的值）：刹车默认 <code>INIT=95</code>、<code>THR=1.00000</code>；油门默认 <code>INIT=191</code>、<code>THR=7.00000</code>。</p>
 <p>刹车控制参考轮胎滑移率，油门控制参考组合滑移指标；它们依据遥测调整扳机力度，不是按下后自动驾驶。车辆、路况和游戏辅助设置都会改变效果；不要把示例阈值视为调校建议。</p>
 </section>
 <section id="forza-troubleshooting" data-search="Forza没反应 遥测 数据包 端口冲突 自动刹车 抖动 油门失效">
@@ -904,7 +971,7 @@
 <article id="mcp" data-title="AI / MCP 控制">
 <header><p class="eyebrow">用自然语言配合 AI Agent 查询、编排与管理配置</p><h1>AI / MCP 控制</h1><p class="lead">QKeyMapper 64 位版本内置本地 MCP 接口，并在发布包根目录随附独立的 <code>qkeymapper_mcp.exe</code> 桥接程序。你可以把客户端接入配置交给 AI Agent 自动完成，同时将开启接口、核验身份、审批权限与最终保存牢牢掌握在自己手里。</p></header>
 
-<section id="mcp-overview" data-search="MCP AI Agent qkeymapper_mcp.exe 自动化 自然语言 自动配置 64位 Win10 Win11 Win7 x86 系统要求 分工">
+<section id="mcp-overview" data-search="MCP AI Agent qkeymapper_mcp.exe qkm_probe_ibinput 自动化 自然语言 自动配置 64位 Win10 Win11 Win7 x86 系统要求 分工">
 <h2>MCP 能做什么？先分清“AI 能帮的”与“必须你亲自点的”</h2>
 <p>启用并配对后，支持标准 stdio MCP 的 AI 客户端（如 Codex、Claude Code、Claude Desktop、Cursor、Antigravity、DeepSeek Harness 等）可以通过本机私有管道与 QKeyMapper 安全通信，按你授予的权限范围协助完成以下三类工作：</p>
 <ul><li><b>只读查看与排错：</b>读取当前配置、映射表、Tab、宏、忽略规则、界面与高级设定、运行状态及诊断信息，帮你解释复杂配置或排查为何映射未生效；在额外授权后也可受限截取软件内受支持窗口的画面。</li><li><b>协助编辑与整理（先预览，后应用，再保存）：</b>根据自然语言起草映射项、按键序列、宏、分类备注、Tab 与软件设定变更；每次修改都会先生成只读预览，经你确认后再应用到内存草稿，最后显式写入配置文件，也可按需导出配置或宏备份。</li><li><b>受控运行辅助（可选高权限）：</b>仅当你明确授予运行权限时，AI 才可在安全边界内辅助启停基础映射或对 IbInput 通道执行只读连接检查／受限探测。</li></ul>
@@ -1015,7 +1082,7 @@ args = []</code></pre></div>
 <figure><button type="button" class="image-button"><img data-src="images/mcp-control-pairing.png" alt="Agent / MCP 控制窗口展开“批准新的客户端”区域，显示剩余60秒倒计时、客户端名称、PID与创建时间、系统核实的程序路径和五项权限复选框"></button><figcaption>收到配对申请时的审批区域，拥有 60 秒倒计时。图中路径与 PID 为示例，批准前务必核对“系统核实的程序”。</figcaption></figure>
 
 <h3>60 秒内四步人工核验</h3>
-<ol class="steps"><li><b>优先核对“系统核实的程序”：</b>这一行由 Windows 操作系统直接查询真实进程路径得出，确认它就是你解压目录下的 <code>qkeymapper_mcp.exe</code>。上方的“客户端名称（自报）”仅作提示，不能单独作为身份凭据。</li><li><b>核对 PID 与创建时间：</b>确认发起时间与你刚刚在 AI 客户端中的操作吻合。</li><li><b>按最小权限原则勾选复选框：</b>默认只勾选必需的只读权限，其余四项按实际需要勾选（含义见下表）。日常让 AI 帮你配按键时，<b>固定单目标模式</b>通常只勾“更改映射与软件设定”即可；使用<b>零参数模式</b>则需同时勾选“显示窗口”（用于展示黄色确认外框），不必一开始就勾“开始与停止映射”。</li><li><b>点击“批准选定权限”：</b>点击后倒计时即停并完成加密握手；如来源可疑直接点 <b>拒绝</b>，或超过 60 秒自动作废。</li></ol>
+<ol class="steps"><li><b>优先核对“系统核实的程序”：</b>这一行由 Windows 操作系统直接查询真实进程路径得出，确认它就是你解压目录下的 <code>qkeymapper_mcp.exe</code>。上方的“客户端名称（自报）”仅作提示，不能单独作为身份凭据。</li><li><b>核对 PID 与创建时间：</b>确认发起时间与你刚刚在 AI 客户端中的操作吻合。</li><li><b>按最小权限原则勾选复选框：</b>默认只勾选必需的只读权限，其余四项按实际需要勾选（鼠标悬停在审批区各权限复选框上也可现场查看边界提示，完整含义见下表）。日常让 AI 帮你配按键时，<b>固定单目标模式</b>通常只勾“更改映射与软件设定”即可；使用<b>零参数模式</b>则需同时勾选“显示窗口”（用于展示黄色确认外框），不必一开始就勾“开始与停止映射”。</li><li><b>点击“批准选定权限”：</b>点击后倒计时即停并完成加密握手；如来源可疑直接点 <b>拒绝</b>，或超过 60 秒自动作废。</li></ol>
 
 <div class="table-wrap"><table><thead><tr><th>权限复选框</th><th>允许 AI 做什么</th><th>建议勾选时机</th></tr></thead><tbody>
 <tr><td>读取状态与设定（必需）</td><td>读取配置、映射表、宏、状态与诊断信息，以及导出备份。</td><td>必需项，默认已勾选且不可取消。</td></tr>
@@ -1471,11 +1538,17 @@ args = []</code></pre></div>
 <tr><td><a href="#forza-keys"><code>vJoy-Key11(LT)_BRAKE／vJoy-Key12(RT)_ACCEL</code></a></td><td>映射；LT／RT及BRAKE／ACCEL可组合，依赖遥测</td></tr>
 <tr><td><a href="#forza-keys"><code>vJoy-Key12(RT)_ACCEL[INIT=100,THR=7]</code></a></td><td>映射；INIT整数0～255，THR为0.00001～1000、最多5位小数</td></tr>
 </tbody></table></section>
+<section id="format-prefixes-hotkeys" data-search="发送前缀 热键前缀 $ 💾 $💾 ↓ ↑ ↕ ⇧ ⇳ ⇵ ！ 透传 记住表名"><h2>发送前缀与软件热键前缀</h2><table><thead><tr><th>写法示例（点击看说明）</th><th>填写位置与要点</th></tr></thead><tbody>
+<tr><td><a href="#command-prefixes"><code>↓B／↑B／↕B／⇧B／⇳B／⇵B</code></a></td><td>映射键前；单独按下／抬起／状态反转／强制释放／单次按抬（固定约 20ms）</td></tr>
+<tr><td><a href="#command-prefixes"><code>！B</code></a></td><td>映射键前；全角感叹号，后覆盖／排除（禁用于多步序列）</td></tr>
+<tr><td><a href="#display-switch"><code>$L-Ctrl+F6／$L-Ctrl+`</code></a></td><td>软件热键前；触发开始／停止或显示切换时透传原键不拦截</td></tr>
+<tr><td><a href="#table-tabs"><code>💾L-Ctrl+1／$💾L-Ctrl+1</code></a></td><td>Tab 热键前；记住切换后的 Tab 名，联用时 <code>$</code> 必须在 <code>💾</code> 之前</td></tr>
+</tbody></table></section>
 </article>
 <article id="shortcuts" data-title="快捷键与操作速查"><header><p class="eyebrow">按操作位置查 · 不要混成全局热键</p><h1>快捷键与操作速查</h1><p class="lead">软件热键、表格编辑键、录制控制键和网页阅读键各有作用范围。输入框、单元格正在编辑或程序处于映射运行状态时，处理可能不同。</p></header>
 <section id="shortcut-safety" data-search="快捷键大全 L-Ctrl+F6 L-Ctrl+` 停止映射 显示切换 无法点击 F11 F12">
-<h2>先记住开始／停止与显示切换</h2><table><thead><tr><th>默认键</th><th>用途</th><th>注意</th></tr></thead><tbody><tr><td><code>L-Ctrl+F6</code></td><td>开始／停止映射</td><td>只用左Ctrl；同键复用，停止后别反复按。改过热键时以当前配置为准。</td></tr><tr><td><code>L-Ctrl+`</code></td><td>显示切换</td><td>反引号通常在数字1左侧；在“通用设定”核对实际热键。显示窗口不等于停止映射。</td></tr><tr><td><code>F11</code>／<code>F12</code></td><td>录制窗开始／停止录制</td><td>不是整个映射的开始／停止键。</td></tr></tbody></table><p>系统、其他软件或游戏可能占用热键；先在普通桌面练习。模态框应先正常确认／取消。<a href="#emergency">鼠标不能点击时的处理</a>不等于驱动故障恢复。</p></section>
-<section id="shortcut-table" data-search="Ctrl+S F5 Ctrl+N Ctrl+D Ctrl+C Ctrl+V Ctrl+Shift+V Ctrl+Up Ctrl+Down Ctrl+Home Ctrl+End Shift Enter Delete">
+<h2>先记住开始／停止与显示切换</h2><table><thead><tr><th>默认键</th><th>用途</th><th>注意</th></tr></thead><tbody><tr><td><code>L-Ctrl+F6</code></td><td>开始／停止映射</td><td>只用左Ctrl；同键复用，停止后别反复按。改过热键时以当前配置为准。</td></tr><tr><td><code>L-Ctrl+`</code></td><td>显示切换</td><td>反引号通常在数字1左侧；在“通用设定”核对实际热键。显示窗口不等于停止映射。</td></tr><tr><td><code>F11</code>／<code>F12</code></td><td>录制窗开始／停止录制</td><td>不是整个映射的开始／停止键。</td></tr></tbody></table><p>在显示切换、开始／停止或 Tab 切换热键前加 <code>$</code> 可透传原键不拦截（Tab 热键还支持 <code>$💾</code> 兼顾记住表名）。系统、其他软件或游戏可能占用热键；先在普通桌面练习。<a href="#emergency">鼠标不能点击时的处理</a>不等于驱动故障恢复。</p></section>
+<section id="shortcut-table" data-search="Ctrl+S Ctrl+F Ctrl+R F5 Ctrl+N Ctrl+D Ctrl+C Ctrl+V Ctrl+Shift+V Ctrl+Up Ctrl+Down Ctrl+Home Ctrl+End Add New Save & Start 常用项 最近使用 中键追加 Shift Enter Delete">
 <h2>主窗口与映射表</h2><table><thead><tr><th>操作</th><th>按键／方式</th><th>作用范围</th></tr></thead><tbody>
 <tr><td>保存配置</td><td>Ctrl+S</td><td>空闲状态；原始按键捕获框获得焦点时会避让录入。失败需看提示，不等于自动保存。</td></tr>
 <tr><td>刷新进程／设备信息</td><td>F5</td><td>主窗口空闲状态，不是重装驱动。</td></tr>
@@ -1486,11 +1559,15 @@ args = []</code></pre></div>
 <tr><td>移到顶部／底部</td><td>Ctrl+Home／Ctrl+End；Ctrl+Shift+Up／Down</td><td>在表格选择条目后；保存设定才长期保留。</td></tr>
 <tr><td>连续多选</td><td>Shift配合行选择／连续拖选</td><td>非连续条目可分批操作；先确认高亮范围。</td></tr>
 <tr><td>打开当前映射项／删除选中项</td><td>Enter／Delete</td><td>表格焦点下的可见有效选区；直接双击方式取决于通用高级设置。</td></tr>
+<tr><td>临时变为 Add New／Save &amp; Start</td><td>按住 Ctrl</td><td>主窗口空闲且激活时；分别对应快速插入 <code>A → A</code> 并编辑，以及保存并开始映射。</td></tr>
+<tr><td>选键下拉框：常用项／最近使用／复制</td><td>Ctrl+F／Ctrl+R／Ctrl+C</td><td>展开原始／映射按键下拉列表时（最近使用最多保留 20 条）；“映射项设定”内鼠标中键点击可直接追加键名（映射侧按住 Ctrl 切换 <code>+</code>／<code>»</code>）。</td></tr>
+<tr><td>设定列表键盘排序</td><td>Ctrl+↑／↓；Ctrl+Home／End</td><td>设定下拉列表展开后（亦支持 Ctrl+Shift+↑／↓ 移至首尾）。</td></tr>
+<tr><td>映射项设定快捷更新</td><td>Enter</td><td>在三个键名输入框中按下时，以当前焦点框优先触发“映射更新”。</td></tr>
 </tbody></table><p><a href="#tables">映射表完整操作</a>、<a href="#table-copy">复制与插入模式</a>、<a href="#table-order">排序与保存</a>。运行中或控件禁用时，不应当通过模拟按键强行触发编辑。</p></section>
 <section id="shortcut-editors" data-search="序列编辑 快捷键 宏列表 Ctrl+Z Ctrl+Y Ctrl+F Ctrl+Shift+F F2 Home End Backspace Space 取消选区">
 <h2>序列编辑与宏列表</h2><ul><li>序列表：Ctrl+Z撤销、Ctrl+Y恢复；正在编辑单元格时由文本编辑器处理，不能当作整张主映射表的全局撤销。</li><li>序列／宏表中的Ctrl+Up／Down调整位置，Ctrl+Home／End及Ctrl+Shift+Up／Down移到首尾；Home／End选择首尾，Delete删除，Enter载入当前条目，F2进入可编辑单元格。</li><li>这些表中，Backspace／Space在非单元格编辑状态可清除高亮；不是删除映射的通用快捷键。</li><li>序列表Ctrl+C复制，Ctrl+V粘贴；Ctrl+Shift+V反向插入。Ctrl+F使用复制列表执行插入，不是打开网页式搜索；Ctrl+Shift+F使用相反插入方向。</li><li>宏列表的同名更新、内存改动及保存仍遵守<a href="#macros">宏教程</a>，不要套用普通文本编辑器的全部习惯。</li></ul></section>
 <section id="shortcut-mouse" data-search="左Ctrl左键 左Alt左键 坐标拾取 Ctrl双击 进程名 悬浮按钮 Ctrl拖动 Alt拖动">
-<h2>鼠标操作与坐标采集</h2><ul><li>屏幕点采集：按住左Ctrl，再点鼠标左键；窗口点采集：左Alt＋左键，需要正确的目标窗口。先读<a href="#mouse-picker">拾取步骤及取消</a>，不要在真实游戏中盲试。</li><li>进程列表双击读取信息；Ctrl配合双击的区别见<a href="#window-process-list">进程列表</a>。</li><li>关闭鼠标穿透后的悬浮窗口支持直接左键拖动移动、拖动右下角缩放柄调整尺寸及左Ctrl＋左键双击保存设定；悬浮按钮的Ctrl／Alt拖动另有条件，详见<a href="#floating-window">悬浮窗口</a>及<a href="#floating-buttons">悬浮按钮</a>，不能当作所有窗口通用操作。</li><li>物理手柄下拉列表展开并高亮某台设备时，F2可切换该设备陀螺仪启用状态；不会把F2变成全局录制键，设备也必须支持传感器。</li></ul></section>
+<h2>鼠标操作与坐标采集</h2><ul><li>屏幕点采集：按住 <kbd>左Ctrl</kbd>＋鼠标左键；窗口点采集：<kbd>左Alt</kbd>＋鼠标左键。使用“坐标采集”悬浮窗拖拽取点后按 <kbd>Ctrl+C</kbd> 复制坐标，按右键或 <kbd>Esc</kbd> 取消／关闭。先读<a href="#mouse-picker">拾取步骤</a>。</li><li>进程列表双击读取信息；Ctrl配合双击的区别见<a href="#window-process-list">进程列表</a>。</li><li>关闭鼠标穿透后的悬浮窗口支持直接左键拖动移动、拖动右下角缩放柄调整尺寸及左Ctrl＋左键双击保存设定；悬浮按钮的Ctrl／Alt拖动另有条件，详见<a href="#floating-window">悬浮窗口</a>及<a href="#floating-buttons">悬浮按钮</a>，不能当作所有窗口通用操作。</li><li>物理手柄下拉列表展开并高亮某台设备时，<kbd>F2</kbd> 可切换该设备陀螺仪启用状态。</li><li>在系统托盘图标上<strong>左键双击</strong>可快速切换显示／隐藏主窗口；在软件内 17 类颜色选择按钮上<strong>右键</strong>可“恢复默认颜色”。</li></ul></section>
 <section id="shortcut-manual" data-search="手册搜索 / Ctrl+K Escape Esc 图片放大 灯箱 切换 本页目录 抽屉 上一章 下一章 锚点 链接 筛选 Tab 浏览器 后退 返回 顶部 打印 打印全部 离线">
 <h2>这本手册怎么操作？</h2><p>按 <kbd>/</kbd> 或 <kbd>Ctrl+K</kbd> 聚焦搜索，支持用<strong>空格分隔多个关键词</strong>并按相关度排序、高亮匹配片段；可用 <kbd>↑</kbd>／<kbd>↓</kbd> 与 <kbd>Enter</kbd> 选择结果。桌面端点击结果后会保留搜索列表方便连续排查，点击“清除／返回目录”或按 <kbd>Esc</kbd> 恢复章节目录；左侧目录分组支持点击折叠。</p><p>宽屏右侧自动显示“本页目录”并随滚动高亮当前小节，较窄窗口可在章首展开“本页目录”，手机或极窄窗口点击左上角“目录”打开抽屉。鼠标悬停在各小节标题上可点击 <code>#</code> 复制直达链接；按键名称、参数索引、排错与术语页顶部均提供“本页筛选”即时过滤表格行。</p><p>章末提供“上一章／下一章”顺序翻页；右下角“返回”恢复跳转前的阅读位置，“顶部”快速回到章首。点击图片可放大查看原图与图注，支持双击切换适应／原尺寸、<kbd>←</kbd>／<kbd>→</kbd> 切换同章图片、点击暗色背景或按 <kbd>Esc</kbd> 关闭。直接调用浏览器打印仅输出<strong>当前章节</strong>，需要整本打印时请点击左侧栏底部的“打印全部章节”。</p></section></article>
 <article id="troubleshooting" data-title="常见问题与排错"><header><p class="eyebrow">从症状找到最短排查路径</p><h1>常见问题与排错</h1><p class="lead">先停止映射，保留当前配置与备份，再每次只改变一个条件。普通改键优先在空白记事本或测试工具中验证，不用安装驱动来排查所有问题。</p></header>
@@ -1515,8 +1592,16 @@ args = []</code></pre></div>
 <h2>已知问题：手柄左键操作标题栏后卡住</h2>
 <p>将物理手柄原始键映射为鼠标左键时，避免用该输入点击QKeyMapper标题栏的关闭、最小化、最大化区域。已知现象与切换前台的处理提示集中在<a href="#gamepad-stick-mouse">手柄转鼠标说明</a>；不要把它当作所有界面卡死的原因或恢复保证。</p>
 </section>
-<section id="faq-report" data-search="反馈问题 求助 Bug 复现 日志 隐私 截图 版本 Qt5 Qt6 Windows">
-<h2>求助前准备什么？</h2><p>提供软件版本与Qt5／Qt6／x86／x64、Windows版本、最小复现步骤、当前配置／Tab、实际按键、预期与实际结果。说明是否仅游戏内失败、是否开启自动匹配、相关驱动与设备条件。必要时附一条已去除隐私的映射码或最小示例。</p><p>截图和日志先检查进程窗口标题、路径、设备信息、聊天及文本发送内容；不要公开整份含隐私的配置。普通Release用于日常使用与性能观察，diagnostic日志只作开发调查，不能用写盘版本代表普通版性能。</p></section></article>
+<section id="faq-diagnostics" data-search="崩溃 闪退 卡死 疑似卡死 无响应 诊断 转储 dump dmp MiniDump QKeyMapperCrashReporter CrashReporter QKM_Diag CrashDiagnostics 日志 轮转 100MB log">
+<h2>程序崩溃或疑似卡死怎么办？（内置诊断）</h2>
+<p>QKeyMapper 默认启用独立的本地异常诊断工具 <strong><code>QKeyMapperCrashReporter.exe</code></strong>。部署或移动软件时，请务必将其与同架构的 <code>QKeyMapper.exe</code> 保留在<strong>同一目录</strong>（不要只复制单个主程序文件）。</p>
+<ul><li><strong>何时自动采集：</strong>程序发生崩溃时会立即采集；疑似卡死监控默认阈值为主程序启动 <code>120</code> 秒、运行中心跳 <code>30</code> 秒、退出 <code>60</code> 秒（系统休眠或附加调试器时自动暂停判定；单次运行最多尝试 3 次、间隔不少于 10 分钟，心跳恢复 60 秒后重新布防）。采集时会出现非阻塞状态提示（不受关闭映射通知影响），不会自动强杀或重启主程序。</li><li><strong>文件位置与保留数量：</strong>诊断文件优先写入程序目录下的 <strong><code>log\</code></strong> 文件夹（仅当创建失败时兜底到主程序目录），命名形如 <code>QKM_Diag_v1_&lt;UTC日期时间&gt;_&lt;PID&gt;_&lt;序号&gt;_&lt;Crash|Hang&gt;</code>，包含成对的 <code>.dmp</code>（写入中为 <code>.partial</code>）与 UTF-8 <code>.txt</code> 概要信息；正常启动后自动保留最近 <strong>10 组</strong>。</li><li><strong>纯本地与隐私提醒：</strong>所有诊断文件<strong>仅保存在本地，绝不会自动上传</strong>。由于 <code>.dmp</code>／<code>.txt</code> 可能包含路径、线程栈与内存信息，分享到 QQ 群或提交反馈前请先自行确认；反馈时建议<strong>成对提供 <code>.dmp</code> 与 <code>.txt</code></strong> 并附上精确版本号与架构（如 <code>Qt6_x64</code>）。</li></ul>
+<details class="fold"><summary>高阶：关闭／调整卡死监控超时，以及文件日志轮转上限</summary><div class="fold-body">
+<ul><li><strong><code>keymapdata.ini</code> 的 <code>[General]</code> 可选键（重启生效）：</strong>设置 <code>CrashDiagnosticsHangEnabled=false</code>（或 <code>0</code>）可关闭疑似卡死采集（关闭后仍保留崩溃采集）；设置 <code>CrashDiagnosticsHangTimeoutSeconds=30</code> 可调整运行心跳超时（范围 <code>10～600</code> 秒，非法值回退 <code>30</code>）。</li><li><strong>带文件日志的排查版本：</strong>日志位于 <code>log\QKeyMapper.log</code>，单文件达到 <code>100 MB</code> 时自动归档为 <code>QKeyMapper_yyyyMMdd_HHmmss_zzz.log</code>，最多保留 <code>10</code> 个文件（总上限约 <code>1 GB</code>）。排查版因持续写盘，不适合用于日常性能对比。</li></ul>
+</div></details>
+</section>
+<section id="faq-report" data-search="反馈问题 求助 Bug 复现 日志 崩溃日志 dump 隐私 截图 版本 Qt5 Qt6 Windows">
+<h2>求助前准备什么？</h2><p>提供软件版本与 Qt5／Qt6／x86／x64、Windows 版本、最小复现步骤、当前配置／Tab、实际按键、预期与实际结果。说明是否仅游戏内失败、是否开启自动匹配、相关驱动与设备条件；若涉及崩溃或无响应，可附上 <code>log\</code> 下对应的成对 <code>.dmp</code> 与 <code>.txt</code>（见上节<a href="#faq-diagnostics">内置诊断</a>）。必要时附一条已去除隐私的映射码或最小示例。</p><p>发送截图、日志或配置前，请先检查并遮盖进程窗口标题、个人路径、设备信息、聊天及文本发送内容；不要直接公开整份含隐私的配置。</p></section></article>
 <article id="glossary" data-title="术语速查">
 <header><p class="eyebrow">随时查阅 · 把名字变成操作</p><h1>术语速查</h1><p class="lead">先看一句话解释，再回到对应教程。这里区分容易混淆的概念，完整名称见<a href="#keynames">按键速查</a>，语法见<a href="#parameters">参数索引</a>。</p></header>
 <section id="terms-input" data-search="原始按键 触发按键 映射按键 输出 透传 穿透 屏蔽 抬起映射 组合键 序列 长按 双击">
@@ -1576,7 +1661,7 @@ args = []</code></pre></div>
 <h2>QQ群咨询：906963961</h2>
 <p>在QQ中搜索群号<strong>906963961</strong>（QKeyMapper用户群），或使用QQ扫描下方二维码。群号与二维码可离线查看，申请加群和交流需要联网。</p>
 <figure><button type="button" class="image-button"><img data-src="images/QKeyMapper_QGroup_Number.png" alt="QKeyMapper用户群二维码，群号906963961" width="357" height="375"></button><figcaption>QKeyMapper用户群：906963961。图片可点击放大；二维码不可用时，改用群号搜索。</figcaption></figure>
-<p>求助时先按<a href="#faq-report">问题反馈清单</a>提供软件／系统版本、实际按键、预期与实际结果，以及最小复现步骤。截图、日志与配置先去除隐私；查找测试工具时使用<a href="#testing-tools">完整工具名</a>。</p>
+<p>求助时先按<a href="#faq-report">问题反馈清单</a>准备版本与复现步骤；遇到崩溃或疑似卡死时见<a href="#faq-diagnostics">内置诊断文件位置</a>。截图、日志与配置请先去除隐私；查找测试工具时使用<a href="#testing-tools">完整工具名</a>。</p>
 </section>
 </article>
 
