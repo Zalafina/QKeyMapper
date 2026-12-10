@@ -1,6 +1,9 @@
 # 手册功能覆盖表
 
-当前新增范围：v1.2 AI / MCP 控制正式版（2026-12-08 首次接入与单实例引导修订，保持 v1.2、更新核对日期为 2026-12-08，源码核对基线 `52629700`、`v1.5.0.20261018 + IbInput + MCP`，软件仍显示 `v1.5.0.20261018`）。状态只描述文档覆盖；用户已审阅批准完整修订稿、正式发布 HTML 生成及本地提交，正式副本已从同一维护源生成并随维护源本地提交（不推送）。未改原有各功能的产品／硬件验收结论。
+当前新增范围：v1.2（正式版，2026-12-10，源码基线 `c4b07508`，软件仍显示 `v1.5.0.20261018`）。已完成 Phase 1 P0 纠错并按授权同步生成正式发布副本及本地提交（`1,980,846` 字节、`SHA256` 前 8 位 `46BC432A`、240 锚点、57 处内嵌 PNG，不推送）。状态只描述文档覆盖，未改原有各功能的产品／硬件验收结论。
+
+- **2026-12-10 Phase 1（P0 纠错与基线对齐，已发布）**：修复 `#faq-devices` 未定义 `.callout danger` 样式（并统一 5 处 `.callout warning` 为 `.warning`）；修复 `@media print` 改为仅打印当前可见章节与 `#shortcut-manual` 一致；更正 `#shortcut-mouse`／`#floating-window` 悬浮窗直接左键拖动、缩放柄与左 Ctrl＋左键双击保存；在 `#sequence-basics`／`#add-trigger`／`#format-rules`／`#format-sequence` 补充 `⏱(min~max)` 随机区间语法及源码边界；修正 `#virtual-special-names`／`#mouse-virtual-stick`／`#gamepad-virtual`／`#format-virtual` 中 `vJoy-Mouse2LS/RS` 与 `Joy-*_2vJoy*` 双侧 `@` 后缀说明；明确 `#sequence-controls`／`#floating-commands`／`#format-sequence` 中 `KeySequence*(R✖500)` 与 `Unlock/ShowFButton/HideFButton(R✖)` 双击毫秒相反规则并补列无参 `KeySequenceToggle`；修正 `#commands` 错位 `.related`、`#add-controls` 错链 `#keynames`、3 处过期将来时草稿句、`#faq-first` 漏提 `IbInput`、4 处死属性 `data-full`、`style.css` 冗余 `.planned` 与失效 `.search-box > kbd`、`#shortcut-table` 空行，并在 `#sample-limits` 注明混合截图来源；更新 `build.py` `REVIEW_DATE` 为 `2026-12-10`。
+- **2026-12-10 主图标 PNG 同步（`c4b07508`，已发布提交）**：配合 `QKeyMapper/image/QKeyMapper.ico` 更新替换 `images/QKeyMapper_icon_128px.png`（`26,463` 字节）与备用 `images/QKeyMapper_icon_256px.png`（`90,564` 字节）；发布 HTML 为 `1,975,905` 字节（`SHA256` 前 8 位 `D94FCB0E`，240 锚点、57 处内嵌 PNG）。
 
 ## AI / MCP 控制
 

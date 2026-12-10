@@ -1,6 +1,18 @@
 # 中文使用手册维护说明
 
-当前手册：v1.2（正式版），2026-12-09（2026-12-10 同步更新内嵌软件标识与 favicon PNG）。MCP 章节已完成启停映射精确边界、手动停止后编辑全局映射及已绑定主窗无黄框唤出／消框说明修订（版本保持 v1.2、核对日期更新为 2026-12-09，源码核对基线 `05c1a743`、`v1.5.0.20261018 + IbInput + MCP`，软件仍显示 `v1.5.0.20261018`）。用户已审阅批准修订稿、正式发布 HTML 生成及本地提交；发布副本已从同一维护源生成，不推送。
+当前手册：v1.2（正式版），核对日期 `2026-12-10`（软件仍显示 `v1.5.0.20261018`，源码基线 `c4b07508`）。已完成全册优化 **Phase 1（P0 纠错、样式修复与基线对齐）** 并经用户批准生成 `readme/QKeyMapper使用手册.html` 与本地提交（不推送）。
+
+## 全册优化 Phase 1：P0 纠错与基线对齐（2026-12-10，已发布）
+
+基于 `c4b07508` 对照当前源码完成 8 项 P0 修复（保留全部 240 个既有稳定锚点、57 处内嵌 PNG、零新增外部依赖）：
+- 修复 `#faq-devices` 的 Interception 重装系统警告使用未定义 `.callout danger` 导致退化为普通蓝色提示框的缺陷，并将全部 5 处 `.callout warning` 统一为 `.warning`；清理 `style.css` 冗余 `.planned` 与失效 `.search-box > kbd`。
+- 修正 `@media print` 去除强制显示全部 `<article>`，使打印行为与 `#shortcut-manual`“打印当前章节”描述一致（Phase 2 再追加可选“打印全册”入口）。
+- 补全 `#sequence-basics`、`#add-trigger`、`#format-rules`、`#format-sequence` 的 `⏱(min~max)` 随机区间语法及源码边界（`A⏱(50~70)`、`NONE⏱(100~300)`、英文 `()` 与 `~`、闭区间整数 `1～999999`、禁前导零、仅 `KEY_DOWN` 生效、`⇵` 先按约 20ms 后等待、单步含 `⏱` 禁连发／锁定、需在映射项／序列／宏编辑框手动输入、且全仓仅 `⏱` 支持随机区间）。
+- 更正 `#shortcut-mouse` 与 `#floating-window`：关闭鼠标穿透后支持直接左键拖动（无需 Ctrl）、拖动右下角缩放柄改尺寸及左 Ctrl＋左键双击保存设定。
+- 修正 `#virtual-special-names`、`#mouse-virtual-stick`、`#gamepad-virtual`、`#format-virtual` 中 `vJoy-Mouse2LS/RS` 与 `Joy-*_2vJoy*` 支持左侧 `@0～@9`、右侧同名映射项 `@0～@3`（省略默认 0 号）。
+- 明确 `#sequence-controls`、`#floating-commands`、`#format-sequence` 中两组命令相反的双击规则（`KeySequence*(R✖500)` 须保留精确毫秒，`Unlock/ShowFButton/HideFButton(R✖)` 禁止带毫秒），并补列无参 `KeySequenceToggle`。
+- 将 `#commands` 错位插在章中的 `.related` 移至章末；修正 `#add-controls` 错链 `#keynames`、3 处残留将来时草稿句（L139／L216／L516 及 L517 补链）、`#faq-first` 漏提 `IbInput`、4 处无效 `data-full` 与 `#shortcut-table` 空行；在 `#sample-limits` 注明部分截图可能保留早期主图标或少量次要布局差异。
+- 同步 `build.py` 的 `REVIEW_DATE = '2026-12-10'` 及 `coverage.md` 的 2026-12-09／2026-12-10 滞后基线。
 
 ## 主图标同步更新（2026-12-10）
 
