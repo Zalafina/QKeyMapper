@@ -16,11 +16,22 @@ struct SendInputProbeState {
     QMutex mutex;
     QList<WORD> downVks;
     QList<WORD> upVks;
+    QList<WORD> ibDownVks;
+    QList<WORD> ibUpVks;
+    QStringList trace;
     WORD breakKey = 0;
     int breakValue = 0;
     bool breakOnDown = false;
     WORD failNextUpKey = 0;
 };
+
+static QString probeVkTag(WORD vk)
+{
+    if ((vk >= '0' && vk <= '9') || (vk >= 'A' && vk <= 'Z')) {
+        return QString(QChar::fromLatin1(static_cast<char>(vk)));
+    }
+    return QStringLiteral("0x%1").arg(vk, 2, 16, QLatin1Char('0')).toUpper();
+}
 
 // Kept outside SendInputProbeState to satisfy strict clang-analyzer-webkit checks; always guarded by sendInputState().mutex.
 QAtomicInt *sendInputBreakFlag = nullptr;
@@ -52,15 +63,39 @@ FakerInputProbeState &fakerInputState()
 }
 #endif
 }
-Send::Error __stdcall qkmProbeIbSendInit(Send::SendType, Send::InitFlags, void *) { ++initCalls; return Send::Error::Success; }
-void __stdcall qkmProbeIbSendDestroy() { ++destroyCalls; }
+Send::Error __stdcall qkmProbeIbSendInit(Send::SendType, Send::InitFlags, void *)
+{
+    ++initCalls;
+    auto &state = sendInputState();
+    QMutexLocker locker(&state.mutex);
+    state.trace.append(QStringLiteral("IbInit"));
+    return Send::Error::Success;
+}
+void __stdcall qkmProbeIbSendDestroy()
+{
+    ++destroyCalls;
+    auto &state = sendInputState();
+    QMutexLocker locker(&state.mutex);
+    state.trace.append(QStringLiteral("IbDestroy"));
+}
 UINT WINAPI qkmProbeIbSendInput(UINT count, LPINPUT inputs, int size)
 {
     ++ibInputCalls;
     if (!inputs || size != sizeof(INPUT)) return 0;
+    auto &state = sendInputState();
+    QMutexLocker locker(&state.mutex);
     for (UINT index = 0; index < count; ++index) {
         const auto &input = inputs[index];
-        if (input.type == INPUT_MOUSE && (input.mi.dwFlags & MOUSEEVENTF_MOVE) && !(input.mi.dwFlags & MOUSEEVENTF_ABSOLUTE)) {
+        if (input.type == INPUT_KEYBOARD) {
+            const bool isKeyUp = (input.ki.dwFlags & KEYEVENTF_KEYUP) != 0;
+            if (isKeyUp) {
+                state.ibUpVks.append(input.ki.wVk);
+            } else {
+                state.ibDownVks.append(input.ki.wVk);
+            }
+            state.trace.append(QStringLiteral("IbInput:%1:%2")
+                .arg(isKeyUp ? QStringLiteral("UP") : QStringLiteral("DOWN"), probeVkTag(input.ki.wVk)));
+        } else if (input.type == INPUT_MOUSE && (input.mi.dwFlags & MOUSEEVENTF_MOVE) && !(input.mi.dwFlags & MOUSEEVENTF_ABSOLUTE)) {
             cursor.x += input.mi.dx; cursor.y += input.mi.dy;
         }
     }
@@ -85,6 +120,8 @@ UINT WINAPI qkmProbeSendInput(UINT count, LPINPUT inputs, int) {
         } else {
             state.downVks.append(inputs[index].ki.wVk);
         }
+        state.trace.append(QStringLiteral("SendInput:%1:%2")
+            .arg(isKeyUp ? QStringLiteral("UP") : QStringLiteral("DOWN"), probeVkTag(inputs[index].ki.wVk)));
         if (sendInputBreakFlag && inputs[index].ki.wVk == state.breakKey && (isKeyUp != state.breakOnDown)) {
             QAtomicInt *const targetFlag = sendInputBreakFlag;
             sendInputBreakFlag = nullptr;
@@ -248,6 +285,27 @@ int sendInputUpCount(WORD virtualKey)
     return static_cast<int>(state.upVks.count(virtualKey));
 }
 
+int ibInputDownCount(WORD virtualKey)
+{
+    auto &state = sendInputState();
+    QMutexLocker locker(&state.mutex);
+    return static_cast<int>(state.ibDownVks.count(virtualKey));
+}
+
+int ibInputUpCount(WORD virtualKey)
+{
+    auto &state = sendInputState();
+    QMutexLocker locker(&state.mutex);
+    return static_cast<int>(state.ibUpVks.count(virtualKey));
+}
+
+QStringList eventTrace()
+{
+    auto &state = sendInputState();
+    QMutexLocker locker(&state.mutex);
+    return state.trace;
+}
+
 void reset()
 {
     {
@@ -260,6 +318,9 @@ void reset()
         state.failNextUpKey = 0;
         state.downVks.clear();
         state.upVks.clear();
+        state.ibDownVks.clear();
+        state.ibUpVks.clear();
+        state.trace.clear();
     }
     initCalls = 0; ibInputCalls = 0; destroyCalls = 0; sendInputCalls = 0; cursorCalls = 0; cursor = {}; clockTicks = 0;
 }

@@ -18,6 +18,9 @@ void breakAfterDown(QAtomicInt *flag, WORD virtualKey, int stopValue);
 void failNextSendInputUp(WORD virtualKey);
 int sendInputDownCount(WORD virtualKey);
 int sendInputUpCount(WORD virtualKey);
+int ibInputDownCount(WORD virtualKey);
+int ibInputUpCount(WORD virtualKey);
+QStringList eventTrace();
 QJsonObject counts();
 QJsonArray exercise(bool demo);
 #ifdef FAKERINPUT_SUPPORT

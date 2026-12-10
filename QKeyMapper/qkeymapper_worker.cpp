@@ -10441,11 +10441,25 @@ void QKeyMapper_Worker::setWorkerKeyHook(quint64 generation)
     const auto priorIbState = client.statusSnapshot();
     const bool hadPriorIbRun = qkmCurrentIbInputGeneration() != 0 || priorIbState.connected || priorIbState.stopping;
     if (hadPriorIbRun) {
-        // Release active outputs of the previous table across backends before destroying the prior IbInput run.
-        s_AtomicHookProcState = HOOKPROC_STATE_STOPPING;
+        // Release active outputs using the previous run's rows even if GUI profile loading already rebound KeyMappingDataList.
+        const bool hasPriorActiveRows = !QKeyMapper::s_ActiveKeyMappingDataList.isEmpty();
+        QList<MAP_KEYDATA> newActiveMappingDataList;
+        if (hasPriorActiveRows) {
+            QKeyMapper::s_LastActiveKeyMappingDataList = QKeyMapper::s_ActiveKeyMappingDataList;
+            QKeyMapper::s_LastActiveKeyMappingRowSourceInfoList = QKeyMapper::s_ActiveKeyMappingRowSourceInfoList;
+            QKeyMapper::lastKeyMappingDataList = &QKeyMapper::s_LastActiveKeyMappingDataList;
+            QKeyMapper::buildActiveKeyMappingDataList();
+            newActiveMappingDataList = QKeyMapper::s_ActiveKeyMappingDataList;
+            QKeyMapper::KeyMappingDataList = &QKeyMapper::s_LastActiveKeyMappingDataList;
+        }
+        s_AtomicHookProcState = hasPriorActiveRows ? HOOKPROC_STATE_RESTART_STOPPING : HOOKPROC_STATE_STOPPING;
         clearAllBurstKeyTimersAndLockKeys();
         breakAllRunningKeySequence();
-        clearAllNormalPressedMappingKeys();
+        if (hasPriorActiveRows) {
+            clearAllNormalPressedMappingKeys(true, &newActiveMappingDataList);
+        } else {
+            clearAllNormalPressedMappingKeys();
+        }
         clearAllPressedRealCombinationKeys();
         s_KeySequenceRepeatCount.clear();
         s_OnlyOnceFilteredCache.clear();
@@ -10490,8 +10504,17 @@ void QKeyMapper_Worker::setWorkerKeyHook(quint64 generation)
             }
         }
 #endif
-        if (!finishIbInputRun(false)) {
+        auto restoreOnAbort = [&]() {
+            QKeyMapper::lastKeyMappingDataList = Q_NULLPTR;
+            QKeyMapper::s_LastActiveKeyMappingDataList.clear();
+            QKeyMapper::s_LastActiveKeyMappingRowSourceInfoList.clear();
+            if (!s_isWorkerDestructing) {
+                QKeyMapper::restoreKeyMappingDataListPointer();
+            }
             s_AtomicHookProcState = HOOKPROC_STATE_STOPPED;
+        };
+        if (!finishIbInputRun(false)) {
+            restoreOnAbort();
             const auto detail = client.statusSnapshot().detail;
             const quint64 faultGeneration = generation ? generation : client.requestedGeneration();
             emit ibInputClosed_Signal(false, detail, faultGeneration);
@@ -10502,7 +10525,7 @@ void QKeyMapper_Worker::setWorkerKeyHook(quint64 generation)
         // Re-check admission and stop barriers after draining the previous run.
         if (s_MappingInputClosed.loadAcquire()
             || (generation != 0 && (generation != client.requestedGeneration() || !client.acceptingInput()))) {
-            s_AtomicHookProcState = HOOKPROC_STATE_STOPPED;
+            restoreOnAbort();
             return;
         }
     }

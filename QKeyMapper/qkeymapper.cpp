@@ -4796,9 +4796,23 @@ void QKeyMapper::cycleCheckProcessProc(void)
 }
 #endif
 
+#ifdef QKM_LIFECYCLE_TESTING
+static HWND s_LifecycleTestForegroundHwnd = NULL;
+void qkmSetLifecycleTestForegroundHwnd(HWND hwnd);
+void qkmSetLifecycleTestForegroundHwnd(HWND hwnd)
+{
+    s_LifecycleTestForegroundHwnd = hwnd;
+}
+#endif
+
 void QKeyMapper::matchForegroundWindow()
 {
     if (KEYMAP_IDLE != m_KeyMapStatus && KEYMAP_STOPPING != m_KeyMapStatus) {
+        const bool ibReleaseIncomplete = QkmIbInputClient::instance().statusSnapshot().releaseIncomplete;
+        if (KEYMAP_CHECKING == m_KeyMapStatus && (m_IbInputStopPending || ibReleaseIncomplete)) {
+            m_IbInputMatchDeferred = m_IbInputStopPending && !ibReleaseIncomplete;
+            return;
+        }
         enum class MatchResult {
             NoMatch = 0,            // NoMatch,              same as checkresult = 0
             ProcessMatched = 1,     // ProcessMatched,      same as checkresult = 1
@@ -4813,6 +4827,11 @@ void QKeyMapper::matchForegroundWindow()
         QString filename;
         QString ProcessPath;
         HWND hwnd = GetForegroundWindow();
+#ifdef QKM_LIFECYCLE_TESTING
+        if (s_LifecycleTestForegroundHwnd != NULL) {
+            hwnd = s_LifecycleTestForegroundHwnd;
+        }
+#endif
         const int displayModeIndex = isWindowFullscreen(hwnd)
             ? WINDOWINFO_DISPLAYMODE_MATCH_INDEX_FULLSCREEN
             : WINDOWINFO_DISPLAYMODE_MATCH_INDEX_WINDOWED;
@@ -4907,6 +4926,10 @@ void QKeyMapper::matchForegroundWindow()
             QString autoMatchSettingGroup = matchAutoStartSaveSettings(processName, windowTitle, className, displayModeIndex);
 
             if (!autoMatchSettingGroup.isEmpty() && (KEYMAP_CHECKING == m_KeyMapStatus || KEYMAP_MAPPING_GLOBAL == m_KeyMapStatus)) {
+                if (m_IbInputStopPending || ibReleaseIncomplete) {
+                    m_IbInputMatchDeferred = m_IbInputStopPending && !ibReleaseIncomplete;
+                    return;
+                }
                 QString curSettingSelectStr;
                 int curSettingSelectIndex = ui->settingselectComboBox->currentIndex();
                 if (0 < curSettingSelectIndex && curSettingSelectIndex < m_SettingSelectListWithoutDescription.size()) {
@@ -5113,7 +5136,6 @@ void QKeyMapper::matchForegroundWindow()
             if (KEYMAP_CHECKING == m_KeyMapStatus || KEYMAP_MAPPING_GLOBAL == m_KeyMapStatus){
                 if (GlobalMappingFlag) {
                     if (m_KeyMapStatus != KEYMAP_MAPPING_GLOBAL) {
-                        const bool ibReleaseIncomplete = QkmIbInputClient::instance().statusSnapshot().releaseIncomplete;
                         if (m_IbInputStopPending || ibReleaseIncomplete) {
                             m_IbInputMatchDeferred = m_IbInputStopPending && !ibReleaseIncomplete;
                             return;
@@ -5175,7 +5197,6 @@ void QKeyMapper::matchForegroundWindow()
 #endif
                     }
 
-                    const bool ibReleaseIncomplete = QkmIbInputClient::instance().statusSnapshot().releaseIncomplete;
                     if (m_IbInputStopPending || ibReleaseIncomplete) {
                         m_IbInputMatchDeferred = m_IbInputStopPending && !ibReleaseIncomplete;
                         return;
@@ -5223,8 +5244,11 @@ void QKeyMapper::matchForegroundWindow()
                         if (curSettingSelectStr != newAutoMatchSetting) {
                             // Check if seamless switching should be allowed for this window type
                             bool allowSeamlessSwitching = true;
-                            if (m_IbInputStopPending || QkmIbInputClient::instance().statusSnapshot().releaseIncomplete) {
+                            if (m_IbInputStopPending || ibReleaseIncomplete) {
                                 allowSeamlessSwitching = false;
+                                if (m_IbInputStopPending && !ibReleaseIncomplete) {
+                                    m_IbInputMatchDeferred = true;
+                                }
                             }
                             if (isInVisibleExToolWidow) {
                                 allowSeamlessSwitching = false;
