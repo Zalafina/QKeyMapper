@@ -2,6 +2,7 @@
 #define INTERCEPTION_WORKER_H
 
 #include <QObject>
+#include <atomic>
 #include <interception.h>
 
 #include "qkeymapper_input_device_types.h"
@@ -36,9 +37,11 @@ public:
     Q_ENUM(Interception_State)
 
 signals:
+    void inputFenceReached_Signal(quint64 generation);
 
 public slots:
     void InterceptionThreadStarted(void);
+    void requestInputFence(quint64 generation);
 
 public:
     static bool doLoadInterception(void);
@@ -77,11 +80,16 @@ public:
     static QAtomicBool s_FilterKeys;
     static QList<InputDevice> KeyboardDeviceList;
     static QList<InputDevice> MouseDeviceList;
-    static InterceptionDevice lastOperateKeyboardDevice;
-    static InterceptionDevice lastOperateMouseDevice;
+    static std::atomic<InterceptionDevice> lastOperateKeyboardDevice;
+    static std::atomic<InterceptionDevice> lastOperateMouseDevice;
     static QHash<QString, USBDeviceInfo> s_USBIDsMap;
     static QStringList disabledKeyboardList;
     static QStringList disabledMouseList;
+
+private:
+    void acknowledgeInputFences();
+    bool m_receiveLoopActive = false;
+    QList<quint64> m_pendingInputFences;
 };
 
 #endif // INTERCEPTION_WORKER_H

@@ -31,4 +31,4 @@ The restoreProcessPathButton must follow processLineEdit's right edge: `x = 440 
 - Expanding `settingTabWidget` geometry on the dialog auto-expands the tab page area
 
 ### Related
-- [[qt-no-layout-resize-pattern]]
+- [qt-no-layout-resize-pattern.md](qt-no-layout-resize-pattern.md)

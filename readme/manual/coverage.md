@@ -1,5 +1,56 @@
 # 手册功能覆盖表
 
+当前新增范围：v1.3（正式版，2026-12-10，源码基线 `c4b07508`，`v1.5.0.20261018 + IbInput + MCP`，软件仍显示 `v1.5.0.20261018`）。已完成全册优化 **Phase 1 ～ Phase 5** 并同步生成正式发布副本（`2,050,239` 字节、`SHA256` 前 8 位 `F38C023E`、34 章、285 个唯一锚点、保留全部既有 240 个稳定 ID、57 处内嵌 PNG / 55 唯一、8 处内联 SVG，Chrome `158.0.8127.108` 与 Edge `158.0.4370.61` 全册 34 章离线遍历通过，不推送）。状态只描述文档覆盖，未改原有各功能的产品／硬件验收结论。
+
+- **2026-12-10 Phase 5B（UI 截图更新，本次发布）**：于非提权私有桌面重拍并逐张审阅 12 张新主图标／最新布局原像素 PNG（`overview.png`、`hotkeys.png`、`stage2-auto.png`、`ibinput-entry.png`、`editor.png`、`burst.png`、`ibinput-item.png`、`stage3-sequence.png`、`stage3-macro.png`、`stage4-mapping-advanced.png`、`stage4-general-advanced.png`、`stage4-tray.png`），其中 `hotkeys`/`stage2-auto`/`ibinput-entry` 为 557×227 原像素紧裁剪。其余次要旧截图沿用并在 `#sample-limits` 注明。
+- **2026-12-10 Phase 5A（`151098b4`，内联 SVG 概念图）**：为 `#drivers`、`#troubleshooting`、`#item-settings`、`#profiles`、`#mouse`、`#regex` 新增 6 张双主题自适应离线 SVG 概念图。
+- **2026-12-10 Phase 4（`3eafec01`，结构编排、场景配方与检索增强）**：新增 `#learning-paths` 与独立 `#recipes`（8 条配方）、独立拆出 `usage-notice-page` 与 `disclaimer-page`、34 章 DOM 与侧栏严格对齐（`drivers` 移至 `virtual-gamepad` 前）、`#mcp` 6 配置块改 `.tabs`（JSON／TOML 解析校验通过）并折叠提示词 3～8、补齐 70 张未包裹表格 `.table-wrap`、203 处 `data-copy` 并去除 `A~Z` 复制按钮、补齐 62/62 口语中文同义词与语气／术语统一。
+- **2026-12-10 Phase 3（`8eae429c`，语法与缺失功能补全，升至 `v1.3`）**：补齐热键 `$` 与 Tab `💾`／`$💾`、序列循环 `0 = 无上限` 与宏循环、内置崩溃／疑似卡死诊断 `#faq-diagnostics`、随包 `utils\` 10 脚本速查 `#command-utils`、选键下拉框快捷键与中键追加、原始键 `A✖500` 与共存／互斥、Build 20261220 精确匹配语义、`CheckCombKeyOrder`／`FixedVKeyCode` 副作用／抬起回退、Tab 通知复选框三态、便携／按目录单实例／`--scale=`／即时缩放／多屏自动回中、`keymapdata_latest.ini` 与在线更新自动备份、5 层嵌套上限、颜色按钮右键恢复默认、`发送到同名窗口`、`#format-prefixes-hotkeys` 及各对话框折叠默认值。
+- **2026-12-10 Phase 2（`4c244f71`，离线 HTML 交互升级）**：`build.py` 自动注入 PNG IHDR 宽高；上线宽屏右侧粘性 TOC＋ScrollSpy、窄屏动态折叠目录、移动端侧栏抽屉、可折叠侧栏分组、多词 AND 分词加权搜索＋`<mark>` 高亮＋`Ctrl+K`／键盘导航＋桌面保留结果、4 大速查页表内实时筛选、标题 `#` 锚点复制、章末翻页卡、`↑ 顶部`＋`← 返回`、灯箱翻图／图注／遮罩关闭、`.fold`/`.tabs` 组件与当前章／全册打印双模式。
+- **2026-12-10 Phase 1（`07e29cf8`，P0 纠错与基线对齐）**：修复 `#faq-devices` 未定义 `.callout danger` 样式（并统一 5 处 `.callout warning` 为 `.warning`）；修复 `@media print` 改为仅打印当前可见章节与 `#shortcut-manual` 一致；更正 `#shortcut-mouse`／`#floating-window` 悬浮窗直接左键拖动、缩放柄与左 Ctrl＋左键双击保存；在 `#sequence-basics`／`#add-trigger`／`#format-rules`／`#format-sequence` 补充 `⏱(min~max)` 随机区间语法及源码边界；修正 `#virtual-special-names`／`#mouse-virtual-stick`／`#gamepad-virtual`／`#format-virtual` 中 `vJoy-Mouse2LS/RS` 与 `Joy-*_2vJoy*` 双侧 `@` 后缀说明；明确 `#sequence-controls`／`#floating-commands`／`#format-sequence` 中 `KeySequence*(R✖500)` 与 `Unlock/ShowFButton/HideFButton(R✖)` 双击毫秒相反规则并补列无参 `KeySequenceToggle`；修正 `#commands` 错位 `.related`、`#add-controls` 错链 `#keynames`、3 处过期将来时草稿句、`#faq-first` 漏提 `IbInput`、4 处死属性 `data-full`、`style.css` 冗余 `.planned` 与失效 `.search-box > kbd`、`#shortcut-table` 空行，并在 `#sample-limits` 注明混合截图来源；更新 `build.py` `REVIEW_DATE` 为 `2026-12-10`。
+- **2026-12-10 主图标 PNG 同步（`c4b07508`，已发布提交）**：配合 `QKeyMapper/image/QKeyMapper.ico` 更新替换 `images/QKeyMapper_icon_128px.png`（`26,463` 字节）与备用 `images/QKeyMapper_icon_256px.png`（`90,564` 字节）；发布 HTML 为 `1,975,905` 字节（`SHA256` 前 8 位 `D94FCB0E`，240 锚点、57 处内嵌 PNG）。
+
+## AI / MCP 控制
+
+| 用户问题 | 主要位置 | 当前覆盖 |
+|---|---|---|
+| MCP 能做什么、哪些必须手动、哪些可交 AI | mcp-overview | 64 位 Win10／11（`Qt6_x64`/`Qt5_x64`）与根目录 `qkeymapper_mcp.exe` 布局（`Qt5_x86`/Win7 不支持）；按场景概括能力（不写死内部工具／能力数）；明确「必须手动操作」与「可交 AI 代办」安全分工表 |
+| 从哪里打开控制窗并启用接口 | mcp-enable | 托盘右键菜单与“通用高级设定”双入口；立即生效开关、按“用户＋程序副本”分别保存普通／演示启动选择、关窗不禁用、连接信息文件不含密钥；同步更新 `stage4-general-advanced.png` 与新增 `mcp-control-enabled.png` |
+| 如何把 `qkeymapper_mcp.exe` 接入 AI 客户端 | mcp-setup-client | 按场景分流：日常单实例首选 **固定单目标持久模式**（`--executable`＋`--persistent-target`，批准与后续新 Sidecar 会话均免黄框直连、普通读写不要求「显示窗口」），多实例／多目录切换推荐 **零参数自动发现模式**（`args = []`，明确每个新 Sidecar 会话首次操作前需黄框确认与「显示窗口」），另保留 `--discovery-file` 与 `--macro-backup-directory`；提供双模式 AI 自动配置提示词、醒目的“先重载 MCP，仍未出现则完整退出重启 AI 客户端并新开对话”提示，以及 Codex／Antigravity／Claude Desktop／Cursor／Claude Code／DeepSeek Harness 手动示例 |
+| 怎么核验配对申请、五项权限怎么选、如何事后增权或撤销 | mcp-pairing | 升级版首次连接／配对／绑定提示词、非抢焦温和提醒、60 秒倒计时四步人工核验、五项权限详解表（明确全局映射空闲可编辑、`start/stop` 精确边界与手动停后编辑 `QKeyMapperGlobalSetting`、「显示窗口」在零参数下必需及已绑定实例无黄框唤出）、两种模式 `[已连接]` 状态对照、事后“授权窗口权限”与“撤销选中客户端的配对”；配图 `mcp-control-pairing.png`、`mcp-control-connected.png`、`mcp-window-permissions.png` |
+| 零参数模式怎么防改错窗口、黄色闪烁外框怎么用 | mcp-multi-target | 明确即使仅运行 1 个实例，零参数模式下每个新 Sidecar 会话首次操作前（及同会话切换副本时）均需重新走 4 像素 `#FFD400` 黄色闪烁外框确认（鼠标穿透、不抢焦点、前台置前复核、5 分钟确认期限），补充已绑定主窗无黄框唤出（切换并存时显式指定目标）及无待确认切换时按目标与展示代次取消外框不解绑说明，并附回链 `#mcp-setup-client` 的固定单目标改配入口；配图 `mcp-target-frame.png` |
+| 日常怎么写提示词、AI 修改后是否自动保存 | mcp-daily-use | 8 条一键复制高频提示词（只读体检、基础映射先预览再保存、键鼠模拟虚拟手柄与 Mouse2vJoy、游戏窗口匹配与连发／锁定／长按、连招序列与多 Tab／共通、IbInput 与悬浮按钮／准星、分类／备注／宏整理、状态与诊断排查）；明确驱动启用仍需手动、内存草稿 ≠ 保存设定、高风险动作门禁及应急停止（默认左 Ctrl＋F6） |
+| 凭据保存在哪、何时复用、何时失效、有哪些安全边界 | mcp-credentials-security | 本机同用户命名管道（零网络端口）、客户端配置零密钥、DPAPI＋Windows 凭据管理器存储；完整列出自动复用、增权断连重连及 5 类失效重配条件；明确单会话占用、不自动装驱动／不绕 UAC／不截外部窗口 |
+| 找不到实例、配置后看不到服务、无法停止全局映射或黄框闪不停怎么排查 | mcp-troubleshooting | 11 类常见现象最短排查表（含客户端看不到服务、`target_not_bound`、`unsupported_capability` 无法停止手动／自启全局映射及手动停后编辑指引、黄色闪烁外框持续 5 分钟消框与升级指引），串联通用高级设定、保存与切换、应急停止及反馈清单 |
+
+2026-12-09 修订正式发布核对：补充 `#mcp-pairing`、`#mcp-multi-target`、`#mcp-troubleshooting` 的 `start/stop` 精确边界、手动停后可编辑 `QKeyMapperGlobalSetting` 及已绑定主窗无黄框唤出／消框与双端升级／`purpose="show_only"` 启用条件说明（源码基线 `05c1a743`，保持 v1.2、2026-12-09）。`readme/QKeyMapper使用手册.html` 与 `out/user_manual/release/QKeyMapper使用手册.html` 逐字节一致（`1,973,649` 字节、`SHA256` 前 8 位 `59F63B6D`、240 个唯一锚点、全部内部链接、57 处内嵌 PNG、零外部脚本／样式）；Chrome `158.0.8127.108` 与 Edge `158.0.4370.61` 离线回归覆盖 `mcp`、`troubleshooting`、深浅主题、390px 窄屏、检索词（`QKeyMapperGlobalSetting`／`unsupported_capability`／`无黄框`／`黄框闪不停`／`手动停止`／`show_only`）、图片放大／Esc、返回按钮与 `.copy-block-btn` 隔离剪贴板，页面错误与外部请求均为 0，代表截图已自主审阅。未覆盖范围：第三方 AI 客户端真实交互、未改章节全册逐节重测。
+
+2026-12-08 修订正式发布核对：`readme/QKeyMapper使用手册.html` 与 `out/user_manual/release/QKeyMapper使用手册.html` 逐字节一致（`1,970,299` 字节、`SHA256` 前 8 位 `2C82CC82`、240 个唯一锚点、全部内部链接、57 处内嵌 PNG、零外部脚本／样式）；`#mcp-setup-client` 内全部 4 个 JSON／TOML 配置复制块（含拆分后的独立零参数 JSON 与 TOML）均通过语法解析校验；Chrome `158.0.8127.108` 与 Edge `158.0.4370.61` 经 `out/tools/playwright/node_modules/playwright-core` 离线回归覆盖 `mcp`、`troubleshooting` 及全部受改小节（`mcp-setup-client`、`mcp-pairing`、`mcp-multi-target`、`mcp-credentials-security`、`mcp-troubleshooting`）、深浅主题、390px 窄屏、新检索词（`多目录切换`／`固定单目标`／`重启AI客户端`／`移动或重命名`／`target_not_bound`）、图片放大／Esc、返回按钮与 `.copy-block-btn` 隔离剪贴板，页面错误与外部请求均为 0，代表截图已自主审阅（详见维护说明）。未覆盖范围：第三方 AI 客户端真实写配置／热重载与系统剪贴板、未改章节全册逐节重测。
+
+2026-12-07 初版基线记录：新章、侧栏导航（编号 22，后续 23～26 顺延，原有稳定 ID 不变）、多行提示词／配置块一键复制控件（`.copy-block-btn`，含剪贴板不可用／被拒时的纯文本 `window.prompt` 回退）及 `#general-advanced`／`#startup-tray`／`#faq-first`／`#glossary`／`#whole-outline` 交叉链接已更新；生成器检查 240 个唯一锚点、全部内部链接及 57 处内嵌 PNG 通过（已审阅预览 `1,964,114` 字节；正式发布副本 `readme/QKeyMapper使用手册.html` 为 `1,964,105` 字节、`SHA256` 前 8 位 `B3CF46B6`，与已审阅预览仅 3 处状态文字由“审阅预览”恢复为“正式版”）。6 张中文深色原像素 PNG 来自非提权 `QkmManual` 私有桌面（2560×1440／100%，子方案 A 中性示例路径，零个人隐私）并逐张自主审阅。Chrome `158.0.8127.108` 与 Edge `158.0.4370.45` 经仓库内 `out/tools/playwright/node_modules/playwright-core`（自动探测与相对 `--module` 双校验）离线回归 7 章、深浅主题、390px 窄屏、7 组精确检索词落点、图片放大／Esc、返回按钮、`.copy-block-btn` 成功／拒绝／缺失 API 回退及 `#keynames` 既有行内复制无回归均通过（页面错误与外部请求均为 0）。细节见维护说明；不代表真实第三方 AI 客户端自动写文件、系统剪贴板或 Win10 三包实测。
+
+## 此前 v1.1 IbInput 覆盖记录（2026-11-09，已正式发布）
+
+当时基线：v1.1 IbInput正式版，2026-11-09，源码e88daf6a16ea8dff9d1457539728f1b1265b1e6f。状态只描述文档覆盖；用户已批准完整修订稿、发布HTML生成及本地提交，正式副本已从维护源生成。未改原有各功能的产品／硬件验收结论。
+
+## IbInput发送方式
+
+| 用户问题 | 主要位置 | 当前覆盖 |
+|---|---|---|
+| 已有／未安装G HUB或雷蛇，如何准备 | ibinput-drivers | 集中安装入口、官网下载当前Windows版本、复用现有安装、安装后由软件检测及连接检查；不以实体罗技设备作为准入前提，雷蛇详情链接唯一安装说明 |
+| 从哪里选择、如何试第一条映射 | ibinput-start | 隔离A→B例子、发送方式／设置入口、更新与保存、停止快捷键及系统筛选键链接；中文深色真实主窗与编辑窗图 |
+| 自动优先谁、如何固定后端、回退何时生效 | ibinput-backend | 既有候选顺序、能力筛选、旧通道当前边界、实际后端与回退、全局偏好／单行方式区别 |
+| 刷新／连接检查没有输入是否正常 | ibinput-status | 被动检测、临时连接关闭、历史反馈和查询失败；真实Popup正常未连接图，不伪造检查成功 |
+| 各种键鼠／序列是否支持 | ibinput-capabilities | G HUB／雷蛇普通键盘、五按钮、上下轮、横轮、相对和绝对路径；链接物理输入条件，不宣称SDL实机已测 |
+| G HUB绝对位置有小偏差 | ibinput-position | 多步逼近、约1～2px、耗时、失败不点击、自动仍优先G HUB及精确需求选择雷蛇／FakerInput；鼠标章只链接引用 |
+| 规则错误为什么保存也失败 | ibinput-rules | 同一移动组混用、Common／禁用、合法离线配置可保存、反馈回环及释放失败；不写成同表一律禁止两种方式 |
+| 雷蛇驱动如何安装、已有Synapse怎么办 | ibinput-razer | 先检测／连接、条件安装、既有用户兼容与恢复、x64 Win10／11、手动管理、保留DriverStore与分别设置中文字体 |
+| 连接成功但仍没收到输入 | ibinput-troubleshooting | 配置→检测／连接→实际后端→简单映射的排查顺序与问题反馈入口 |
+
+新章、主目录及映射项／驱动／坐标／排错／术语引用已更新，231个ID、51处图像的生成器检查通过；三张新增原像素PNG已自主查看。Chrome／Edge受影响11节深浅主题、390px、图片／返回和八个检索落点检查通过；首节行内强调修正后定向复验通过，明细在维护说明和同一主计划，不将历史v1.0结果当成本轮通过。
+
+## 原手册覆盖与历史记录
+
 盘点基线：1a422010，v1.5.0.20261018，2026-10-19。相对旧7d6d3fca，产品更新集中在图标与版本资源，原映射／编辑逻辑未变。状态仅描述文档覆盖，不是产品功能或硬件验收结果。
 
 手册采用独立版本v1.0（正式版）；原六阶段、阅读／复制及手柄图示补充均已获用户确认，技能／v0.7基线为本地提交7f4be3b3。本轮README内容补充也已审阅通过并获批准更新发布HTML及本地提交，不推送。深浅阅读主题共用正文和导航，软件配图仍统一使用深色界面。发布入口为[QKeyMapper使用手册.html](../QKeyMapper使用手册.html)，从维护源重新生成；下方历史制作记录保留当时状态。
@@ -180,3 +231,7 @@
 ## v1.0正式版确认（2026-10-19）
 
 用户已确认上述候选及补充内容，批准定为正式v1.0并生成readme发布HTML、本地提交。当前发布文件1,452,438字节、47处PNG引用、207个唯一ID；与已验候选仅版本／状态文字不同，交互和图片不变，复用相应浏览器与产品校验结果。本轮重做生成、身份一致性、差异／编码及提交范围检查，不重复产品门禁；既有旧系统／浏览器、真实硬件及系统剪贴板未实测限制仍保留。后续技能先提示审阅批准，明确同意更新发布HTML及本地提交后直接执行，不推送。
+
+集中驱动准备修订已完成：Chrome／Edge对ibinput、ibinput-drivers、ibinput-start、ibinput-razer四个目标的浅深主题／390px及离线交互通过，新安装／版本／驱动准备三词加原八词共11个目标选择通过；代表PNG已查看。当前预览1,691,836字节、231个唯一ID，其他未变内容复用首轮证据，修订稿已获用户明确批准。
+
+本轮正式HTML为1,691,827字节，与out正式副本一致；相对已批准预览仅三处手册状态文字变为正式版，内容／配图／交互不变。检查及范围见维护说明，形成独立文档提交切点。

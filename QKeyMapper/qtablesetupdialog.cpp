@@ -3,6 +3,8 @@
 #include "ui_qtablesetupdialog.h"
 #include "qstyle_singletons.h"
 
+#include <QSignalBlocker>
+
 using namespace QKeyMapperConstants;
 
 QTableSetupDialog *QTableSetupDialog::m_instance = Q_NULLPTR;
@@ -199,7 +201,6 @@ void QTableSetupDialog::updateTrayIconPixelSizeWithCurrentText()
 
     QString currentText = ui->customImageTrayIconPixelComboBox->currentText();
     QSize trayicon_size = parseComboBoxTextToSize(currentText);
-    const QSize currentTrayIconPixel = QKeyMapper::s_KeyMappingTabInfoList.at(m_TabIndex).TabCustomImage_TrayIconPixel;
 
 #ifdef DEBUG_LOGOUT_ON
     qDebug() << "[updateTrayIconPixelSizeWithCurrentText] Custom Image TrayIcon pixel currentText:" << currentText << ", converted Size: " << trayicon_size;
@@ -214,13 +215,14 @@ void QTableSetupDialog::updateTrayIconPixelSizeWithCurrentText()
     }
 
     int tabindex = m_TabIndex;
-    QKeyMapper::s_KeyMappingTabInfoList[tabindex].TabCustomImage_TrayIconPixel = trayicon_size;
-    if (trayicon_size != currentTrayIconPixel) {
-        QKeyMapper::getInstance()->requestSaveSettingDirty();
-    }
+    auto *mapper = QKeyMapper::getInstance();
+    TabCustomImageSettings updated = mapper->getMappingTabCustomImageSettings(tabindex);
+    updated.trayIconPixel = trayicon_size;
+    mapper->setMappingTabCustomImageSettings(tabindex, updated);
 }
 
-void QTableSetupDialog::updateTrayIconPixelComboBox(const QIcon &icon, const QSize &targetSize)
+void QTableSetupDialog::updateTrayIconPixelComboBox(
+    const QIcon &icon, const QSize &targetSize, const QList<QSize> *explicitAvailableSizes)
 {
     // 1. If the icon is null, clear all item icons
     if (icon.isNull()) {
@@ -229,7 +231,9 @@ void QTableSetupDialog::updateTrayIconPixelComboBox(const QIcon &icon, const QSi
     }
 
     // 2. Get available icon sizes & sort in descending order
-    QList<QSize> availableSizes = icon.availableSizes();
+    QList<QSize> availableSizes = (explicitAvailableSizes != Q_NULLPTR)
+        ? *explicitAvailableSizes
+        : icon.availableSizes();
     if (availableSizes.isEmpty()) {
 #ifdef DEBUG_LOGOUT_ON
         qDebug() << "[QTableSetupDialog::updateTrayIconPixelComboBox]" << "Icon.availableSizes() is empty. Showing default icon only.";
@@ -249,14 +253,7 @@ void QTableSetupDialog::updateTrayIconPixelComboBox(const QIcon &icon, const QSi
     qDebug() << "[QTableSetupDialog::updateTrayIconPixelComboBox]" << "Icon availableSizes sorted:" << availableSizes;
 #endif
 
-    // 3. Save current selection before clearing if it's not the default
-    QSize savedCurrentSize;
-    if (ui->customImageTrayIconPixelComboBox->currentIndex() != TAB_CUSTOMIMAGE_TRAYICON_PIXEL_INDEX_DEFAULT) {
-        QString currentText = ui->customImageTrayIconPixelComboBox->currentText();
-        savedCurrentSize = parseComboBoxTextToSize(currentText);
-    }
-
-    // 4. Clear TrayIconPixelComboBox & set "Default" item (index 0) uses the original icon
+    // 3. Clear TrayIconPixelComboBox & set "Default" item (index 0) uses the original icon
     clearTrayIconPixelComboBox();
     ui->customImageTrayIconPixelComboBox->setItemIcon(TAB_CUSTOMIMAGE_TRAYICON_PIXEL_INDEX_DEFAULT, icon);
 
@@ -302,23 +299,9 @@ void QTableSetupDialog::updateTrayIconPixelComboBox(const QIcon &icon, const QSi
         }
     }
 
-    // 7. If targetSize didn't work, try saved current size
-    if (!indexSet && !savedCurrentSize.isEmpty()) {
-        for (int i = 0; i < availableSizes.size(); ++i) {
-            if (availableSizes[i] == savedCurrentSize) {
-                targetIndex = i + 1; // +1 because index 0 is "Default"
-                indexSet = true;
-#ifdef DEBUG_LOGOUT_ON
-                qDebug().nospace() << "[QTableSetupDialog::updateTrayIconPixelComboBox] Restored saved size at index " << targetIndex << " for size " << savedCurrentSize;
-#endif
-                break;
-            }
-        }
-    }
-
     Q_UNUSED(indexSet);
 
-    // 8. Set the final index (default if nothing matched)
+    // 6. Set the final index (default if targetSize is empty or unmatched)
     ui->customImageTrayIconPixelComboBox->blockSignals(true);
     ui->customImageTrayIconPixelComboBox->setCurrentIndex(targetIndex);
     ui->customImageTrayIconPixelComboBox->blockSignals(false);
@@ -404,6 +387,7 @@ void QTableSetupDialog::closeEvent(QCloseEvent *event)
     m_TabIndex = -1;
     m_SettingSelectIndex = -1;
     m_IsCommonTabMode = false;
+    clearTrayIconPixelComboBox();
 
     QDialog::closeEvent(event);
 }
@@ -470,8 +454,15 @@ void QTableSetupDialog::showEvent(QShowEvent *event)
 
         // Load Custom Image
         QIcon icon_loaded;
+        QList<QSize> availableSizes;
         if (!TabCustomImage_Path.isEmpty()) {
-            icon_loaded = QIcon(TabCustomImage_Path);
+            const KeyMappingTab_Info &tabInfo = QKeyMapper::s_KeyMappingTabInfoList.at(m_TabIndex);
+            if (!tabInfo.TabCustomImage_Icon.isNull()) {
+                icon_loaded = tabInfo.TabCustomImage_Icon;
+                availableSizes = tabInfo.TabCustomImage_AvailableSizes;
+            } else {
+                icon_loaded = QKeyMapper::loadTabCustomImageForDisplay(TabCustomImage_Path, &availableSizes);
+            }
             if (!icon_loaded.isNull()) {
                 QPixmap scaled_pixmap = icon_loaded.pixmap(QSize(TAB_CUSTOMIMAGE_WIDTH_DEFAULT, TAB_CUSTOMIMAGE_HEIGHT_DEFAULT));
 #ifdef DEBUG_LOGOUT_ON
@@ -490,9 +481,13 @@ void QTableSetupDialog::showEvent(QShowEvent *event)
             ui->customImageLabel->setToolTip("");
         }
 
-        // Update TrayIconPixelComboBox Items & Index
-        updateTrayIconPixelComboBox(icon_loaded, TabCustomImage_TrayIconPixel);
-        updateTrayIconPixelSizeWithCurrentText();
+        // Update TrayIconPixelComboBox Items & Index without mutating or dirtying stored state on show
+        updateTrayIconPixelComboBox(icon_loaded, TabCustomImage_TrayIconPixel, &availableSizes);
+
+        const QSignalBlocker showPositionBlocker(ui->customImageShowPositionComboBox);
+        const QSignalBlocker paddingBlocker(ui->customImagePaddingSpinBox);
+        const QSignalBlocker showAsTrayBlocker(ui->customImageShowAsTrayIconCheckBox);
+        const QSignalBlocker showAsFloatingBlocker(ui->customImageShowAsFloatingWindowCheckBox);
 
         // Load Custom Image Show Position
         int showposition_index = TAB_CUSTOMIMAGE_POSITION_DEFAULT;
@@ -556,13 +551,13 @@ void QTableSetupDialog::onTabFontColorChanged(QColor &color)
         return;
     }
 
-    if (color != QKeyMapper::s_KeyMappingTabInfoList.at(m_TabIndex).TabFontColor) {
+    auto *mapper = QKeyMapper::getInstance();
+    const auto &tab = QKeyMapper::s_KeyMappingTabInfoList.at(m_TabIndex);
+    if (mapper->setMappingTabNotificationColors(m_TabIndex, color, tab.TabBackgroundColor)) {
 #ifdef DEBUG_LOGOUT_ON
         qDebug().nospace().noquote() << "[QTableSetupDialog::onTabFontColorChanged]" << " TabIndex[" << m_TabIndex << "]["<< QKeyMapper::s_KeyMappingTabInfoList.at(m_TabIndex).TabName << "] Tab Font Color -> " << color.name();
 #endif
-        QKeyMapper::s_KeyMappingTabInfoList[m_TabIndex].TabFontColor = color;
-        QKeyMapper::getInstance()->requestSaveSettingDirty();
-        // QKeyMapper::getInstance()->updateKeyMappingTabWidgetTabDisplay(m_TabIndex);
+        mapper->requestSaveSettingDirty();
     }
 }
 
@@ -572,14 +567,15 @@ void QTableSetupDialog::onTabBackgroundColorChanged(QColor &color)
         return;
     }
 
-    if (color != QKeyMapper::s_KeyMappingTabInfoList.at(m_TabIndex).TabBackgroundColor) {
+    auto *mapper = QKeyMapper::getInstance();
+    const auto &tab = QKeyMapper::s_KeyMappingTabInfoList.at(m_TabIndex);
+    if (mapper->setMappingTabNotificationColors(m_TabIndex, tab.TabFontColor, color)) {
 #ifdef DEBUG_LOGOUT_ON
         qDebug().nospace().noquote()
             << "[QTableSetupDialog::onTabBackgroundColorChanged]" << " TabIndex[" << m_TabIndex << "]["<< QKeyMapper::s_KeyMappingTabInfoList.at(m_TabIndex).TabName << "] Tab Background Color -> " << color.name(QColor::HexArgb)
             << ", Alpha: " << color.alpha();
 #endif
-        QKeyMapper::s_KeyMappingTabInfoList[m_TabIndex].TabBackgroundColor = color;
-        QKeyMapper::getInstance()->requestSaveSettingDirty();
+        mapper->requestSaveSettingDirty();
     }
 }
 
@@ -589,38 +585,39 @@ void QTableSetupDialog::on_tabNameUpdateButton_clicked()
         return;
     }
 
-    QString tabNameString = ui->tabNameLineEdit->text();
-    bool isduplicate = QKeyMapper::isTabTextDuplicate(tabNameString);
+    const QString tabNameString = ui->tabNameLineEdit->text();
+    using TabNameCheck = QKeyMapper::TabNameCheck;
 
     QString popupMessage;
     QString popupMessageColor;
     int popupMessageDisplayTime = 3000;
 
-    if (tabNameString.isEmpty()) {
+    switch (QKeyMapper::checkMappingTabName(m_TabIndex, tabNameString)) {
+    case TabNameCheck::InvalidTab:
+        return;
+    case TabNameCheck::Empty:
         popupMessageColor = FAILURE_COLOR;
         popupMessage = tr("TabName is empty!");
-    }
-    else if (tabNameString == QKeyMapper::s_KeyMappingTabInfoList.at(m_TabIndex).TabName) {
+        break;
+    case TabNameCheck::Unchanged:
 #ifdef DEBUG_LOGOUT_ON
         qDebug() << "[on_tabNameUpdateButton_clicked]" << "TabName was not modified, no action required.";
 #endif
-    }
-    else if (QKeyMapper::isReservedCommonTabDisplayName(tabNameString)) {
+        break;
+    case TabNameCheck::Reserved:
         popupMessageColor = FAILURE_COLOR;
         popupMessage = tr("Tab name cannot be the same as the Common mapping table name.");
-    }
-    else if (isduplicate) {
+        break;
+    case TabNameCheck::Duplicate:
         popupMessageColor = FAILURE_COLOR;
         popupMessage = tr("TabName is duplicate: ") + tabNameString;
-    }
-    else {
+        break;
+    case TabNameCheck::Accepted:
         popupMessageColor = SUCCESS_COLOR;
         popupMessage = tr("TabName update success: ") + tabNameString;
-
-        if (QKeyMapper::s_KeyMappingTabInfoList.at(m_TabIndex).TabName != tabNameString) {
-            QKeyMapper::getInstance()->updateKeyMappingTabWidgetTabName(m_TabIndex, tabNameString);
-            QKeyMapper::getInstance()->requestSaveSettingDirty();
-        }
+        QKeyMapper::getInstance()->updateKeyMappingTabWidgetTabName(m_TabIndex, tabNameString);
+        QKeyMapper::getInstance()->requestSaveSettingDirty();
+        break;
     }
     emit QKeyMapper::getInstance()->showPopupMessage_Signal(popupMessage, popupMessageColor, popupMessageDisplayTime);
 }
@@ -632,23 +629,14 @@ void QTableSetupDialog::on_tabHotkeyUpdateButton_clicked()
         return;
     }
 
-    static QRegularExpression whitespace_reg(R"(\s+)");
-    QString ori_tabhotkeystring = ui->tabHotkeyLineEdit->text().simplified();
-    ori_tabhotkeystring.remove(whitespace_reg);
-    QString tabhotkeystring = ori_tabhotkeystring;
-
-    // Extract the hotkey using REGEX_PATTERN_TABHOTKEY
-    static QRegularExpression tabhotkey_regex(REGEX_PATTERN_TABHOTKEY);
-    QRegularExpressionMatch tabhotkey_match = tabhotkey_regex.match(tabhotkeystring);
-    if (tabhotkey_match.hasMatch()) {
-        tabhotkeystring = tabhotkey_match.captured(3); // Extract the actual hotkey part
-    }
+    QString tabHotkey = ui->tabHotkeyLineEdit->text();
+    const auto validationResult = QKeyMapper::normalizeAndValidateTabHotkey(tabHotkey);
 
     QString popupMessage;
     QString popupMessageColor;
     int popupMessageDisplayTime = 3000;
 
-    if (ori_tabhotkeystring.isEmpty()) {
+    if (tabHotkey.isEmpty()) {
         if (QKeyMapper::s_KeyMappingTabInfoList.at(m_TabIndex).TabHotkey.isEmpty()) {
 #ifdef DEBUG_LOGOUT_ON
             qDebug() << "[on_tabHotkeyUpdateButton_clicked]" << "TabHotkey is empty; no action required.";
@@ -658,24 +646,23 @@ void QTableSetupDialog::on_tabHotkeyUpdateButton_clicked()
             popupMessageColor = SUCCESS_COLOR;
             popupMessage = tr("TabHotkey clear success");
 
-            QKeyMapper::getInstance()->updateKeyMappingTabInfoHotkey(m_TabIndex, ori_tabhotkeystring);
+            QKeyMapper::getInstance()->updateKeyMappingTabInfoHotkey(m_TabIndex, tabHotkey);
             QKeyMapper::getInstance()->requestSaveSettingDirty();
         }
     }
-    else if (ori_tabhotkeystring == QKeyMapper::s_KeyMappingTabInfoList.at(m_TabIndex).TabHotkey) {
+    else if (tabHotkey == QKeyMapper::s_KeyMappingTabInfoList.at(m_TabIndex).TabHotkey) {
 #ifdef DEBUG_LOGOUT_ON
         qDebug() << "[on_tabHotkeyUpdateButton_clicked]" << "TabHotkey was not modified, no action required.";
 #endif
     }
     else
     {
-        ValidationResult validationResult = QKeyMapper::validateCombinationKey(tabhotkeystring);
         if (validationResult.isValid)
         {
             popupMessageColor = SUCCESS_COLOR;
-            popupMessage = tr("TabHotkey update success: ") + ori_tabhotkeystring;
+            popupMessage = tr("TabHotkey update success: ") + tabHotkey;
 
-            QKeyMapper::getInstance()->updateKeyMappingTabInfoHotkey(m_TabIndex, ori_tabhotkeystring);
+            QKeyMapper::getInstance()->updateKeyMappingTabInfoHotkey(m_TabIndex, tabHotkey);
             QKeyMapper::getInstance()->requestSaveSettingDirty();
         }
         else
@@ -759,7 +746,8 @@ void QTableSetupDialog::on_selectCustomImageButton_clicked()
     qDebug().nospace() << "[on_selectCustomImageButton_clicked]" << "customimage_path from QFileDialog -> TabIndex[" << tabindex << "] : " << customimage_path;
 #endif
 
-    QIcon icon_loaded = QKeyMapper::setTabCustomImage(tabindex, customimage_path);
+    QList<QSize> afterSizes;
+    QIcon icon_loaded = QKeyMapper::loadTabCustomImage(customimage_path, &afterSizes);
 
     if (!icon_loaded.isNull()) {
         QPixmap scaled_pixmap = icon_loaded.pixmap(QSize(TAB_CUSTOMIMAGE_WIDTH_DEFAULT, TAB_CUSTOMIMAGE_HEIGHT_DEFAULT));
@@ -769,10 +757,14 @@ void QTableSetupDialog::on_selectCustomImageButton_clicked()
         ui->customImageLabel->setPixmap(scaled_pixmap);
         ui->customImageLabel->setToolTip(customimage_path);
 
-        QKeyMapper::getInstance()->updateKeyMappingTabWidgetTabDisplay(tabindex);
-        if (customimage_path != currentTabCustomImage_Path) {
-            QKeyMapper::getInstance()->requestSaveSettingDirty();
-        }
+        auto *mapper = QKeyMapper::getInstance();
+        TabCustomImageSettings updated = mapper->getMappingTabCustomImageSettings(tabindex);
+        const QSize nextTrayIconPixel = QKeyMapper::deriveTabCustomImagePixelAfterImageChange(
+            updated.imagePath, updated.trayIconPixel, customimage_path, afterSizes);
+        updateTrayIconPixelComboBox(icon_loaded, nextTrayIconPixel, &afterSizes);
+        updated.imagePath = customimage_path;
+        updated.trayIconPixel = nextTrayIconPixel;
+        mapper->setMappingTabCustomImageSettings(tabindex, updated, &afterSizes, &icon_loaded);
     }
     else {
         QString popupMessage;
@@ -782,9 +774,6 @@ void QTableSetupDialog::on_selectCustomImageButton_clicked()
         popupMessage = tr("Unable to load the image!");
         emit QKeyMapper::getInstance()->showPopupMessage_Signal(popupMessage, popupMessageColor, popupMessageDisplayTime);
     }
-
-    updateTrayIconPixelComboBox(icon_loaded);
-    updateTrayIconPixelSizeWithCurrentText();
 }
 
 void QTableSetupDialog::restoreDefaultCustomImage()
@@ -794,18 +783,18 @@ void QTableSetupDialog::restoreDefaultCustomImage()
     }
 
     const int tabindex = m_TabIndex;
-    const QString currentTabCustomImagePath = QKeyMapper::s_KeyMappingTabInfoList.at(tabindex).TabCustomImage_Path;
-    if (currentTabCustomImagePath.isEmpty()) {
+    auto *mapper = QKeyMapper::getInstance();
+    TabCustomImageSettings updated = mapper->getMappingTabCustomImageSettings(tabindex);
+    if (updated.imagePath.isEmpty()) {
         return;
     }
 
-    QKeyMapper::clearTabCustomImage(tabindex);
+    updated.imagePath.clear();
+    updated.trayIconPixel = QSize();
     ui->customImageLabel->clear();
     ui->customImageLabel->setToolTip(QString());
-    QKeyMapper::getInstance()->updateKeyMappingTabWidgetTabDisplay(tabindex);
     updateTrayIconPixelComboBox(QIcon());
-    updateTrayIconPixelSizeWithCurrentText();
-    QKeyMapper::getInstance()->requestSaveSettingDirty();
+    mapper->setMappingTabCustomImageSettings(tabindex, updated);
 }
 
 void QTableSetupDialog::showSelectCustomImageButtonContextMenu(const QPoint &pos)
@@ -838,11 +827,10 @@ void QTableSetupDialog::on_customImageShowPositionComboBox_currentIndexChanged(i
     qDebug() << "[CustomImageShowPosition] Custom Image show position changed ->" << index;
 #endif
 
-    int tabindex = m_TabIndex;
-    if (index != QKeyMapper::s_KeyMappingTabInfoList.at(tabindex).TabCustomImage_ShowPosition) {
-        QKeyMapper::s_KeyMappingTabInfoList[tabindex].TabCustomImage_ShowPosition = index;
-        QKeyMapper::getInstance()->requestSaveSettingDirty();
-    }
+    auto *mapper = QKeyMapper::getInstance();
+    TabCustomImageSettings updated = mapper->getMappingTabCustomImageSettings(m_TabIndex);
+    updated.showPosition = index;
+    mapper->setMappingTabCustomImageSettings(m_TabIndex, updated);
 }
 
 void QTableSetupDialog::on_customImagePaddingSpinBox_valueChanged(int value)
@@ -855,11 +843,10 @@ void QTableSetupDialog::on_customImagePaddingSpinBox_valueChanged(int value)
     qDebug() << "[CustomImagePadding] Custom Image Padding value changed ->" << value;
 #endif
 
-    int tabindex = m_TabIndex;
-    if (value != QKeyMapper::s_KeyMappingTabInfoList.at(tabindex).TabCustomImage_Padding) {
-        QKeyMapper::s_KeyMappingTabInfoList[tabindex].TabCustomImage_Padding = value;
-        QKeyMapper::getInstance()->requestSaveSettingDirty();
-    }
+    auto *mapper = QKeyMapper::getInstance();
+    TabCustomImageSettings updated = mapper->getMappingTabCustomImageSettings(m_TabIndex);
+    updated.padding = value;
+    mapper->setMappingTabCustomImageSettings(m_TabIndex, updated);
 }
 
 void QTableSetupDialog::on_customImageShowAsTrayIconCheckBox_stateChanged(int state)
@@ -872,12 +859,10 @@ void QTableSetupDialog::on_customImageShowAsTrayIconCheckBox_stateChanged(int st
     qDebug() << "[CustomImageShowAsTrayIcon] Show as TrayIcon state changed ->" << (Qt::CheckState)state;
 #endif
 
-    int tabindex = m_TabIndex;
-    const bool showAsTrayIcon = (Qt::Checked == state);
-    if (showAsTrayIcon != QKeyMapper::s_KeyMappingTabInfoList.at(tabindex).TabCustomImage_ShowAsTrayIcon) {
-        QKeyMapper::s_KeyMappingTabInfoList[tabindex].TabCustomImage_ShowAsTrayIcon = showAsTrayIcon;
-        QKeyMapper::getInstance()->requestSaveSettingDirty();
-    }
+    auto *mapper = QKeyMapper::getInstance();
+    TabCustomImageSettings updated = mapper->getMappingTabCustomImageSettings(m_TabIndex);
+    updated.showAsTrayIcon = (Qt::Checked == state);
+    mapper->setMappingTabCustomImageSettings(m_TabIndex, updated);
 }
 
 void QTableSetupDialog::on_customImageTrayIconPixelComboBox_currentIndexChanged(int index)
@@ -900,12 +885,10 @@ void QTableSetupDialog::on_customImageShowAsFloatingWindowCheckBox_stateChanged(
     qDebug() << "[CustomImageShowAsFloatingWindow] Show as FloatingWindow state changed ->" << (Qt::CheckState)state;
 #endif
 
-    int tabindex = m_TabIndex;
-    const bool showAsFloatingWindow = (Qt::Checked == state);
-    if (showAsFloatingWindow != QKeyMapper::s_KeyMappingTabInfoList.at(tabindex).TabCustomImage_ShowAsFloatingWindow) {
-        QKeyMapper::s_KeyMappingTabInfoList[tabindex].TabCustomImage_ShowAsFloatingWindow = showAsFloatingWindow;
-        QKeyMapper::getInstance()->requestSaveSettingDirty();
-    }
+    auto *mapper = QKeyMapper::getInstance();
+    TabCustomImageSettings updated = mapper->getMappingTabCustomImageSettings(m_TabIndex);
+    updated.showAsFloatingWindow = (Qt::Checked == state);
+    mapper->setMappingTabCustomImageSettings(m_TabIndex, updated);
 }
 
 void QTableSetupDialog::on_floatingWindowSetupButton_clicked()
@@ -937,31 +920,15 @@ void QTableSetupDialog::on_hideNotificationCheckBox_stateChanged(int state)
     qDebug() << "[HideNotification] Hide Notification state changed ->" << static_cast<Qt::CheckState>(state);
 #endif
 
-    const Qt::CheckState hideNotificationState = static_cast<Qt::CheckState>(state);
-    if (hideNotificationState != QKeyMapper::s_KeyMappingTabInfoList.at(m_TabIndex).TabHideNotification) {
-        QKeyMapper::s_KeyMappingTabInfoList[m_TabIndex].TabHideNotification = hideNotificationState;
-        QKeyMapper::getInstance()->requestSaveSettingDirty();
+    auto *mapper = QKeyMapper::getInstance();
+    if (mapper->setMappingTabNotificationMode(m_TabIndex, static_cast<Qt::CheckState>(state))) {
+        mapper->requestSaveSettingDirty();
     }
 }
 
 void QTableSetupDialog::on_appendCommonMappingTableCheckBox_stateChanged(int state)
 {
-    if (m_TabIndex < 0 || m_TabIndex >= QKeyMapper::s_KeyMappingTabInfoList.size()) {
-        return;
-    }
-
-    if (QKeyMapper::isCommonMappingTabIndex(m_TabIndex)) {
-        return;
-    }
-
-    const bool appendCommonMappingTable = (state == Qt::Checked);
-    if (QKeyMapper::s_KeyMappingTabInfoList.at(m_TabIndex).IncludeCommonMappingTable == appendCommonMappingTable) {
-        return;
-    }
-
-    QKeyMapper::s_KeyMappingTabInfoList[m_TabIndex].IncludeCommonMappingTable = appendCommonMappingTable;
-    QKeyMapper::getInstance()->refreshKeyMappingDataTableByTabIndex(m_TabIndex);
-    QKeyMapper::getInstance()->requestSaveSettingDirty();
+    QKeyMapper::getInstance()->setMappingTabCommonInheritance(m_TabIndex, state == Qt::Checked);
 }
 
 void QTableSetupDialog::applyCommonTabMode()

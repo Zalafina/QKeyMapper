@@ -73,7 +73,7 @@ if (reselectrow == -1) {
 
 ## Related Memory
 
-- [[qmenu-null-action-comparison-pitfall]] — another QMenu::exec() pitfall with null action comparison
-- [[processinfo-context-menu-refresh-race]] — the specific QKeyMapper instance of this pattern
+- [qmenu-null-action-comparison-pitfall.md](qmenu-null-action-comparison-pitfall.md) — another QMenu::exec() pitfall with null action comparison
+- [2026-07-12-processinfo-context-menu-refresh-race.md](episodic/2026-07-12-processinfo-context-menu-refresh-race.md) — the specific QKeyMapper instance of this pattern
 
 **Why:** QMenu::exec() uses a local event loop; timers fire during it. Add when: any QWidget with a context menu and background refresh timer.

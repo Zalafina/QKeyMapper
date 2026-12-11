@@ -5,13 +5,16 @@
 #include <QObject>
 #include <QThread>
 #include <QHash>
+#include <QStringView>
 #include <QColor>
 #include <QPoint>
 #include <QSize>
 // #include <QHotkey>
 #include <QThreadPool>
+#include <QSharedPointer>
 #include <QWaitCondition>
 #include <QDeadlineTimer>
+#include <QElapsedTimer>
 #include <QUdpSocket>
 #include <QNetworkDatagram>
 #ifdef VIGEM_CLIENT_SUPPORT
@@ -38,6 +41,8 @@ using QAtomicBool = QAtomicInteger<bool>;
 
 #include "volumecontroller.h"
 #include "qkeymapper_constants.h"
+#include "qkm_mapping_source_access.h"
+#include "qkm_send_input_work.h"
 
 #ifdef FAKERINPUT_SUPPORT
 #ifdef FAKERINPUT_EXTRAINFO
@@ -118,8 +123,8 @@ bool isKeySequence(const QStringList &mappingkeyslist);
 QStringList splitMappingKeyString(const QString &mappingkeystr, int split_type, bool pure_keys = false);
 QStringList splitOriginalKeyString(const QString &originalkeystr, bool pure_keys = false);
 QString getRealOriginalKey(const QString &original_key);
-QStringList expandRepeatKeys(const QStringList &inputKeys, int nesting_level = 0, bool skipOnlyOnce = false);
-QStringList expandMacroKeys(const QStringList &inputKeys, int nesting_level = 0, QSet<QString> *expandingMacros = nullptr, bool skipOnlyOnce = false);
+QStringList expandRepeatKeys(const QStringList &inputKeys, int nesting_level = 0, bool skipOnlyOnce = false, bool collectOnly = false);
+QStringList expandMacroKeys(const QStringList &inputKeys, int nesting_level = 0, QSet<QString> *expandingMacros = nullptr, bool skipOnlyOnce = false, bool collectOnly = false);
 
 #if (QT_VERSION >= QT_VERSION_CHECK(6, 0, 0))
 typedef char16_t* Utf16Pointer;
@@ -458,6 +463,7 @@ typedef struct MAP_KEYDATA
                 && (FloatingButton_ShowOnMappingStart == other.FloatingButton_ShowOnMappingStart)
                 && (FloatingButton_ShowToolTip == other.FloatingButton_ShowToolTip)
                 && (FloatingButton_SyncPressedLockedState == other.FloatingButton_SyncPressedLockedState)
+                && (FloatingButton_SyncGroupId == other.FloatingButton_SyncGroupId)
                 && (FloatingButton_AlwaysOnTop == other.FloatingButton_AlwaysOnTop)
                 && (FloatingButton_MousePassThrough == other.FloatingButton_MousePassThrough)
                 && (FloatingButton_ReferencePoint == other.FloatingButton_ReferencePoint)
@@ -785,7 +791,18 @@ struct ViGEm_ReportData
     {}
 };
 
+struct KeySequenceContext {
+    QAtomicInt cancelled{0};
+    QStringList heldKeys; // Accessed only by this original key's serial send pool.
+    int row = QKeyMapperConstants::INITIAL_ROW_INDEX;
+    QList<MAP_KEYDATA> *source = nullptr;
+    QSharedPointer<QList<MAP_KEYDATA>> snapshot;
+    quint64 ibGeneration = 0;
+};
+
 struct SendInputTaskController {
+    QSharedPointer<KeySequenceContext> sequence;
+    QSharedPointer<KeySequenceContext> activeSequence;
     QThreadPool *task_threadpool;
     QAtomicInt *task_stop_flag; // NOLINT(clang-analyzer-webkit.NoUncountedMemberChecker)
     QAtomicInt *task_pause_state; // NOLINT(clang-analyzer-webkit.NoUncountedMemberChecker)
@@ -815,10 +832,15 @@ template <typename T>
 int sign(T val) {
     return (T(0) < val) - (val < T(0));
 }
+quint64 qkmCurrentIbInputGeneration();
+
 class SendInputTask : public QRunnable
 {
+private:
+    SendInputWorkItem m_work;
+
 public:
-    SendInputTask(int rowindex, const QStringList& inputKeys, int keyupdown, const QString& original_key, int sendmode, int sendvirtualkey_state, QList<MAP_KEYDATA> *keyMappingDataList = Q_NULLPTR);
+    SendInputTask(int rowindex, const QStringList& inputKeys, int keyupdown, const QString& original_key, int sendmode, int sendvirtualkey_state, QList<MAP_KEYDATA> *keyMappingDataList = Q_NULLPTR, quint64 ibInputGeneration = qkmCurrentIbInputGeneration(), const QSharedPointer<KeySequenceContext> &sequence = {});
 
     void run() override;
 
@@ -826,6 +848,7 @@ public:
     static void initSendInputTaskControllerMap(void);
     static void clearSendInputTaskControllerMap(void);
     static void clearSendInputTaskControllerThreadPool(void);
+    static bool poolsFinished();
 
 public:
     static QMutex s_SendInputTaskControllerMapMutex;
@@ -843,6 +866,9 @@ public:
 
     // Save mapping table pointer to avoid array bounds issues during tab switching
     QList<MAP_KEYDATA> *m_keyMappingDataList = Q_NULLPTR;
+    quint64 m_ibInputGeneration = 0;
+    QSharedPointer<QList<MAP_KEYDATA>> m_ibInputSnapshot;
+    QSharedPointer<KeySequenceContext> m_sequence;
 };
 
 class QKeyMapper_Worker : public QObject
@@ -1193,15 +1219,24 @@ public:
 public slots:
     void onKey2MouseCycleTimeout(void);
     void onMouseWheel(int wheel_updown);
-    void onSendInputKeys(int rowindex, QStringList inputKeys, int keyupdown, QString original_key, int sendmode, int sendvirtualkey_state, QList<MAP_KEYDATA> *keyMappingDataList);
+    void onSendInputKeys(int rowindex, QStringList inputKeys, int keyupdown, QString original_key, int sendmode, int sendvirtualkey_state, QList<MAP_KEYDATA> *keyMappingDataList, quint64 ibInputGeneration, QSharedPointer<SendInputWorkItem> work = {});
 public:
-    void sendInputKeys(int rowindex, QStringList inputKeys, int keyupdown, QString original_key, int sendmode, SendInputTaskController controller, QList<MAP_KEYDATA> *keyMappingDataList = Q_NULLPTR);
+    void sendInputKeys(int rowindex, QStringList inputKeys, int keyupdown, QString original_key, int sendmode, SendInputTaskController controller, QList<MAP_KEYDATA> *keyMappingDataList = Q_NULLPTR, quint64 ibInputGeneration = qkmCurrentIbInputGeneration());
+    void cleanupInterruptedKeySequenceState(const QString &normalizedOriginalKey, int rowindex = QKeyMapperConstants::INITIAL_ROW_INDEX, QList<MAP_KEYDATA> *keyMappingDataList = Q_NULLPTR, quint64 ibInputGeneration = 0, const QSharedPointer<KeySequenceContext> &sequence = {});
     // void send_WINplusD(void);
-    void sendMousePointClick(QString &mousepoint_str, int keyupdown, int sendmappingkeymethod = QKeyMapperConstants::SENDMAPPINGKEY_METHOD_SENDINPUT);
-    void sendMouseMoveToPoint(QString &mousepoint_str, int sendmappingkeymethod = QKeyMapperConstants::SENDMAPPINGKEY_METHOD_SENDINPUT);
+    void sendMousePointClick(QString &mousepoint_str, int keyupdown, int sendmappingkeymethod = QKeyMapperConstants::SENDMAPPINGKEY_METHOD_SENDINPUT, bool ibStopAction=false, quint64 ibInputGeneration=qkmCurrentIbInputGeneration());
+    void sendMouseMoveToPoint(QString &mousepoint_str, int sendmappingkeymethod = QKeyMapperConstants::SENDMAPPINGKEY_METHOD_SENDINPUT, bool ibStopAction=false, quint64 ibInputGeneration=qkmCurrentIbInputGeneration());
     void saveMousePosition(void);
-    void restoreMousePosition(int sendmappingkeymethod = QKeyMapperConstants::SENDMAPPINGKEY_METHOD_SENDINPUT);
-    void emit_sendInputKeysSignal_Wrapper(int rowindex, QStringList &inputKeys, int keyupdown, QString &original_key_unchanged, int sendmode, int sendvirtualkey_state = QKeyMapperConstants::SENDVIRTUALKEY_STATE_NORMAL, QList<MAP_KEYDATA> *keyMappingDataList = Q_NULLPTR);
+    void restoreMousePosition(int sendmappingkeymethod = QKeyMapperConstants::SENDMAPPINGKEY_METHOD_SENDINPUT, bool ibStopAction=false, quint64 ibInputGeneration=qkmCurrentIbInputGeneration());
+    // Track pending UI input before the Worker can inspect its source.
+    bool queueVButtonKey(const QString &keyName, bool isKeyDown);
+    static bool mappingInputEnabled()
+    {
+        return !s_MappingInputClosed.loadAcquire()
+            && s_AtomicHookProcState.loadAcquire() == QKeyMapperConstants::HOOKPROC_STATE_STARTED;
+    }
+
+    void emit_sendInputKeysSignal_Wrapper(int rowindex, QStringList &inputKeys, int keyupdown, QString &original_key_unchanged, int sendmode, int sendvirtualkey_state = QKeyMapperConstants::SENDVIRTUALKEY_STATE_NORMAL, QList<MAP_KEYDATA> *keyMappingDataList = Q_NULLPTR, const QSharedPointer<KeySequenceContext> &sequence = {});
 
 public:
     static void sendBurstKeyDown(const QString &burstKey, bool start);
@@ -1241,6 +1276,7 @@ public:
     static bool FakerInputClient_sendAbsoluteMouseButton(const QString &mouseButton, int x, int y, int keyupdown, ULONG_PTR extraInfo = 0);
     static bool FakerInputClient_sendAbsoluteMouseMove(int x, int y, ULONG_PTR extraInfo = 0);
     static BYTE MouseButtonStringToHIDButton(const QString &mouseButton, int keyupdown);
+    static bool isFakerInputVirtualKeyInReport(const QString &key);
 
 #ifdef FAKERINPUT_EXTRAINFO
     // FakerInput ExtraInfo queue management functions
@@ -1273,6 +1309,7 @@ public:
     static void updateLockStatus(void);
 
     static ViGEmClient_ConnectState ViGEmClient_getConnectState(void);
+    static void ViGEmClient_readObservationSnapshot(ViGEmClient_ConnectState &connectStateOut, QList<bool> &targetAttachedOut);
     static void ViGEmClient_setConnectState(ViGEmClient_ConnectState connectstate);
 
     static void ViGEmClient_PressButton(const QString &joystickButton, int autoAdjust, int gamepad_index, int player_index, QJoystickEventType event_type = GameControllerEvent);
@@ -1304,11 +1341,17 @@ public:
 #endif
 
 signals:
-    void setKeyHook_Signal(void);
-    void setKeyUnHook_Signal(void);
-    void setKeyMappingRestart_Signal(void);
+    void setKeyHook_Signal(quint64 generation, QSharedPointer<SendInputWorkItem> work);
+    void setKeyUnHook_Signal(quint64 generation, QSharedPointer<SendInputWorkItem> work);
+    void setKeyMappingRestart_Signal(quint64 generation, QSharedPointer<SendInputWorkItem> work);
     void allMappingKeysReleased_Signal(void);
-    void sessionLockStateChanged_Signal(bool locked);
+    void sessionLockStateChanged_Signal(bool locked, QSharedPointer<SendInputWorkItem> work);
+    void inputFenceReached_Signal(quint64 generation);
+    void sendInputDrainObserved_Signal(quint64 generation, const QString &outcome);
+    void ibInputFault_Signal(const QString &detail,quint64 generation=0);
+    void ibInputClosed_Signal(bool released, const QString &detail, quint64 generation);
+    void ibInputRestarted_Signal(quint64 generation);
+    void ibInputStatusChanged_Signal();
     // void startBurstTimer_Signal(const QString &burstKey, int mappingIndex);
     // void stopBurstTimer_Signal(const QString &burstKey, int mappingIndex);
     void startBurstKeyTimer_Signal(const QString &burstKey, int mappingIndex, QList<MAP_KEYDATA> *keyMappingDataList);
@@ -1317,7 +1360,7 @@ signals:
     void sendKeyboardInput_Signal(V_KEYCODE vkeycode, int keyupdown);
     void sendMouseClick_Signal(V_MOUSECODE vmousecode, int keyupdown);
 #endif
-    void sendInputKeys_Signal(int rowindex, QStringList inputKeys, int keyupdown, QString original_key, int sendmode, int sendvirtualkey_state, QList<MAP_KEYDATA> *keyMappingDataList);
+    void sendInputKeys_Signal(int rowindex, QStringList inputKeys, int keyupdown, QString original_key, int sendmode, int sendvirtualkey_state, QList<MAP_KEYDATA> *keyMappingDataList, quint64 ibInputGeneration, QSharedPointer<SendInputWorkItem> work);
 #ifdef VIGEM_CLIENT_SUPPORT
     void onMouseMove_Signal(int delta_x, int delta_y, int mouse_index);
 #endif
@@ -1378,11 +1421,13 @@ signals:
 public slots:
     void threadStarted(void);
     void threadFinished(void);
-    void setWorkerKeyHook(void);
-    void setWorkerKeyUnHook(void);
-    void setKeyMappingRestart(void);
+    void setWorkerKeyHook(quint64 generation = 0);
+    void setWorkerKeyUnHook(quint64 generation = 0);
+    void setKeyMappingRestart(quint64 generation);
     void allMappingKeysReleased(void);
     void sessionLockStateChanged(bool locked);
+    void reachInputFence(quint64 generation);
+    void observeSendInputDrain(quint64 generation, int timeoutMs);
     void setWorkerJoystickCaptureStart(void);
     void setWorkerJoystickCaptureStop(void);
     // void HotKeyHookProc(const QString &keycodeString, int keyupdown);
@@ -1455,12 +1500,47 @@ public:
 
     static int hookBurstAndLockProc(const QString &keycodeString, int keyupdown);
     static int updatePressedRealKeysList(const QString &keycodeString, int keyupdown);
+    static bool isPressedRealKeysContains(const QString &keycodeString);
+    static bool isPressedRealKeysRemoveMultiInputContains(const QString &keycodeString);
+    static bool isPressedTimedKeysContains(const QString &keycodeString);
+    static QStringList getPressedRealKeysListSnapshot(void);
+    static QStringList getPressedRealKeysListRemoveMultiInputSnapshot(void);
+    static void getPressedRealKeysSnapshots(QStringList &pressedRealKeys, QStringList &pressedRealKeysRemoveMultiInput);
+    static bool isPressedLongPressKeysContains(const QString &keycodeString);
+    static bool isPressedDoublePressKeysContains(const QString &keycodeString);
+    static QStringList getPressedLongPressKeysListSnapshot(void);
+    static QStringList getPressedDoublePressKeysListSnapshot(void);
+    static bool isPressedVirtualKeysContains(const QString &keycodeString);
+    static QStringList getPressedVirtualKeysListSnapshot(void);
+    static bool appendPressedVirtualKeyIfAbsent(const QString &keycodeString);
+    static void removePressedVirtualKey(const QString &keycodeString);
+    static void clearPressedVirtualKeysList(void);
     static void keyRecordStart(void);
     static void keyRecordStart(const QStringList &startKeyUpSkipKeys, const QStringList &stopKeySkipKeys);
     static void keyRecordStop(void);
     static void collectRecordKeysList(bool clicked);
     static void collectRecordKeysList(bool clicked, const QStringList &tailControlKeys);
     static bool updateRecordKeyList(const QString &keycodeString, int input_type);
+    static bool matchesBaseOriginalKey(QStringView baseKey,
+                                       QStringView keycodeString,
+                                       QStringView keycodeStringRemoveMultiInput);
+    static bool matchesLongPressOriginalKey(const QString &longPressEntry,
+                                            const QString &keycodeString,
+                                            const QString &keycodeStringRemoveMultiInput);
+    static bool matchesDoublePressOriginalKey(const QString &doublePressEntry,
+                                              const QString &keycodeString,
+                                              const QString &keycodeStringRemoveMultiInput);
+    static bool matchesCombinationKeyToken(const QStringList &combinationKeys,
+                                           const QString &keycodeString,
+                                           const QString &keycodeStringRemoveMultiInput);
+    static bool matchesHotkeyTrigger(const QString &hotkeyString,
+                                     const QStringList &pressedRealKeysRemoveMultiInputSnapshot,
+                                     const QString &keycodeString,
+                                     int keyupdown);
+    static bool handleTimedInterceptBeforeCombination(const QString &keycodeString,
+                                                      int keyupdown,
+                                                      int intercept,
+                                                      bool &shouldBlock);
     static bool detectDisplaySwitchKey(const QString &keycodeString, int keyupdown);
     static bool detectMappingSwitchKey(const QString &keycodeString, int keyupdown);
     static bool detectMappingStartKey(const QString &keycodeString, int keyupdown);
@@ -1529,6 +1609,8 @@ private slots:
 
 private:
     bool JoyStickKeysProc(QString keycodeString, int keyupdown, const QJoystickDevice *joystick);
+    void pollSendInputDrain();
+    void finishSendInputDrain(const QString &outcome);
 #ifdef DINPUT_TEST
     static void* HookVTableFunction(void* pVTable, void* fnHookFunc, int nOffset);
     static HRESULT WINAPI hookGetDeviceState(IDirectInputDevice8* pThis, DWORD cbData, LPVOID lpvData);
@@ -1550,14 +1632,19 @@ private:
     void initViGEmKeyMap(void);
     bool isCursorAtBottomRight(void);
 #endif
-    void clearAllBurstKeyTimersAndLockKeys(void);
+    void clearAllBurstKeyTimersAndLockKeys(QList<MAP_KEYDATA> *keyMappingDataListToClear = Q_NULLPTR);
     void clearAllPressedVirtualKeys(void);
-    void clearPressedVirtualKeysOfMappingKeys(const QString &mappingkeys);
-    void clearAllNormalPressedMappingKeys(bool restart = false, QList<MAP_KEYDATA> *keyMappingDataListToCheck = Q_NULLPTR);
+    void clearPressedVirtualKeysOfMappingKeys(const QString &mappingkeys, int rowindex,
+        SendInputTaskController rowController, QList<MAP_KEYDATA> *keyMappingDataList, quint64 ibInputGeneration);
+    void clearPressedVirtualKeysOfMappingKeysWithPendingKeys(const QString &mappingkeys, const QStringList &pendingPressedKeys, int rowindex,
+        SendInputTaskController rowController, QList<MAP_KEYDATA> *keyMappingDataList, quint64 ibInputGeneration);
+    void clearPressedVirtualKeysOfMappingKeysImpl(const QString &mappingkeys, const QStringList &pendingPressedKeys, bool limitToPendingKeys, int rowindex,
+        SendInputTaskController rowController, QList<MAP_KEYDATA> *keyMappingDataList, quint64 ibInputGeneration);
+    void clearAllNormalPressedMappingKeys(bool restart = false, QList<MAP_KEYDATA> *keyMappingDataListToCheck = Q_NULLPTR, QList<MAP_KEYDATA> *keyMappingDataListToClear = Q_NULLPTR);
     void clearCustomKeyFlags(bool restart = false);
     void clearAllPressedRealCombinationKeys(void);
     void collectExchangeKeysList(void);
-    bool isPressedMappingKeysContains(QString &key);
+    bool isPressedMappingKeysContains(const QString &key);
     void initGlobalSendInputTaskController(void);
     void resetGlobalSendInputTaskController(void);
     void clearGlobalSendInputTaskController(void);
@@ -1571,7 +1658,7 @@ public:
 #if 0
     int makeKeySequenceInputarray(QStringList &keyseq_list, INPUT *input_array);
 #endif
-    void sendKeySequenceList(QStringList &keyseq_list, QString &original_key, int sendmode, int sendvirtualkey_state);
+    void sendKeySequenceList(QStringList &keyseq_list, QString &original_key, int sendmode, int sendvirtualkey_state, QList<MAP_KEYDATA> *keyMappingDataList, const QSharedPointer<KeySequenceContext> &sequence);
 
 public:
     static ULONG_PTR VIRTUAL_KEY_SEND;
@@ -1589,6 +1676,8 @@ public:
     static ULONG_PTR VIRTUAL_RESEND_REALKEY;
     static bool s_isWorkerDestructing;
     static QAtomicInt s_AtomicHookProcState;
+    static MappingSourceAccess s_SourceReadAccess;
+    static QAtomicBool s_MappingInputClosed;
     static QAtomicBool s_BlockKeyboard;
     static QAtomicBool s_BlockMouse;
     static QAtomicInt s_BlockKeyboardMask;  // bit 0~9 → keyboard device 0~9
@@ -1782,6 +1871,16 @@ private:
     QHash<int, GameControllerTouchpadTapHistory> m_GamepadTouchpadTapHistoryMap;
     bool m_ComInitialized = false;
     bool m_sendInputTasksStopping = false;
+    QTimer *m_sendInputDrainTimer = nullptr;
+    QElapsedTimer m_sendInputDrainElapsed;
+    quint64 m_sendInputDrainGeneration = 0;
+    quint64 m_lastSendInputDrainGeneration = 0;
+    int m_sendInputDrainTimeoutMs = 0;
+    bool m_ibInputCloseQueued = false;
+    quint64 m_ibInputCloseAckGeneration = 0;
+    bool prepareIbInputRun(quint64 generation);
+    bool finishIbInputRun(bool notify=true);
+    void tryFinishIbInputRun();
 
     // Volume control instance
     VolumeController m_volumeController;
@@ -1801,9 +1900,10 @@ public:
     }
 
 signals:
-    void setKeyHook_Signal(void);
-    void setKeyUnHook_Signal(void);
-    void setKeyMappingRestart_Signal(void);
+    void setKeyHook_Signal(QSharedPointer<SendInputWorkItem> work);
+    void setKeyUnHook_Signal(QSharedPointer<SendInputWorkItem> work);
+    void setKeyMappingRestart_Signal(QSharedPointer<SendInputWorkItem> work);
+    void inputFenceReached_Signal(quint64 generation);
 
 public slots:
     void HookProcThreadStarted(void);
@@ -1811,6 +1911,7 @@ public slots:
     void onSetHookProcKeyHook();
     void onSetHookProcKeyUnHook(void);
     void onSetHookProcKeyMappingRestart(void);
+    void reachInputFence(quint64 generation);
 
 #ifdef JOYSTICK_EVENTS_TO_HOOKPROC
     void onJoystickPOVEvent(const QJoystickPOVEvent &e);

@@ -13,6 +13,8 @@ public:
     void announce();
 signals:
     void diagnosticMessage(const QString &message);
+    void diagnosticUnavailable(quint32 error);
+    void diagnosticResultObserved(const QkmDiagnostics::Result &result);
 private:
     void receiveResult();
     bool unavailableReported = false;

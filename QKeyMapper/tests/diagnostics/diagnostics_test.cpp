@@ -127,10 +127,29 @@ int wmain(int count, WCHAR **arguments)
         && mode != L"--hang-interception" && mode != L"--hang-startup" && mode != L"--hang-shutdown"
         && mode != L"--exit-without-cleanup" && mode != L"--missing-import") return ERROR_INVALID_PARAMETER;
     const bool missingImport = mode == L"--missing-import";
-    const UINT testErrorMode = SEM_NOGPFAULTERRORBOX | (missingImport ? 0 : SEM_FAILCRITICALERRORS);
+    // Preserve unrelated inherited flags (e.g. SEM_NOOPENFILEERRORBOX set by host DLLs)
+    // while strictly verifying Session restores SEM_FAILCRITICALERRORS and keeps SEM_NOGPFAULTERRORBOX.
+    constexpr UINT checkedErrorModeMask = SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX;
+    if (missingImport) {
+        // Wait briefly for host-injected startup DLL threads to settle before testing restoration.
+        const ULONGLONG settleDeadline = GetTickCount64() + 1000;
+        unsigned stableWindows = 0;
+        while (GetTickCount64() < settleDeadline) {
+            const UINT candidate = (GetErrorMode() & ~static_cast<UINT>(SEM_FAILCRITICALERRORS)) | SEM_NOGPFAULTERRORBOX;
+            SetErrorMode(candidate);
+            Sleep(50);
+            if ((GetErrorMode() & checkedErrorModeMask) == (candidate & checkedErrorModeMask)) {
+                if (++stableWindows >= 3) break;
+            } else {
+                stableWindows = 0;
+            }
+        }
+    }
+    const UINT preservedErrorMode = GetErrorMode() & ~static_cast<UINT>(SEM_FAILCRITICALERRORS);
+    const UINT testErrorMode = preservedErrorMode | SEM_NOGPFAULTERRORBOX | (missingImport ? 0 : SEM_FAILCRITICALERRORS);
     SetErrorMode(testErrorMode);
     Session session("native-test", "isolated-test");
-    if (GetErrorMode() != testErrorMode) return ERROR_INVALID_DATA;
+    if ((GetErrorMode() & checkedErrorModeMask) != (testErrorMode & checkedErrorModeMask)) return ERROR_INVALID_DATA;
     if (missingImport) {
         const DWORD error = startupError();
         std::printf("Diagnostic startup failed: 0x%08lX; target continued; error mode restored.\n", error);

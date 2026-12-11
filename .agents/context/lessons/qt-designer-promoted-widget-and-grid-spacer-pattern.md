@@ -49,5 +49,5 @@
 ## 3. 测试与临时文件存放规范
 
 - 所有调试脚本、临时编译物、实验生成的草稿文件（如 `test_*.obj`、`*.tmp` 等）**严禁直接放置在仓库根目录**；
-- 必须严格统一放置在根目录下的 [`scratch/`](file:///f:/work/code/mygit_hub/QKeyMapper/scratch/) 目录中；
+- 必须严格统一放置在仓库根目录下的 `scratch/` 目录中；
 - `scratch/` 目录已被加入 `.gitignore`，确保仓库根目录结构时刻保持干净整洁。

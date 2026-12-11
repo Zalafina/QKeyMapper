@@ -27,6 +27,14 @@ foreach ($name in @('build_release.bat', 'build_release.ps1', 'test_build_releas
 
 运行目录里还应长期保留三个 `QKeyMapper_Qt*` 配套目录；它们提供 Qt DLL、驱动、模板和其他资源，不是可任意删除的构建缓存。迁移电脑时，需要同时迁移这些目录，并核对脚本中的仓库和工具链路径；仅复制四个脚本或拉取 Git 不能替代这些配套文件。
 
+## MCP Sidecar 发布输入
+
+按[仓库 Rust 说明](../../mcp_bridge_rust/README.md#windows-x64-component)用同一发布源码及依赖锁独立构建并打包一次。将验收通过的 `QKeyMapperMcp-x64.zip` 放在运行目录，旁边的 `QKeyMapperMcp-x64.sha256` 写入核定的 64 位 SHA-256。保留构建与摘要记录。旧组件需用当前工具重新打包，生成合并许可及其清单记录。
+
+只读预检核对归档摘要、静态 x64 形态、Rust 源码／依赖锁身份及合并许可条目。正式构建还会解包、校验文件清单、运行组件烟测并核验 EXE 架构。Release 脚本在三套 Qt 构建的 qmake 命令中传入 `QKM_BUILD_MCP_BRIDGE=0`，两个 x64 包共用已核验的独立组件。
+
+Qt6 x64 和 Qt5 x64 正式 ZIP 均包含与 `QKeyMapper.exe` 同级的 `qkeymapper_mcp.exe`，以及 `licenses/QKeyMapper-MCP-Licenses.txt`。组件说明、清单和原始许可留在构建用组件，客户端使用[配置示例](../../mcp_bridge_rust/BUNDLE_README.md)中的包根启动路径。Qt5 x86 排除上述两个 Sidecar 文件，Windows 7 x86 不支持 MCP。x64 正式包只交付 Rust Sidecar，旧 Python 组件归档。
+
 正式 ZIP 保存在 `latest_release`，最新配套 EXE/PDB 保存在三个 `Qt*_dump_analyze` 目录。若需要保留历史版本供以后下载或分析崩溃，在下一次 Release 前将相应 ZIP 和匹配的 EXE/PDB 一起按版本归档；这两类固定目录会被后续成功发布更新。
 
 本次验收报告和原始日志归档在运行目录的 `release_records\v1.5.0.20261016`。该目录独立于会轮换的 `_work\logs`，不是脚本运行依赖。
@@ -85,6 +93,7 @@ pwsh -NoProfile -File .\build_release.ps1
 临时包位于 `_work\staging\QKeyMapper_Qt*`，复制配套目录后：
 
 - 覆盖本次 `QKeyMapper.exe` 和 `QKeyMapperCrashReporter.exe`。
+- 仅在暂存目录清除旧 `mcp/`、Sidecar EXE 和旧合并许可。x64 从核验后的组件放入同级 EXE 和合并许可，保留 `licenses/IbInputSimulator/`。
 - 完整替换 `utils\script`，同步 `utils\readme.txt`，防止旧 AHK 脚本残留。
 - 从对应源码仓库的 `readme\QKeyMapper使用手册.html` 更新包根目录同名离线手册；直接使用已提交的发布HTML，不在Release时运行手册生成器。
 - 从对应源码仓库的 `QKeyMapper_Keyname.pdf` 更新并保留 `QKeyMapper按键名称说明.pdf`；不再要求或复制参数速查PDF。
@@ -92,7 +101,7 @@ pwsh -NoProfile -File .\build_release.ps1
 - 删除包根目录的 INI、WAV、LOG、DMP、PDB，以及明确的 `log`、`crash_dumps` 运行目录；排除包内所有 PDB。**保留“映射表模版”中的 INI。**
 - 其他配套内容原样保留。
 
-ZIP 保持一个 `QKeyMapper_Qt*` 根目录，HTML位于该根目录内。发布前检查 ZIP 文件清单、长度和主程序/CrashReporter/HTML手册内容哈希，并用当前更新器的文件名正则校验：
+ZIP 保持一个 `QKeyMapper_Qt*` 根目录，HTML位于该根目录内。发布前检查 ZIP 文件清单、长度、主程序／CrashReporter／HTML 手册等内容哈希，并检查两个 x64 包中 Sidecar 和合并许可的路径及 SHA-256、x86 包的排除项。文件名沿用当前更新器规则：
 
 ```text
 QKeyMapper_v1.5.0.20261016_Qt6_x64.zip
@@ -134,3 +143,11 @@ pwsh -NoProfile -File .\test_build_release.ps1
 仅在本目录 `_test_work` 中创建测试 Git 仓库和文件，验证脏工作区、分叉、版本日期、原生命令退出码、目录清理边界、模板保留、ZIP 内容及发布失败恢复，不连接真实远端。该目录为固定测试目录，重复运行先清空。
 
 正式构建和压缩包检查不等于映射、驱动、界面或完整产品回归通过；本脚本不启动 QKeyMapper、不触发驱动或真实输入。
+
+## IbInput 与可选 Razer 驱动包
+
+打包时按目标架构部署源码内的 IbInputSimulator.dll，并复制 IbInputSimulator/licenses 下的配套声明。RazerDriver 是用户手动管理的可选驱动包，不由 QKeyMapper 自动运行；仅 Qt6_x64、Qt5_x64 压缩包包含，Qt5_x86 必须排除该目录及配套目录中可能残留的副本。
+
+本套 Razer 驱动仅面向 64 位 Windows 10／11，不支持 Windows 7。Qt5 为旧系统保留不代表该驱动支持 Win7。已有 Razer／Synapse 用户应先查看驱动包 README 和 QKeyMapper 使用手册，避免不必要的安装或替换。
+
+正式 Release 打包和最终验证只在 Win10 Release 专用 PC 执行。Win11 的源码修改、静态检查和历史合成夹具结果不能记为正式打包通过；当前 x64-only 规则及三变体部署／ZIP检查须在 Win10 接续验证。INTEGRATION_GUIDE.md 不进入任何发布包。

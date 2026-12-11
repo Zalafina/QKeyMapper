@@ -1,13 +1,279 @@
 #include <QRandomGenerator>
 #include <cmath>
+#include <QGlobalStatic>
 #include <QtMath>
 #include "qkeymapper.h"
 #include "interception_worker.h"
 #include "qkeymapper_worker.h"
+#include "qkm_ibinput_client.h"
+#include "qkm_ibinput_validation.h"
 #include "qkeymapper_qt_compat.h"
+#include "qkm_input_producer_work.h"
+#include "automation/qkm_demo_mode.h"
 #include <QJoysticks/SDL_Joysticks.h>
+#ifdef QKM_IBINPUT_OUTPUT_PROBE
+#include "tests/ibinput/native_output_probe.h"
+#endif
 
 using namespace QKeyMapperConstants;
+
+namespace QkmIbInputValidation {
+namespace {
+QStringList expandedPureKeys(const QStringList &keys, int depth = 0) {
+    const auto pure=splitMappingKeyString(keys.join(QString::fromUtf8(SEPARATOR_NEXTARROW)),SPLIT_WITH_PLUSANDNEXT,true);
+    QStringList result;
+    for (const QString &key:pure) {
+        if (key.contains(QStringLiteral("Macro(")) && depth<=WRAPPER_NESTING_LEVEL_MAX) {
+            const auto expanded=expandMacroKeys(QStringList{key},depth,nullptr,false,true);
+            if (expanded!=QStringList{key}) {
+                result.append(expandedPureKeys(expanded,depth+1));
+                continue;
+            }
+        }
+        result.append(key);
+    }
+    result.removeDuplicates();
+    return result;
+}
+}
+QList<MAP_KEYDATA> expandedRows(const QList<MAP_KEYDATA> &source) {
+    bool needed=false;
+    for (const auto &row:source)
+        needed=needed || (!row.Disabled && row.SendMappingKeyMethod==SENDMAPPINGKEY_METHOD_IBINPUT);
+    if (!needed) return source;
+    auto rows=source;
+    for (auto &row:rows) {
+        if (row.Disabled) continue;
+        row.Pure_MappingKeys=expandedPureKeys(row.Mapping_Keys);
+        row.Pure_MappingKeys_KeyUp=expandedPureKeys(row.MappingKeys_KeyUp);
+    }
+    return rows;
+}
+}
+
+namespace {
+bool isNativeControlKey(WORD keyCode)
+{
+    return VK_MOUSE2VJOY_HOLD == keyCode
+        || VK_KEY2MOUSE_UP == keyCode
+        || VK_KEY2MOUSE_DOWN == keyCode
+        || VK_KEY2MOUSE_LEFT == keyCode
+        || VK_KEY2MOUSE_RIGHT == keyCode
+        || VK_CROSSHAIR_NORMAL == keyCode
+        || VK_CROSSHAIR_TYPEA == keyCode
+        || VK_GYRO2MOUSE_HOLD == keyCode
+        || VK_GYRO2MOUSE_MOVE == keyCode;
+}
+
+std::atomic<quint64> ibInputGeneration{0};
+std::atomic_bool ibInputFaultReported{false};
+Q_GLOBAL_STATIC(QMutex, ibInputSnapshotMutex)
+Q_GLOBAL_STATIC(QSharedPointer<QList<MAP_KEYDATA>>, ibInputSnapshot)
+QString ibRowLocation(int row) {
+    if (row>=0 && row<QKeyMapper::s_ActiveKeyMappingRowSourceInfoList.size()) {
+        const auto &source=QKeyMapper::s_ActiveKeyMappingRowSourceInfoList.at(row);
+        return QCoreApplication::translate("QkmIbInputClient","Table %1, row %2").arg(source.SourceTabIndex+1).arg(source.SourceRow+1);
+    }
+    return QCoreApplication::translate("QkmIbInputClient","Row %1").arg(row+1);
+}
+QString pureIbKey(QString key) {
+    static const QRegularExpression suffix(QStringLiteral("@[0-9]+$"));
+    key.remove(suffix); return key;
+}
+QkmIbInputClient::Requirements ibRequirements(const QList<MAP_KEYDATA> &source) {
+    const auto rows=QkmIbInputValidation::expandedRows(source);
+    static const QRegularExpression pointPattern(QStringLiteral("^%1$").arg(QString::fromLatin1(REGEX_PATTERN_MOUSE_POINT_CLICK))),
+        movePattern(QStringLiteral("^%1$").arg(QString::fromLatin1(REGEX_PATTERN_MOUSE_MOVE)));
+    QkmIbInputClient::Requirements required;
+    QStringList locations;
+    QSet<QString> originalKeys;
+    QSet<quint16> originalKeyboardCodes;
+    QStringList hazards;
+    bool needed=false;
+    for (int i=0;i<rows.size();++i) {
+        locations.append(ibRowLocation(i));
+        const auto &row=rows.at(i); if (row.Disabled) continue;
+        needed=needed || row.SendMappingKeyMethod==SENDMAPPINGKEY_METHOD_IBINPUT;
+        for (const QString &key:row.Pure_OriginalKeys) {
+            const QString name=pureIbKey(key);
+            originalKeys.insert(name);
+            if (QKeyMapper_Worker::VirtualKeyCodeMap.contains(name)) {
+                const auto source=QkmIbInputValidation::keyboardSourceCode(QKeyMapper_Worker::VirtualKeyCodeMap.value(name));
+                if (QkmIbInputClient::isSupportedKey(source&0xff)) originalKeyboardCodes.insert(source);
+            }
+        }
+        const QString all=row.Original_Key+QLatin1Char(' ')+row.Mapping_Keys.join(QLatin1Char(' '))
+            +QLatin1Char(' ')+(row.Pure_MappingKeys+row.Pure_MappingKeys_KeyUp).join(QLatin1Char(' '));
+        if ((row.Original_Key.startsWith(QStringLiteral("Mouse")) && row.Original_Key.contains(QStringLiteral("2vJoy")))
+            || all.contains(QStringLiteral("Mouse2vJoy")) || all.contains(QStringLiteral("Block-Keyboard"))
+            || all.contains(QStringLiteral("Block-Mouse"))) hazards.append(ibRowLocation(i));
+    }
+    if (!needed) return required;
+    required.rejection=QkmIbInputValidation::mixedMovementError(rows,locations);
+    if (!hazards.isEmpty()) required.rejection=QCoreApplication::translate("QkmIbInputClient","This IbInput feedback/blocking combination still awaits validation: %1").arg(hazards.join(QStringLiteral(", ")));
+    for (int i=0;i<rows.size();++i) {
+        const auto &row=rows.at(i);
+        if (row.Disabled || row.SendMappingKeyMethod!=SENDMAPPINGKEY_METHOD_IBINPUT) continue;
+        const QString location=ibRowLocation(i);
+        if (QkmIbInputValidation::movementGroup(row)>=0) required.capabilities|=QkmIbInputClient::RelativeMove;
+        const QStringList output=row.Pure_MappingKeys+row.Pure_MappingKeys_KeyUp;
+        for (QString key:output) {
+            const auto point=pointPattern.match(key),move=movePattern.match(key);
+            if (point.hasMatch() || move.hasMatch()) {
+                if ((point.hasMatch() && !point.captured(3).isEmpty()) || (move.hasMatch() && !move.captured(2).isEmpty())) continue;
+                required.capabilities|=QkmIbInputClient::AbsoluteMove;
+                if (move.hasMatch()) continue;
+                key=point.captured(1);
+            }
+            if (!QkmIbInputValidation::isMovementControlKey(key) && originalKeys.contains(pureIbKey(key))) required.rejection=QCoreApplication::translate("QkmIbInputClient","IbInput output can trigger an original key; this feedback path awaits validation: %1").arg(location);
+            if (key.startsWith(QStringLiteral("Key2Mouse-"))) { required.capabilities|=QkmIbInputClient::RelativeMove; continue; }
+            if (key==QLatin1String(MOUSE_POS_RESTORE_STR)) { required.capabilities|=QkmIbInputClient::AbsoluteMove; continue; }
+            if (key.startsWith(QLatin1String(MOUSE_MOVE_RELATIVE_STR))) { required.capabilities|=QkmIbInputClient::RelativeMove; continue; }
+            if (key==QLatin1String(MOUSE_WHEEL_UP_STR) || key==QLatin1String(MOUSE_WHEEL_DOWN_STR)) { required.capabilities|=QkmIbInputClient::VerticalWheel; continue; }
+            if (key==QLatin1String(MOUSE_WHEEL_LEFT_STR) || key==QLatin1String(MOUSE_WHEEL_RIGHT_STR)) { required.capabilities|=QkmIbInputClient::HorizontalWheel; continue; }
+            if (QKeyMapper_Worker::VirtualMouseButtonMap.contains(key)) {
+                required.capabilities|=QkmIbInputClient::Buttons;
+                const QStringList buttons{QStringLiteral("Mouse-L"),QStringLiteral("Mouse-R"),QStringLiteral("Mouse-M"),QStringLiteral("Mouse-X1"),QStringLiteral("Mouse-X2")};
+                const int index=buttons.indexOf(key);
+                const quint16 ids[]={VK_LBUTTON,VK_RBUTTON,VK_MBUTTON,VK_XBUTTON1,VK_XBUTTON2};
+                if (index>=0) {
+                    required.mouseButtons.insert(ids[index]);
+                    if (!QkmIbInputClient::isSupportedButton(ids[index])) required.rejection=QCoreApplication::translate("QkmIbInputClient","This IbInput mouse button still awaits backend validation: %1").arg(location);
+                }
+                continue;
+            }
+            if (QKeyMapper_Worker::VirtualKeyCodeMap.contains(key)) {
+                const auto code=QKeyMapper_Worker::VirtualKeyCodeMap.value(key);
+                if (row.FixedVKeyCode!=FIXED_VIRTUAL_KEY_CODE_NONE
+                    || code.KeyCode==VK_MOUSE2VJOY_HOLD || code.KeyCode==VK_CROSSHAIR_NORMAL || code.KeyCode==VK_CROSSHAIR_TYPEA
+                    || code.KeyCode==VK_GYRO2MOUSE_HOLD || code.KeyCode==VK_GYRO2MOUSE_MOVE) continue;
+                if (originalKeyboardCodes.contains(code.KeyCode))
+                    required.rejection=QCoreApplication::translate("QkmIbInputClient","IbInput output can trigger an original key; this feedback path awaits validation: %1").arg(location);
+                required.capabilities|=QkmIbInputClient::Keyboard; required.keys.insert(code.KeyCode);
+                if (!QkmIbInputClient::isSupportedKey(code.KeyCode))
+                    required.rejection=QCoreApplication::translate("QkmIbInputClient","This IbInput key representation still awaits validation: %1").arg(location);
+            } else if (key.contains(QStringLiteral("Macro(")) || key.contains(QStringLiteral("Repeat{")) || key.contains(QStringLiteral("OnlyOnce{"))) {
+                required.rejection=QCoreApplication::translate("QkmIbInputClient","IbInput macro/repeat expansion still awaits validation: %1").arg(location);
+            }
+        }
+    }
+    return required;
+}
+bool sendIbEvent(const INPUT &input,quint64 generation,bool stopAction=false,const POINT *screenPoint=nullptr) {
+    if (QkmAutomation::denyDemoEffect()) return false;
+    auto &client=QkmIbInputClient::instance();
+    const auto state=client.statusSnapshot();
+    if (!generation || generation!=qkmCurrentIbInputGeneration() || generation!=state.generation) return false;
+    const bool active=(client.acceptingInput() && generation==client.requestedGeneration())
+        || (stopAction && client.stopActionAllowed(generation));
+    bool success=false;
+    if (state.fallback) {
+        const bool up=(input.type==INPUT_KEYBOARD && (input.ki.dwFlags & KEYEVENTF_KEYUP))
+            || (input.type==INPUT_MOUSE && (input.mi.dwFlags & (MOUSEEVENTF_LEFTUP|MOUSEEVENTF_RIGHTUP|MOUSEEVENTF_MIDDLEUP|MOUSEEVENTF_XUP)));
+        if (active || up) { INPUT event=input; success=SendInput(1,&event,sizeof(INPUT))==1; }
+    } else success=screenPoint ? client.sendAbsoluteEvent(input,*screenPoint,generation,stopAction) : client.sendEvent(input,generation,stopAction);
+    if (!success && active && (state.fallback || client.statusSnapshot().failed) && generation==client.requestedGeneration()
+        && generation==qkmCurrentIbInputGeneration() && !ibInputFaultReported.exchange(true)) {
+        client.cancelRun(generation);
+        const QString detail=client.statusSnapshot().detail;
+        emit QKeyMapper_Worker::getInstance()->ibInputFault_Signal(detail.isEmpty() ? QCoreApplication::translate("QkmIbInputClient","IbInput send failed; mapping must stop.") : detail,generation);
+    }
+    return success;
+}
+void sendIbMove(int x,int y,bool stopAction=false,quint64 generation=qkmCurrentIbInputGeneration()) { INPUT input{}; input.type=INPUT_MOUSE; input.mi.dx=x; input.mi.dy=y; input.mi.dwFlags=MOUSEEVENTF_MOVE; (void)sendIbEvent(input,generation,stopAction); }
+void sendIbAbsolute(INPUT input,POINT point,quint64 generation,bool stopAction,HWND window=nullptr) {
+    if (QkmAutomation::denyDemoEffect()) return;
+    const auto reject=[&] {
+        if (input.mi.dwFlags & (MOUSEEVENTF_LEFTUP|MOUSEEVENTF_RIGHTUP|MOUSEEVENTF_MIDDLEUP|MOUSEEVENTF_XUP)) {
+            input.mi.dwFlags &= ~(MOUSEEVENTF_MOVE|MOUSEEVENTF_ABSOLUTE|MOUSEEVENTF_VIRTUALDESK);
+            input.mi.dx=input.mi.dy=0;
+            (void)sendIbEvent(input,generation,stopAction);
+        }
+        auto &client=QkmIbInputClient::instance();
+        if (generation==client.requestedGeneration() && (client.acceptingInput() || (stopAction && client.stopActionAllowed(generation)))) {
+            client.cancelRun(generation);
+            emit QKeyMapper_Worker::getInstance()->ibInputFault_Signal(QCoreApplication::translate("QkmIbInputClient","Unsupported IbInput mouse event."),generation);
+        }
+    };
+    if (window && !ClientToScreen(window,&point)) { reject(); return; }
+    const int left=GetSystemMetrics(SM_XVIRTUALSCREEN),top=GetSystemMetrics(SM_YVIRTUALSCREEN);
+    const int width=GetSystemMetrics(SM_CXVIRTUALSCREEN),height=GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    if (width<=1 || height<=1) { reject(); return; }
+    const auto normalize=[](LONG value,int origin,int length) {
+        const qint64 offset=qBound<qint64>(qint64(0),qint64(value)-origin,qint64(length)-1);
+        return static_cast<LONG>(offset*65535/(length-1));
+    };
+    input.type=INPUT_MOUSE;
+    input.mi.dx=normalize(point.x,left,width); input.mi.dy=normalize(point.y,top,height);
+    input.mi.dwFlags|=MOUSEEVENTF_MOVE|MOUSEEVENTF_ABSOLUTE|MOUSEEVENTF_VIRTUALDESK;
+    (void)sendIbEvent(input,generation,stopAction,&point);
+}
+}
+quint64 qkmCurrentIbInputGeneration() { return ibInputGeneration.load(); }
+
+#ifdef QKM_IBINPUT_OUTPUT_PROBE
+void qkmProbeWorkerIbOutput(int scenario, quint64 generation)
+{
+    const auto previous = ibInputGeneration.exchange(generation);
+    INPUT input{}; input.type = INPUT_KEYBOARD; input.ki.wVk = 'A';
+    if (scenario == 0) (void)sendIbEvent(input, generation);
+    else if (scenario == 1) {
+        input.type = INPUT_MOUSE; input.mi.dwFlags = MOUSEEVENTF_MOVE;
+        sendIbAbsolute(input, POINT{12, 10}, generation, false);
+    } else if (scenario == 2) sendIbMove(12, 10, false, generation);
+    ibInputGeneration.store(previous);
+}
+#endif
+
+bool QKeyMapper_Worker::prepareIbInputRun(quint64 generation) {
+    if (QkmAutomation::denyDemoEffect()) return false;
+    auto &client=QkmIbInputClient::instance();
+    if (!generation || generation!=client.requestedGeneration() || !client.acceptingInput()) return false;
+    const auto requirements=ibRequirements(*QKeyMapper::KeyMappingDataList);
+    if (requirements.capabilities==0 && requirements.rejection.isEmpty()) {
+        client.cancelRun(generation); ibInputGeneration.store(0); return true;
+    }
+    if (!client.prepareRun(generation,requirements)) {
+        s_AtomicHookProcState=HOOKPROC_STATE_STOPPED;
+        if (generation==client.requestedGeneration()) emit ibInputFault_Signal(client.statusSnapshot().detail,generation);
+        return false;
+    }
+    { QMutexLocker lock(ibInputSnapshotMutex()); *ibInputSnapshot()=QSharedPointer<QList<MAP_KEYDATA>>::create(*QKeyMapper::KeyMappingDataList); }
+    ibInputFaultReported.store(false); ibInputGeneration.store(generation);
+    emit ibInputStatusChanged_Signal(); return true;
+}
+bool QKeyMapper_Worker::finishIbInputRun(bool notify) {
+    m_ibInputCloseQueued=false;
+    const quint64 ackGeneration=m_ibInputCloseAckGeneration;
+    m_ibInputCloseAckGeneration=0;
+    const auto generation=qkmCurrentIbInputGeneration();
+    auto &client=QkmIbInputClient::instance();
+    const auto stateBefore=client.statusSnapshot();
+    const quint64 closeGeneration=generation ? generation : stateBefore.generation;
+    if (closeGeneration!=0) {
+        client.cancelRun(closeGeneration);
+    }
+    if (generation!=0 || stateBefore.connected || stateBefore.stopping) {
+        QList<QThreadPool *> pools;
+        { QMutexLocker lock(&SendInputTask::s_SendInputTaskControllerMapMutex);
+          for (const auto &controller:std::as_const(SendInputTask::s_SendInputTaskControllerMap)) if (controller.task_threadpool) pools.append(controller.task_threadpool); }
+        for (auto *pool:pools) pool->waitForDone();
+        auto *global=SendInputTask::s_GlobalSendInputTaskController.task_threadpool;
+        if (global) global->waitForDone();
+        SendInputTask::clearSendInputTaskControllerMap(); resetGlobalSendInputTaskController();
+        clearPressedVirtualKeysList();
+    }
+    const auto state=client.statusSnapshot();
+    const bool released=state.generation ? client.closeAfterDrain(state.generation) : true;
+    ibInputGeneration.store(0);
+    { QMutexLocker lock(ibInputSnapshotMutex()); ibInputSnapshot()->clear(); }
+    if (notify) {
+        const quint64 notifyGeneration=qMax(generation,ackGeneration);
+        emit ibInputClosed_Signal(released,client.statusSnapshot().detail,notifyGeneration);
+    }
+    return released;
+}
+
 
 namespace {
 constexpr bool isCustomVirtualKeyExtraInfo(ULONG_PTR extraInfo)
@@ -141,6 +407,8 @@ ULONG_PTR QKeyMapper_Worker::VIRTUAL_KEY_OVERLAY = 0;
 ULONG_PTR QKeyMapper_Worker::VIRTUAL_RESEND_REALKEY = 0;
 bool QKeyMapper_Worker::s_isWorkerDestructing = false;
 QAtomicInt QKeyMapper_Worker::s_AtomicHookProcState = HOOKPROC_STATE_STOPPED;
+MappingSourceAccess QKeyMapper_Worker::s_SourceReadAccess;
+QAtomicBool QKeyMapper_Worker::s_MappingInputClosed{false};
 QAtomicBool QKeyMapper_Worker::s_BlockKeyboard;
 QAtomicBool QKeyMapper_Worker::s_BlockMouse;
 QAtomicInt QKeyMapper_Worker::s_BlockKeyboardMask;
@@ -217,6 +485,10 @@ constexpr int KEYSEQUENCE_PAUSE_STATE_ACTIVE = 2;
 
 // Process state outlives the runtime-created worker singleton and its send tasks.
 QMutex s_RunningKeySequenceOrikeyListMutex; // clazy:exclude=non-pod-global-static
+// Leaf mutexes covering pressedRealKeysList*, timed key lists, and pressedVirtualKeysList; never hold across callbacks or other locks.
+QMutex s_PressedRealKeysListMutex; // clazy:exclude=non-pod-global-static
+QMutex s_PressedTimedKeysListMutex; // clazy:exclude=non-pod-global-static
+QMutex s_PressedVirtualKeysListMutex; // clazy:exclude=non-pod-global-static
 
 struct ForzaAutoMappingSpec {
     QString baseKey;
@@ -292,6 +564,10 @@ bool parseForzaAutoThresholdValue(const QString &valueText, double &value)
 double forzaTestGlobalThreshold(bool isBrake);
 void forzaTestThresholdReadCheckpoint(bool isBrake);
 void forzaTestBeforeAutoAdjustSend();
+#endif
+
+#ifdef QKM_KEY_MATCHING_TESTING
+void keyMatchingTestUnexpectedDirectSend();
 #endif
 
 double globalForzaAutoThreshold(bool isBrake)
@@ -750,6 +1026,73 @@ void cleanupKeySequenceRuntimeState(const QString &originalKey, QList<MAP_KEYDAT
     QKeyMapper_Worker::s_KeySequenceRepeatCount.remove(normalizedOriginalKey);
 }
 
+// The caller holds s_SendInputTaskControllerMapMutex.
+SendInputTaskController &ensureSendInputTaskController(const QString &key)
+{
+    auto &controllers = SendInputTask::s_SendInputTaskControllerMap;
+    auto found = controllers.find(key);
+    if (found != controllers.end()) return found.value();
+    SendInputTaskController controller;
+    controller.task_threadpool = new QThreadPool();
+    controller.task_threadpool->setMaxThreadCount(1);
+    controller.task_stop_mutex = new QMutex();
+    controller.task_stop_condition = new QWaitCondition();
+    controller.task_stop_flag = new QAtomicInt(INPUTSTOP_NONE);
+    controller.task_pause_state = new QAtomicInt(KEYSEQUENCE_PAUSE_STATE_NONE);
+    controller.sendvirtualkey_state = SENDVIRTUALKEY_STATE_NORMAL;
+    controller.task_rowindex = INITIAL_ROW_INDEX;
+    controller.task_keyup_sent = false;
+    return controllers.insert(key, controller).value();
+}
+
+QSharedPointer<KeySequenceContext> sequenceContext(int row, QList<MAP_KEYDATA> *source, quint64 generation)
+{
+    auto context = QSharedPointer<KeySequenceContext>::create();
+    context->row = row;
+    context->ibGeneration = generation;
+    if (generation) { QMutexLocker lock(ibInputSnapshotMutex()); context->snapshot = *ibInputSnapshot(); }
+    context->source = context->snapshot ? context->snapshot.data() : source;
+    return context;
+}
+
+class KeySequenceBreakCleanupTask : public QRunnable
+{
+public:
+    KeySequenceBreakCleanupTask(const QString &key, const SendInputTaskController &controller)
+        : m_key(key), m_controller(controller),
+          m_sequence(controller.activeSequence ? controller.activeSequence : controller.sequence)
+    {
+        if (m_sequence && m_sequence->source) m_source = m_sequence->snapshot
+            ? m_sequence->snapshot : QSharedPointer<QList<MAP_KEYDATA>>::create(*m_sequence->source);
+    }
+
+    void run() override
+    {
+        // The owning pool is joined before its controller is destroyed; a value copy alone is not a lease.
+        {
+            QMutexLocker mapLocker(&SendInputTask::s_SendInputTaskControllerMapMutex);
+            auto *controller = findSendInputTaskController(m_key);
+            if (!controller || controller->task_threadpool != m_controller.task_threadpool || controller->task_stop_flag != m_controller.task_stop_flag
+                || controller->task_stopping.loadAcquire() || !m_sequence
+                || controller->activeSequence != m_sequence || !m_sequence->cancelled.loadAcquire()
+                || m_sequence->ibGeneration != qkmCurrentIbInputGeneration()) return;
+            QMutexLocker stopLocker(controller->task_stop_mutex);
+            if (controller->sequence == m_sequence
+                || (controller->sequence && !controller->sequence->cancelled.loadAcquire()))
+                m_controller.task_stop_flag->testAndSetOrdered(INPUTSTOP_KEYSEQ, INPUTSTOP_NONE);
+        }
+        QKeyMapper_Worker::getInstance()->cleanupInterruptedKeySequenceState(
+            m_key, m_sequence->row, m_source.data(), m_sequence->ibGeneration, m_sequence);
+    }
+
+private:
+    SendInputWorkItem m_work;
+    QString m_key;
+    SendInputTaskController m_controller;
+    QSharedPointer<KeySequenceContext> m_sequence;
+    QSharedPointer<QList<MAP_KEYDATA>> m_source;
+};
+
 bool waitForKeySequencePauseToClear(SendInputTaskController *controller, const QString &originalKey, int keyupdown)
 {
     if (controller == Q_NULLPTR
@@ -1127,7 +1470,11 @@ QKeyMapper_Worker::QKeyMapper_Worker(QObject *parent) :
     m_GamdpadMotion(),
     m_GamepadTouchpadStateMap()
 {
+    // Construct storage before this singleton so it outlives the worker destructor.
+    (void)ibInputSnapshotMutex();
+    (void)ibInputSnapshot();
     qRegisterMetaType<HWND>("HWND");
+    qRegisterMetaType<QSharedPointer<SendInputWorkItem>>("QSharedPointer<SendInputWorkItem>");
     qRegisterMetaType<V_KEYCODE>("V_KEYCODE");
     qRegisterMetaType<V_MOUSECODE>("V_MOUSECODE");
     qRegisterMetaType<QJoystickPOVEvent>("QJoystickPOVEvent");
@@ -1156,6 +1503,13 @@ QKeyMapper_Worker::QKeyMapper_Worker(QObject *parent) :
     // for (int i = 0; i < INTERCEPTION_MAX_MOUSE; ++i) {
     //     s_Mouse2vJoy_delta_List.append(QPoint());
     // }
+
+    // Mark requests before their queued writers, including a start/stop that has not run yet.
+    const auto observeRuntimeLifecycle = [] { if (!QkmAutomation::configurationOnlyDemo()) s_SourceReadAccess.observeRuntimeLifecycle(); };
+    QObject::connect(this, &QKeyMapper_Worker::setKeyHook_Signal, this, observeRuntimeLifecycle, Qt::DirectConnection);
+    QObject::connect(this, &QKeyMapper_Worker::setKeyUnHook_Signal, this, observeRuntimeLifecycle, Qt::DirectConnection);
+    QObject::connect(this, &QKeyMapper_Worker::setKeyMappingRestart_Signal, this, observeRuntimeLifecycle, Qt::DirectConnection);
+    QObject::connect(this, &QKeyMapper_Worker::sessionLockStateChanged_Signal, this, observeRuntimeLifecycle, Qt::DirectConnection);
 
     QObject::connect(this, &QKeyMapper_Worker::setKeyHook_Signal, this, &QKeyMapper_Worker::setWorkerKeyHook, Qt::QueuedConnection);
     QObject::connect(this, &QKeyMapper_Worker::setKeyUnHook_Signal, this, &QKeyMapper_Worker::setWorkerKeyUnHook, Qt::QueuedConnection);
@@ -1194,38 +1548,41 @@ QKeyMapper_Worker::QKeyMapper_Worker(QObject *parent) :
     m_Key2MouseCycleTimer.setTimerType(Qt::PreciseTimer);
     QObject::connect(&m_Key2MouseCycleTimer, &QTimer::timeout, this, &QKeyMapper_Worker::onKey2MouseCycleTimeout);
 
-    /* Connect QJoysticks Signals */
-    QJoysticks *instance = QJoysticks::getInstance();
+    if (!QkmAutomation::configurationOnlyDemo()) {
+        /* Connect QJoysticks Signals */
+        QJoysticks *instance = QJoysticks::getInstance();
 
-    /* Register virtual gamepad detector callback — called on main thread before joystickAdded is emitted */
-    instance->sdlJoysticks()->setVirtualGamepadDetector(
-        [](uint16_t vendorId, uint16_t productId, const QString& serial) -> bool {
-            return (vendorId == VIRTUALGAMPAD_VENDORID_X360
-                    && productId == VIRTUALGAMPAD_PRODUCTID_X360)
-                || (serial.startsWith(VIRTUALGAMPAD_SERIAL_PREFIX_DS4)
-                    && vendorId == VIRTUALGAMPAD_VENDORID_DS4
-                    && productId == VIRTUALGAMPAD_PRODUCTID_DS4);
-        });
+        /* Register virtual gamepad detector callback — called on main thread before joystickAdded is emitted */
+        instance->sdlJoysticks()->setVirtualGamepadDetector(
+            [](uint16_t vendorId, uint16_t productId, const QString& serial) -> bool {
+                return (vendorId == VIRTUALGAMPAD_VENDORID_X360
+                        && productId == VIRTUALGAMPAD_PRODUCTID_X360)
+                    || (serial.startsWith(VIRTUALGAMPAD_SERIAL_PREFIX_DS4)
+                        && vendorId == VIRTUALGAMPAD_VENDORID_DS4
+                        && productId == VIRTUALGAMPAD_PRODUCTID_DS4);
+            });
 
-    // QObject::connect(instance, &QJoysticks::countChanged, this, &QKeyMapper_Worker::onJoystickcountChanged, Qt::QueuedConnection);
-    QObject::connect(instance, &QJoysticks::joystickAdded, this, &QKeyMapper_Worker::onJoystickAdded, Qt::QueuedConnection);
-    QObject::connect(instance, &QJoysticks::joystickRemoved, this, &QKeyMapper_Worker::onJoystickRemoved, Qt::QueuedConnection);
+        // QObject::connect(instance, &QJoysticks::countChanged, this, &QKeyMapper_Worker::onJoystickcountChanged, Qt::QueuedConnection);
+        QObject::connect(instance, &QJoysticks::joystickAdded, this, &QKeyMapper_Worker::onJoystickAdded, Qt::QueuedConnection);
+        QObject::connect(instance, &QJoysticks::joystickRemoved, this, &QKeyMapper_Worker::onJoystickRemoved, Qt::QueuedConnection);
 
 #ifdef JOYSTICK_EVENTS_TO_HOOKPROC
-    QObject::connect(instance, &QJoysticks::POVEvent, QKeyMapper_Hook_Proc::getInstance(), &QKeyMapper_Hook_Proc::onJoystickPOVEvent);
-    QObject::connect(instance, &QJoysticks::axisEvent, QKeyMapper_Hook_Proc::getInstance(), &QKeyMapper_Hook_Proc::onJoystickAxisEvent);
-    QObject::connect(instance, &QJoysticks::buttonEvent, QKeyMapper_Hook_Proc::getInstance(), &QKeyMapper_Hook_Proc::onJoystickButtonEvent);
-    QObject::connect(instance, &QJoysticks::sensorEvent, QKeyMapper_Hook_Proc::getInstance(), &QKeyMapper_Hook_Proc::onJoystickSensorEvent);
-    QObject::connect(instance, &QJoysticks::touchpadEvent, QKeyMapper_Hook_Proc::getInstance(), &QKeyMapper_Hook_Proc::onJoystickTouchpadEvent);
-    QObject::connect(instance, &QJoysticks::batteryEvent, QKeyMapper_Hook_Proc::getInstance(), &QKeyMapper_Hook_Proc::onJoystickBatteryEvent);
+        QObject::connect(instance, &QJoysticks::POVEvent, QKeyMapper_Hook_Proc::getInstance(), &QKeyMapper_Hook_Proc::onJoystickPOVEvent);
+        QObject::connect(instance, &QJoysticks::axisEvent, QKeyMapper_Hook_Proc::getInstance(), &QKeyMapper_Hook_Proc::onJoystickAxisEvent);
+        QObject::connect(instance, &QJoysticks::buttonEvent, QKeyMapper_Hook_Proc::getInstance(), &QKeyMapper_Hook_Proc::onJoystickButtonEvent);
+        QObject::connect(instance, &QJoysticks::sensorEvent, QKeyMapper_Hook_Proc::getInstance(), &QKeyMapper_Hook_Proc::onJoystickSensorEvent);
+        QObject::connect(instance, &QJoysticks::touchpadEvent, QKeyMapper_Hook_Proc::getInstance(), &QKeyMapper_Hook_Proc::onJoystickTouchpadEvent);
+        QObject::connect(instance, &QJoysticks::batteryEvent, QKeyMapper_Hook_Proc::getInstance(), &QKeyMapper_Hook_Proc::onJoystickBatteryEvent);
 #else
-    QObject::connect(instance, &QJoysticks::POVEvent, this, &QKeyMapper_Worker::onJoystickPOVEvent);
-    QObject::connect(instance, &QJoysticks::axisEvent, this, &QKeyMapper_Worker::onJoystickAxisEvent);
-    QObject::connect(instance, &QJoysticks::buttonEvent, this, &QKeyMapper_Worker::onJoystickButtonEvent);
-    QObject::connect(instance, &QJoysticks::sensorEvent, this, &QKeyMapper_Worker::onJoystickSensorEvent);
-    QObject::connect(instance, &QJoysticks::touchpadEvent, this, &QKeyMapper_Worker::onJoystickTouchpadEvent);
-    QObject::connect(instance, &QJoysticks::batteryEvent, this, &QKeyMapper_Worker::onJoystickBatteryEvent);
+        QObject::connect(instance, &QJoysticks::POVEvent, this, &QKeyMapper_Worker::onJoystickPOVEvent);
+        QObject::connect(instance, &QJoysticks::axisEvent, this, &QKeyMapper_Worker::onJoystickAxisEvent);
+        QObject::connect(instance, &QJoysticks::buttonEvent, this, &QKeyMapper_Worker::onJoystickButtonEvent);
+        QObject::connect(instance, &QJoysticks::sensorEvent, this, &QKeyMapper_Worker::onJoystickSensorEvent);
+        QObject::connect(instance, &QJoysticks::touchpadEvent, this, &QKeyMapper_Worker::onJoystickTouchpadEvent);
+        QObject::connect(instance, &QJoysticks::batteryEvent, this, &QKeyMapper_Worker::onJoystickBatteryEvent);
 #endif
+
+    }
 
     initGlobalSendInputTaskController();
 
@@ -1279,6 +1636,7 @@ QKeyMapper_Worker::~QKeyMapper_Worker()
 
 void QKeyMapper_Worker::postVirtualKeyCode(HWND hwnd, uint keycode, int keyupdown)
 {
+    if (QkmAutomation::denyDemoEffect()) return;
     if (keyupdown == KEY_DOWN) {
         SendMessageTimeout(
             hwnd,
@@ -1305,6 +1663,7 @@ void QKeyMapper_Worker::postVirtualKeyCode(HWND hwnd, uint keycode, int keyupdow
 
 void QKeyMapper_Worker::sendUnicodeChar(wchar_t aChar)
 {
+    if (QkmAutomation::denyDemoEffect()) return;
     INPUT u_input[2];
 
     u_input[0].type = INPUT_KEYBOARD;
@@ -1541,6 +1900,7 @@ bool QKeyMapper_Worker::restoreClipboardWithVerification(HGLOBAL hOriginalDataCo
 
 void QKeyMapper_Worker::pasteWithShiftIns()
 {
+    if (QkmAutomation::denyDemoEffect()) return;
     // Simulate Shift+Insert key combination with proper timing
     // Step 1: Press Shift key
     INPUT shiftDown = { 0 };
@@ -1590,6 +1950,7 @@ void QKeyMapper_Worker::pasteWithShiftIns()
 
 void QKeyMapper_Worker::pasteWithCtrlV()
 {
+    if (QkmAutomation::denyDemoEffect()) return;
     // Simulate Ctrl+V key combination with proper timing
     // Step 1: Press Ctrl key
     INPUT ctrlDown = { 0 };
@@ -1693,6 +2054,7 @@ HWND QKeyMapper_Worker::findFocusedEditControl(HWND window_hwnd)
 
 void QKeyMapper_Worker::sendText(HWND window_hwnd, const QString &text)
 {
+    if (QkmAutomation::denyDemoEffect()) return;
     if (text.isEmpty()) {
         return;
     }
@@ -1763,6 +2125,7 @@ void QKeyMapper_Worker::sendText(HWND window_hwnd, const QString &text)
 
 void QKeyMapper_Worker::pasteText(HWND window_hwnd, const QString &text, int mode)
 {
+    if (QkmAutomation::denyDemoEffect()) return;
     if (text.isEmpty()) {
         return;
     }
@@ -2346,6 +2709,7 @@ void QKeyMapper_Worker::processSetVolumeMapping(const QString& volumeCommand)
 
 void QKeyMapper_Worker::sendWindowMousePointClick(HWND hwnd, const QString &mousebutton, int keyupdown, const QPoint &mousepoint)
 {
+    if (QkmAutomation::denyDemoEffect()) return;
     // Get the client area rectangle (relative to the window)
     RECT clientRect;
     if (!GetClientRect(hwnd, &clientRect)) {
@@ -2408,6 +2772,7 @@ void QKeyMapper_Worker::sendWindowMousePointClick(HWND hwnd, const QString &mous
 
 void QKeyMapper_Worker::sendWindowMouseMoveToPoint(HWND hwnd, const QPoint &mousepoint)
 {
+    if (QkmAutomation::denyDemoEffect()) return;
     // Get the client area rectangle (relative to the window)
     RECT clientRect;
     if (!GetClientRect(hwnd, &clientRect)) {
@@ -2459,6 +2824,7 @@ void QKeyMapper_Worker::sendWindowMouseMoveToPoint(HWND hwnd, const QPoint &mous
 
 void QKeyMapper_Worker::postMouseButton(HWND hwnd, const QString &mousebutton, int keyupdown, const QPoint &mousepoint)
 {
+    if (QkmAutomation::denyDemoEffect()) return;
     UINT messageMouseButton;
     WPARAM wParam = 0;
     int x = 0;
@@ -2532,6 +2898,7 @@ void QKeyMapper_Worker::postMouseButton(HWND hwnd, const QString &mousebutton, i
 
 void QKeyMapper_Worker::postMouseWheel(HWND hwnd, const QString &mousewheel)
 {
+    if (QkmAutomation::denyDemoEffect()) return;
     WPARAM wParam = 0;
     LPARAM lParam = 0;
     UINT msg = 0;
@@ -2568,6 +2935,7 @@ void QKeyMapper_Worker::postMouseWheel(HWND hwnd, const QString &mousewheel)
 
 void QKeyMapper_Worker::postMouseMove(HWND hwnd, int delta_x, int delta_y)
 {
+    if (QkmAutomation::denyDemoEffect()) return;
 #if 1
     POINT currentPos;
     if (!GetCursorPos(&currentPos)) {
@@ -2626,6 +2994,7 @@ void QKeyMapper_Worker::postMouseMove(HWND hwnd, int delta_x, int delta_y)
 
 void QKeyMapper_Worker::postMouseMoveToPoint(HWND hwnd, const QPoint &mousepoint)
 {
+    if (QkmAutomation::denyDemoEffect()) return;
     POINT newPos;
     newPos.x = mousepoint.x();
     newPos.y = mousepoint.y();
@@ -2644,6 +3013,7 @@ void QKeyMapper_Worker::postMouseMoveToPoint(HWND hwnd, const QPoint &mousepoint
 
 void QKeyMapper_Worker::sendKeyboardInput(V_KEYCODE vkeycode, int keyupdown)
 {
+    if (QkmAutomation::denyDemoEffect()) return;
     INPUT keyboard_input = { 0 };
     DWORD extenedkeyflag = 0;
     if (true == vkeycode.ExtenedFlag){
@@ -2673,6 +3043,7 @@ void QKeyMapper_Worker::sendKeyboardInput(V_KEYCODE vkeycode, int keyupdown)
 
 void QKeyMapper_Worker::sendMouseClick(V_MOUSECODE vmousecode, int keyupdown)
 {
+    if (QkmAutomation::denyDemoEffect()) return;
     INPUT mouse_input = { 0 };
     mouse_input.type = INPUT_MOUSE;
     mouse_input.mi.dx = 0;
@@ -2696,6 +3067,7 @@ void QKeyMapper_Worker::sendMouseClick(V_MOUSECODE vmousecode, int keyupdown)
 
 void QKeyMapper_Worker::sendMouseMove(int delta_x, int delta_y)
 {
+    if (QkmAutomation::denyDemoEffect()) return;
     INPUT mouse_input = { 0 };
     mouse_input.type = INPUT_MOUSE;
     mouse_input.mi.dx = delta_x;
@@ -2716,6 +3088,7 @@ void QKeyMapper_Worker::sendMouseMove(int delta_x, int delta_y)
 
 void QKeyMapper_Worker::sendMouseWheel(int wheel_updown)
 {
+    if (QkmAutomation::denyDemoEffect()) return;
     INPUT mouse_input = { 0 };
     mouse_input.type = INPUT_MOUSE;
     mouse_input.mi.dwExtraInfo = VIRTUAL_MOUSE_WHEEL;
@@ -2739,6 +3112,7 @@ void QKeyMapper_Worker::sendMouseWheel(int wheel_updown)
 
 void QKeyMapper_Worker::setMouseToScreenCenter(void)
 {
+    if (QkmAutomation::denyDemoEffect()) return;
     // Get screen dimensions
     int screenWidth = GetSystemMetrics(SM_CXSCREEN);
     int screenHeight = GetSystemMetrics(SM_CYSCREEN);
@@ -2768,6 +3142,7 @@ void QKeyMapper_Worker::setMouseToScreenCenter(void)
 
 void QKeyMapper_Worker::setMouseToPoint(POINT point)
 {
+    if (QkmAutomation::denyDemoEffect()) return;
     // Get the virtual desktop boundaries
     int virtualLeft   = GetSystemMetrics(SM_XVIRTUALSCREEN);
     int virtualTop    = GetSystemMetrics(SM_YVIRTUALSCREEN);
@@ -2796,6 +3171,7 @@ void QKeyMapper_Worker::setMouseToPoint(POINT point)
 
 void QKeyMapper_Worker::setMouseToScreenBottomRight()
 {
+    if (QkmAutomation::denyDemoEffect()) return;
     // Initialize INPUT structure
     INPUT mouse_input = { 0 };
     mouse_input.type = INPUT_MOUSE;
@@ -2832,6 +3208,7 @@ POINT QKeyMapper_Worker::mousePositionAfterSetMouseToScreenBottomRight()
 
 void QKeyMapper_Worker::onMouseMove(int delta_x, int delta_y, int mouse_index)
 {
+    if (s_MappingInputClosed.loadAcquire()) { return; }
     // Q_UNUSED(delta_x);
     // Q_UNUSED(delta_y);
 
@@ -2898,6 +3275,7 @@ void QKeyMapper_Worker::stopMouse2vJoyResetTimerMap()
 
 void QKeyMapper_Worker::onMouse2vJoyResetTimeoutForMap(int mouse_index)
 {
+    if (s_MappingInputClosed.loadAcquire()) { return; }
 #ifdef DEBUG_LOGOUT_ON
     qDebug() << "[onMouse2vJoyResetTimeoutForMap]" << "Mouse Index =" << mouse_index;
 #endif
@@ -2921,6 +3299,7 @@ void QKeyMapper_Worker::onMouse2vJoyResetTimeoutForMap(int mouse_index)
 
 void QKeyMapper_Worker::onKey2MouseCycleTimeout()
 {
+    if (s_MappingInputClosed.loadAcquire()) { return; }
     if (false == s_Joy2Mouse_EnableStateMap.isEmpty()) {
         bool joy2mouse_update = false;
         int player_index = s_LastJoyAxisPlayerIndex;
@@ -2955,12 +3334,28 @@ void QKeyMapper_Worker::onMouseWheel(int wheel_updown)
     }
 }
 
-void QKeyMapper_Worker::onSendInputKeys(int rowindex, QStringList inputKeys, int keyupdown, QString original_key, int sendmode, int sendvirtualkey_state, QList<MAP_KEYDATA> *keyMappingDataList)
+void QKeyMapper_Worker::onSendInputKeys(int rowindex, QStringList inputKeys, int keyupdown, QString original_key, int sendmode, int sendvirtualkey_state, QList<MAP_KEYDATA> *keyMappingDataList, quint64 ibInputGeneration, QSharedPointer<SendInputWorkItem> work)
 {
-    if (m_sendInputTasksStopping) {
+    if (QkmAutomation::denyDemoEffect()) return;
+    if (m_sendInputTasksStopping || ibInputGeneration!=qkmCurrentIbInputGeneration()) {
         return;
     }
-    SendInputTask *sendInputTask = new SendInputTask(rowindex, inputKeys, keyupdown, original_key, sendmode, sendvirtualkey_state, keyMappingDataList);
+    if (ibInputGeneration && (ibInputGeneration!=QkmIbInputClient::instance().requestedGeneration()
+        || !QkmIbInputClient::instance().acceptingInput()) && keyupdown==KEY_DOWN) {
+        QMutexLocker snapshotLock(ibInputSnapshotMutex());
+        const auto &snapshot=*ibInputSnapshot();
+        if (snapshot && rowindex>=0 && rowindex<snapshot->size()
+            && snapshot->at(rowindex).SendMappingKeyMethod==SENDMAPPINGKEY_METHOD_IBINPUT
+            && !(snapshot->at(rowindex).Original_Key==QLatin1String(SENDON_MAPPINGSTOP_STR)
+                && QkmIbInputClient::instance().stopActionAllowed(ibInputGeneration))) return;
+    }
+    QSharedPointer<KeySequenceContext> sequence = work ? work->sequence : QSharedPointer<KeySequenceContext>();
+    if (sendmode == SENDMODE_KEYSEQ_REPEAT) {
+        QMutexLocker lock(&SendInputTask::s_SendInputTaskControllerMapMutex);
+        auto *current = findSendInputTaskController(original_key);
+        if (!current || !sequence || sequence->cancelled.loadAcquire() || current->sequence != sequence) return;
+    }
+    SendInputTask *sendInputTask = new SendInputTask(rowindex, inputKeys, keyupdown, original_key, sendmode, sendvirtualkey_state, keyMappingDataList, ibInputGeneration, sequence);
 
     SendInputTaskController *controller = Q_NULLPTR;
     controller = &SendInputTask::s_SendInputTaskControllerMap[sendInputTask->m_real_originalkey];
@@ -2972,11 +3367,36 @@ void QKeyMapper_Worker::onSendInputKeys(int rowindex, QStringList inputKeys, int
     controller->task_threadpool->start(sendInputTask);
 }
 
-void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int keyupdown, QString original_key, int sendmode, SendInputTaskController controller, QList<MAP_KEYDATA> *keyMappingDataList)
+void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int keyupdown, QString original_key, int sendmode, SendInputTaskController controller, QList<MAP_KEYDATA> *keyMappingDataList, quint64 ibInputGeneration)
 {
+#ifdef QKM_KEY_MATCHING_TESTING
+    Q_UNUSED(rowindex);
+    Q_UNUSED(inputKeys);
+    Q_UNUSED(keyupdown);
+    Q_UNUSED(original_key);
+    Q_UNUSED(sendmode);
+    Q_UNUSED(controller);
+    Q_UNUSED(keyMappingDataList);
+    Q_UNUSED(ibInputGeneration);
+    keyMatchingTestUnexpectedDirectSend();
+    return;
+#endif
+    if (QkmAutomation::denyDemoEffect()) return;
+    if (ibInputGeneration!=qkmCurrentIbInputGeneration()) return;
+    const bool ibStopAction=keyMappingDataList && rowindex>=0 && rowindex<keyMappingDataList->size()
+        && keyMappingDataList->at(rowindex).Original_Key==QLatin1String(SENDON_MAPPINGSTOP_STR);
+    if (ibInputGeneration && (ibInputGeneration!=QkmIbInputClient::instance().requestedGeneration()
+        || !QkmIbInputClient::instance().acceptingInput()) && keyupdown==KEY_DOWN
+        && keyMappingDataList && rowindex>=0 && rowindex<keyMappingDataList->size()
+        && keyMappingDataList->at(rowindex).SendMappingKeyMethod==SENDMAPPINGKEY_METHOD_IBINPUT
+        && !(ibStopAction && QkmIbInputClient::instance().stopActionAllowed(ibInputGeneration))) return;
+
     if (inputKeys.isEmpty()) {
         return;
     }
+    const InputProducerWorkItem inputWork;
+
+    s_SourceReadAccess.observeRuntimeLifecycle();
 
 #ifdef DEBUG_LOGOUT_ON
     qDebug("[sendInputKeys] currentThread -> Name:%s, ID:0x%08X", QThread::currentThread()->objectName().toLatin1().constData(), QThread::currentThreadId());
@@ -3039,11 +3459,11 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
 
         if (keyupdown == KEY_DOWN) {
             if (keyseq_start) {
-                if (*controller.task_stop_flag != INPUTSTOP_NONE) {
+                if (*controller.task_stop_flag == INPUTSTOP_SINGLE) {
 #ifdef DEBUG_LOGOUT_ON
                     qDebug().nospace() << "\033[1;34m[sendInputKeys] Mapping Key Sequence Start, task_stop_flag set back (" << *controller.task_stop_flag << ") -> INPUTSTOP_NONE\033[0m";
 #endif
-                    *controller.task_stop_flag = INPUTSTOP_NONE;
+                    controller.task_stop_flag->testAndSetOrdered(INPUTSTOP_SINGLE, INPUTSTOP_NONE);
                 }
             }
         }
@@ -3121,6 +3541,11 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
 
     if (KEY_UP == keyupdown) {
         if (key_sequence_count > 1 || repeatSequence) {
+            if (*controller.task_stop_flag == INPUTSTOP_KEYSEQ) {
+                controller.task_stop_flag->testAndSetOrdered(INPUTSTOP_KEYSEQ, INPUTSTOP_NONE);
+                cleanupInterruptedKeySequenceState(original_key, rowindex, keyMappingDataList, ibInputGeneration, controller.activeSequence);
+                return;
+            }
             /* Add for KeySequenceHoldDown >>> */
             if (sendmode == SENDMODE_KEYSEQ_HOLDDOWN) {
                 QString original_key_holddown = original_key + ":" + KEYSEQUENCE_STR + HOLDDOWN_STR;
@@ -3137,7 +3562,8 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                     }
 #endif
                     QStringList mappingKeyList = QStringList() << inputKeys.last();
-                    emit_sendInputKeysSignal_Wrapper(rowindex, mappingKeyList, KEY_UP, original_key_holddown, SENDMODE_NORMAL);
+                    emit_sendInputKeysSignal_Wrapper(rowindex, mappingKeyList, KEY_UP, original_key_holddown, SENDMODE_NORMAL,
+                        SENDVIRTUALKEY_STATE_NORMAL, keyMappingDataList);
                 }
             }
             /* Add for KeySequenceHoldDown <<< */
@@ -3176,7 +3602,7 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                 bool vbutton_input  = false;
                 bool keyseqholddown_skip = false;
 
-                if (longpress && pressedLongPressKeysList.contains(original_key_holddown)) {
+                if (longpress && QKeyMapper_Worker::isPressedLongPressKeysContains(original_key_holddown)) {
                     keyseqholddown_skip = true;
                 }
                 else if (doublepress) {
@@ -3184,15 +3610,15 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                     QRegularExpressionMatch doublepress_match = doublepress_regex.match(original_key_holddown);
                     if (doublepress_match.hasMatch()) {
                         QString original_doublepress_key = doublepress_match.captured(1);
-                        if (pressedDoublePressKeysList.contains(original_doublepress_key)) {
+                        if (QKeyMapper_Worker::isPressedDoublePressKeysContains(original_doublepress_key)) {
                             keyseqholddown_skip = true;
                         }
                     }
                 }
-                else if (multi_input && pressedRealKeysList.contains(original_key_holddown)) {
+                else if (multi_input && QKeyMapper_Worker::isPressedRealKeysContains(original_key_holddown)) {
                     keyseqholddown_skip = true;
                 }
-                else if (pressedRealKeysListRemoveMultiInput.contains(original_key_holddown)) {
+                else if (QKeyMapper_Worker::isPressedRealKeysRemoveMultiInputContains(original_key_holddown)) {
                     keyseqholddown_skip = true;
                 }
 
@@ -3215,19 +3641,19 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                     /* \033[32m (Green Text) */
 
                     if (longpress) {
-                        qDebug().nospace().noquote() << "\033[1;34m[sendInputKeys] LongPress KeySeqHoldDown skip KeyUp -> original_key_holddown[" << original_key_holddown << "], " << "mappingKeys[" << inputKeys << "]" << " : pressedLongPressKeysList -> " << pressedLongPressKeysList << "\033[0m";
+                        qDebug().nospace().noquote() << "\033[1;34m[sendInputKeys] LongPress KeySeqHoldDown skip KeyUp -> original_key_holddown[" << original_key_holddown << "], " << "mappingKeys[" << inputKeys << "]" << " : pressedLongPressKeysList -> " << QKeyMapper_Worker::getPressedLongPressKeysListSnapshot() << "\033[0m";
                     }
                     else if (doublepress) {
-                        qDebug().nospace().noquote() << "\033[1;34m[sendInputKeys] DoublePress KeySeqHoldDown skip KeyUp -> original_key_holddown[" << original_key_holddown << "], " << "mappingKeys[" << inputKeys << "]" << " : pressedDoublePressKeysList -> " << pressedDoublePressKeysList << "\033[0m";
+                        qDebug().nospace().noquote() << "\033[1;34m[sendInputKeys] DoublePress KeySeqHoldDown skip KeyUp -> original_key_holddown[" << original_key_holddown << "], " << "mappingKeys[" << inputKeys << "]" << " : pressedDoublePressKeysList -> " << QKeyMapper_Worker::getPressedDoublePressKeysListSnapshot() << "\033[0m";
                     }
                     else if (multi_input) {
-                        qDebug().nospace().noquote() << "\033[1;34m[sendInputKeys] MultiInput KeySeqHoldDown skip KeyUp -> original_key_holddown[" << original_key_holddown << "], " << "mappingKeys[" << inputKeys << "]" << " : pressedRealKeysList -> " << pressedRealKeysList << "\033[0m";
+                        qDebug().nospace().noquote() << "\033[1;34m[sendInputKeys] MultiInput KeySeqHoldDown skip KeyUp -> original_key_holddown[" << original_key_holddown << "], " << "mappingKeys[" << inputKeys << "]" << " : pressedRealKeysList -> " << QKeyMapper_Worker::getPressedRealKeysListSnapshot() << "\033[0m";
                     }
                     else if (vbutton_input) {
                         qDebug().nospace().noquote() << "\033[1;34m[sendInputKeys] VButton KeySeqHoldDown skip KeyUp -> original_key_holddown[" << original_key_holddown << "], " << "mappingKeys[" << inputKeys << "]" << " : pressedVButtonKeysList -> " << pressedVButtonKeysList << "\033[0m";
                     }
                     else {
-                        qDebug().nospace().noquote() << "\033[1;34m[sendInputKeys] KeySeqHoldDown skip KeyUp -> original_key_holddown[" << original_key_holddown << "], " << "mappingKeys[" << inputKeys << "]" << " : pressedRealKeysListRemoveMultiInput -> " << pressedRealKeysListRemoveMultiInput << "\033[0m";
+                        qDebug().nospace().noquote() << "\033[1;34m[sendInputKeys] KeySeqHoldDown skip KeyUp -> original_key_holddown[" << original_key_holddown << "], " << "mappingKeys[" << inputKeys << "]" << " : pressedRealKeysListRemoveMultiInput -> " << QKeyMapper_Worker::getPressedRealKeysListRemoveMultiInputSnapshot() << "\033[0m";
                     }
 #endif
                     /* return for KeySequenceHoldDown to skip KeyUp of last mappingkey. */
@@ -3271,6 +3697,7 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
             emit updateFloatingButtonPressedState_Signal(rowindex, false);
         }
 
+        QStringList remainingKeyUps = controller.activeSequence ? controller.activeSequence->heldKeys : getPressedVirtualKeysListSnapshot();
         for(auto it = mappingKeys.crbegin(); it != mappingKeys.crend(); ++it) {
             QString key = (*it);
 
@@ -3486,7 +3913,8 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                     && sendmappingkeymethod == SENDMAPPINGKEY_METHOD_SENDINPUT
 #endif // FAKERINPUT_EXTRAINFO
                     && controller.sendvirtualkey_state != SENDVIRTUALKEY_STATE_BURST_STOP
-                    && false == pressedVirtualKeysList.contains(key)) {
+                    && false == isPressedVirtualKeysContains(key)
+                    && !(controller.activeSequence && controller.activeSequence->heldKeys.contains(key))) {
 #ifdef DEBUG_LOGOUT_ON
                     QString debugmessage = QString("[sendInputKeys-Mouse] pressedVirtualKeysList not contains \"%1\" on send Mouse KEY_UP!!!! -> sendtype = %2, sendvirtualkey_state = %3").arg(key).arg(sendtype).arg(controller.sendvirtualkey_state);
                     qWarning().nospace().noquote() << "\033[1;34m" << debugmessage << "\033[0m";
@@ -3495,6 +3923,7 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                 }
 
                 int send_keyupdown = KEY_UP;
+                bool outputAccepted = false;
                 if (sendtype == SENDTYPE_EXCLUSION) {
                     bool send_exclusion = true;
                     // Resolve PassThrough from the currently executing mapping row first.
@@ -3514,7 +3943,7 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                         if (sendmode == SENDMODE_FORCE_STOP) {
                             send_keyupdown = KEY_UP;
                         }
-                        else if (pressedRealKeysListRemoveMultiInput.contains(key) || pressedVirtualKeysList.contains(key)) {
+                        else if (QKeyMapper_Worker::isPressedRealKeysRemoveMultiInputContains(key) || isPressedVirtualKeysContains(key)) {
                             send_keyupdown = KEY_DOWN;
                         }
                         else {
@@ -3543,8 +3972,12 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                 }
                 if (sendmappingkeymethod == SENDMAPPINGKEY_METHOD_FAKERINPUT) {
 #ifdef FAKERINPUT_SUPPORT
-                    FakerInputClient_sendMouseButton(key, send_keyupdown, input.mi.dwExtraInfo);
+                    outputAccepted = FakerInputClient_sendMouseButton(key, send_keyupdown, input.mi.dwExtraInfo);
 #endif
+                }
+                else if (sendmappingkeymethod==SENDMAPPINGKEY_METHOD_IBINPUT) {
+                    INPUT ibEvent=input;
+                    outputAccepted = sendIbEvent(ibEvent,ibInputGeneration,ibStopAction);
                 }
                 else if (sendmappingkeymethod == SENDMAPPINGKEY_METHOD_SENDMESSAGE) {
                     if (QKeyMapper::s_CurrentMappingHWND != NULL) {
@@ -3555,7 +3988,12 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                     }
                 }
                 else {
-                    SendInput(1, &input, sizeof(INPUT));
+                    outputAccepted = SendInput(1, &input, sizeof(INPUT)) == 1;
+                }
+
+                if (outputAccepted && send_keyupdown == KEY_UP) {
+                    remainingKeyUps.removeAll(key);
+                    if (controller.activeSequence) controller.activeSequence->heldKeys.removeAll(key);
                 }
 
                 if (QKeyMapper::getSendToSameTitleWindowsStatus()) {
@@ -3578,7 +4016,8 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
 #endif // FAKERINPUT_EXTRAINFO
                     && controller.sendvirtualkey_state != SENDVIRTUALKEY_STATE_BURST_STOP
                     && sendtype != SENDTYPE_EXCLUSION
-                    && false == pressedVirtualKeysList.contains(key)) {
+                    && false == isPressedVirtualKeysContains(key)
+                    && !(controller.activeSequence && controller.activeSequence->heldKeys.contains(key))) {
 #ifdef DEBUG_LOGOUT_ON
                     QString debugmessage = QString("[sendInputKeys-Keyboard] pressedVirtualKeysList not contains \"%1\" on send Keyboard KEY_UP!!!! -> sendtype = %2, sendvirtualkey_state = %3").arg(key).arg(sendtype).arg(controller.sendvirtualkey_state);
                     qWarning().nospace().noquote() << "\033[1;34m" << debugmessage << "\033[0m";
@@ -3587,6 +4026,7 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                 }
 
                 int send_keyupdown = KEY_UP;
+                bool outputAccepted = false;
                 if (sendtype == SENDTYPE_EXCLUSION) {
                     bool send_exclusion = true;
                     // Resolve PassThrough from the currently executing mapping row first.
@@ -3606,7 +4046,7 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                         if (sendmode == SENDMODE_FORCE_STOP) {
                             send_keyupdown = KEY_UP;
                         }
-                        else if (pressedRealKeysListRemoveMultiInput.contains(key) || pressedVirtualKeysList.contains(key)) {
+                        else if (QKeyMapper_Worker::isPressedRealKeysRemoveMultiInputContains(key) || isPressedVirtualKeysContains(key)) {
                             send_keyupdown = KEY_DOWN;
                         }
                         else {
@@ -3633,15 +4073,7 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                     input.ki.dwExtraInfo = VIRTUAL_KEY_OVERLAY;
                     force_sendinput = true;
                 }
-                else if (VK_MOUSE2VJOY_HOLD == vkeycode.KeyCode
-                    || VK_KEY2MOUSE_UP == vkeycode.KeyCode
-                    || VK_KEY2MOUSE_DOWN == vkeycode.KeyCode
-                    || VK_KEY2MOUSE_LEFT == vkeycode.KeyCode
-                    || VK_KEY2MOUSE_RIGHT == vkeycode.KeyCode
-                    || VK_CROSSHAIR_NORMAL == vkeycode.KeyCode
-                    || VK_CROSSHAIR_TYPEA == vkeycode.KeyCode
-                    || VK_GYRO2MOUSE_HOLD == vkeycode.KeyCode
-                    || VK_GYRO2MOUSE_MOVE == vkeycode.KeyCode) {
+                else if (isNativeControlKey(vkeycode.KeyCode)) {
                     if (0 <= row_index && row_index < USHRT_MAX) {
                         input.ki.dwExtraInfo = VIRTUAL_CUSTOM_KEYS | row_index;
                     }
@@ -3673,8 +4105,13 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                 if (sendmappingkeymethod == SENDMAPPINGKEY_METHOD_FAKERINPUT && !force_sendinput) {
 #ifdef FAKERINPUT_SUPPORT
                     quint8 vk = vkeycode.KeyCode;
-                    FakerInputClient_sendKeyboardInput(vk, vkeycode.ExtenedFlag, send_keyupdown, input.ki.dwExtraInfo);
+                    outputAccepted = FakerInputClient_sendKeyboardInput(vk, vkeycode.ExtenedFlag, send_keyupdown, input.ki.dwExtraInfo);
 #endif
+                }
+                else if (sendmappingkeymethod==SENDMAPPINGKEY_METHOD_IBINPUT && !force_sendinput) {
+                    INPUT ibEvent=input;
+                    ibEvent.ki.wVk=vkeycode.KeyCode; ibEvent.ki.dwFlags &= ~KEYEVENTF_SCANCODE;
+                    outputAccepted = sendIbEvent(ibEvent,ibInputGeneration,ibStopAction);
                 }
                 else if (sendmappingkeymethod == SENDMAPPINGKEY_METHOD_SENDMESSAGE) {
                     if (QKeyMapper::s_CurrentMappingHWND != NULL) {
@@ -3686,11 +4123,17 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                 }
                 else {
                     UINT uSent = SendInput(1, &input, sizeof(INPUT));
+                    outputAccepted = uSent == 1;
                     if (uSent != 1) {
 #ifdef DEBUG_LOGOUT_ON
                         qDebug("sendInputKeys(): Keyboard SendInput KEY_UP failed: Error=0x%X, Ret=%d", HRESULT_FROM_WIN32(GetLastError()), uSent);
 #endif
                     }
+                }
+
+                if (outputAccepted && send_keyupdown == KEY_UP) {
+                    remainingKeyUps.removeAll(key);
+                    if (controller.activeSequence) controller.activeSequence->heldKeys.removeAll(key);
                 }
 
                 if (QKeyMapper::getSendToSameTitleWindowsStatus()
@@ -3740,7 +4183,7 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                 /* Mouse-Move KeyUp do nothing. */
             }
             else if (key.startsWith(MOUSE_BUTTON_PREFIX) && key.endsWith(")")) {
-                sendMousePointClick(key, KEY_UP, sendmappingkeymethod);
+                sendMousePointClick(key, KEY_UP, sendmappingkeymethod,ibStopAction,ibInputGeneration);
             }
             else {
 #ifdef DEBUG_LOGOUT_ON
@@ -3778,25 +4221,27 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
             QString debugmessage = QString("[sendInputKeys] OriginalKey(%1) Single Mappingkeys KEY_UP finished, task_stop_flag set back INPUTSTOP_SINGLE -> INPUTSTOP_NONE").arg(original_key);
             qDebug().nospace().noquote() << "\033[1;34m" << debugmessage << "\033[0m";
 #endif
-            *controller.task_stop_flag = INPUTSTOP_NONE;
+            controller.task_stop_flag->testAndSetOrdered(INPUTSTOP_SINGLE, INPUTSTOP_NONE);
         }
         else if (*controller.task_stop_flag == INPUTSTOP_KEYSEQ) {
 #ifdef DEBUG_LOGOUT_ON
             QString debugmessage = QString("[sendInputKeys] OriginalKey(%1) KeySequence KEY_UP breaked, task_stop_flag set INPUTSTOP_KEYSEQ -> INPUTSTOP_NONE").arg(original_key);
             qDebug().nospace().noquote() << "\033[1;34m" << debugmessage << "\033[0m";
 #endif
-            *controller.task_stop_flag = INPUTSTOP_NONE;
+            controller.task_stop_flag->testAndSetOrdered(INPUTSTOP_KEYSEQ, INPUTSTOP_NONE);
 
             keyseq_finished = false;
 
-#ifdef FAKERINPUT_SUPPORT
-            // Release mapping keys from FakerInput HID report on sequence break.
-            // The KEY_UP was never sent via FakerInput (break happened before
-            // KEY_UP processing), so the HID report still has the keycodes.
-            {
+            clearPressedVirtualKeysOfMappingKeysWithPendingKeys(mappingkeys_str, remainingKeyUps, rowindex, controller, keyMappingDataList, ibInputGeneration);
+
+#if defined(FAKERINPUT_SUPPORT) && defined(FAKERINPUT_EXTRAINFO)
+            // Release mapping keys from FakerInput HID report on sequence break when ExtraInfo tracking is active.
+            if (sendmappingkeymethod == SENDMAPPINGKEY_METHOD_FAKERINPUT) {
                 QStringList mappingKeyListToClear = splitMappingKeyString(mappingkeys_str, SPLIT_WITH_PLUS, true);
-                for (const QString &mappingkey : std::as_const(mappingKeyListToClear)) {
-                    if (QKeyMapper_Worker::VirtualKeyCodeMap.contains(mappingkey)) {
+                for (auto it = mappingKeyListToClear.crbegin(); it != mappingKeyListToClear.crend(); ++it) {
+                    const QString &mappingkey = *it;
+                    if (remainingKeyUps.contains(mappingkey) && QKeyMapper_Worker::VirtualKeyCodeMap.contains(mappingkey)
+                        && !isPressedMappingKeysContains(mappingkey) && !isPressedRealKeysRemoveMultiInputContains(mappingkey)) {
                         V_KEYCODE vkeycode = QKeyMapper_Worker::VirtualKeyCodeMap.value(mappingkey);
                         FakerInputClient_sendKeyboardInput(vkeycode.KeyCode, vkeycode.ExtenedFlag, KEY_UP, 0);
                     }
@@ -3845,7 +4290,7 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                 if (repeat_iskeysequence && REPEAT_MODE_BYKEY == repeat_mode) {
                     bool isKeyPressed = false;
                     if (orikey_str.contains(SEPARATOR_LONGPRESS)) {
-                        if (pressedLongPressKeysList.contains(orikey_str)) {
+                        if (QKeyMapper_Worker::isPressedLongPressKeysContains(orikey_str)) {
                             isKeyPressed = true;
                         }
                     }
@@ -3854,12 +4299,12 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                         QRegularExpressionMatch doublepress_match = doublepress_regex.match(orikey_str);
                         if (doublepress_match.hasMatch()) {
                             QString doublepress_orikeystr = doublepress_match.captured(1);
-                            if (pressedDoublePressKeysList.contains(doublepress_orikeystr)) {
+                            if (QKeyMapper_Worker::isPressedDoublePressKeysContains(doublepress_orikeystr)) {
                                 isKeyPressed = true;
                             }
                         }
                     }
-                    else if (pressedRealKeysList.contains(orikey_str)) {
+                    else if (QKeyMapper_Worker::isPressedRealKeysContains(orikey_str)) {
                         isKeyPressed = true;
                     }
 
@@ -3884,8 +4329,8 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                         qDebug().nospace().noquote() << "[sendInputKeys] Repeat KeySequence by key -> OriginalKey:" << orikey_str << ", Index:" << findindex;
 #endif
                             real_finished = false;
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, repeat_mappingKeyList_filtered, KEY_DOWN, repeat_original_key, SENDMODE_KEYSEQ_REPEAT, SENDVIRTUALKEY_STATE_KEYSEQ_REPEAT);
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, repeat_mappingKeyList_filtered, KEY_UP, repeat_original_key, SENDMODE_KEYSEQ_REPEAT, SENDVIRTUALKEY_STATE_KEYSEQ_REPEAT);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, repeat_mappingKeyList_filtered, KEY_DOWN, repeat_original_key, SENDMODE_KEYSEQ_REPEAT, SENDVIRTUALKEY_STATE_KEYSEQ_REPEAT, keyMappingDataList, controller.activeSequence);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, repeat_mappingKeyList_filtered, KEY_UP, repeat_original_key, SENDMODE_KEYSEQ_REPEAT, SENDVIRTUALKEY_STATE_KEYSEQ_REPEAT, keyMappingDataList, controller.activeSequence);
                         }
                     }
                 }
@@ -3917,8 +4362,8 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                             }
                             else {
                                 real_finished = false;
-                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, repeat_mappingKeyList_filtered, KEY_DOWN, repeat_original_key, SENDMODE_KEYSEQ_REPEAT, SENDVIRTUALKEY_STATE_KEYSEQ_REPEAT);
-                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, repeat_mappingKeyList_filtered, KEY_UP, repeat_original_key, SENDMODE_KEYSEQ_REPEAT, SENDVIRTUALKEY_STATE_KEYSEQ_REPEAT);
+                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, repeat_mappingKeyList_filtered, KEY_DOWN, repeat_original_key, SENDMODE_KEYSEQ_REPEAT, SENDVIRTUALKEY_STATE_KEYSEQ_REPEAT, keyMappingDataList, controller.activeSequence);
+                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, repeat_mappingKeyList_filtered, KEY_UP, repeat_original_key, SENDMODE_KEYSEQ_REPEAT, SENDVIRTUALKEY_STATE_KEYSEQ_REPEAT, keyMappingDataList, controller.activeSequence);
                             }
                         }
                     }
@@ -3934,23 +4379,31 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
         if (1 == key_sequence_count && !repeatSequence) {
             if (*controller.task_stop_flag) {
                 bool skip = true;
-                if (keyseq_finished) {
-                    if (*controller.task_stop_flag != INPUTSTOP_NONE) {
-#ifdef DEBUG_LOGOUT_ON
-                        QString debugmessage = QString("\033[1;34m[sendInputKeys] OriginalKey(%1) KeySequence KEY_DOWN finished, task_stop_flag set back (%2) -> INPUTSTOP_NONE\033[0m").arg(original_key).arg(*controller.task_stop_flag);
-                        qDebug().nospace().noquote() << "\033[1;34m" << debugmessage << "\033[0m";
-#endif
-                        *controller.task_stop_flag = INPUTSTOP_NONE;
-                    }
-                }
-
-                if (*controller.task_stop_flag == INPUTSTOP_SINGLE) {
+                const int stopFlag = *controller.task_stop_flag;
+                if (stopFlag == INPUTSTOP_SINGLE) {
 #ifdef DEBUG_LOGOUT_ON
                     QString debugmessage = QString("\033[1;34m[sendInputKeys] OriginalKey(%1) Single Mappingkeys KEY_DOWN start, task_stop_flag set back INPUTSTOP_SINGLE -> INPUTSTOP_NONE\033[0m").arg(original_key);
                     qDebug().nospace().noquote() << "\033[1;34m" << debugmessage << "\033[0m";
 #endif
-                    *controller.task_stop_flag = INPUTSTOP_NONE;
+                    controller.task_stop_flag->testAndSetOrdered(INPUTSTOP_SINGLE, INPUTSTOP_NONE);
                     skip = false;
+                }
+                else if (stopFlag == INPUTSTOP_KEYSEQ) {
+#ifdef DEBUG_LOGOUT_ON
+                    QString debugmessage = QString("\033[1;34m[sendInputKeys] OriginalKey(%1) KeySequence KEY_DOWN skipped on break, task_stop_flag set INPUTSTOP_KEYSEQ -> INPUTSTOP_NONE\033[0m").arg(original_key);
+                    qDebug().nospace().noquote() << "\033[1;34m" << debugmessage << "\033[0m";
+#endif
+                    controller.task_stop_flag->testAndSetOrdered(INPUTSTOP_KEYSEQ, INPUTSTOP_NONE);
+                    if (iskeyseq) {
+                        cleanupInterruptedKeySequenceState(original_key, rowindex, keyMappingDataList, ibInputGeneration, controller.activeSequence);
+                    }
+                }
+                else if (keyseq_finished) {
+#ifdef DEBUG_LOGOUT_ON
+                    QString debugmessage = QString("\033[1;34m[sendInputKeys] OriginalKey(%1) KeySequence KEY_DOWN finished, task_stop_flag set back (%2) -> INPUTSTOP_NONE\033[0m").arg(original_key).arg(stopFlag);
+                    qDebug().nospace().noquote() << "\033[1;34m" << debugmessage << "\033[0m";
+#endif
+                    controller.task_stop_flag->testAndSetOrdered(stopFlag, INPUTSTOP_NONE);
                 }
 
                 if (skip) {
@@ -4006,6 +4459,7 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                 emit updateFloatingButtonPressedState_Signal(rowindex, true);
             }
 
+            QStringList sentKeyDownVirtualKeys;
             for (const QString &keyStr : std::as_const(mappingKeys)) {
                 if (*controller.task_stop_flag) {
                     continue;
@@ -4270,9 +4724,10 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
 #endif
                             }
                             else if (lock) {
-                                QStringList mappingKeyList = QKeyMapper::KeyMappingDataList->at(locked_rowindex).Mapping_Keys;
-                                QString original_key = QKeyMapper::KeyMappingDataList->at(locked_rowindex).Original_Key;
-                                emit_sendInputKeysSignal_Wrapper(locked_rowindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                                QStringList mappingKeyList = keyMappingDataList->at(locked_rowindex).Mapping_Keys;
+                                QString original_key = keyMappingDataList->at(locked_rowindex).Original_Key;
+                                emit_sendInputKeysSignal_Wrapper(locked_rowindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL,
+                                    SENDVIRTUALKEY_STATE_NORMAL, keyMappingDataList);
                             }
 
                             // Notify VButton panel if the unlocked key is a VButton key
@@ -4493,6 +4948,10 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                         FakerInputClient_sendMouseWheel(key, input.mi.dwExtraInfo);
 #endif
                     }
+                    else if (sendmappingkeymethod==SENDMAPPINGKEY_METHOD_IBINPUT) {
+                        INPUT ibEvent=input;
+                        (void)sendIbEvent(ibEvent,ibInputGeneration,ibStopAction);
+                    }
                     else if (sendmappingkeymethod == SENDMAPPINGKEY_METHOD_SENDMESSAGE) {
                         if (QKeyMapper::s_CurrentMappingHWND != NULL) {
 #ifdef DEBUG_LOGOUT_ON
@@ -4515,7 +4974,9 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                     }
                 }
                 else if (true == VirtualMouseButtonMap.contains(key)) {
-                    if (SENDTYPE_NORMAL == sendtype && true == pressedVirtualKeysList.contains(key)) {
+                    if (SENDTYPE_NORMAL == sendtype && true == isPressedVirtualKeysContains(key)) {
+                        if (controller.activeSequence && !controller.activeSequence->heldKeys.contains(key))
+                            controller.activeSequence->heldKeys.append(key);
 #ifdef DEBUG_LOGOUT_ON
                         qDebug("sendInputKeys(): Mouse Button Down -> \"%s\" already exist!!!", key.toStdString().c_str());
 #endif
@@ -4523,11 +4984,12 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                     }
 
                     int send_keyupdown = KEY_DOWN;
+                    bool outputAccepted = false;
                     if (sendtype == SENDTYPE_UP || sendtype == SENDTYPE_FORCE_UP) {
                         send_keyupdown = KEY_UP;
                     }
                     else if (sendtype == SENDTYPE_TOGGLE || sendtype == SENDTYPE_FORCE_TOGGLE) {
-                        bool is_pressed = pressedVirtualKeysList.contains(key);
+                        bool is_pressed = isPressedVirtualKeysContains(key);
                         send_keyupdown = is_pressed ? KEY_UP : KEY_DOWN;
 #ifdef DEBUG_LOGOUT_ON
                         qDebug().nospace().noquote() << "[sendInputKeys] Mouse Toggle -> " << key
@@ -4551,7 +5013,7 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                         // In KEY_DOWN EXCLUSION flow, only emit KEY_UP when this key is
                         // currently pressed; otherwise skip to avoid creating synthetic state.
                         if (send_exclusion
-                            && (pressedRealKeysListRemoveMultiInput.contains(key) || pressedVirtualKeysList.contains(key))) {
+                            && (QKeyMapper_Worker::isPressedRealKeysRemoveMultiInputContains(key) || isPressedVirtualKeysContains(key))) {
                             send_keyupdown = KEY_UP;
                         }
                         else {
@@ -4583,8 +5045,12 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                     }
                     if (sendmappingkeymethod == SENDMAPPINGKEY_METHOD_FAKERINPUT && !force_sendinput) {
 #ifdef FAKERINPUT_SUPPORT
-                        FakerInputClient_sendMouseButton(key, send_keyupdown, input.mi.dwExtraInfo);
+                        outputAccepted = FakerInputClient_sendMouseButton(key, send_keyupdown, input.mi.dwExtraInfo);
 #endif
+                    }
+                    else if (sendmappingkeymethod==SENDMAPPINGKEY_METHOD_IBINPUT && !force_sendinput) {
+                        INPUT ibEvent=input;
+                        outputAccepted = sendIbEvent(ibEvent,ibInputGeneration,ibStopAction);
                     }
                     else if (sendmappingkeymethod == SENDMAPPINGKEY_METHOD_SENDMESSAGE) {
                         if (QKeyMapper::s_CurrentMappingHWND != NULL) {
@@ -4595,7 +5061,23 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                         }
                     }
                     else {
-                        SendInput(1, &input, sizeof(INPUT));
+                        outputAccepted = SendInput(1, &input, sizeof(INPUT)) == 1;
+                    }
+
+                    if (outputAccepted
+                        && sendtype != SENDTYPE_BOTH
+                        && sendtype != SENDTYPE_EXCLUSION
+                        && sendmappingkeymethod != SENDMAPPINGKEY_METHOD_SENDMESSAGE) {
+                        if (KEY_DOWN == send_keyupdown && !sentKeyDownVirtualKeys.contains(key)) {
+                            sentKeyDownVirtualKeys.append(key);
+                            if (controller.activeSequence && !controller.activeSequence->heldKeys.contains(key))
+                                controller.activeSequence->heldKeys.append(key);
+                        }
+                        else if (KEY_UP == send_keyupdown) {
+                            sentKeyDownVirtualKeys.removeAll(key);
+                            if (controller.activeSequence)
+                                controller.activeSequence->heldKeys.removeAll(key);
+                        }
                     }
 
                     if (QKeyMapper::getSendToSameTitleWindowsStatus()) {
@@ -4622,6 +5104,10 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                             FakerInputClient_sendMouseButton(key, send_keyupdown, input.mi.dwExtraInfo);
 #endif
                         }
+                        else if (sendmappingkeymethod==SENDMAPPINGKEY_METHOD_IBINPUT && !force_sendinput) {
+                            INPUT ibEvent=input;
+                            (void)sendIbEvent(ibEvent,ibInputGeneration,ibStopAction);
+                        }
                         else if (sendmappingkeymethod == SENDMAPPINGKEY_METHOD_SENDMESSAGE) {
                             if (QKeyMapper::s_CurrentMappingHWND != NULL) {
 #ifdef DEBUG_LOGOUT_ON
@@ -4645,7 +5131,9 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                     }
                 }
                 else if (true == QKeyMapper_Worker::VirtualKeyCodeMap.contains(key)) {
-                    if (SENDTYPE_NORMAL == sendtype && true == pressedVirtualKeysList.contains(key)) {
+                    if (SENDTYPE_NORMAL == sendtype && true == isPressedVirtualKeysContains(key)) {
+                        if (controller.activeSequence && !controller.activeSequence->heldKeys.contains(key))
+                            controller.activeSequence->heldKeys.append(key);
 #ifdef DEBUG_LOGOUT_ON
                         qDebug("sendInputKeys(): Key Down -> \"%s\" already exist!!!", key.toStdString().c_str());
 #endif
@@ -4653,6 +5141,7 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                     }
 
                     int send_keyupdown = KEY_DOWN;
+                    bool outputAccepted = false;
                     bool toggle_supported = (sendtype == SENDTYPE_TOGGLE || sendtype == SENDTYPE_FORCE_TOGGLE);
                     if (toggle_supported
                         && (key.startsWith(FUNC_PREFIX))) {
@@ -4662,7 +5151,7 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                         send_keyupdown = KEY_UP;
                     }
                     else if ((sendtype == SENDTYPE_TOGGLE || sendtype == SENDTYPE_FORCE_TOGGLE) && toggle_supported) {
-                        bool is_pressed = pressedVirtualKeysList.contains(key);
+                        bool is_pressed = isPressedVirtualKeysContains(key);
                         send_keyupdown = is_pressed ? KEY_UP : KEY_DOWN;
 #ifdef DEBUG_LOGOUT_ON
                         qDebug().nospace().noquote() << "[sendInputKeys] Key Toggle -> " << key
@@ -4686,7 +5175,7 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                         // In KEY_DOWN EXCLUSION flow, only emit KEY_UP when this key is
                         // currently pressed; otherwise skip to avoid creating synthetic state.
                         if (send_exclusion
-                            && (pressedRealKeysListRemoveMultiInput.contains(key) || pressedVirtualKeysList.contains(key))) {
+                            && (QKeyMapper_Worker::isPressedRealKeysRemoveMultiInputContains(key) || isPressedVirtualKeysContains(key))) {
                             send_keyupdown = KEY_UP;
                         }
                         else {
@@ -4714,15 +5203,7 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                         input.ki.dwExtraInfo = VIRTUAL_KEY_OVERLAY;
                         force_sendinput = true;
                     }
-                    else if (VK_MOUSE2VJOY_HOLD == vkeycode.KeyCode
-                        || VK_KEY2MOUSE_UP == vkeycode.KeyCode
-                        || VK_KEY2MOUSE_DOWN == vkeycode.KeyCode
-                        || VK_KEY2MOUSE_LEFT == vkeycode.KeyCode
-                        || VK_KEY2MOUSE_RIGHT == vkeycode.KeyCode
-                        || VK_CROSSHAIR_NORMAL == vkeycode.KeyCode
-                        || VK_CROSSHAIR_TYPEA == vkeycode.KeyCode
-                        || VK_GYRO2MOUSE_HOLD == vkeycode.KeyCode
-                        || VK_GYRO2MOUSE_MOVE == vkeycode.KeyCode) {
+                    else if (isNativeControlKey(vkeycode.KeyCode)) {
                         if (0 <= row_index && row_index < USHRT_MAX) {
                             input.ki.dwExtraInfo = VIRTUAL_CUSTOM_KEYS | row_index;
                         }
@@ -4754,8 +5235,13 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                     if (sendmappingkeymethod == SENDMAPPINGKEY_METHOD_FAKERINPUT && !force_sendinput) {
 #ifdef FAKERINPUT_SUPPORT
                         quint8 vk = vkeycode.KeyCode;
-                        FakerInputClient_sendKeyboardInput(vk, vkeycode.ExtenedFlag, send_keyupdown, input.ki.dwExtraInfo);
+                        outputAccepted = FakerInputClient_sendKeyboardInput(vk, vkeycode.ExtenedFlag, send_keyupdown, input.ki.dwExtraInfo);
 #endif
+                    }
+                    else if (sendmappingkeymethod==SENDMAPPINGKEY_METHOD_IBINPUT && !force_sendinput) {
+                        INPUT ibEvent=input;
+                        ibEvent.ki.wVk=vkeycode.KeyCode; ibEvent.ki.dwFlags &= ~KEYEVENTF_SCANCODE;
+                        outputAccepted = sendIbEvent(ibEvent,ibInputGeneration,ibStopAction);
                     }
                     else if (sendmappingkeymethod == SENDMAPPINGKEY_METHOD_SENDMESSAGE) {
                         if (QKeyMapper::s_CurrentMappingHWND != NULL) {
@@ -4767,10 +5253,28 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                     }
                     else {
                         UINT uSent = SendInput(1, &input, sizeof(INPUT));
+                        outputAccepted = uSent == 1;
                         if (uSent != 1) {
 #ifdef DEBUG_LOGOUT_ON
                             qDebug("sendInputKeys(): Keyboard SendInput KEY_DOWN failed: Error=0x%X, Ret=%d", HRESULT_FROM_WIN32(GetLastError()), uSent);
 #endif
+                        }
+                    }
+
+                    if (outputAccepted
+                        && sendtype != SENDTYPE_BOTH
+                        && sendtype != SENDTYPE_EXCLUSION
+                        && sendmappingkeymethod != SENDMAPPINGKEY_METHOD_SENDMESSAGE
+                        && !(normal_send && fixedvkeycode != FIXED_VIRTUAL_KEY_CODE_NONE)) {
+                        if (KEY_DOWN == send_keyupdown && !sentKeyDownVirtualKeys.contains(key)) {
+                            sentKeyDownVirtualKeys.append(key);
+                            if (controller.activeSequence && !controller.activeSequence->heldKeys.contains(key))
+                                controller.activeSequence->heldKeys.append(key);
+                        }
+                        else if (KEY_UP == send_keyupdown) {
+                            sentKeyDownVirtualKeys.removeAll(key);
+                            if (controller.activeSequence)
+                                controller.activeSequence->heldKeys.removeAll(key);
                         }
                     }
 
@@ -4799,6 +5303,11 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                             quint8 vk = vkeycode.KeyCode;
                             FakerInputClient_sendKeyboardInput(vk, vkeycode.ExtenedFlag, send_keyupdown, input.ki.dwExtraInfo);
 #endif
+                        }
+                        else if (sendmappingkeymethod==SENDMAPPINGKEY_METHOD_IBINPUT && !force_sendinput) {
+                            INPUT ibEvent=input;
+                            ibEvent.ki.wVk=vkeycode.KeyCode; ibEvent.ki.dwFlags &= ~KEYEVENTF_SCANCODE;
+                            (void)sendIbEvent(ibEvent,ibInputGeneration,ibStopAction);
                         }
                         else if (sendmappingkeymethod == SENDMAPPINGKEY_METHOD_SENDMESSAGE) {
                             if (QKeyMapper::s_CurrentMappingHWND != NULL) {
@@ -4919,7 +5428,7 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                         saveMousePosition();
                     }
                     else if (key == MOUSE_POS_RESTORE_STR) {
-                        restoreMousePosition(sendmappingkeymethod);
+                        restoreMousePosition(sendmappingkeymethod,ibStopAction,ibInputGeneration);
                     }
                 }
                 else if (key.startsWith(FUNC_PREFIX)) {
@@ -4927,14 +5436,14 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                     emit QKeyMapper_Worker::getInstance()->doFunctionMappingProc_Signal(key);
                 }
                 else if (key.startsWith(MOUSE_MOVE_PREFIX) && key.endsWith(")")) {
-                    sendMouseMoveToPoint(key, sendmappingkeymethod);
+                    sendMouseMoveToPoint(key, sendmappingkeymethod,ibStopAction,ibInputGeneration);
                 }
                 else if (key.startsWith(MOUSE_BUTTON_PREFIX) && key.endsWith(")")) {
                     int send_keyupdown = KEY_DOWN;
                     if (sendtype == SENDTYPE_UP || sendtype == SENDTYPE_FORCE_UP) {
                         send_keyupdown = KEY_UP;
                     }
-                    sendMousePointClick(key, send_keyupdown, sendmappingkeymethod);
+                    sendMousePointClick(key, send_keyupdown, sendmappingkeymethod,ibStopAction,ibInputGeneration);
 
                     if (sendtype == SENDTYPE_BOTH) {
 #ifdef DEBUG_LOGOUT_ON
@@ -4945,7 +5454,7 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                         qDebug() << "[sendInputKeys] MappingKey SENDTYPE_BOTH KeyUp wait end ->" << key;
 #endif
                         send_keyupdown = KEY_UP;
-                        sendMousePointClick(key, send_keyupdown, sendmappingkeymethod);
+                        sendMousePointClick(key, send_keyupdown, sendmappingkeymethod,ibStopAction,ibInputGeneration);
                     }
                 }
                 else {
@@ -4977,7 +5486,7 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
             }
 
             if (*controller.task_stop_flag == INPUTSTOP_SINGLE) {
-                *controller.task_stop_flag = INPUTSTOP_NONE;
+                controller.task_stop_flag->testAndSetOrdered(INPUTSTOP_SINGLE, INPUTSTOP_NONE);
 #ifdef DEBUG_LOGOUT_ON
                 QString debugmessage = QString("\033[1;34m[sendInputKeys] OriginalKey(%1) Single Mappingkeys KEY_DOWN finished, task_stop_flag set back INPUTSTOP_SINGLE -> INPUTSTOP_NONE\033[0m").arg(original_key);
                 qDebug().nospace().noquote() << "\033[1;34m" << debugmessage << "\033[0m";
@@ -4988,7 +5497,7 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                 QString debugmessage = QString("\033[1;34m[sendInputKeys] OriginalKey(%1) KeySequence KEY_DOWN breaked, task_stop_flag set INPUTSTOP_KEYSEQ -> INPUTSTOP_NONE\033[0m").arg(original_key);
                 qDebug().nospace().noquote() << "\033[1;34m" << debugmessage << "\033[0m";
 #endif
-                *controller.task_stop_flag = INPUTSTOP_NONE;
+                controller.task_stop_flag->testAndSetOrdered(INPUTSTOP_KEYSEQ, INPUTSTOP_NONE);
 
                 {
                 QMutexLocker locker(&s_PressedMappingKeysMapMutex);
@@ -5002,18 +5511,16 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                     && keyMappingDataList->at(rowindex).FloatingButton_Enable) {
                     emit updateFloatingButtonPressedState_Signal(rowindex, false);
                 }
-                clearPressedVirtualKeysOfMappingKeys(mappingkeys_str);
+                clearPressedVirtualKeysOfMappingKeysWithPendingKeys(mappingkeys_str, sentKeyDownVirtualKeys, rowindex, controller, keyMappingDataList, ibInputGeneration);
 
-#ifdef FAKERINPUT_SUPPORT
-                // Also release mapping keys from FakerInput HID report.
-                // clearPressedVirtualKeysOfMappingKeys sends KEY_UP via SendInput API,
-                // which does NOT clean the FakerInput driver's HID report keycodes.
-                // Stale keycodes cause subsequent sequence iterations to conflict
-                // ("already in report" -> no new Windows event -> stuck key).
-                {
+#if defined(FAKERINPUT_SUPPORT) && defined(FAKERINPUT_EXTRAINFO)
+                // Also release mapping keys from FakerInput HID report when ExtraInfo tracking is active.
+                if (sendmappingkeymethod == SENDMAPPINGKEY_METHOD_FAKERINPUT) {
                     QStringList mappingKeyListToClear = splitMappingKeyString(mappingkeys_str, SPLIT_WITH_PLUS, true);
-                    for (const QString &mappingkey : std::as_const(mappingKeyListToClear)) {
-                        if (QKeyMapper_Worker::VirtualKeyCodeMap.contains(mappingkey)) {
+                    for (auto it = mappingKeyListToClear.crbegin(); it != mappingKeyListToClear.crend(); ++it) {
+                        const QString &mappingkey = *it;
+                        if (QKeyMapper_Worker::VirtualKeyCodeMap.contains(mappingkey)
+                        && !isPressedMappingKeysContains(mappingkey) && !isPressedRealKeysRemoveMultiInputContains(mappingkey)) {
                             V_KEYCODE vkeycode = QKeyMapper_Worker::VirtualKeyCodeMap.value(mappingkey);
                             FakerInputClient_sendKeyboardInput(vkeycode.KeyCode, vkeycode.ExtenedFlag, KEY_UP, 0);
                         }
@@ -5027,14 +5534,29 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
         }
         /* key_sequence_count > 1 */
         else {
-            sendKeySequenceList(inputKeys, original_key, sendmode, sendvirtualkey_state);
+            if (*controller.task_stop_flag == INPUTSTOP_KEYSEQ) {
+                controller.task_stop_flag->testAndSetOrdered(INPUTSTOP_KEYSEQ, INPUTSTOP_NONE);
+                cleanupInterruptedKeySequenceState(original_key, rowindex, keyMappingDataList, ibInputGeneration, controller.activeSequence);
+                if (sendmode == SENDMODE_KEYSEQ_REPEAT) {
+                    return;
+                }
+            }
+            else if (sendmode == SENDMODE_KEYSEQ_REPEAT
+                     && !isRunningKeySequenceOriginalKey(original_key)) {
+#ifdef DEBUG_LOGOUT_ON
+                qDebug().noquote().nospace() << "[sendInputKeys] Ignore stale SENDMODE_KEYSEQ_REPEAT after KeySequence stopped -> OriginalKey:" << original_key;
+#endif
+                return;
+            }
+            sendKeySequenceList(inputKeys, original_key, sendmode, sendvirtualkey_state, keyMappingDataList, controller.activeSequence);
         }
     }
 }
 
-void QKeyMapper_Worker::sendMousePointClick(QString &mousepoint_str, int keyupdown, int sendmappingkeymethod)
+void QKeyMapper_Worker::sendMousePointClick(QString &mousepoint_str, int keyupdown, int sendmappingkeymethod,bool ibStopAction,quint64 ibInputGeneration)
 {
-    static QRegularExpression regex(R"((Mouse-L|Mouse-R|Mouse-M|Mouse-X1|Mouse-X2)(:W)?(:BG)?\((-?\d+),(-?\d+)\))");
+    if (QkmAutomation::denyDemoEffect()) return;
+    static QRegularExpression regex(REGEX_PATTERN_MOUSE_POINT_CLICK);
     QRegularExpressionMatch match = regex.match(mousepoint_str);
 
     if (match.hasMatch()) {
@@ -5053,6 +5575,12 @@ void QKeyMapper_Worker::sendMousePointClick(QString &mousepoint_str, int keyupdo
         if (!x_ok || !y_ok) {
             return;
         }
+
+        const V_MOUSECODE vmousecode=VirtualMouseButtonMap.value(mousebutton);
+        INPUT mouse_input{}; mouse_input.type=INPUT_MOUSE;
+        mouse_input.mi.mouseData=vmousecode.MouseXButton;
+        mouse_input.mi.dwExtraInfo=VIRTUAL_MOUSE_POINTCLICK;
+        mouse_input.mi.dwFlags=keyupdown==KEY_DOWN ? vmousecode.MouseDownCode : vmousecode.MouseUpCode;
 
         if (isWindowPoint) {
             QPoint mousepoint(x, y);
@@ -5075,12 +5603,18 @@ void QKeyMapper_Worker::sendMousePointClick(QString &mousepoint_str, int keyupdo
                     FakerInputClient_sendAbsoluteMouseButton(mousebutton, screenPoint.x, screenPoint.y, keyupdown, VIRTUAL_MOUSE_POINTCLICK);
 #endif
                 }
+                else if (sendmappingkeymethod==SENDMAPPINGKEY_METHOD_IBINPUT) {
+                    sendIbAbsolute(mouse_input,{x,y},ibInputGeneration,ibStopAction,QKeyMapper::s_CurrentMappingHWND);
+                }
                 else {
 #ifdef DEBUG_LOGOUT_ON
                     qDebug().nospace().noquote() << "[sendMousePointClick] sendWindowMousePointClick(" << mousebutton << ", " << x << ", " << y << ") " << ((keyupdown == KEY_DOWN) ? "KeyDown" : "KeyUp") << " -> " << QKeyMapper::s_CurrentMappingHWND;
 #endif
                     sendWindowMousePointClick(QKeyMapper::s_CurrentMappingHWND, mousebutton, keyupdown, mousepoint);
                 }
+            }
+            else if (sendmappingkeymethod==SENDMAPPINGKEY_METHOD_IBINPUT && !isPostBG && keyupdown==KEY_UP) {
+                (void)sendIbEvent(mouse_input,ibInputGeneration,ibStopAction);
             }
 
             if (QKeyMapper::getSendToSameTitleWindowsStatus()) {
@@ -5103,23 +5637,12 @@ void QKeyMapper_Worker::sendMousePointClick(QString &mousepoint_str, int keyupdo
             int virtualHeight = GetSystemMetrics(SM_CYVIRTUALSCREEN);
 
             // Convert virtual desktop coordinates to SendInput absolute coordinates
-            double fx = ( (x - virtualLeft) * 65535.0 ) / (virtualWidth  - 1);
-            double fy = ( (y - virtualTop)  * 65535.0 ) / (virtualHeight - 1);
+            double fx = sendmappingkeymethod==SENDMAPPINGKEY_METHOD_IBINPUT ? 0.0 : ( (x - virtualLeft) * 65535.0 ) / (virtualWidth  - 1);
+            double fy = sendmappingkeymethod==SENDMAPPINGKEY_METHOD_IBINPUT ? 0.0 : ( (y - virtualTop)  * 65535.0 ) / (virtualHeight - 1);
 
-            V_MOUSECODE vmousecode = VirtualMouseButtonMap.value(mousebutton);
-            INPUT mouse_input = { 0 };
-            mouse_input.type = INPUT_MOUSE;
             mouse_input.mi.dx = static_cast<LONG>(fx);
             mouse_input.mi.dy = static_cast<LONG>(fy);
-            mouse_input.mi.mouseData = vmousecode.MouseXButton;
-            mouse_input.mi.time = 0;
-            mouse_input.mi.dwExtraInfo = VIRTUAL_MOUSE_POINTCLICK;
-            if (KEY_DOWN == keyupdown) {
-                mouse_input.mi.dwFlags = vmousecode.MouseDownCode | MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
-            }
-            else {
-                mouse_input.mi.dwFlags = vmousecode.MouseUpCode | MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
-            }
+            mouse_input.mi.dwFlags |= MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
 
             if (sendmappingkeymethod == SENDMAPPINGKEY_METHOD_SENDMESSAGE || isPostBG) {
 #ifdef DEBUG_LOGOUT_ON
@@ -5133,6 +5656,9 @@ void QKeyMapper_Worker::sendMousePointClick(QString &mousepoint_str, int keyupdo
 #endif
                 FakerInputClient_sendAbsoluteMouseButton(mousebutton, x, y, keyupdown, VIRTUAL_MOUSE_POINTCLICK);
 #endif
+            }
+            else if (sendmappingkeymethod==SENDMAPPINGKEY_METHOD_IBINPUT) {
+                sendIbAbsolute(mouse_input,{x,y},ibInputGeneration,ibStopAction);
             }
             else {
 #ifdef DEBUG_LOGOUT_ON
@@ -5159,7 +5685,7 @@ void QKeyMapper_Worker::sendMousePointClick(QString &mousepoint_str, int keyupdo
     }
 }
 
-void QKeyMapper_Worker::sendMouseMoveToPoint(QString &mousepoint_str, int sendmappingkeymethod)
+void QKeyMapper_Worker::sendMouseMoveToPoint(QString &mousepoint_str, int sendmappingkeymethod,bool ibStopAction,quint64 ibInputGeneration)
 {
     static QRegularExpression regex(REGEX_PATTERN_MOUSE_MOVE);
     QRegularExpressionMatch match = regex.match(mousepoint_str);
@@ -5195,6 +5721,10 @@ void QKeyMapper_Worker::sendMouseMoveToPoint(QString &mousepoint_str, int sendma
                     FakerInputClient_sendAbsoluteMouseMove(screenPoint.x, screenPoint.y, 0);
 #endif
                 }
+                else if (sendmappingkeymethod==SENDMAPPINGKEY_METHOD_IBINPUT) {
+                    INPUT input{}; input.type=INPUT_MOUSE;
+                    sendIbAbsolute(input,{x,y},ibInputGeneration,ibStopAction,QKeyMapper::s_CurrentMappingHWND);
+                }
                 else {
 #ifdef DEBUG_LOGOUT_ON
                     qDebug().nospace().noquote() << "[sendMouseMoveToPoint] sendWindowMouseMoveToPoint(" << x << ", " << y << ") -> " << QKeyMapper::s_CurrentMappingHWND;
@@ -5225,6 +5755,10 @@ void QKeyMapper_Worker::sendMouseMoveToPoint(QString &mousepoint_str, int sendma
 #endif
                 FakerInputClient_sendAbsoluteMouseMove(x, y, 0);
 #endif
+            }
+            else if (sendmappingkeymethod==SENDMAPPINGKEY_METHOD_IBINPUT) {
+                INPUT input{}; input.type=INPUT_MOUSE;
+                sendIbAbsolute(input,{x,y},ibInputGeneration,ibStopAction);
             }
             else {
 #ifdef DEBUG_LOGOUT_ON
@@ -5275,6 +5809,7 @@ void QKeyMapper_Worker::sendMouseMoveToPoint(QString &mousepoint_str, int sendma
             (void)FakerInputClient_sendMouseMove(delta_x, delta_y);
 #endif
         }
+        else if (sendmappingkeymethod==SENDMAPPINGKEY_METHOD_IBINPUT) { sendIbMove(delta_x,delta_y,ibStopAction,ibInputGeneration); }
         else {
             sendMouseMove(delta_x, delta_y);
         }
@@ -5298,7 +5833,7 @@ void QKeyMapper_Worker::saveMousePosition()
     }
 }
 
-void QKeyMapper_Worker::restoreMousePosition(int sendmappingkeymethod)
+void QKeyMapper_Worker::restoreMousePosition(int sendmappingkeymethod,bool ibStopAction,quint64 ibInputGeneration)
 {
     if (s_SavedMousePosition != MOUSE_POS_INVALID) {
         POINT saved_position = {s_SavedMousePosition.x(), s_SavedMousePosition.y()};
@@ -5310,17 +5845,24 @@ void QKeyMapper_Worker::restoreMousePosition(int sendmappingkeymethod)
             FakerInputClient_sendAbsoluteMouseMove(saved_position.x, saved_position.y, 0);
 #endif
         }
+        else if (sendmappingkeymethod==SENDMAPPINGKEY_METHOD_IBINPUT) {
+            INPUT input{}; input.type=INPUT_MOUSE;
+            sendIbAbsolute(input,saved_position,ibInputGeneration,ibStopAction);
+        }
         else {
             setMouseToPoint(saved_position);
         }
     }
 }
 
-void QKeyMapper_Worker::emit_sendInputKeysSignal_Wrapper(int rowindex, QStringList &inputKeys, int keyupdown, QString &original_key_unchanged, int sendmode, int sendvirtualkey_state, QList<MAP_KEYDATA> *keyMappingDataList)
+void QKeyMapper_Worker::emit_sendInputKeysSignal_Wrapper(int rowindex, QStringList &inputKeys, int keyupdown, QString &original_key_unchanged, int sendmode, int sendvirtualkey_state, QList<MAP_KEYDATA> *keyMappingDataList, const QSharedPointer<KeySequenceContext> &sequence)
 {
+    if (QkmAutomation::denyDemoEffect()) return;
     if (inputKeys.isEmpty()) {
         return;
     }
+    const InputProducerWorkItem inputWork;
+    s_SourceReadAccess.observeRuntimeLifecycle();
 
     bool skip_emitsignal = false;
     SendInputTaskController *controller = Q_NULLPTR;
@@ -5410,6 +5952,15 @@ void QKeyMapper_Worker::emit_sendInputKeysSignal_Wrapper(int rowindex, QStringLi
         controller = &SendInputTask::s_SendInputTaskControllerMap[original_key];
     }
 
+    if (sendmode == SENDMODE_KEYSEQ_REPEAT) {
+        if (!controller || !sequence || controller->sequence != sequence) return;
+        if (sequence->cancelled.loadAcquire() || *controller->task_stop_flag == INPUTSTOP_KEYSEQ
+            || !isRunningKeySequenceOriginalKey(original_key)) {
+            s_KeySequenceRepeatCount.remove(original_key);
+            return;
+        }
+    }
+
     if (keyMappingDataList == Q_NULLPTR) {
         keyMappingDataList = QKeyMapper::KeyMappingDataList;
     }
@@ -5491,6 +6042,7 @@ void QKeyMapper_Worker::emit_sendInputKeysSignal_Wrapper(int rowindex, QStringLi
 #endif
                         controller->task_stop_mutex->lock();
                         controller->task_threadpool->clear();
+                        if (controller->sequence) controller->sequence->cancelled.storeRelease(1);
                         *controller->task_stop_flag = INPUTSTOP_KEYSEQ;
                         controller->task_stop_condition->wakeAll();
                         controller->task_stop_mutex->unlock();
@@ -5553,6 +6105,7 @@ void QKeyMapper_Worker::emit_sendInputKeysSignal_Wrapper(int rowindex, QStringLi
 #endif
                         controller->task_stop_mutex->lock();
                         controller->task_threadpool->clear();
+                        if (controller->sequence) controller->sequence->cancelled.storeRelease(1);
                         *controller->task_stop_flag = INPUTSTOP_KEYSEQ;
                         controller->task_stop_condition->wakeAll();
                         controller->task_stop_mutex->unlock();
@@ -5563,7 +6116,19 @@ void QKeyMapper_Worker::emit_sendInputKeysSignal_Wrapper(int rowindex, QStringLi
     }
 
     if (false == skip_emitsignal) {
-        emit sendInputKeys_Signal(rowindex, inputKeys, keyupdown, original_key, sendmode, sendvirtualkey_state, keyMappingDataList);
+        auto owner = sequence;
+        const bool isSequenceStep = original_key.contains(":" + QString(KEYSEQUENCE_STR));
+        const bool rootSequence = isKeySequence(inputKeys) && !isSequenceStep;
+        const bool isSequenceTask = (sendmode != SENDMODE_FORCE_STOP)
+            && (isSequenceStep || rootSequence || sendmode == SENDMODE_KEYSEQ_REPEAT);
+        if (!owner && rootSequence && keyupdown == KEY_DOWN && sendmode != SENDMODE_KEYSEQ_REPEAT) {
+            if (!controller) controller = &ensureSendInputTaskController(original_key);
+            if (controller->sequence) controller->sequence->cancelled.storeRelease(1);
+            owner = sequenceContext(rowindex, keyMappingDataList, qkmCurrentIbInputGeneration());
+            controller->sequence = owner;
+        } else if (!owner && isSequenceTask && controller) owner = controller->sequence;
+        emit sendInputKeys_Signal(rowindex, inputKeys, keyupdown, original_key, sendmode, sendvirtualkey_state, keyMappingDataList, qkmCurrentIbInputGeneration(),
+            QSharedPointer<SendInputWorkItem>::create(owner));
 #ifdef DEBUG_LOGOUT_ON
         QAtomicInt task_stop_flag(INPUTSTOP_NONE);
         if (controller != Q_NULLPTR) {
@@ -5577,6 +6142,7 @@ void QKeyMapper_Worker::emit_sendInputKeysSignal_Wrapper(int rowindex, QStringLi
 #if 0
 void QKeyMapper_Worker::send_WINplusD()
 {
+    if (QkmAutomation::denyDemoEffect()) return;
     INPUT inputs[3] = { 0 };
 
     inputs[0].type = INPUT_KEYBOARD;
@@ -5790,6 +6356,7 @@ void QKeyMapper_Worker::sendSpecialVirtualKeyUp(const QString &virtualKey)
 #ifdef FAKERINPUT_SUPPORT
 int QKeyMapper_Worker::FakerInputClient_Alloc()
 {
+    if (QkmAutomation::denyDemoEffect()) return -1;
     QMutexLocker locker(&s_FakerInputClient_Mutex);
 
     if (s_FakerInputClient != Q_NULLPTR) {
@@ -5828,6 +6395,7 @@ int QKeyMapper_Worker::FakerInputClient_Alloc()
 
 int QKeyMapper_Worker::FakerInputClient_Connect()
 {
+    if (QkmAutomation::denyDemoEffect()) return -1;
     QMutexLocker locker(&s_FakerInputClient_Mutex);
 
     if (s_FakerInputClient == Q_NULLPTR) {
@@ -6185,6 +6753,40 @@ BYTE QKeyMapper_Worker::MouseButtonStringToHIDButton(const QString &mouseButton,
         return FAKERINPUT_MOUSE_BUTTON_X2;
     }
     return 0;   // Unknown button
+}
+
+bool QKeyMapper_Worker::isFakerInputVirtualKeyInReport(const QString &key)
+{
+    QMutexLocker locker(&s_FakerInputClient_Mutex);
+
+    if (s_FakerInputClient == Q_NULLPTR || s_FakerInputClient_ConnectState != FAKERINPUT_CONNECT_SUCCESS) {
+        return false;
+    }
+
+    if (VirtualMouseButtonMap.contains(key)) {
+        const BYTE buttonBit = MouseButtonStringToHIDButton(key, KEY_DOWN);
+        return buttonBit != 0 && (s_FakerInputMouseReport_Buttons & buttonBit) != 0;
+    }
+
+    if (VirtualKeyCodeMap.contains(key)) {
+        const V_KEYCODE vkeycode = VirtualKeyCodeMap.value(key);
+        const BYTE modifierFlag = VirtualKeyCodeToHIDModifierFlag(vkeycode.KeyCode);
+        if (modifierFlag != 0) {
+            return (s_FakerInputKeyboardReport_ShiftFlags & modifierFlag) != 0;
+        }
+
+        const BYTE hidCode = VirtualKeyCodeToHIDUsageCode(vkeycode.KeyCode);
+        if (hidCode == 0) {
+            return false;
+        }
+        for (int i = 0; i < KBD_KEY_CODES; ++i) {
+            if (s_FakerInputKeyboardReport_KeyCodes[i] == hidCode) {
+                return true;
+            }
+        }
+    }
+
+    return false;
 }
 
 void QKeyMapper_Worker::resetFakerInputMouseReport(void)
@@ -6826,6 +7428,7 @@ bool QKeyMapper_Worker::matchFakerInputMouseWheelExtraInfo(WPARAM wParam, short 
 #ifdef VIGEM_CLIENT_SUPPORT
 int QKeyMapper_Worker::ViGEmClient_Alloc()
 {
+    if (QkmAutomation::denyDemoEffect()) return -1;
     QMutexLocker locker(&s_ViGEmClient_Mutex);
 
     if (s_ViGEmClient != Q_NULLPTR) {
@@ -6854,6 +7457,7 @@ int QKeyMapper_Worker::ViGEmClient_Alloc()
 
 int QKeyMapper_Worker::ViGEmClient_Connect()
 {
+    if (QkmAutomation::denyDemoEffect()) return -1;
     QMutexLocker locker(&s_ViGEmClient_Mutex);
 
     if (s_ViGEmClient != Q_NULLPTR) {
@@ -6989,6 +7593,7 @@ int QKeyMapper_Worker::ViGEmClient_Add()
 
 PVIGEM_TARGET QKeyMapper_Worker::ViGEmClient_AddTarget_byType(const QString &gamepadtype)
 {
+    if (QkmAutomation::denyDemoEffect()) return Q_NULLPTR;
     PVIGEM_TARGET addedTarget = Q_NULLPTR;
     QMutexLocker locker(&s_ViGEmClient_Mutex);
     if (s_ViGEmClient == Q_NULLPTR) {
@@ -7239,6 +7844,23 @@ QKeyMapper_Worker::ViGEmClient_ConnectState QKeyMapper_Worker::ViGEmClient_getCo
     QMutexLocker locker(&s_ViGEmClient_Mutex);
 
     return s_ViGEmClient_ConnectState;
+}
+
+void QKeyMapper_Worker::ViGEmClient_readObservationSnapshot(
+    ViGEmClient_ConnectState &connectStateOut,
+    QList<bool> &targetAttachedOut)
+{
+    targetAttachedOut.clear();
+    QMutexLocker locker(&s_ViGEmClient_Mutex);
+    connectStateOut = s_ViGEmClient_ConnectState;
+    targetAttachedOut.reserve(s_ViGEmTargetList.size());
+    for (const PVIGEM_TARGET target : std::as_const(s_ViGEmTargetList)) {
+        const bool attached = (s_ViGEmClient != Q_NULLPTR
+            && s_ViGEmClient_ConnectState == VIGEMCLIENT_CONNECT_SUCCESS
+            && target != Q_NULLPTR
+            && vigem_target_is_attached(target) != FALSE);
+        targetAttachedOut.append(attached);
+    }
 }
 
 void QKeyMapper_Worker::ViGEmClient_setConnectState(ViGEmClient_ConnectState connectstate)
@@ -7837,6 +8459,7 @@ void QKeyMapper_Worker::restoreVJoyExcludedKeyOnKeyUp(int gamepad_index, const Q
     static QRegularExpression mapkey_regex(QKeyMapperConstants::REGEX_PATTERN_MAPKEY_WITH_PUSHLEVEL);
     static QRegularExpression vjoy_regex("^(vJoy-[^@]+)(?:@([0-3]))?$");
 
+    const QStringList pressedRealKeysRemoveMultiInputSnapshot = getPressedRealKeysListRemoveMultiInputSnapshot();
     QString recoveredJoystickButton;
 
     for (const MAP_KEYDATA &keyMapData : std::as_const(*mappingDataList)) {
@@ -7846,7 +8469,7 @@ void QKeyMapper_Worker::restoreVJoyExcludedKeyOnKeyUp(int gamepad_index, const Q
 
         bool allOriginalKeysPressed = true;
         for (const QString &originalKey : std::as_const(keyMapData.Pure_OriginalKeys)) {
-            if (!pressedRealKeysListRemoveMultiInput.contains(originalKey)) {
+            if (!pressedRealKeysRemoveMultiInputSnapshot.contains(originalKey)) {
                 allOriginalKeysPressed = false;
                 break;
             }
@@ -7950,7 +8573,7 @@ void QKeyMapper_Worker::restoreVJoyExcludedKeyOnKeyUp(int gamepad_index, const Q
     qDebug().nospace().noquote() << "[vJoyExclusion] Restore "
                                  << (isStickTarget ? targetDirection : normalizedTargetButton) << "@" << gamepad_index
                                  << " by replaying active mapping key [" << recoveredJoystickButton << "]"
-                                 << ", pressedRealKeysListRemoveMultiInput -> " << pressedRealKeysListRemoveMultiInput;
+                                 << ", pressedRealKeysListRemoveMultiInput -> " << pressedRealKeysRemoveMultiInputSnapshot;
 #endif
     ViGEmClient_PressButton(recoveredJoystickButton, AUTO_ADJUST_NONE, gamepad_index, INITIAL_PLAYER_INDEX);
 }
@@ -9687,6 +10310,7 @@ void QKeyMapper_Worker::timerEvent(QTimerEvent *event)
 
 void QKeyMapper_Worker::threadStarted()
 {
+    if (QkmAutomation::denyDemoEffect()) return;
 #ifdef DEBUG_LOGOUT_ON
     qDebug("[QKeyMapper_Worker::threadStarted] Name:%s, ID:0x%08X", QThread::currentThread()->objectName().toLatin1().constData(), QThread::currentThreadId());
 #endif
@@ -9734,7 +10358,9 @@ void QKeyMapper_Worker::threadFinished()
 
 void QKeyMapper_Worker::shutdownSendInputTasks()
 {
+    QkmIbInputClient::instance().cancelRun();
     m_sendInputTasksStopping = true;
+    finishSendInputDrain(QStringLiteral("shutdown"));
     SendInputTask::clearSendInputTaskControllerMap();
 
     QHash<QString, QStringList> remainingKeys;
@@ -9747,12 +10373,185 @@ void QKeyMapper_Worker::shutdownSendInputTasks()
                       SendInputTask::s_GlobalSendInputTaskController);
     }
     clearAllPressedVirtualKeys();
-    pressedVirtualKeysList.clear();
+    clearPressedVirtualKeysList();
     resetGlobalSendInputTaskController();
+    finishIbInputRun();
 }
 
-void QKeyMapper_Worker::setWorkerKeyHook()
+void QKeyMapper_Worker::observeSendInputDrain(quint64 generation, int timeoutMs)
 {
+    Q_ASSERT(QThread::currentThread() == thread());
+    if (m_sendInputTasksStopping || generation == 0 || generation <= m_lastSendInputDrainGeneration
+        || timeoutMs <= 0) { return; }
+    if (!m_sendInputDrainTimer) {
+        m_sendInputDrainTimer = new QTimer(this);
+        connect(m_sendInputDrainTimer, &QTimer::timeout, this, &QKeyMapper_Worker::pollSendInputDrain);
+    }
+    const quint64 previous = m_sendInputDrainGeneration;
+    m_lastSendInputDrainGeneration = generation;
+    m_sendInputDrainGeneration = generation;
+    m_sendInputDrainTimeoutMs = timeoutMs;
+    m_sendInputDrainElapsed.start();
+    if (previous != 0) { emit sendInputDrainObserved_Signal(previous, QStringLiteral("superseded")); }
+    if (m_sendInputDrainGeneration != generation) { return; }
+    pollSendInputDrain();
+    if (m_sendInputDrainGeneration == generation) { m_sendInputDrainTimer->start(10); }
+}
+
+void QKeyMapper_Worker::pollSendInputDrain()
+{
+    if (m_sendInputDrainGeneration == 0) { return; }
+    if (m_sendInputDrainElapsed.elapsed() >= m_sendInputDrainTimeoutMs) {
+        finishSendInputDrain(QStringLiteral("timeout"));
+        return;
+    }
+    // Admission and owner/GUI fences belong to the stop coordinator, not this observation.
+    const auto ibState = QkmIbInputClient::instance().statusSnapshot();
+    if (!m_ibInputCloseQueued && !ibState.connected && !ibState.stopping && !ibState.releaseIncomplete
+        && SendInputWorkItem::outstanding() == 0 && InputProducerWorkItem::outstanding() == 0
+        && SendInputTask::poolsFinished()
+        && SendInputWorkItem::outstanding() == 0 && InputProducerWorkItem::outstanding() == 0) {
+        finishSendInputDrain(QStringLiteral("drained"));
+    }
+}
+
+void QKeyMapper_Worker::finishSendInputDrain(const QString &outcome)
+{
+    const quint64 generation = m_sendInputDrainGeneration;
+    m_sendInputDrainGeneration = 0;
+    if (m_sendInputDrainTimer) { m_sendInputDrainTimer->stop(); }
+    if (generation != 0) { emit sendInputDrainObserved_Signal(generation, outcome); }
+}
+
+#ifdef QKM_LIFECYCLE_TESTING
+static std::atomic<void (*)()> s_DirectSwitchCleanupBarrierHook{nullptr};
+void qkmSetDirectSwitchCleanupBarrierHook(void (*hook)());
+void qkmSetDirectSwitchCleanupBarrierHook(void (*hook)())
+{
+    s_DirectSwitchCleanupBarrierHook.store(hook, std::memory_order_release);
+}
+#endif
+
+void QKeyMapper_Worker::setWorkerKeyHook(quint64 generation)
+{
+    if (QkmAutomation::denyDemoEffect()) return;
+    s_SourceReadAccess.observeRuntimeLifecycle();
+    if (s_MappingInputClosed.loadAcquire()) { return; }
+    auto &client = QkmIbInputClient::instance();
+    if (generation != 0 && (generation != client.requestedGeneration() || !client.acceptingInput())) {
+        return;
+    }
+    if (m_ibInputCloseQueued) {
+        emit ibInputFault_Signal(QCoreApplication::translate("QkmIbInputClient","Wait for IbInput cleanup before starting."),
+            generation ? generation : client.requestedGeneration());
+        return;
+    }
+
+    const auto priorIbState = client.statusSnapshot();
+    const bool hadPriorIbRun = qkmCurrentIbInputGeneration() != 0 || priorIbState.connected || priorIbState.stopping;
+    if (hadPriorIbRun) {
+        // Release active outputs using Worker-owned static s_LastActiveKeyMappingDataList so concurrent
+        // GUI profile loads (e.g. A->B->C) cannot rebind the list read by burst/normal cleanup and resend,
+        // while keeping static storage lifetime for any queued burst-stop signals.
+        const bool hasPriorActiveRows = !QKeyMapper::s_ActiveKeyMappingDataList.isEmpty();
+        QList<MAP_KEYDATA> newActiveMappingDataList;
+        if (hasPriorActiveRows) {
+            QKeyMapper::s_LastActiveKeyMappingDataList = QKeyMapper::s_ActiveKeyMappingDataList;
+            QKeyMapper::s_LastActiveKeyMappingRowSourceInfoList = QKeyMapper::s_ActiveKeyMappingRowSourceInfoList;
+            QKeyMapper::lastKeyMappingDataList = &QKeyMapper::s_LastActiveKeyMappingDataList;
+            QKeyMapper::buildActiveKeyMappingDataList();
+            newActiveMappingDataList = QKeyMapper::s_ActiveKeyMappingDataList;
+            QKeyMapper::KeyMappingDataList = &QKeyMapper::s_LastActiveKeyMappingDataList;
+        } else {
+            QKeyMapper::s_LastActiveKeyMappingDataList.clear();
+            QKeyMapper::s_LastActiveKeyMappingRowSourceInfoList.clear();
+            QKeyMapper::lastKeyMappingDataList = Q_NULLPTR;
+        }
+#ifdef QKM_LIFECYCLE_TESTING
+        if (auto *barrierHook = s_DirectSwitchCleanupBarrierHook.exchange(nullptr, std::memory_order_acq_rel)) {
+            barrierHook();
+        }
+#endif
+        s_AtomicHookProcState = hasPriorActiveRows ? HOOKPROC_STATE_RESTART_STOPPING : HOOKPROC_STATE_STOPPING;
+        clearAllBurstKeyTimersAndLockKeys(&QKeyMapper::s_LastActiveKeyMappingDataList);
+        breakAllRunningKeySequence();
+        if (hasPriorActiveRows) {
+            clearAllNormalPressedMappingKeys(true, &newActiveMappingDataList, &QKeyMapper::s_LastActiveKeyMappingDataList);
+        } else {
+            clearAllNormalPressedMappingKeys(false, Q_NULLPTR, &QKeyMapper::s_LastActiveKeyMappingDataList);
+        }
+        clearAllPressedRealCombinationKeys();
+        s_KeySequenceRepeatCount.clear();
+        s_OnlyOnceFilteredCache.clear();
+        {
+            QMutexLocker locker(&s_PressedVButtonKeysListMutex);
+            pressedVButtonKeysList.clear();
+        }
+        {
+            QMutexLocker locker(&s_PressedTimedKeysListMutex);
+            pressedLongPressKeysList.clear();
+            pressedDoublePressKeysList.clear();
+        }
+        clearAllLongPressTimers();
+        clearAllDoublePressTimers();
+        combinationOriginalKeysList.clear();
+        longPressOriginalKeysMap.clear();
+        doublePressOriginalKeysMap.clear();
+        emit QKeyMapper_Worker::getInstance()->vbuttonClearAllLockStates_Signal();
+        pressedLockKeysMap.clear();
+        exchangeKeysList.clear();
+        clearRunningKeySequenceOriginalKeys();
+        clearGlobalSendInputTaskControllerThreadPool();
+        SendInputTask::clearSendInputTaskControllerThreadPool();
+#ifdef VIGEM_CLIENT_SUPPORT
+        stopMouse2vJoyResetTimerMap();
+        if (!s_isWorkerDestructing) {
+            ViGEmClient_AllGamepadReset();
+        }
+#endif
+        clearAllPressedVirtualKeys();
+        clearPressedVirtualKeysList();
+        SendInputTask::clearSendInputTaskControllerMap();
+        resetGlobalSendInputTaskController();
+        if (!s_isWorkerDestructing) {
+            clearCustomKeyFlags();
+        }
+#ifdef FAKERINPUT_SUPPORT
+        {
+            QMutexLocker locker(&s_FakerInputClient_Mutex);
+            if (s_FakerInputClient != Q_NULLPTR && s_FakerInputClient_ConnectState == FAKERINPUT_CONNECT_SUCCESS) {
+                FakerInputClient_ReleaseAll();
+            }
+        }
+#endif
+        auto restoreOnAbort = [&]() {
+            QKeyMapper::lastKeyMappingDataList = Q_NULLPTR;
+            QKeyMapper::s_LastActiveKeyMappingDataList.clear();
+            QKeyMapper::s_LastActiveKeyMappingRowSourceInfoList.clear();
+            QKeyMapper::s_ActiveKeyMappingDataList.clear();
+            QKeyMapper::s_ActiveKeyMappingRowSourceInfoList.clear();
+            if (!s_isWorkerDestructing) {
+                QKeyMapper::restoreKeyMappingDataListPointer();
+            }
+            s_AtomicHookProcState = HOOKPROC_STATE_STOPPED;
+        };
+        if (!finishIbInputRun(false)) {
+            restoreOnAbort();
+            const auto detail = client.statusSnapshot().detail;
+            const quint64 faultGeneration = generation ? generation : client.requestedGeneration();
+            emit ibInputClosed_Signal(false, detail, faultGeneration);
+            emit ibInputFault_Signal(detail, faultGeneration);
+            return;
+        }
+        emit ibInputStatusChanged_Signal();
+        // Re-check admission and stop barriers after draining the previous run.
+        if (s_MappingInputClosed.loadAcquire()
+            || (generation != 0 && (generation != client.requestedGeneration() || !client.acceptingInput()))) {
+            restoreOnAbort();
+            return;
+        }
+    }
+
 #ifdef DEBUG_LOGOUT_ON
     qDebug("\033[1;34m[QKeyMapper_Worker::setWorkerKeyHook] WorkerThread Hookproc Start.\033[0m");
 #endif
@@ -9766,6 +10565,9 @@ void QKeyMapper_Worker::setWorkerKeyHook()
     // Build active key mapping data list (filtering out disabled items)
     // and point KeyMappingDataList to it
     QKeyMapper::buildActiveKeyMappingDataList();
+    const quint64 effectiveGeneration = generation ? generation : client.requestedGeneration();
+    if (!prepareIbInputRun(effectiveGeneration)) return;
+
 
     // Q_UNUSED(hWnd);
     clearAllBurstKeyTimersAndLockKeys();
@@ -9779,10 +10581,13 @@ void QKeyMapper_Worker::setWorkerKeyHook()
     pressedVButtonKeysList.clear();
     }
     // pressedRealKeysList.clear();
-    pressedVirtualKeysList.clear();
+    clearPressedVirtualKeysList();
     // pressedCombinationRealKeysList.clear();
+    {
+    QMutexLocker locker(&s_PressedTimedKeysListMutex);
     pressedLongPressKeysList.clear();
     pressedDoublePressKeysList.clear();
+    }
     clearRunningKeySequenceOriginalKeys();
     // pressedShortcutKeysList.clear();
     s_SavedMousePosition = MOUSE_POS_INVALID;
@@ -9954,7 +10759,7 @@ void QKeyMapper_Worker::setWorkerKeyHook()
 
     initGamepadMotion();
     if (s_GameControllerSensor_EnableState) {
-        emit QJoysticks::getInstance()->setGameControllersSensorEnabled_signal(true);
+        if (!QkmAutomation::configurationOnlyDemo()) emit QJoysticks::getInstance()->setGameControllersSensorEnabled_signal(true);
     }
 
     s_AtomicHookProcState = HOOKPROC_STATE_STARTED;
@@ -9975,8 +10780,29 @@ void QKeyMapper_Worker::setWorkerKeyHook()
 #endif
 }
 
-void QKeyMapper_Worker::setWorkerKeyUnHook()
+void QKeyMapper_Worker::setWorkerKeyUnHook(quint64 cancelGeneration)
 {
+    if (QkmAutomation::denyDemoEffect()) return;
+    s_SourceReadAccess.observeRuntimeLifecycle();
+    auto &client = QkmIbInputClient::instance();
+    const quint64 activeIbGeneration = qkmCurrentIbInputGeneration();
+    const quint64 ackGeneration = cancelGeneration ? cancelGeneration : qMax(activeIbGeneration, client.requestedGeneration());
+    if (m_ibInputCloseQueued) {
+        m_ibInputCloseAckGeneration = qMax(m_ibInputCloseAckGeneration, ackGeneration);
+        if (s_isWorkerDestructing) {
+            client.cancelRun();
+        } else {
+            client.stopAccepting(cancelGeneration);
+        }
+        return;
+    }
+    const auto ibState = client.statusSnapshot();
+    const bool needsIbDrain = activeIbGeneration != 0 || ibState.connected || ibState.stopping;
+    if (s_isWorkerDestructing) {
+        client.cancelRun();
+    } else {
+        client.stopAccepting(cancelGeneration);
+    }
 #ifdef DEBUG_LOGOUT_ON
     qDebug("\033[1;34m[QKeyMapper_Worker::setWorkerKeyUnHook] WorkerThread Unhookproc Start.\033[0m");
 #endif
@@ -9997,8 +10823,11 @@ void QKeyMapper_Worker::setWorkerKeyUnHook()
     // pressedRealKeysList.clear();
     // pressedVirtualKeysList.clear();
     // pressedCombinationRealKeysList.clear();
+    {
+    QMutexLocker locker(&s_PressedTimedKeysListMutex);
     pressedLongPressKeysList.clear();
     pressedDoublePressKeysList.clear();
+    }
     // pressedShortcutKeysList.clear();
     clearAllLongPressTimers();
     clearAllDoublePressTimers();
@@ -10068,7 +10897,7 @@ void QKeyMapper_Worker::setWorkerKeyUnHook()
     stopDataPortListener();
     //    setWorkerDInputKeyUnHook();
     initGamepadMotion();
-    emit QJoysticks::getInstance()->setGameControllersSensorEnabled_signal(false);
+    if (!QkmAutomation::configurationOnlyDemo()) emit QJoysticks::getInstance()->setGameControllersSensorEnabled_signal(false);
 
 #ifdef VIGEM_CLIENT_SUPPORT
     // if (s_Mouse2vJoy_EnableState != MOUSE2VJOY_NONE && isCursorAtBottomRight() && m_LastMouseCursorPoint.x >= 0) {
@@ -10145,7 +10974,7 @@ void QKeyMapper_Worker::setWorkerKeyUnHook()
 
     if (allmappingkeysreleased) {
         clearAllPressedVirtualKeys();
-        pressedVirtualKeysList.clear();
+        clearPressedVirtualKeysList();
 
         SendInputTask::clearSendInputTaskControllerMap();
         resetGlobalSendInputTaskController();
@@ -10168,6 +10997,13 @@ void QKeyMapper_Worker::setWorkerKeyUnHook()
     }
 
     if (!s_isWorkerDestructing) {
+        if (needsIbDrain) {
+            SendInputTask::clearSendInputTaskControllerMap();
+            resetGlobalSendInputTaskController();
+            const auto generation=qkmCurrentIbInputGeneration();
+            auto &client=QkmIbInputClient::instance();
+            if (generation && client.releaseOwnedInputs(generation)) (void)client.beginStopAction(generation);
+        }
         emitSendOnMappingStopKeys();
     }
 
@@ -10187,10 +11023,53 @@ void QKeyMapper_Worker::setWorkerKeyUnHook()
 #ifdef DEBUG_LOGOUT_ON
     qDebug("\033[1;34m[QKeyMapper_Worker::setWorkerKeyUnHook] WorkerThread Unhookproc End.\033[0m");
 #endif
+    // Queue behind accepted stop actions; completion requires the actual pools, not STOPPED.
+    if (needsIbDrain) {
+        m_ibInputCloseAckGeneration=qMax(m_ibInputCloseAckGeneration,ackGeneration);
+        m_ibInputCloseQueued=true;
+        QMetaObject::invokeMethod(this,[this] { tryFinishIbInputRun(); },Qt::QueuedConnection);
+    } else {
+        emit ibInputClosed_Signal(true,QString(),ackGeneration);
+    }
+
 }
 
-void QKeyMapper_Worker::setKeyMappingRestart()
+void QKeyMapper_Worker::tryFinishIbInputRun()
 {
+    if (QkmAutomation::denyDemoEffect()) return;
+    if (!m_ibInputCloseQueued) return;
+    if (!QkmIbInputClient::instance().stopActionAllowed(qkmCurrentIbInputGeneration())) {
+        clearRunningKeySequenceOriginalKeys();
+        clearGlobalSendInputTaskControllerThreadPool();
+        SendInputTask::clearSendInputTaskControllerThreadPool();
+    }
+    bool pending=isRunningKeySequenceOriginalKey(QString::fromLatin1(SENDON_MAPPINGSTOP_STR));
+    QList<QThreadPool *> pools;
+    {
+        QMutexLocker lock(&SendInputTask::s_SendInputTaskControllerMapMutex);
+        for (const auto &controller:std::as_const(SendInputTask::s_SendInputTaskControllerMap))
+            if (controller.task_threadpool) pools.append(controller.task_threadpool);
+    }
+    for (auto *pool:pools) if (!pool->waitForDone(0)) pending=true;
+    auto *global=SendInputTask::s_GlobalSendInputTaskController.task_threadpool;
+    if (global && !global->waitForDone(0)) pending=true;
+    if (pending) {
+        // Sequence parents enqueue child steps; keep the worker event loop available until the final step.
+        QTimer::singleShot(10,this,&QKeyMapper_Worker::tryFinishIbInputRun);
+        return;
+    }
+    finishIbInputRun();
+}
+
+void QKeyMapper_Worker::setKeyMappingRestart(quint64 generation)
+{
+    if (QkmAutomation::denyDemoEffect()) return;
+    s_SourceReadAccess.observeRuntimeLifecycle();
+    if (s_MappingInputClosed.loadAcquire()) { return; }
+    const auto &client=QkmIbInputClient::instance();
+    if (m_ibInputCloseQueued || generation!=client.requestedGeneration() || !client.acceptingInput()) return;
+    const auto priorIbState=client.statusSnapshot();
+    const bool hadIbRun=qkmCurrentIbInputGeneration()!=0 || priorIbState.connected || priorIbState.stopping;
 #ifdef DEBUG_LOGOUT_ON
     qDebug("\033[1;34m[QKeyMapper_Worker::setKeyMappingRestart] KeyMapping Restart Start.>>>\033[0m");
     qDebug().nospace().noquote() << "[QKeyMapper_Worker::setKeyMappingRestart] begin"
@@ -10211,9 +11090,9 @@ void QKeyMapper_Worker::setKeyMappingRestart()
     s_AtomicHookProcState = HOOKPROC_STATE_RESTART_STOPPING;
 
     /* Stop Key Mapping Process */
-    clearAllBurstKeyTimersAndLockKeys();
+    clearAllBurstKeyTimersAndLockKeys(&QKeyMapper::s_LastActiveKeyMappingDataList);
     breakAllRunningKeySequence();
-    clearAllNormalPressedMappingKeys(true, &backup_KeyMappingDataList);
+    clearAllNormalPressedMappingKeys(true, &backup_KeyMappingDataList, &QKeyMapper::s_LastActiveKeyMappingDataList);
     // clearAllPressedVirtualKeys();
     clearAllPressedRealCombinationKeys();
     s_KeySequenceRepeatCount.clear();
@@ -10223,8 +11102,11 @@ void QKeyMapper_Worker::setKeyMappingRestart()
     pressedVButtonKeysList.clear();
     }
     // pressedCombinationRealKeysList.clear();
+    {
+    QMutexLocker locker(&s_PressedTimedKeysListMutex);
     pressedLongPressKeysList.clear();
     pressedDoublePressKeysList.clear();
+    }
     clearAllLongPressTimers();
     clearAllDoublePressTimers();
     combinationOriginalKeysList.clear();
@@ -10260,7 +11142,7 @@ void QKeyMapper_Worker::setKeyMappingRestart()
     s_JoyAxisStateMap.clear();
 
     stopDataPortListener();
-    emit QJoysticks::getInstance()->setGameControllersSensorEnabled_signal(false);
+    if (!QkmAutomation::configurationOnlyDemo()) emit QJoysticks::getInstance()->setGameControllersSensorEnabled_signal(false);
 
     if ((!s_Mouse2vJoy_EnableStateMap.isEmpty()) && isCursorAtBottomRight() && m_LastMouseCursorPoint.x >= 0) {
         setMouseToPoint(m_LastMouseCursorPoint);
@@ -10317,7 +11199,7 @@ void QKeyMapper_Worker::setKeyMappingRestart()
 #endif
     }
     clearAllPressedVirtualKeys();
-    pressedVirtualKeysList.clear();
+    clearPressedVirtualKeysList();
     SendInputTask::clearSendInputTaskControllerMap();
     resetGlobalSendInputTaskController();
     clearCustomKeyFlags(true);
@@ -10330,9 +11212,17 @@ void QKeyMapper_Worker::setKeyMappingRestart()
     }
 
 
+    if (hadIbRun && !finishIbInputRun(false)) {
+        const auto detail=QkmIbInputClient::instance().statusSnapshot().detail;
+        emit ibInputClosed_Signal(false,detail,generation);
+        emit ibInputFault_Signal(detail,generation);
+        return;
+    }
+
     /* Restart Starting process */
     QKeyMapper::s_ActiveKeyMappingDataList = backup_KeyMappingDataList;
     QKeyMapper::KeyMappingDataList = &QKeyMapper::s_ActiveKeyMappingDataList;
+    if (!prepareIbInputRun(generation)) return;
 #ifdef DEBUG_LOGOUT_ON
     qDebug() << "[setKeyMappingRestart] Built new active mapping list with" << QKeyMapper::s_ActiveKeyMappingDataList.size() << "items";
 #endif
@@ -10425,12 +11315,13 @@ void QKeyMapper_Worker::setKeyMappingRestart()
 
     initGamepadMotion();
     if (s_GameControllerSensor_EnableState) {
-        emit QJoysticks::getInstance()->setGameControllersSensorEnabled_signal(true);
+        if (!QkmAutomation::configurationOnlyDemo()) emit QJoysticks::getInstance()->setGameControllersSensorEnabled_signal(true);
     }
 
     s_AtomicHookProcState = HOOKPROC_STATE_STARTED;
 
     emitSendOnSwitchTabKeys();
+    emit ibInputRestarted_Signal(qkmCurrentIbInputGeneration());
 
     // Rebuild VButton list and refresh panel layout for the new mapping tab
     if (QKeyMapper::KeyMappingDataList) {
@@ -10456,6 +11347,7 @@ void QKeyMapper_Worker::setKeyMappingRestart()
 
 void QKeyMapper_Worker::allMappingKeysReleased()
 {
+    if (m_ibInputCloseQueued) return;
     if (HOOKPROC_STATE_STOPPED == s_AtomicHookProcState) {
         bool pressedmappingkeys_empty = false;
         {
@@ -10471,12 +11363,17 @@ void QKeyMapper_Worker::allMappingKeysReleased()
              * on setWorkerKeyUnHook will call resendRealKeyCodeOnStop() */
             // clearAllPressedVirtualKeys();
 
-            pressedVirtualKeysList.clear();
+            clearPressedVirtualKeysList();
 
             SendInputTask::clearSendInputTaskControllerMap();
             resetGlobalSendInputTaskController();
         }
     }
+}
+
+void QKeyMapper_Worker::reachInputFence(quint64 generation)
+{
+    if (generation != 0) { emit inputFenceReached_Signal(generation); }
 }
 
 void QKeyMapper_Worker::sessionLockStateChanged(bool locked)
@@ -10491,8 +11388,11 @@ void QKeyMapper_Worker::sessionLockStateChanged(bool locked)
         }
     }
 
+    {
+    QMutexLocker locker(&s_PressedRealKeysListMutex);
     pressedRealKeysList.clear();
     pressedRealKeysListRemoveMultiInput.clear();
+    }
     {
     QMutexLocker locker(&s_PressedVButtonKeysListMutex);
     pressedVButtonKeysList.clear();
@@ -10744,6 +11644,7 @@ void QKeyMapper_Worker::processUdpPendingDatagrams()
 
 void QKeyMapper_Worker::processForzaFormatData(const QByteArray &forzadata)
 {
+    if (s_MappingInputClosed.loadAcquire()) { return; }
     qsizetype data_length = forzadata.size();
     bool extra_data = false;
     qsizetype buffer_offset = 0;
@@ -11494,7 +12395,7 @@ void QKeyMapper_Worker::onGameControllerGyroEnabledSwitch(int gamepadinfo_index)
         bool isvirtual = QKeyMapper::getInstance()->m_GamepadInfoMap.value(gamepadinfo_index).isvirtual;
         if (isvirtual != true) {
             int instance_id = QKeyMapper::getInstance()->m_GamepadInfoMap.value(gamepadinfo_index).instance_id;
-            QJoysticks::getInstance()->switchSensorDisabled(instance_id);
+            if (!QkmAutomation::configurationOnlyDemo()) QJoysticks::getInstance()->switchSensorDisabled(instance_id);
 
             emit QKeyMapper::getInstance()->updateGamepadSelectComboBox_Signal(instance_id);
         }
@@ -11576,7 +12477,7 @@ void QKeyMapper_Worker::checkJoystickPOV(const QJoystickPOVEvent &e)
         QRegularExpression filterPattern(pattern);
         static QRegularExpression joydpad_regex(R"(^(Joy-DPad-(Up|Down|Left|Right))@(\d)$)");
         QRegularExpressionMatch joydpad_match;
-        QStringList joydpadpressedlist = pressedRealKeysList.filter(filterPattern);
+        QStringList joydpadpressedlist = getPressedRealKeysListSnapshot().filter(filterPattern);
         QStringList joydpadNeedtoRelease = joydpadpressedlist;
         bool returnFlag;
         if (KEY_DOWN == keyupdown) {
@@ -11632,6 +12533,9 @@ void QKeyMapper_Worker::checkJoystickAxis(const QJoystickAxisEvent &e)
     if (joy2vjoy_update) {
         Joy2vJoy_EnableState = s_Joy2vJoy_EnableStateMap.value(player_index);
         gamepad_index = Joy2vJoy_EnableState.gamepad_index;
+    }
+    if (s_MappingInputClosed.loadAcquire()) {
+        Joy2vJoy_EnableState = Joy2vJoyState();
     }
 
     if (e.joystick->blacklisted) {
@@ -11715,6 +12619,7 @@ void QKeyMapper_Worker::checkJoystickAxis(const QJoystickAxisEvent &e)
 
 void QKeyMapper_Worker::checkJoystickSensor(const QJoystickSensorEvent &e)
 {
+    if (s_MappingInputClosed.loadAcquire()) { return; }
     if (e.joystick == Q_NULLPTR)
         return;
 
@@ -11732,6 +12637,7 @@ void QKeyMapper_Worker::checkJoystickSensor(const QJoystickSensorEvent &e)
 
 void QKeyMapper_Worker::checkJoystickTouchpad(const QJoystickTouchpadEvent &e)
 {
+    if (s_MappingInputClosed.loadAcquire()) { return; }
     if (e.joystick == Q_NULLPTR) {
         return;
     }
@@ -11757,6 +12663,7 @@ void QKeyMapper_Worker::checkJoystickTouchpad(const QJoystickTouchpadEvent &e)
 
 void QKeyMapper_Worker::startMouse2vJoyResetTimer(const QString &mouse2joy_keystr, int mouse_index_param)
 {
+    if (s_MappingInputClosed.loadAcquire()) { return; }
     Q_UNUSED(mouse_index_param);
     Q_UNUSED(mouse2joy_keystr);
 
@@ -11847,6 +12754,7 @@ QHash<int, QKeyMapper_Worker::Joy2MouseStates> QKeyMapper_Worker::checkJoy2Mouse
                 && sendMappingKeyMethod != SENDMAPPINGKEY_METHOD_FAKERINPUT) {
                 sendMappingKeyMethod = SENDMAPPINGKEY_METHOD_FAKERINPUT;
             }
+            else if (keymapdata.SendMappingKeyMethod==SENDMAPPINGKEY_METHOD_IBINPUT) sendMappingKeyMethod=SENDMAPPINGKEY_METHOD_IBINPUT;
 
             Q_UNUSED(originalkey_withoutindex);
 #ifdef DEBUG_LOGOUT_ON
@@ -11874,8 +12782,19 @@ bool QKeyMapper_Worker::checkKey2MouseEnableState(int &sendMappingKeyMethod)
     bool key2mouse_right = false;
     sendMappingKeyMethod = SENDMAPPINGKEY_METHOD_SENDINPUT;
 
+    const auto resolved=qkmCurrentIbInputGeneration()
+        ? QkmIbInputValidation::expandedRows(*QKeyMapper::KeyMappingDataList) : QList<MAP_KEYDATA>{};
+    const auto findKey=[&resolved](const QString &key) {
+        if (resolved.isEmpty()) return QKeyMapper::findMapKeyStringInKeyMappingDataList(key);
+        for (int index=0;index<resolved.size();++index) {
+            const auto &row=resolved.at(index);
+            if (row.Pure_MappingKeys.contains(key) || row.Pure_MappingKeys_KeyUp.contains(key)) return index;
+        }
+        return -1;
+    };
+
     int findKey2Mouse_index = -1;
-    findKey2Mouse_index = QKeyMapper::findMapKeyStringInKeyMappingDataList(KEY2MOUSE_UP_STR);
+    findKey2Mouse_index = findKey(KEY2MOUSE_UP_STR);
     if (findKey2Mouse_index >= 0){
         key2mouse_up = true;
         int SendMappingKeyMethod = QKeyMapper::KeyMappingDataList->at(findKey2Mouse_index).SendMappingKeyMethod;
@@ -11883,9 +12802,10 @@ bool QKeyMapper_Worker::checkKey2MouseEnableState(int &sendMappingKeyMethod)
             && sendMappingKeyMethod != SENDMAPPINGKEY_METHOD_FAKERINPUT) {
             sendMappingKeyMethod = SENDMAPPINGKEY_METHOD_FAKERINPUT;
         }
+        else if (SendMappingKeyMethod==SENDMAPPINGKEY_METHOD_IBINPUT) sendMappingKeyMethod=SENDMAPPINGKEY_METHOD_IBINPUT;
     }
 
-    findKey2Mouse_index = QKeyMapper::findMapKeyStringInKeyMappingDataList(KEY2MOUSE_DOWN_STR);
+    findKey2Mouse_index = findKey(KEY2MOUSE_DOWN_STR);
     if (findKey2Mouse_index >= 0){
         key2mouse_down = true;
         int SendMappingKeyMethod = QKeyMapper::KeyMappingDataList->at(findKey2Mouse_index).SendMappingKeyMethod;
@@ -11893,9 +12813,10 @@ bool QKeyMapper_Worker::checkKey2MouseEnableState(int &sendMappingKeyMethod)
             && sendMappingKeyMethod != SENDMAPPINGKEY_METHOD_FAKERINPUT) {
             sendMappingKeyMethod = SENDMAPPINGKEY_METHOD_FAKERINPUT;
         }
+        else if (SendMappingKeyMethod==SENDMAPPINGKEY_METHOD_IBINPUT) sendMappingKeyMethod=SENDMAPPINGKEY_METHOD_IBINPUT;
     }
 
-    findKey2Mouse_index = QKeyMapper::findMapKeyStringInKeyMappingDataList(KEY2MOUSE_LEFT_STR);
+    findKey2Mouse_index = findKey(KEY2MOUSE_LEFT_STR);
     if (findKey2Mouse_index >= 0){
         key2mouse_left = true;
         int SendMappingKeyMethod = QKeyMapper::KeyMappingDataList->at(findKey2Mouse_index).SendMappingKeyMethod;
@@ -11903,9 +12824,10 @@ bool QKeyMapper_Worker::checkKey2MouseEnableState(int &sendMappingKeyMethod)
             && sendMappingKeyMethod != SENDMAPPINGKEY_METHOD_FAKERINPUT) {
             sendMappingKeyMethod = SENDMAPPINGKEY_METHOD_FAKERINPUT;
         }
+        else if (SendMappingKeyMethod==SENDMAPPINGKEY_METHOD_IBINPUT) sendMappingKeyMethod=SENDMAPPINGKEY_METHOD_IBINPUT;
     }
 
-    findKey2Mouse_index = QKeyMapper::findMapKeyStringInKeyMappingDataList(KEY2MOUSE_RIGHT_STR);
+    findKey2Mouse_index = findKey(KEY2MOUSE_RIGHT_STR);
     if (findKey2Mouse_index >= 0){
         key2mouse_right = true;
         int SendMappingKeyMethod = QKeyMapper::KeyMappingDataList->at(findKey2Mouse_index).SendMappingKeyMethod;
@@ -11913,6 +12835,7 @@ bool QKeyMapper_Worker::checkKey2MouseEnableState(int &sendMappingKeyMethod)
             && sendMappingKeyMethod != SENDMAPPINGKEY_METHOD_FAKERINPUT) {
             sendMappingKeyMethod = SENDMAPPINGKEY_METHOD_FAKERINPUT;
         }
+        else if (SendMappingKeyMethod==SENDMAPPINGKEY_METHOD_IBINPUT) sendMappingKeyMethod=SENDMAPPINGKEY_METHOD_IBINPUT;
     }
 
     if (key2mouse_up || key2mouse_down || key2mouse_left || key2mouse_right) {
@@ -11934,6 +12857,7 @@ bool QKeyMapper_Worker::checkGyro2MouseEnableState(int &sendMappingKeyMethod)
                 && sendMappingKeyMethod != SENDMAPPINGKEY_METHOD_FAKERINPUT) {
                 sendMappingKeyMethod = SENDMAPPINGKEY_METHOD_FAKERINPUT;
             }
+            else if (keymapdata.SendMappingKeyMethod==SENDMAPPINGKEY_METHOD_IBINPUT) sendMappingKeyMethod=SENDMAPPINGKEY_METHOD_IBINPUT;
             break;
         }
     }
@@ -11994,6 +12918,7 @@ QHash<int, bool> QKeyMapper_Worker::checkGamepadTouchpad2MouseEnableStateMap(int
                 && sendMappingKeyMethod != SENDMAPPINGKEY_METHOD_FAKERINPUT) {
                 sendMappingKeyMethod = SENDMAPPINGKEY_METHOD_FAKERINPUT;
             }
+            else if (keymapdata.SendMappingKeyMethod==SENDMAPPINGKEY_METHOD_IBINPUT) sendMappingKeyMethod=SENDMAPPINGKEY_METHOD_IBINPUT;
         }
     }
 
@@ -12030,6 +12955,7 @@ bool QKeyMapper_Worker::checkGyro2MouseMoveActiveState()
 
 void QKeyMapper_Worker::doFunctionMappingProc(const QString &func_keystring)
 {
+    if (QkmAutomation::denyDemoEffect()) return;
 #ifdef DEBUG_LOGOUT_ON
     qDebug() << "[doFunctionMappingProc]" << "Function KeyString ->" << func_keystring;
 #endif
@@ -12237,8 +13163,9 @@ void QKeyMapper_Worker::joystickLTRTButtonProc(const QJoystickAxisEvent &e)
     }
 
     /* Determine current state from pressedRealKeysList */
-    bool heavyPressed = pressedRealKeysList.contains(heavyKey);
-    bool lightPressed = pressedRealKeysList.contains(lightKey);
+    const QStringList pressedRealKeysSnapshot = getPressedRealKeysListSnapshot();
+    bool heavyPressed = pressedRealKeysSnapshot.contains(heavyKey);
+    bool lightPressed = pressedRealKeysSnapshot.contains(lightKey);
 
     bool returnFlag;
     if (heavyPressed) {
@@ -12338,10 +13265,11 @@ void QKeyMapper_Worker::joystickLSHorizontalProc(const QJoystickAxisEvent &e)
     }
 
     // Query current pressed states
-    bool ls_Left_Heavy_Pressed  = pressedRealKeysList.contains(keycodeString_LS_Left);
-    bool ls_Left_Light_Pressed  = pressedRealKeysList.contains(keycodeString_LS_Left_Light);
-    bool ls_Right_Heavy_Pressed = pressedRealKeysList.contains(keycodeString_LS_Right);
-    bool ls_Right_Light_Pressed = pressedRealKeysList.contains(keycodeString_LS_Right_Light);
+    const QStringList pressedRealKeysSnapshot = getPressedRealKeysListSnapshot();
+    bool ls_Left_Heavy_Pressed  = pressedRealKeysSnapshot.contains(keycodeString_LS_Left);
+    bool ls_Left_Light_Pressed  = pressedRealKeysSnapshot.contains(keycodeString_LS_Left_Light);
+    bool ls_Right_Heavy_Pressed = pressedRealKeysSnapshot.contains(keycodeString_LS_Right);
+    bool ls_Right_Light_Pressed = pressedRealKeysSnapshot.contains(keycodeString_LS_Right_Light);
 
     // Early return: no active key and dist is below light threshold, nothing to process
     bool anyActive = ls_Left_Heavy_Pressed || ls_Left_Light_Pressed
@@ -12496,10 +13424,11 @@ void QKeyMapper_Worker::joystickLSVerticalProc(const QJoystickAxisEvent &e)
     }
 
     // Query current pressed states
-    bool ls_Up_Heavy_Pressed   = pressedRealKeysList.contains(keycodeString_LS_Up);
-    bool ls_Up_Light_Pressed   = pressedRealKeysList.contains(keycodeString_LS_Up_Light);
-    bool ls_Down_Heavy_Pressed = pressedRealKeysList.contains(keycodeString_LS_Down);
-    bool ls_Down_Light_Pressed = pressedRealKeysList.contains(keycodeString_LS_Down_Light);
+    const QStringList pressedRealKeysSnapshot = getPressedRealKeysListSnapshot();
+    bool ls_Up_Heavy_Pressed   = pressedRealKeysSnapshot.contains(keycodeString_LS_Up);
+    bool ls_Up_Light_Pressed   = pressedRealKeysSnapshot.contains(keycodeString_LS_Up_Light);
+    bool ls_Down_Heavy_Pressed = pressedRealKeysSnapshot.contains(keycodeString_LS_Down);
+    bool ls_Down_Light_Pressed = pressedRealKeysSnapshot.contains(keycodeString_LS_Down_Light);
 
     // Early return: no active key and dist is below light threshold, nothing to process
     bool anyActive = ls_Up_Heavy_Pressed || ls_Up_Light_Pressed
@@ -12654,10 +13583,11 @@ void QKeyMapper_Worker::joystickRSHorizontalProc(const QJoystickAxisEvent &e)
     }
 
     // Query current pressed states
-    bool rs_Left_Heavy_Pressed  = pressedRealKeysList.contains(keycodeString_RS_Left);
-    bool rs_Left_Light_Pressed  = pressedRealKeysList.contains(keycodeString_RS_Left_Light);
-    bool rs_Right_Heavy_Pressed = pressedRealKeysList.contains(keycodeString_RS_Right);
-    bool rs_Right_Light_Pressed = pressedRealKeysList.contains(keycodeString_RS_Right_Light);
+    const QStringList pressedRealKeysSnapshot = getPressedRealKeysListSnapshot();
+    bool rs_Left_Heavy_Pressed  = pressedRealKeysSnapshot.contains(keycodeString_RS_Left);
+    bool rs_Left_Light_Pressed  = pressedRealKeysSnapshot.contains(keycodeString_RS_Left_Light);
+    bool rs_Right_Heavy_Pressed = pressedRealKeysSnapshot.contains(keycodeString_RS_Right);
+    bool rs_Right_Light_Pressed = pressedRealKeysSnapshot.contains(keycodeString_RS_Right_Light);
 
     // Early return: no active key and dist is below light threshold, nothing to process
     bool anyActive = rs_Left_Heavy_Pressed || rs_Left_Light_Pressed
@@ -12812,10 +13742,11 @@ void QKeyMapper_Worker::joystickRSVerticalProc(const QJoystickAxisEvent &e)
     }
 
     // Query current pressed states
-    bool rs_Up_Heavy_Pressed   = pressedRealKeysList.contains(keycodeString_RS_Up);
-    bool rs_Up_Light_Pressed   = pressedRealKeysList.contains(keycodeString_RS_Up_Light);
-    bool rs_Down_Heavy_Pressed = pressedRealKeysList.contains(keycodeString_RS_Down);
-    bool rs_Down_Light_Pressed = pressedRealKeysList.contains(keycodeString_RS_Down_Light);
+    const QStringList pressedRealKeysSnapshot = getPressedRealKeysListSnapshot();
+    bool rs_Up_Heavy_Pressed   = pressedRealKeysSnapshot.contains(keycodeString_RS_Up);
+    bool rs_Up_Light_Pressed   = pressedRealKeysSnapshot.contains(keycodeString_RS_Up_Light);
+    bool rs_Down_Heavy_Pressed = pressedRealKeysSnapshot.contains(keycodeString_RS_Down);
+    bool rs_Down_Light_Pressed = pressedRealKeysSnapshot.contains(keycodeString_RS_Down_Light);
 
     // Early return: no active key and dist is below light threshold, nothing to process
     bool anyActive = rs_Up_Heavy_Pressed || rs_Up_Light_Pressed
@@ -12996,6 +13927,9 @@ void QKeyMapper_Worker::joystick2MouseMoveProc(int player_index, int sendmapping
         if (sendmappingkeymethod == SENDMAPPINGKEY_METHOD_FAKERINPUT) {
             (void)FakerInputClient_sendMouseMove(delta_x, delta_y);
         }
+        else if (sendmappingkeymethod==SENDMAPPINGKEY_METHOD_IBINPUT) {
+            sendIbMove(delta_x,delta_y);
+        }
         else {
             sendMouseMove(delta_x, delta_y);
         }
@@ -13055,6 +13989,9 @@ void QKeyMapper_Worker::key2MouseMoveProc(int sendmappingkeymethod)
 #endif
         if (sendmappingkeymethod == SENDMAPPINGKEY_METHOD_FAKERINPUT) {
             (void)FakerInputClient_sendMouseMove(delta_x, delta_y);
+        }
+        else if (sendmappingkeymethod==SENDMAPPINGKEY_METHOD_IBINPUT) {
+            sendIbMove(delta_x,delta_y);
         }
         else {
             sendMouseMove(delta_x, delta_y);
@@ -13176,6 +14113,9 @@ void QKeyMapper_Worker::gyro2MouseMoveProc(const GameControllerSensorData &senso
         if (sendmappingkeymethod == SENDMAPPINGKEY_METHOD_FAKERINPUT) {
             (void)FakerInputClient_sendMouseMove(delta_x, delta_y);
         }
+        else if (sendmappingkeymethod==SENDMAPPINGKEY_METHOD_IBINPUT) {
+            sendIbMove(delta_x,delta_y);
+        }
         else {
             sendMouseMove(delta_x, delta_y);
         }
@@ -13279,6 +14219,9 @@ void QKeyMapper_Worker::gamepadTouchpad2MouseMoveProc(const QJoystickTouchpadEve
 
     if (sendmappingkeymethod == SENDMAPPINGKEY_METHOD_FAKERINPUT) {
         (void)FakerInputClient_sendMouseMove(delta_x, delta_y);
+    }
+    else if (sendmappingkeymethod==SENDMAPPINGKEY_METHOD_IBINPUT) {
+        sendIbMove(delta_x,delta_y);
     }
     else {
         sendMouseMove(delta_x, delta_y);
@@ -13664,6 +14607,7 @@ int QKeyMapper_Worker::InterceptionKeyboardHookProc(UINT scan_code, int keyupdow
     if (!QKeyMapper::isInitialized()) {
         return INTERCEPTION_RETURN_NORMALSEND;
     }
+    const InputProducerWorkItem inputWork;
 
     Q_UNUSED(scan_code);
     Q_UNUSED(ExtenedFlag_e1);
@@ -13782,16 +14726,18 @@ int QKeyMapper_Worker::InterceptionKeyboardHookProc(UINT scan_code, int keyupdow
                 QMutexLocker locker(&s_PressedMappingKeysMapMutex);
                 qDebug().nospace() << "\033[1;34m[InterceptionKeyboardHookProc]" << "Show debug info pressedMappingKeysMap -> " << QKeyMapper_Worker::pressedMappingKeysMap << "\033[0m";
                 }
-                qDebug().nospace() << "\033[1;34m[InterceptionKeyboardHookProc]" << "Show debug info pressedVirtualKeysList -> " << QKeyMapper_Worker::pressedVirtualKeysList << "\033[0m";
-                qDebug().nospace() << "\033[1;34m[InterceptionKeyboardHookProc]" << "Show debug info pressedRealKeysList -> " << QKeyMapper_Worker::pressedRealKeysList << "\033[0m";
-                qDebug().nospace() << "\033[1;34m[InterceptionKeyboardHookProc]" << "Show debug info pressedRealKeysListRemoveMultiInput -> " << QKeyMapper_Worker::pressedRealKeysListRemoveMultiInput << "\033[0m";
+                qDebug().nospace() << "\033[1;34m[InterceptionKeyboardHookProc]" << "Show debug info pressedVirtualKeysList -> " << QKeyMapper_Worker::getPressedVirtualKeysListSnapshot() << "\033[0m";
+                QStringList pressedRealKeysSnapshot;
+                QStringList pressedRealKeysRemoveMultiInputSnapshot;
+                QKeyMapper_Worker::getPressedRealKeysSnapshots(pressedRealKeysSnapshot, pressedRealKeysRemoveMultiInputSnapshot);
+                qDebug().nospace() << "\033[1;34m[InterceptionKeyboardHookProc]" << "Show debug info pressedRealKeysList -> " << pressedRealKeysSnapshot << "\033[0m";
+                qDebug().nospace() << "\033[1;34m[InterceptionKeyboardHookProc]" << "Show debug info pressedRealKeysListRemoveMultiInput -> " << pressedRealKeysRemoveMultiInputSnapshot << "\033[0m";
             }
 #endif
 
-            QString mousePassThroughSwitchKey = QKeyMapper::s_KeyMappingTabInfoList.at(QKeyMapper::s_KeyMappingTabWidgetCurrentIndex).FloatingWindow_MousePassThroughSwitchKey;
             if ((QKeyMapper::KEYMAP_MAPPING_GLOBAL == QKeyMapper::getInstance()->m_KeyMapStatus
                 || QKeyMapper::KEYMAP_MAPPING_MATCHED == QKeyMapper::getInstance()->m_KeyMapStatus)
-                && (keycodeString == mousePassThroughSwitchKey)) {
+                && (keycodeString == QKeyMapper::s_KeyMappingTabInfoList.at(QKeyMapper::s_KeyMappingTabWidgetCurrentIndex).FloatingWindow_MousePassThroughSwitchKey)) {
                 emit QKeyMapper::getInstance()->switchMousePassThroughUnderCursor_Signal();
             }
             else if (keycodeString == QKeyMapper::getShowScreenPointKey()) {
@@ -13847,7 +14793,7 @@ int QKeyMapper_Worker::InterceptionKeyboardHookProc(UINT scan_code, int keyupdow
         }
 
         int findindex = -1;
-        if (HOOKPROC_STATE_STARTED == s_AtomicHookProcState) {
+        if (mappingInputEnabled()) {
             returnFlag = (hookBurstAndLockProc(keycodeString, keyupdown) != KEY_PROC_NONE);
             findindex = QKeyMapper::findOriKeyInKeyMappingDataList(keycodeString);
         }
@@ -13855,7 +14801,7 @@ int QKeyMapper_Worker::InterceptionKeyboardHookProc(UINT scan_code, int keyupdow
         int intercept = updatePressedRealKeysList(keycodeString, keyupdown);
         bool mappingswitch_detected = detectMappingSwitchKey(keycodeString_nochanged, keyupdown);
         bool displayswitch_detected = detectDisplaySwitchKey(keycodeString_nochanged, keyupdown);
-        if (HOOKPROC_STATE_STARTED != s_AtomicHookProcState) {
+        if (!mappingInputEnabled()) {
             if ((mappingswitch_detected || displayswitch_detected) && KEY_DOWN == keyupdown) {
                 return INTERCEPTION_RETURN_BLOCKEDBY_INTERCEPTION;
             }
@@ -13872,11 +14818,9 @@ int QKeyMapper_Worker::InterceptionKeyboardHookProc(UINT scan_code, int keyupdow
                 return INTERCEPTION_RETURN_BLOCKEDBY_INTERCEPTION;
             }
 
-            if (intercept == KEY_INTERCEPT_BLOCK) {
-                return INTERCEPTION_RETURN_BLOCKEDBY_INTERCEPTION;
-            }
-            else if (intercept == KEY_INTERCEPT_LONGPRESS_HANDLED) {
-                return INTERCEPTION_RETURN_NORMALSEND;
+            bool blockTimedIntercept = false;
+            if (handleTimedInterceptBeforeCombination(keycodeString, keyupdown, intercept, blockTimedIntercept)) {
+                return blockTimedIntercept ? INTERCEPTION_RETURN_BLOCKEDBY_INTERCEPTION : INTERCEPTION_RETURN_NORMALSEND;
             }
         }
 
@@ -13930,7 +14874,7 @@ int QKeyMapper_Worker::InterceptionKeyboardHookProc(UINT scan_code, int keyupdow
 #endif
             }
             else {
-                if (pressedVirtualKeysList.contains(keycodeString_nochanged)) {
+                if (isPressedVirtualKeysContains(keycodeString_nochanged)) {
                     returnFlag = INTERCEPTION_RETURN_BLOCKEDBY_LOWLEVELHOOK;
 #ifdef DEBUG_LOGOUT_ON
                     qDebug("[InterceptionKeyboardHookProc] VirtualKey \"%s\" is pressed down, skip RealKey \"%s\" KEY_UP!", keycodeString_nochanged.toStdString().c_str(), keycodeString_nochanged.toStdString().c_str());
@@ -14050,6 +14994,7 @@ int QKeyMapper_Worker::InterceptionMouseHookProc(MouseEvent mouse_event, int del
     if (!QKeyMapper::isInitialized()) {
         return INTERCEPTION_RETURN_NORMALSEND;
     }
+    const InputProducerWorkItem inputWork;
 
     Q_UNUSED(flags);
 
@@ -14149,7 +15094,7 @@ int QKeyMapper_Worker::InterceptionMouseHookProc(MouseEvent mouse_event, int del
         }
 
         int findindex = -1;
-        if (HOOKPROC_STATE_STARTED == s_AtomicHookProcState) {
+        if (mappingInputEnabled()) {
             returnFlag = (hookBurstAndLockProc(keycodeString, keyupdown) != KEY_PROC_NONE);
             findindex = QKeyMapper::findOriKeyInKeyMappingDataList(keycodeString);
         }
@@ -14157,7 +15102,7 @@ int QKeyMapper_Worker::InterceptionMouseHookProc(MouseEvent mouse_event, int del
         int intercept = updatePressedRealKeysList(keycodeString, keyupdown);
         bool mappingswitch_detected = detectMappingSwitchKey(keycodeString_nochanged, keyupdown);
         bool displayswitch_detected = detectDisplaySwitchKey(keycodeString_nochanged, keyupdown);
-        if (HOOKPROC_STATE_STARTED != s_AtomicHookProcState) {
+        if (!mappingInputEnabled()) {
             if ((mappingswitch_detected || displayswitch_detected) && KEY_DOWN == keyupdown) {
                 return INTERCEPTION_RETURN_BLOCKEDBY_INTERCEPTION;
             }
@@ -14174,11 +15119,9 @@ int QKeyMapper_Worker::InterceptionMouseHookProc(MouseEvent mouse_event, int del
                 return INTERCEPTION_RETURN_BLOCKEDBY_INTERCEPTION;
             }
 
-            if (intercept == KEY_INTERCEPT_BLOCK) {
-                return INTERCEPTION_RETURN_BLOCKEDBY_INTERCEPTION;
-            }
-            else if (intercept == KEY_INTERCEPT_LONGPRESS_HANDLED) {
-                return INTERCEPTION_RETURN_NORMALSEND;
+            bool blockTimedIntercept = false;
+            if (handleTimedInterceptBeforeCombination(keycodeString, keyupdown, intercept, blockTimedIntercept)) {
+                return blockTimedIntercept ? INTERCEPTION_RETURN_BLOCKEDBY_INTERCEPTION : INTERCEPTION_RETURN_NORMALSEND;
             }
         }
 
@@ -14237,7 +15180,7 @@ int QKeyMapper_Worker::InterceptionMouseHookProc(MouseEvent mouse_event, int del
 #endif
             }
             else {
-                if (pressedVirtualKeysList.contains(keycodeString_nochanged)) {
+                if (isPressedVirtualKeysContains(keycodeString_nochanged)) {
                     returnFlag = INTERCEPTION_RETURN_BLOCKEDBY_LOWLEVELHOOK;
 #ifdef DEBUG_LOGOUT_ON
                     qDebug("[InterceptionMouseHookProc] Virtual \"%s\" is pressed down, skip Real \"%s\" KEY_UP!", keycodeString_nochanged.toStdString().c_str(), keycodeString_nochanged.toStdString().c_str());
@@ -14395,12 +15338,12 @@ int QKeyMapper_Worker::InterceptionMouseHookProc(MouseEvent mouse_event, int del
         bool block = false;
         if (s_KeyRecording) {
             bool recorded = updateRecordKeyList(keycodeString, input_type);
-            if (recorded && HOOKPROC_STATE_STARTED != s_AtomicHookProcState) {
+            if (recorded && !mappingInputEnabled()) {
                 block = true;
             }
         }
 
-        if (HOOKPROC_STATE_STARTED != s_AtomicHookProcState) {
+        if (!mappingInputEnabled()) {
             if (block) {
                 return INTERCEPTION_RETURN_BLOCKEDBY_INTERCEPTION;
             }
@@ -14549,7 +15492,7 @@ int QKeyMapper_Worker::InterceptionMouseHookProc(MouseEvent mouse_event, int del
         }
     }
     else if (mouse_event == EVENT_MOUSEMOVE) {
-        if (HOOKPROC_STATE_STARTED != s_AtomicHookProcState) {
+        if (!mappingInputEnabled()) {
             return INTERCEPTION_RETURN_NORMALSEND;
         }
 
@@ -14593,6 +15536,7 @@ LRESULT QKeyMapper_Worker::LowLevelKeyboardHookProc(int nCode, WPARAM wParam, LP
         return CallNextHookEx(Q_NULLPTR, nCode, wParam, lParam);
     }
 
+    const InputProducerWorkItem inputWork;
     KBDLLHOOKSTRUCT *pKeyBoard = (KBDLLHOOKSTRUCT *)lParam;
     ULONG_PTR extraInfo_nochanged = pKeyBoard->dwExtraInfo;
 #ifdef DEBUG_LOGOUT_ON
@@ -14721,9 +15665,12 @@ LRESULT QKeyMapper_Worker::LowLevelKeyboardHookProc(int nCode, WPARAM wParam, LP
                     QMutexLocker locker(&s_PressedMappingKeysMapMutex);
                     qDebug().nospace() << "\033[1;34m[LowLevelKeyboardHookProc]" << "Show debug info pressedMappingKeysMap -> " << QKeyMapper_Worker::pressedMappingKeysMap << "\033[0m";
                     }
-                    qDebug().nospace() << "\033[1;34m[LowLevelKeyboardHookProc]" << "Show debug info pressedVirtualKeysList -> " << QKeyMapper_Worker::pressedVirtualKeysList << "\033[0m";
-                    qDebug().nospace() << "\033[1;34m[LowLevelKeyboardHookProc]" << "Show debug info pressedRealKeysList -> " << QKeyMapper_Worker::pressedRealKeysList << "\033[0m";
-                    qDebug().nospace() << "\033[1;34m[LowLevelKeyboardHookProc]" << "Show debug info pressedRealKeysListRemoveMultiInput -> " << QKeyMapper_Worker::pressedRealKeysListRemoveMultiInput << "\033[0m";
+                    qDebug().nospace() << "\033[1;34m[LowLevelKeyboardHookProc]" << "Show debug info pressedVirtualKeysList -> " << QKeyMapper_Worker::getPressedVirtualKeysListSnapshot() << "\033[0m";
+                    QStringList pressedRealKeysSnapshot;
+                    QStringList pressedRealKeysRemoveMultiInputSnapshot;
+                    QKeyMapper_Worker::getPressedRealKeysSnapshots(pressedRealKeysSnapshot, pressedRealKeysRemoveMultiInputSnapshot);
+                    qDebug().nospace() << "\033[1;34m[LowLevelKeyboardHookProc]" << "Show debug info pressedRealKeysList -> " << pressedRealKeysSnapshot << "\033[0m";
+                    qDebug().nospace() << "\033[1;34m[LowLevelKeyboardHookProc]" << "Show debug info pressedRealKeysListRemoveMultiInput -> " << pressedRealKeysRemoveMultiInputSnapshot << "\033[0m";
                 }
 #endif
 
@@ -14792,7 +15739,7 @@ LRESULT QKeyMapper_Worker::LowLevelKeyboardHookProc(int nCode, WPARAM wParam, LP
             Q_UNUSED(multi_input);
 
             int findindex = -1;
-            if (HOOKPROC_STATE_STARTED == s_AtomicHookProcState) {
+            if (mappingInputEnabled()) {
                 returnFlag = (hookBurstAndLockProc(keycodeString, keyupdown) != KEY_PROC_NONE);
                 findindex = QKeyMapper::findOriKeyInKeyMappingDataList(keycodeString);
             }
@@ -14800,7 +15747,7 @@ LRESULT QKeyMapper_Worker::LowLevelKeyboardHookProc(int nCode, WPARAM wParam, LP
             int intercept = updatePressedRealKeysList(keycodeString, keyupdown);
             bool mappingswitch_detected = detectMappingSwitchKey(keycodeString_nochanged, keyupdown);
             bool displayswitch_detected = detectDisplaySwitchKey(keycodeString_nochanged, keyupdown);
-            if (HOOKPROC_STATE_STARTED != s_AtomicHookProcState) {
+            if (!mappingInputEnabled()) {
                 if ((mappingswitch_detected || displayswitch_detected) && KEY_DOWN == keyupdown) {
                     return (LRESULT)TRUE;
                 }
@@ -14817,11 +15764,9 @@ LRESULT QKeyMapper_Worker::LowLevelKeyboardHookProc(int nCode, WPARAM wParam, LP
                     return (LRESULT)TRUE;
                 }
 
-                if (intercept == KEY_INTERCEPT_BLOCK) {
-                    return (LRESULT)TRUE;
-                }
-                else if (intercept == KEY_INTERCEPT_LONGPRESS_HANDLED) {
-                    return CallNextHookEx(Q_NULLPTR, nCode, wParam, lParam);
+                bool blockTimedIntercept = false;
+                if (handleTimedInterceptBeforeCombination(keycodeString, keyupdown, intercept, blockTimedIntercept)) {
+                    return blockTimedIntercept ? (LRESULT)TRUE : CallNextHookEx(Q_NULLPTR, nCode, wParam, lParam);
                 }
             }
 
@@ -14880,7 +15825,7 @@ LRESULT QKeyMapper_Worker::LowLevelKeyboardHookProc(int nCode, WPARAM wParam, LP
 #endif
                 }
                 else {
-                    if (pressedVirtualKeysList.contains(keycodeString)) {
+                    if (isPressedVirtualKeysContains(keycodeString)) {
                         returnFlag = true;
 #ifdef DEBUG_LOGOUT_ON
                         qDebug("[LowLevelKeyboardHookProc] VirtualKey \"%s\" is pressed down, skip RealKey \"%s\" KEY_UP!", keycodeString.toStdString().c_str(), keycodeString.toStdString().c_str());
@@ -15020,12 +15965,11 @@ LRESULT QKeyMapper_Worker::LowLevelKeyboardHookProc(int nCode, WPARAM wParam, LP
             }
 
             if (KEY_DOWN == keyupdown){
-                if (HOOKPROC_STATE_STARTED != s_AtomicHookProcState) {
+                if (!mappingInputEnabled()) {
                     return CallNextHookEx(Q_NULLPTR, nCode, wParam, lParam);
                 }
 
-                if (false == pressedVirtualKeysList.contains(keycodeString)){
-                    pressedVirtualKeysList.append(keycodeString);
+                if (appendPressedVirtualKeyIfAbsent(keycodeString)){
 
                     if (keycodeString == KEY2MOUSE_UP_STR) {
                         s_Key2Mouse_Up = true;
@@ -15058,7 +16002,7 @@ LRESULT QKeyMapper_Worker::LowLevelKeyboardHookProc(int nCode, WPARAM wParam, LP
             }
             /* KEY_UP == keyupdown */
             else {
-                if (HOOKPROC_STATE_STARTED != s_AtomicHookProcState
+                if (!mappingInputEnabled()
                     && SENDVIRTUALKEY_STATE_BURST_STOP != sendVirtualKeyState
                     && SENDVIRTUALKEY_STATE_FORCE != sendVirtualKeyState
                     && SENDVIRTUALKEY_STATE_FORCE_KEYUP_BYPASS_REALKEY != sendVirtualKeyState) {
@@ -15069,9 +16013,10 @@ LRESULT QKeyMapper_Worker::LowLevelKeyboardHookProc(int nCode, WPARAM wParam, LP
                     && (SENDVIRTUALKEY_STATE_NORMAL == sendVirtualKeyState
                         || SENDVIRTUALKEY_STATE_BURST_STOP == sendVirtualKeyState
                         || SENDVIRTUALKEY_STATE_FORCE == sendVirtualKeyState)) {
-                    if (pressedRealKeysListRemoveMultiInput.contains(keycodeString) && !blockedKeysList.contains(keycodeString)){
-                        int findindex = QKeyMapper::findOriKeyInKeyMappingDataList_RemoveMultiInput(keycodeString);
-                        if (findindex < 0) {
+                    if (QKeyMapper_Worker::isPressedRealKeysRemoveMultiInputContains(keycodeString) && !blockedKeysList.contains(keycodeString)){
+                        // Cleanup still needs the frozen source after the Worker has stopped.
+                        if ((s_AtomicHookProcState.loadAcquire() == HOOKPROC_STATE_STOPPED && !s_MappingInputClosed.loadAcquire())
+                            || QKeyMapper::findOriKeyInKeyMappingDataList_RemoveMultiInput(keycodeString) < 0) {
 #ifdef DEBUG_LOGOUT_ON
                             QString debugmessage = QString("[LowLevelKeyboardHookProc] RealKey \"%1\" is pressed down on keyboard, skip send mapping VirtualKey \"%2\" KEY_UP! sendVirtualKeyState = %3").arg(keycodeString, keycodeString).arg(sendVirtualKeyState);
                             qDebug().nospace().noquote() << "\033[1;34m" << debugmessage << "\033[0m";
@@ -15087,7 +16032,7 @@ LRESULT QKeyMapper_Worker::LowLevelKeyboardHookProc(int nCode, WPARAM wParam, LP
 #endif
                 }
 
-                pressedVirtualKeysList.removeAll(keycodeString);
+                removePressedVirtualKey(keycodeString);
 
                 if (keycodeString == KEY2MOUSE_UP_STR) {
                     s_Key2Mouse_Up = false;
@@ -15118,7 +16063,7 @@ LRESULT QKeyMapper_Worker::LowLevelKeyboardHookProc(int nCode, WPARAM wParam, LP
                 }
             }
 #ifdef DEBUG_LOGOUT_ON
-            qDebug() << "[LowLevelKeyboardHookProc]" << (keyupdown == KEY_DOWN?"KEY_DOWN":"KEY_UP") << " : pressedVirtualKeysList -> " << pressedVirtualKeysList;
+            qDebug() << "[LowLevelKeyboardHookProc]" << (keyupdown == KEY_DOWN?"KEY_DOWN":"KEY_UP") << " : pressedVirtualKeysList -> " << getPressedVirtualKeysListSnapshot();
 #endif
             if (extraInfo == VIRTUAL_CUSTOM_KEYS) {
                 if (row_index >= 0 && row_index < QKeyMapper::KeyMappingDataList->size()) {
@@ -15238,6 +16183,7 @@ LRESULT QKeyMapper_Worker::LowLevelMouseHookProc(int nCode, WPARAM wParam, LPARA
         return CallNextHookEx(Q_NULLPTR, nCode, wParam, lParam);
     }
 
+    const InputProducerWorkItem inputWork;
     MSLLHOOKSTRUCT *pMouse = (MSLLHOOKSTRUCT *)lParam;
 #ifdef DEBUG_LOGOUT_ON
     const ULONG_PTR rawExtraInfo = pMouse->dwExtraInfo;
@@ -15344,12 +16290,11 @@ LRESULT QKeyMapper_Worker::LowLevelMouseHookProc(int nCode, WPARAM wParam, LPARA
                 }
 
                 if (KEY_DOWN == keyupdown) {
-                    if (HOOKPROC_STATE_STARTED != s_AtomicHookProcState) {
+                    if (!mappingInputEnabled()) {
                         return CallNextHookEx(Q_NULLPTR, nCode, wParam, lParam);
                     }
 
-                    if (false == pressedVirtualKeysList.contains(keycodeString)){
-                        pressedVirtualKeysList.append(keycodeString);
+                    if (appendPressedVirtualKeyIfAbsent(keycodeString)){
 
                         if (keycodeString == KEY2MOUSE_UP_STR) {
                             s_Key2Mouse_Up = true;
@@ -15381,7 +16326,7 @@ LRESULT QKeyMapper_Worker::LowLevelMouseHookProc(int nCode, WPARAM wParam, LPARA
                     }
                 }
                 else {
-                    if (HOOKPROC_STATE_STARTED != s_AtomicHookProcState
+                    if (!mappingInputEnabled()
                         && SENDVIRTUALKEY_STATE_BURST_STOP != sendVirtualKeyState
                         && SENDVIRTUALKEY_STATE_FORCE != sendVirtualKeyState
                         && SENDVIRTUALKEY_STATE_FORCE_KEYUP_BYPASS_REALKEY != sendVirtualKeyState) {
@@ -15391,9 +16336,10 @@ LRESULT QKeyMapper_Worker::LowLevelMouseHookProc(int nCode, WPARAM wParam, LPARA
                     if (SENDVIRTUALKEY_STATE_NORMAL == sendVirtualKeyState
                         || SENDVIRTUALKEY_STATE_BURST_STOP == sendVirtualKeyState
                         || SENDVIRTUALKEY_STATE_FORCE == sendVirtualKeyState) {
-                        if (pressedRealKeysListRemoveMultiInput.contains(keycodeString) && !blockedKeysList.contains(keycodeString)){
-                            int findindex = QKeyMapper::findOriKeyInKeyMappingDataList(keycodeString);
-                            if (findindex < 0) {
+                        if (QKeyMapper_Worker::isPressedRealKeysRemoveMultiInputContains(keycodeString) && !blockedKeysList.contains(keycodeString)){
+                            // Cleanup still needs the frozen source after the Worker has stopped.
+                            if ((s_AtomicHookProcState.loadAcquire() == HOOKPROC_STATE_STOPPED && !s_MappingInputClosed.loadAcquire())
+                                || QKeyMapper::findOriKeyInKeyMappingDataList(keycodeString) < 0) {
 #ifdef DEBUG_LOGOUT_ON
                                 QString debugmessage = QString("[LowLevelMouseHookProc] RealKey \"%1\" is pressed down on mouse, skip send mapping VirtualKey \"%2\" KEYUP! sendVirtualKeyState = %3").arg(keycodeString, keycodeString).arg(sendVirtualKeyState);
                                 qDebug().nospace().noquote() << "\033[1;34m" << debugmessage << "\033[0m";
@@ -15409,7 +16355,7 @@ LRESULT QKeyMapper_Worker::LowLevelMouseHookProc(int nCode, WPARAM wParam, LPARA
 #endif
                     }
 
-                    pressedVirtualKeysList.removeAll(keycodeString);
+                    removePressedVirtualKey(keycodeString);
 
                     if (keycodeString == KEY2MOUSE_UP_STR) {
                         s_Key2Mouse_Up = false;
@@ -15440,7 +16386,7 @@ LRESULT QKeyMapper_Worker::LowLevelMouseHookProc(int nCode, WPARAM wParam, LPARA
                     }
                 }
 #ifdef DEBUG_LOGOUT_ON
-                qDebug() << "[LowLevelMouseHookProc]" << (keyupdown == KEY_DOWN?"KEY_DOWN":"KEY_UP") << " : pressedVirtualKeysList -> " << pressedVirtualKeysList;
+                qDebug() << "[LowLevelMouseHookProc]" << (keyupdown == KEY_DOWN?"KEY_DOWN":"KEY_UP") << " : pressedVirtualKeysList -> " << getPressedVirtualKeysListSnapshot();
 #endif
             }
             else {
@@ -15534,7 +16480,7 @@ LRESULT QKeyMapper_Worker::LowLevelMouseHookProc(int nCode, WPARAM wParam, LPARA
                 Q_UNUSED(multi_input);
 
                 int findindex = -1;
-                if (HOOKPROC_STATE_STARTED == s_AtomicHookProcState) {
+                if (mappingInputEnabled()) {
                     returnFlag = (hookBurstAndLockProc(keycodeString, keyupdown) != KEY_PROC_NONE);
                     findindex = QKeyMapper::findOriKeyInKeyMappingDataList(keycodeString);
                 }
@@ -15542,7 +16488,7 @@ LRESULT QKeyMapper_Worker::LowLevelMouseHookProc(int nCode, WPARAM wParam, LPARA
                 int intercept = updatePressedRealKeysList(keycodeString, keyupdown);
                 bool mappingswitch_detected = detectMappingSwitchKey(keycodeString_nochanged, keyupdown);
                 bool displayswitch_detected = detectDisplaySwitchKey(keycodeString_nochanged, keyupdown);
-                if (HOOKPROC_STATE_STARTED != s_AtomicHookProcState) {
+                if (!mappingInputEnabled()) {
                     if ((mappingswitch_detected || displayswitch_detected) && KEY_DOWN == keyupdown) {
                         return (LRESULT)TRUE;
                     }
@@ -15559,11 +16505,9 @@ LRESULT QKeyMapper_Worker::LowLevelMouseHookProc(int nCode, WPARAM wParam, LPARA
                         return (LRESULT)TRUE;
                     }
 
-                    if (intercept == KEY_INTERCEPT_BLOCK) {
-                        return (LRESULT)TRUE;
-                    }
-                    else if (intercept == KEY_INTERCEPT_LONGPRESS_HANDLED) {
-                        return CallNextHookEx(Q_NULLPTR, nCode, wParam, lParam);
+                    bool blockTimedIntercept = false;
+                    if (handleTimedInterceptBeforeCombination(keycodeString, keyupdown, intercept, blockTimedIntercept)) {
+                        return blockTimedIntercept ? (LRESULT)TRUE : CallNextHookEx(Q_NULLPTR, nCode, wParam, lParam);
                     }
                 }
 
@@ -15618,7 +16562,7 @@ LRESULT QKeyMapper_Worker::LowLevelMouseHookProc(int nCode, WPARAM wParam, LPARA
                             || QKeyMapper::KeyMappingDataList->at(findindex).Original_Key == QKeyMapper_Worker::getKeycodeStringRemoveMultiInput(keycodeString))) {
                     }
                     else {
-                        if (pressedVirtualKeysList.contains(keycodeString)) {
+                        if (isPressedVirtualKeysContains(keycodeString)) {
                             returnFlag = true;
 #ifdef DEBUG_LOGOUT_ON
                             qDebug("Virtual \"%s\" is pressed down, skip Real \"%s\" KEY_UP!", keycodeString.toStdString().c_str(), keycodeString.toStdString().c_str());
@@ -15747,7 +16691,7 @@ LRESULT QKeyMapper_Worker::LowLevelMouseHookProc(int nCode, WPARAM wParam, LPARA
 #endif // FAKERINPUT_SUPPORT && FAKERINPUT_EXTRAINFO
 
         if (VIRTUAL_MOUSE_WHEEL == extraInfo) {
-            if (HOOKPROC_STATE_STARTED != s_AtomicHookProcState) {
+            if (!mappingInputEnabled()) {
                 return CallNextHookEx(Q_NULLPTR, nCode, wParam, lParam);
             }
 
@@ -15840,12 +16784,12 @@ LRESULT QKeyMapper_Worker::LowLevelMouseHookProc(int nCode, WPARAM wParam, LPARA
             bool block = false;
             if (s_KeyRecording) {
                 bool recorded = updateRecordKeyList(keycodeString, input_type);
-                if (recorded && HOOKPROC_STATE_STARTED != s_AtomicHookProcState) {
+                if (recorded && !mappingInputEnabled()) {
                     block = true;
                 }
             }
 
-            if (HOOKPROC_STATE_STARTED != s_AtomicHookProcState) {
+            if (!mappingInputEnabled()) {
                 if (block) {
                     return (LRESULT)TRUE;
                 }
@@ -16008,7 +16952,7 @@ LRESULT QKeyMapper_Worker::LowLevelMouseHookProc(int nCode, WPARAM wParam, LPARA
     }
 #ifdef VIGEM_CLIENT_SUPPORT
     else if (wParam == WM_MOUSEMOVE) {
-        if (HOOKPROC_STATE_STARTED != s_AtomicHookProcState) {
+        if (!mappingInputEnabled()) {
             return CallNextHookEx(Q_NULLPTR, nCode, wParam, lParam);
         }
 
@@ -16121,7 +17065,7 @@ int QKeyMapper_Worker::hookBurstAndLockProc(const QString &keycodeString, int ke
     bool update_lockstatus = false;
 
     if (KEY_DOWN == keyupdown){
-        if (false == pressedRealKeysList.contains(keycodeString)){
+        if (false == QKeyMapper_Worker::isPressedRealKeysContains(keycodeString)){
             if (findindex >= 0) {
                 bool disablefnkeyswitch = QKeyMapper::KeyMappingDataList->at(findindex).DisableFnKeySwitch;
                 if (!disablefnkeyswitch && (GetAsyncKeyState(VK_QKEYMAPPER_FN) & 0x8000) != 0) {
@@ -16266,9 +17210,8 @@ int QKeyMapper_Worker::hookBurstAndLockProc(const QString &keycodeString, int ke
             }
         }
 
-        if (true == pressedRealKeysList.contains(keycodeString)
-            || true == pressedLongPressKeysList.contains(keycodeString)
-            || true == pressedDoublePressKeysList.contains(keycodeString)){
+        if (true == QKeyMapper_Worker::isPressedRealKeysContains(keycodeString)
+            || true == QKeyMapper_Worker::isPressedTimedKeysContains(keycodeString)){
             if (findindex >=0) {
                 if (true == QKeyMapper::KeyMappingDataList->at(findindex).Lock) {
                     /* Lock ON &  Burst ON */
@@ -16362,20 +17305,126 @@ int QKeyMapper_Worker::hookBurstAndLockProc(const QString &keycodeString, int ke
     return keyproc;
 }
 
+bool QKeyMapper_Worker::isPressedRealKeysContains(const QString &keycodeString)
+{
+    QMutexLocker locker(&s_PressedRealKeysListMutex);
+    return pressedRealKeysList.contains(keycodeString);
+}
+
+bool QKeyMapper_Worker::isPressedRealKeysRemoveMultiInputContains(const QString &keycodeString)
+{
+    QMutexLocker locker(&s_PressedRealKeysListMutex);
+    return pressedRealKeysListRemoveMultiInput.contains(keycodeString);
+}
+
+bool QKeyMapper_Worker::isPressedTimedKeysContains(const QString &keycodeString)
+{
+    QMutexLocker locker(&s_PressedTimedKeysListMutex);
+    return pressedLongPressKeysList.contains(keycodeString)
+        || pressedDoublePressKeysList.contains(keycodeString);
+}
+
+QStringList QKeyMapper_Worker::getPressedRealKeysListSnapshot()
+{
+    QMutexLocker locker(&s_PressedRealKeysListMutex);
+    return pressedRealKeysList;
+}
+
+QStringList QKeyMapper_Worker::getPressedRealKeysListRemoveMultiInputSnapshot()
+{
+    QMutexLocker locker(&s_PressedRealKeysListMutex);
+    return pressedRealKeysListRemoveMultiInput;
+}
+
+void QKeyMapper_Worker::getPressedRealKeysSnapshots(QStringList &pressedRealKeys, QStringList &pressedRealKeysRemoveMultiInput)
+{
+    QMutexLocker locker(&s_PressedRealKeysListMutex);
+    pressedRealKeys = pressedRealKeysList;
+    pressedRealKeysRemoveMultiInput = pressedRealKeysListRemoveMultiInput;
+}
+
+bool QKeyMapper_Worker::isPressedLongPressKeysContains(const QString &keycodeString)
+{
+    QMutexLocker locker(&s_PressedTimedKeysListMutex);
+    return pressedLongPressKeysList.contains(keycodeString);
+}
+
+bool QKeyMapper_Worker::isPressedDoublePressKeysContains(const QString &keycodeString)
+{
+    QMutexLocker locker(&s_PressedTimedKeysListMutex);
+    return pressedDoublePressKeysList.contains(keycodeString);
+}
+
+QStringList QKeyMapper_Worker::getPressedLongPressKeysListSnapshot()
+{
+    QMutexLocker locker(&s_PressedTimedKeysListMutex);
+    return pressedLongPressKeysList;
+}
+
+QStringList QKeyMapper_Worker::getPressedDoublePressKeysListSnapshot()
+{
+    QMutexLocker locker(&s_PressedTimedKeysListMutex);
+    return pressedDoublePressKeysList;
+}
+
+bool QKeyMapper_Worker::isPressedVirtualKeysContains(const QString &keycodeString)
+{
+    QMutexLocker locker(&s_PressedVirtualKeysListMutex);
+    return pressedVirtualKeysList.contains(keycodeString);
+}
+
+QStringList QKeyMapper_Worker::getPressedVirtualKeysListSnapshot()
+{
+    QMutexLocker locker(&s_PressedVirtualKeysListMutex);
+    return pressedVirtualKeysList;
+}
+
+bool QKeyMapper_Worker::appendPressedVirtualKeyIfAbsent(const QString &keycodeString)
+{
+    QMutexLocker locker(&s_PressedVirtualKeysListMutex);
+    if (pressedVirtualKeysList.contains(keycodeString)) {
+        return false;
+    }
+    pressedVirtualKeysList.append(keycodeString);
+    return true;
+}
+
+void QKeyMapper_Worker::removePressedVirtualKey(const QString &keycodeString)
+{
+    QMutexLocker locker(&s_PressedVirtualKeysListMutex);
+    pressedVirtualKeysList.removeAll(keycodeString);
+}
+
+void QKeyMapper_Worker::clearPressedVirtualKeysList()
+{
+    QMutexLocker locker(&s_PressedVirtualKeysListMutex);
+    pressedVirtualKeysList.clear();
+}
+
 int QKeyMapper_Worker::updatePressedRealKeysList(const QString &keycodeString, int keyupdown)
 {
     int intercept = KEY_INTERCEPT_NONE;
 
     QString keycodeString_RemoveMultiInput = getKeycodeStringRemoveMultiInput(keycodeString);
+    bool notifyKeyLineEditChanged = false;
     if (KEY_DOWN == keyupdown){
-        if (false == pressedRealKeysList.contains(keycodeString)){
-            pressedRealKeysList.append(keycodeString);
+        bool realKeyAdded = false;
+        {
+            QMutexLocker locker(&s_PressedRealKeysListMutex);
+            if (false == pressedRealKeysList.contains(keycodeString)){
+                pressedRealKeysList.append(keycodeString);
+                realKeyAdded = true;
+            }
+            if (false == pressedRealKeysListRemoveMultiInput.contains(keycodeString_RemoveMultiInput)){
+                pressedRealKeysListRemoveMultiInput.append(keycodeString_RemoveMultiInput);
+                notifyKeyLineEditChanged = true;
+            }
+        }
+        if (realKeyAdded) {
             sendLongPressTimers(keycodeString);
             intercept = sendDoublePressTimers(keycodeString);
         }
-        if (false == pressedRealKeysListRemoveMultiInput.contains(keycodeString_RemoveMultiInput)){
-            pressedRealKeysListRemoveMultiInput.append(keycodeString_RemoveMultiInput);
-
+        if (notifyKeyLineEditChanged) {
             QKeyMapper *keyMapper = QKeyMapper::getInstance();
             if (keyMapper != Q_NULLPTR && QKeyMapper::isInitialized()) {
                 if (QKeyMapper::KEYMAP_IDLE == keyMapper->m_KeyMapStatus) {
@@ -16385,8 +17434,19 @@ int QKeyMapper_Worker::updatePressedRealKeysList(const QString &keycodeString, i
         }
     }
     else {  /* KEY_UP == keyupdown */
-        if (true == pressedRealKeysList.contains(keycodeString)){
-            pressedRealKeysList.removeAll(keycodeString);
+        bool realKeyRemoved = false;
+        {
+            QMutexLocker locker(&s_PressedRealKeysListMutex);
+            if (true == pressedRealKeysList.contains(keycodeString)){
+                pressedRealKeysList.removeAll(keycodeString);
+                realKeyRemoved = true;
+            }
+            if (true == pressedRealKeysListRemoveMultiInput.contains(keycodeString_RemoveMultiInput)){
+                pressedRealKeysListRemoveMultiInput.removeAll(keycodeString_RemoveMultiInput);
+                notifyKeyLineEditChanged = true;
+            }
+        }
+        if (realKeyRemoved) {
             clearLongPressTimer(keycodeString);
             int intercept_longpress = longPressKeyProc(keycodeString, KEY_UP);
             int intercept_doublepress = doublePressKeyProc(keycodeString, KEY_UP);
@@ -16397,9 +17457,7 @@ int QKeyMapper_Worker::updatePressedRealKeysList(const QString &keycodeString, i
                 intercept = intercept_doublepress;
             }
         }
-        if (true == pressedRealKeysListRemoveMultiInput.contains(keycodeString_RemoveMultiInput)){
-            pressedRealKeysListRemoveMultiInput.removeAll(keycodeString_RemoveMultiInput);
-
+        if (notifyKeyLineEditChanged) {
             QKeyMapper *keyMapper = QKeyMapper::getInstance();
             if (keyMapper != Q_NULLPTR && QKeyMapper::isInitialized()) {
                 if (QKeyMapper::KEYMAP_IDLE == keyMapper->m_KeyMapStatus) {
@@ -16417,8 +17475,11 @@ int QKeyMapper_Worker::updatePressedRealKeysList(const QString &keycodeString, i
     }
 
 #ifdef DEBUG_LOGOUT_ON
-    qDebug() << "[pressedRealKeysList]" << (keyupdown == KEY_DOWN?"KEY_DOWN":"KEY_UP") << ": Current Pressed RealKeys ->" << pressedRealKeysList;
-    qDebug() << "[pressedRealKeysListRemoveMultiInput]" << (keyupdown == KEY_DOWN?"KEY_DOWN":"KEY_UP") << ": Current Pressed RealKeys(without MultiInput) ->" << pressedRealKeysListRemoveMultiInput;
+    QStringList pressedRealKeysSnapshot;
+    QStringList pressedRealKeysRemoveMultiInputSnapshot;
+    getPressedRealKeysSnapshots(pressedRealKeysSnapshot, pressedRealKeysRemoveMultiInputSnapshot);
+    qDebug() << "[pressedRealKeysList]" << (keyupdown == KEY_DOWN?"KEY_DOWN":"KEY_UP") << ": Current Pressed RealKeys ->" << pressedRealKeysSnapshot;
+    qDebug() << "[pressedRealKeysListRemoveMultiInput]" << (keyupdown == KEY_DOWN?"KEY_DOWN":"KEY_UP") << ": Current Pressed RealKeys(without MultiInput) ->" << pressedRealKeysRemoveMultiInputSnapshot;
 #endif
 
     return intercept;
@@ -16627,6 +17688,116 @@ bool QKeyMapper_Worker::updateRecordKeyList(const QString &keycodeString, int in
     return input_recorded;
 }
 
+bool QKeyMapper_Worker::matchesBaseOriginalKey(QStringView baseKey,
+                                               QStringView keycodeString,
+                                               QStringView keycodeStringRemoveMultiInput)
+{
+    if (baseKey.isEmpty()) {
+        return false;
+    }
+    if (baseKey == keycodeString) {
+        return true;
+    }
+    // Only device-agnostic mappings (without '@') may fall back to the multi-input-stripped keycode.
+    return !baseKey.contains(QChar::fromLatin1('@'))
+        && baseKey == keycodeStringRemoveMultiInput;
+}
+
+bool QKeyMapper_Worker::matchesLongPressOriginalKey(const QString &longPressEntry,
+                                                    const QString &keycodeString,
+                                                    const QString &keycodeStringRemoveMultiInput)
+{
+    static const QString kLongPressSeparator = QString::fromUtf8(SEPARATOR_LONGPRESS);
+    const auto sepIndex = longPressEntry.indexOf(kLongPressSeparator);
+    if (sepIndex <= 0) {
+        return false;
+    }
+    const QStringView baseKey = QStringView(longPressEntry).left(sepIndex);
+    return matchesBaseOriginalKey(baseKey, keycodeString, keycodeStringRemoveMultiInput);
+}
+
+bool QKeyMapper_Worker::matchesDoublePressOriginalKey(const QString &doublePressEntry,
+                                                      const QString &keycodeString,
+                                                      const QString &keycodeStringRemoveMultiInput)
+{
+    static const QString kDoublePressSeparator = QString::fromUtf8(SEPARATOR_DOUBLEPRESS);
+    const auto sepIndex = doublePressEntry.indexOf(kDoublePressSeparator);
+    if (sepIndex <= 0) {
+        return false;
+    }
+    const QStringView baseKey = QStringView(doublePressEntry).left(sepIndex);
+    return matchesBaseOriginalKey(baseKey, keycodeString, keycodeStringRemoveMultiInput);
+}
+
+bool QKeyMapper_Worker::matchesCombinationKeyToken(const QStringList &combinationKeys,
+                                                   const QString &keycodeString,
+                                                   const QString &keycodeStringRemoveMultiInput)
+{
+    for (const QString &token : combinationKeys) {
+        if (matchesBaseOriginalKey(token, keycodeString, keycodeStringRemoveMultiInput)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool QKeyMapper_Worker::matchesHotkeyTrigger(const QString &hotkeyString,
+                                             const QStringList &pressedRealKeysRemoveMultiInputSnapshot,
+                                             const QString &keycodeString,
+                                             int keyupdown)
+{
+    if (KEY_DOWN != keyupdown || hotkeyString.isEmpty()) {
+        return false;
+    }
+
+    const QStringList keys = hotkeyString.split(SEPARATOR_PLUS);
+    if (keys.isEmpty()) {
+        return false;
+    }
+
+    const QString normalizedKeycode = keycodeString.contains(QChar::fromLatin1('@'))
+        ? getKeycodeStringRemoveMultiInput(keycodeString)
+        : keycodeString;
+    if (!keys.contains(normalizedKeycode)) {
+        return false;
+    }
+
+    QList<int> pressedCombinationRealKeysOrder;
+    pressedCombinationRealKeysOrder.reserve(keys.size());
+    for (const QString &key : keys) {
+        const int index = pressedRealKeysRemoveMultiInputSnapshot.indexOf(key);
+        if (index < 0) {
+            return false;
+        }
+        pressedCombinationRealKeysOrder.append(index);
+    }
+
+    if (keys.size() > 1 && !isKeyOrderIncreasing(pressedCombinationRealKeysOrder)) {
+        return false;
+    }
+
+    return true;
+}
+
+bool QKeyMapper_Worker::handleTimedInterceptBeforeCombination(const QString &keycodeString,
+                                                              int keyupdown,
+                                                              int intercept,
+                                                              bool &shouldBlock)
+{
+    if (intercept != KEY_INTERCEPT_BLOCK && intercept != KEY_INTERCEPT_LONGPRESS_HANDLED) {
+        return false;
+    }
+
+    if (KEY_UP == keyupdown) {
+        // Run combination KEY_UP cleanup before returning early from a single-key timed mapping
+        // so active combinations sharing this key (e.g., Space⏲300 + L-Ctrl+Space⏲300) do not stay stuck.
+        (void)detectCombinationKeys(keycodeString, keyupdown);
+    }
+
+    shouldBlock = (intercept == KEY_INTERCEPT_BLOCK);
+    return true;
+}
+
 bool QKeyMapper_Worker::detectDisplaySwitchKey(const QString &keycodeString, int keyupdown)
 {
     bool detected = false;
@@ -16642,32 +17813,12 @@ bool QKeyMapper_Worker::detectDisplaySwitchKey(const QString &keycodeString, int
         passthrough = true;
         displayswitchKey.remove(0, 1);
     }
-    QStringList keys = displayswitchKey.split(SEPARATOR_PLUS);
-    bool allKeysPressed = true;
-    bool combinationKey = (keys.size() > 1) ? true : false;
-    QList<int> pressedCombinationRealKeysOrder;
-
-    for (const QString &key : std::as_const(keys))
-    {
-        int index = pressedRealKeysListRemoveMultiInput.indexOf(key);
-        if (index < 0)
-        {
-            allKeysPressed = false;
-            break;
-        }
-        else {
-            pressedCombinationRealKeysOrder.append(index);
-        }
+    if (displayswitchKey.isEmpty()) {
+        return false;
     }
+    const QStringList pressedRealKeysRemoveMultiInputSnapshot = getPressedRealKeysListRemoveMultiInputSnapshot();
 
-    if (combinationKey) {
-        bool keyorder_increasing = isKeyOrderIncreasing(pressedCombinationRealKeysOrder);
-        if (!keyorder_increasing) {
-            allKeysPressed = false;
-        }
-    }
-
-    if (KEY_DOWN == keyupdown && allKeysPressed && displayswitchKey.contains(keycodeString))
+    if (matchesHotkeyTrigger(displayswitchKey, pressedRealKeysRemoveMultiInputSnapshot, keycodeString, keyupdown))
     {
 #ifdef DEBUG_LOGOUT_ON
         qDebug() << "[detectDisplaySwitchKey]" << "DisplaySwitchKey Activated ->" << displayswitchKey;
@@ -16718,32 +17869,12 @@ bool QKeyMapper_Worker::detectMappingStartKey(const QString &keycodeString, int 
         passthrough = true;
         mappingswitchKey.remove(0, 1);
     }
-    QStringList keys = mappingswitchKey.split(SEPARATOR_PLUS);
-    bool allKeysPressed = true;
-    bool combinationKey = (keys.size() > 1) ? true : false;
-    QList<int> pressedCombinationRealKeysOrder;
-
-    for (const QString &key : std::as_const(keys))
-    {
-        int index = pressedRealKeysListRemoveMultiInput.indexOf(key);
-        if (index < 0)
-        {
-            allKeysPressed = false;
-            break;
-        }
-        else {
-            pressedCombinationRealKeysOrder.append(index);
-        }
+    if (mappingswitchKey.isEmpty()) {
+        return false;
     }
+    const QStringList pressedRealKeysRemoveMultiInputSnapshot = getPressedRealKeysListRemoveMultiInputSnapshot();
 
-    if (combinationKey) {
-        bool keyorder_increasing = isKeyOrderIncreasing(pressedCombinationRealKeysOrder);
-        if (!keyorder_increasing) {
-            allKeysPressed = false;
-        }
-    }
-
-    if (KEY_DOWN == keyupdown && allKeysPressed && mappingswitchKey.contains(keycodeString))
+    if (matchesHotkeyTrigger(mappingswitchKey, pressedRealKeysRemoveMultiInputSnapshot, keycodeString, keyupdown))
     {
 #ifdef DEBUG_LOGOUT_ON
         qDebug() << "[detectMappingSwitchKey]" << "MappingStartKey Activated ->" << mappingswitchKey;
@@ -16775,32 +17906,12 @@ bool QKeyMapper_Worker::detectMappingStopKey(const QString &keycodeString, int k
         passthrough = true;
         mappingswitchKey.remove(0, 1);
     }
-    QStringList keys = mappingswitchKey.split(SEPARATOR_PLUS);
-    bool allKeysPressed = true;
-    bool combinationKey = (keys.size() > 1) ? true : false;
-    QList<int> pressedCombinationRealKeysOrder;
-
-    for (const QString &key : std::as_const(keys))
-    {
-        int index = pressedRealKeysListRemoveMultiInput.indexOf(key);
-        if (index < 0)
-        {
-            allKeysPressed = false;
-            break;
-        }
-        else {
-            pressedCombinationRealKeysOrder.append(index);
-        }
+    if (mappingswitchKey.isEmpty()) {
+        return false;
     }
+    const QStringList pressedRealKeysRemoveMultiInputSnapshot = getPressedRealKeysListRemoveMultiInputSnapshot();
 
-    if (combinationKey) {
-        bool keyorder_increasing = isKeyOrderIncreasing(pressedCombinationRealKeysOrder);
-        if (!keyorder_increasing) {
-            allKeysPressed = false;
-        }
-    }
-
-    if (KEY_DOWN == keyupdown && allKeysPressed && mappingswitchKey.contains(keycodeString))
+    if (matchesHotkeyTrigger(mappingswitchKey, pressedRealKeysRemoveMultiInputSnapshot, keycodeString, keyupdown))
     {
 #ifdef DEBUG_LOGOUT_ON
         qDebug() << "[detectMappingSwitchKey]" << "MappingStopKey Activated ->" << mappingswitchKey;
@@ -16827,36 +17938,15 @@ bool QKeyMapper_Worker::detectMappingTableTabHotkeys(const QString &keycodeStrin
     }
 
     const QStringList switchTabHotkeys = QKeyMapper::s_MappingTableTabHotkeyMap.keys();
+    if (switchTabHotkeys.isEmpty()) {
+        return false;
+    }
 
+    const QStringList pressedRealKeysRemoveMultiInputSnapshot = getPressedRealKeysListRemoveMultiInputSnapshot();
     for (const QString& tabHotkey : switchTabHotkeys)
     {
-        QString keyToCheck = tabHotkey;
-        QStringList keys = keyToCheck.split(SEPARATOR_PLUS);
-        bool allKeysPressed = true;
-        bool combinationKey = (keys.size() > 1) ? true : false;
-        QList<int> pressedCombinationRealKeysOrder;
-
-        for (const QString &key : std::as_const(keys))
-        {
-            int index = pressedRealKeysListRemoveMultiInput.indexOf(key);
-            if (index < 0)
-            {
-                allKeysPressed = false;
-                break;
-            }
-            else {
-                pressedCombinationRealKeysOrder.append(index);
-            }
-        }
-
-        if (combinationKey) {
-            bool keyorder_increasing = isKeyOrderIncreasing(pressedCombinationRealKeysOrder);
-            if (!keyorder_increasing) {
-                allKeysPressed = false;
-            }
-        }
-
-        if (KEY_DOWN == keyupdown && allKeysPressed && keyToCheck.contains(keycodeString))
+        const QString &keyToCheck = tabHotkey;
+        if (matchesHotkeyTrigger(keyToCheck, pressedRealKeysRemoveMultiInputSnapshot, keycodeString, keyupdown))
         {
             emit keyMapper->HotKeyMappingTableSwitchTab_Signal(keyToCheck);
             detected = true;
@@ -16886,6 +17976,16 @@ int QKeyMapper_Worker::detectCombinationKeys(const QString &keycodeString, int k
     qDebug() << "[detectCombinationKeys]" << "Current combinationOriginalKeysList ->" << combinationOriginalKeysList;
 #endif
 
+    if (combinationOriginalKeysList.isEmpty()) {
+        return KEY_INTERCEPT_NONE;
+    }
+
+    const QString keycodeString_RemoveMultiInput = getKeycodeStringRemoveMultiInput(keycodeString);
+    QStringList pressedRealKeysSnapshot;
+    QStringList pressedRealKeysRemoveMultiInputSnapshot;
+    getPressedRealKeysSnapshots(pressedRealKeysSnapshot, pressedRealKeysRemoveMultiInputSnapshot);
+    bool handledCombinationKeyUp = false;
+
     for (const QString &combinationkey : std::as_const(combinationOriginalKeysList))
     {
         QStringList keys = combinationkey.split(SEPARATOR_PLUS);
@@ -16895,7 +17995,7 @@ int QKeyMapper_Worker::detectCombinationKeys(const QString &keycodeString, int k
         for (const QString &key : std::as_const(keys))
         {
             if (key.contains('@')) {
-                int index = pressedRealKeysList.indexOf(key);
+                int index = pressedRealKeysSnapshot.indexOf(key);
                 if (index < 0)
                 {
                     allKeysPressed = false;
@@ -16906,7 +18006,7 @@ int QKeyMapper_Worker::detectCombinationKeys(const QString &keycodeString, int k
                 }
             }
             else {
-                int index = pressedRealKeysListRemoveMultiInput.indexOf(key);
+                int index = pressedRealKeysRemoveMultiInputSnapshot.indexOf(key);
                 if (index < 0)
                 {
                     allKeysPressed = false;
@@ -16919,8 +18019,7 @@ int QKeyMapper_Worker::detectCombinationKeys(const QString &keycodeString, int k
         }
 
         if (KEY_DOWN == keyupdown && allKeysPressed
-            && (combinationkey.contains(keycodeString)
-               || combinationkey.contains(getKeycodeStringRemoveMultiInput(keycodeString))))
+            && matchesCombinationKeyToken(keys, keycodeString, keycodeString_RemoveMultiInput))
         {
             bool combinationkey_matched = true;
             int findindex = QKeyMapper::findOriKeyInKeyMappingDataList(combinationkey);
@@ -16968,10 +18067,9 @@ int QKeyMapper_Worker::detectCombinationKeys(const QString &keycodeString, int k
                 continue;
             }
         }
-        else if (pressedRealKeysList.contains(combinationkey)) {
+        else if (pressedRealKeysSnapshot.contains(combinationkey)) {
             if (KEY_UP == keyupdown
-                && (combinationkey.contains(keycodeString)
-                    || combinationkey.contains(getKeycodeStringRemoveMultiInput(keycodeString))))
+                && matchesCombinationKeyToken(keys, keycodeString, keycodeString_RemoveMultiInput))
             {
                 if (false == allKeysPressed) {
 #ifdef DEBUG_LOGOUT_ON
@@ -16980,26 +18078,28 @@ int QKeyMapper_Worker::detectCombinationKeys(const QString &keycodeString, int k
 #endif
                     int findindex = QKeyMapper::findOriKeyInKeyMappingDataList(combinationkey);
                     CombinationKeyProc(findindex, combinationkey, KEY_UP);
+                    int candidateIntercept = KEY_INTERCEPT_NONE;
                     if (findindex >= 0) {
                         PassThrough = QKeyMapper::KeyMappingDataList->at(findindex).PassThrough;
-                        if (PassThrough) {
-                            intercept = KEY_INTERCEPT_PASSTHROUGH;
-                        }
-                        else {
-                            if (keycodeString.startsWith(MOUSE_WHEEL_STR)) {
-                                intercept = KEY_INTERCEPT_BLOCK;
-                            }
-                            else {
-                                intercept = KEY_INTERCEPT_BLOCK_COMBINATIONKEYUP;
-                            }
-                        }
-
-//                         pressedCombinationRealKeysList.removeAll(getKeycodeStringRemoveMultiInput(keycodeString));
-// #ifdef DEBUG_LOGOUT_ON
-//                         qDebug() << "[detectCombinationKeys]" << "CombinationKey Up pressedCombinationRealKeys ->" << pressedCombinationRealKeys;
-// #endif
+                        candidateIntercept = PassThrough
+                            ? KEY_INTERCEPT_PASSTHROUGH
+                            : (keycodeString.startsWith(MOUSE_WHEEL_STR)
+                                   ? KEY_INTERCEPT_BLOCK
+                                   : KEY_INTERCEPT_BLOCK_COMBINATIONKEYUP);
                     }
-                    break;
+                    if (!handledCombinationKeyUp) {
+                        // Preserve the exact return value of the first broken combination
+                        // (including KEY_INTERCEPT_NONE for timed-only combinations so Hook
+                        // virtual-key protection continues to run).
+                        intercept = candidateIntercept;
+                        handledCombinationKeyUp = true;
+                    }
+                    else if (candidateIntercept == KEY_INTERCEPT_BLOCK) {
+                        // Allow a later blocking mouse-wheel combination to override passthrough.
+                        intercept = KEY_INTERCEPT_BLOCK;
+                    }
+                    // Continue scanning so all active combinations broken by this KEY_UP
+                    // (e.g., Space+F8⏲300 and Space+F9⏲300 when Space is released) clean up together.
                 }
             }
         }
@@ -17155,6 +18255,12 @@ void QKeyMapper_Worker::CombinationKeyProc(int rowindex, const QString &keycodeS
 
 bool QKeyMapper_Worker::releaseKeyboardModifiers(const Qt::KeyboardModifiers modifiers, const QString &original_key, const QStringList &mappingkeyslist)
 {
+#ifdef QKM_KEY_MATCHING_TESTING
+    Q_UNUSED(modifiers);
+    Q_UNUSED(original_key);
+    Q_UNUSED(mappingkeyslist);
+    return false;
+#endif
     Q_UNUSED(original_key);
     if (mappingkeyslist.size() == 1 && mappingkeyslist.constFirst() == KEY_BLOCKED_STR) {
         return false;
@@ -17245,6 +18351,10 @@ bool QKeyMapper_Worker::releaseKeyboardModifiers(const Qt::KeyboardModifiers mod
 
 bool QKeyMapper_Worker::releaseKeyboardModifiersDirect(const Qt::KeyboardModifiers modifiers)
 {
+#ifdef QKM_KEY_MATCHING_TESTING
+    Q_UNUSED(modifiers);
+    return false;
+#endif
     bool releasemodifier = false;
     QStringList pressedKeyboardModifiersList;
     if ((GetAsyncKeyState(VK_LSHIFT) & 0x8000) != 0 && modifiers.testFlag(Qt::ShiftModifier)) {
@@ -17298,6 +18408,7 @@ bool QKeyMapper_Worker::releaseKeyboardModifiersDirect(const Qt::KeyboardModifie
 
 void QKeyMapper_Worker::startBurstKeyTimer(const QString &burstKey, int mappingIndex, QList<MAP_KEYDATA> *keyMappingDataList)
 {
+    if (s_MappingInputClosed.loadAcquire()) { return; }
     if (mappingIndex < 0 || keyMappingDataList == Q_NULLPTR || mappingIndex >= keyMappingDataList->size()) {
         return;
     }
@@ -17408,7 +18519,8 @@ void QKeyMapper_Worker::stopBurstKeyTimerForce(const QString &burstKey, int mapp
 
 void QKeyMapper_Worker::resendRealKeyCodeOnStop(int rowindex, bool restart, QList<MAP_KEYDATA> *keyMappingDataListForRow, QList<MAP_KEYDATA> *keyMappingDataListToCheck)
 {
-    if (pressedRealKeysListRemoveMultiInput.isEmpty()) {
+    QStringList pressedRealKeysListToCheck = getPressedRealKeysListRemoveMultiInputSnapshot();
+    if (pressedRealKeysListToCheck.isEmpty()) {
         return;
     }
 
@@ -17433,7 +18545,6 @@ void QKeyMapper_Worker::resendRealKeyCodeOnStop(int rowindex, bool restart, QLis
         || HOOKPROC_STATE_STOPPING == s_AtomicHookProcState) {
         hook_proc_stopped = true;
     }
-    QStringList pressedRealKeysListToCheck = pressedRealKeysListRemoveMultiInput;
     if (!hook_proc_stopped) {
         QList<MAP_KEYDATA> *KeyMappingDataList_ToCheck = KeyMappingDataList_ForResend;
         if (keyMappingDataListToCheck != Q_NULLPTR) {
@@ -17456,11 +18567,14 @@ void QKeyMapper_Worker::resendRealKeyCodeOnStop(int rowindex, bool restart, QLis
 
     if (restart) {
         /* resendRealKeyCodeOnStop on mapping restart do not resend mapping tab switch hotkey */
-        QString tabHotkey = QKeyMapper::s_KeyMappingTabInfoList.at(QKeyMapper::s_KeyMappingTabWidgetCurrentIndex).TabHotkey;
-        if (tabHotkey.startsWith(PREFIX_PASSTHROUGH)) {
-            tabHotkey.remove(0, 1);
+        const int currentTabIndex = QKeyMapper::s_KeyMappingTabWidgetCurrentIndex;
+        if (0 <= currentTabIndex && currentTabIndex < QKeyMapper::s_KeyMappingTabInfoList.size()) {
+            QString tabHotkey = QKeyMapper::s_KeyMappingTabInfoList.at(currentTabIndex).TabHotkey;
+            if (tabHotkey.startsWith(PREFIX_PASSTHROUGH)) {
+                tabHotkey.remove(0, 1);
+            }
+            pressedRealKeysListToCheck.removeAll(tabHotkey);
         }
-        pressedRealKeysListToCheck.removeAll(tabHotkey);
     }
     else {
         /* resendRealKeyCodeOnStop on mapping stop do not resend mapping stop hotkey */
@@ -17495,7 +18609,8 @@ void QKeyMapper_Worker::resendRealKeyCodeOnStop(int rowindex, bool restart, QLis
     // sent mapping keys to pollute pressedRealKeysList. Since these keys are
     // synthetic (never physically pressed), they should never trigger a resend.
     QStringList keyListToCheck;
-    if (KeyMappingDataList_ForResend->at(rowindex).SendMappingKeyMethod != SENDMAPPINGKEY_METHOD_FAKERINPUT) {
+    if (KeyMappingDataList_ForResend->at(rowindex).SendMappingKeyMethod != SENDMAPPINGKEY_METHOD_FAKERINPUT
+        && KeyMappingDataList_ForResend->at(rowindex).SendMappingKeyMethod != SENDMAPPINGKEY_METHOD_IBINPUT) {
         keyListToCheck = KeyMappingDataList_ForResend->at(rowindex).Pure_MappingKeys;
     }
     if (hook_proc_stopped || restart) {
@@ -17603,6 +18718,7 @@ void QKeyMapper_Worker::collectLongPressOriginalKeysMap()
 
 void QKeyMapper_Worker::sendLongPressTimers(const QString &keycodeString)
 {
+    if (s_MappingInputClosed.loadAcquire()) { return; }
     QString keycodeString_RemoveMultiInput = QKeyMapper_Worker::getKeycodeStringRemoveMultiInput(keycodeString);
 
     if (longPressOriginalKeysMap.contains(keycodeString)) {
@@ -17673,17 +18789,18 @@ void QKeyMapper_Worker::sendLongPressTimers(const QString &keycodeString)
 
 void QKeyMapper_Worker::clearLongPressTimer(const QString &keycodeString)
 {
-    QString keycodeString_RemoveMultiInput = QKeyMapper_Worker::getKeycodeStringRemoveMultiInput(keycodeString);
+    const QString keycodeString_RemoveMultiInput = QKeyMapper_Worker::getKeycodeStringRemoveMultiInput(keycodeString);
     QMutexLocker locker(&g_longPressStateMutex);
     if (g_longPressStateMap.isEmpty()) {
         return;
     }
 
-    const QStringList keys = g_longPressStateMap.keys();
-    for (const QString &key : keys) {
-        const QString keyWithoutTime = key.split(SEPARATOR_LONGPRESS).first();
-        if (keyWithoutTime == keycodeString || keyWithoutTime == keycodeString_RemoveMultiInput) {
-            g_longPressStateMap.remove(key);
+    for (auto it = g_longPressStateMap.begin(); it != g_longPressStateMap.end(); ) {
+        if (matchesLongPressOriginalKey(it.key(), keycodeString, keycodeString_RemoveMultiInput)) {
+            it = g_longPressStateMap.erase(it);
+        }
+        else {
+            ++it;
         }
     }
 }
@@ -17709,7 +18826,7 @@ int QKeyMapper_Worker::longPressKeyProc(const QString &keycodeString, int keyupd
 {
     int intercept = KEY_INTERCEPT_NONE;
 
-    if (HOOKPROC_STATE_STARTED != s_AtomicHookProcState) {
+    if (!mappingInputEnabled()) {
         return intercept;
     }
 
@@ -17718,8 +18835,21 @@ int QKeyMapper_Worker::longPressKeyProc(const QString &keycodeString, int keyupd
         int findindex = QKeyMapper::findOriKeyInKeyMappingDataList(keycodeString);
 
         if (findindex >= 0) {
-            if (false == pressedLongPressKeysList.contains(keycodeString)) {
-                pressedLongPressKeysList.append(keycodeString);
+            bool addedLongPressKey = false;
+#ifdef DEBUG_LOGOUT_ON
+            QStringList pressedLongPressKeysSnapshot;
+#endif
+            {
+                QMutexLocker locker(&s_PressedTimedKeysListMutex);
+                if (false == pressedLongPressKeysList.contains(keycodeString)) {
+                    pressedLongPressKeysList.append(keycodeString);
+                    addedLongPressKey = true;
+#ifdef DEBUG_LOGOUT_ON
+                    pressedLongPressKeysSnapshot = pressedLongPressKeysList;
+#endif
+                }
+            }
+            if (addedLongPressKey) {
 
                 if (KEY_PROC_NONE == keyproc) {
                     QStringList mappingKeyList = QKeyMapper::KeyMappingDataList->at(findindex).Mapping_Keys;
@@ -17798,7 +18928,7 @@ int QKeyMapper_Worker::longPressKeyProc(const QString &keycodeString, int keyupd
                     intercept = KEY_INTERCEPT_BLOCK;
                 }
 #ifdef DEBUG_LOGOUT_ON
-                qDebug() << "[longPressKeyProc]" << keycodeString << "KEY_DOWN pressedLongPressKeysList ->" << pressedLongPressKeysList;
+                qDebug() << "[longPressKeyProc]" << keycodeString << "KEY_DOWN pressedLongPressKeysList ->" << pressedLongPressKeysSnapshot;
 #endif
             }
             else {
@@ -17809,15 +18939,15 @@ int QKeyMapper_Worker::longPressKeyProc(const QString &keycodeString, int keyupd
         }
     }
     else {
-        if (pressedLongPressKeysList.isEmpty()) {
+        const QStringList pressedLongPressKeysSnapshot = getPressedLongPressKeysListSnapshot();
+        if (pressedLongPressKeysSnapshot.isEmpty()) {
             return KEY_INTERCEPT_NONE;
         }
 
         QStringList releaseKeys;
-        QString keycodeString_RemoveMultiInput = QKeyMapper_Worker::getKeycodeStringRemoveMultiInput(keycodeString);
-        for (const QString &key : std::as_const(pressedLongPressKeysList)) {
-            if (key.startsWith(keycodeString)
-                || key.startsWith(keycodeString_RemoveMultiInput)) {
+        const QString keycodeString_RemoveMultiInput = QKeyMapper_Worker::getKeycodeStringRemoveMultiInput(keycodeString);
+        for (const QString &key : std::as_const(pressedLongPressKeysSnapshot)) {
+            if (matchesLongPressOriginalKey(key, keycodeString, keycodeString_RemoveMultiInput)) {
                 int keyproc = hookBurstAndLockProc(key, keyupdown);
                 int findindex = QKeyMapper::findOriKeyInKeyMappingDataList(key);
                 releaseKeys.append(key);
@@ -17913,15 +19043,23 @@ int QKeyMapper_Worker::longPressKeyProc(const QString &keycodeString, int keyupd
             }
         }
 
-        for (const QString &key : releaseKeys) {
-            pressedLongPressKeysList.removeAll(key);
-        }
-
-#ifdef DEBUG_LOGOUT_ON
         if (!releaseKeys.isEmpty()) {
-            qDebug() << "[longPressKeyProc]" << releaseKeys << "KEY_UP pressedLongPressKeysList ->" << pressedLongPressKeysList;
-        }
+#ifdef DEBUG_LOGOUT_ON
+            QStringList updatedLongPressKeysSnapshot;
 #endif
+            {
+                QMutexLocker locker(&s_PressedTimedKeysListMutex);
+                for (const QString &key : std::as_const(releaseKeys)) {
+                    pressedLongPressKeysList.removeAll(key);
+                }
+#ifdef DEBUG_LOGOUT_ON
+                updatedLongPressKeysSnapshot = pressedLongPressKeysList;
+#endif
+            }
+#ifdef DEBUG_LOGOUT_ON
+            qDebug() << "[longPressKeyProc]" << releaseKeys << "KEY_UP pressedLongPressKeysList ->" << updatedLongPressKeysSnapshot;
+#endif
+        }
     }
 
     return intercept;
@@ -17982,6 +19120,7 @@ QHash<QString, int> QKeyMapper_Worker::currentDoublePressOriginalKeysMap()
 
 int QKeyMapper_Worker::sendDoublePressTimers(const QString &keycodeString)
 {
+    if (s_MappingInputClosed.loadAcquire()) { return KEY_INTERCEPT_NONE; }
     int intercept = KEY_INTERCEPT_NONE;
     int timeout = 0;
     QString keycodeString_RemoveMultiInput = QKeyMapper_Worker::getKeycodeStringRemoveMultiInput(keycodeString);
@@ -18108,15 +19247,18 @@ int QKeyMapper_Worker::sendDoublePressTimers(const QString &keycodeString)
 
 void QKeyMapper_Worker::clearDoublePressTimer(const QString &keycodeString)
 {
+    const QString keycodeString_RemoveMultiInput = QKeyMapper_Worker::getKeycodeStringRemoveMultiInput(keycodeString);
     QMutexLocker locker(&g_doublePressStateMutex);
     if (g_doublePressStateMap.isEmpty()) {
         return;
     }
 
-    const QStringList keys = g_doublePressStateMap.keys();
-    for (const QString &key : keys) {
-        if (key.contains(keycodeString)) {
-            g_doublePressStateMap.remove(key);
+    for (auto it = g_doublePressStateMap.begin(); it != g_doublePressStateMap.end(); ) {
+        if (matchesDoublePressOriginalKey(it.key(), keycodeString, keycodeString_RemoveMultiInput)) {
+            it = g_doublePressStateMap.erase(it);
+        }
+        else {
+            ++it;
         }
     }
 }
@@ -18140,14 +19282,28 @@ void QKeyMapper_Worker::clearAllDoublePressTimers()
 
 int QKeyMapper_Worker::doublePressKeyProc(const QString &keycodeString, int keyupdown)
 {
+    if (s_MappingInputClosed.loadAcquire()) { return KEY_INTERCEPT_NONE; }
     int intercept = KEY_INTERCEPT_NONE;
 
     if (KEY_DOWN == keyupdown) {
         int keyproc = hookBurstAndLockProc(keycodeString, keyupdown);
         int findindex = doublePressOriginalKeysMap.value(keycodeString, -1);
         if (findindex >= 0) {
-            if (false == pressedDoublePressKeysList.contains(keycodeString)) {
-                pressedDoublePressKeysList.append(keycodeString);
+            bool addedDoublePressKey = false;
+#ifdef DEBUG_LOGOUT_ON
+            QStringList pressedDoublePressKeysSnapshot;
+#endif
+            {
+                QMutexLocker locker(&s_PressedTimedKeysListMutex);
+                if (false == pressedDoublePressKeysList.contains(keycodeString)) {
+                    pressedDoublePressKeysList.append(keycodeString);
+                    addedDoublePressKey = true;
+#ifdef DEBUG_LOGOUT_ON
+                    pressedDoublePressKeysSnapshot = pressedDoublePressKeysList;
+#endif
+                }
+            }
+            if (addedDoublePressKey) {
 
                 if (KEY_PROC_NONE == keyproc) {
                     QStringList mappingKeyList = QKeyMapper::KeyMappingDataList->at(findindex).Mapping_Keys;
@@ -18226,7 +19382,7 @@ int QKeyMapper_Worker::doublePressKeyProc(const QString &keycodeString, int keyu
                     intercept = KEY_INTERCEPT_BLOCK;
                 }
 #ifdef DEBUG_LOGOUT_ON
-                qDebug() << "[doublePressKeyProc]" << keycodeString << "KEY_DOWN pressedDoublePressKeysList ->" << pressedDoublePressKeysList;
+                qDebug() << "[doublePressKeyProc]" << keycodeString << "KEY_DOWN pressedDoublePressKeysList ->" << pressedDoublePressKeysSnapshot;
 #endif
             }
             else {
@@ -18237,17 +19393,15 @@ int QKeyMapper_Worker::doublePressKeyProc(const QString &keycodeString, int keyu
         }
     }
     else {
-        if (pressedDoublePressKeysList.isEmpty()) {
+        const QStringList pressedDoublePressKeysSnapshot = getPressedDoublePressKeysListSnapshot();
+        if (pressedDoublePressKeysSnapshot.isEmpty()) {
             return KEY_INTERCEPT_NONE;
         }
 
         QStringList releaseKeys;
-        QString keycodeString_RemoveMultiInput = QKeyMapper_Worker::getKeycodeStringRemoveMultiInput(keycodeString);
-        for (const QString &doublepress_key : std::as_const(pressedDoublePressKeysList)) {
-            QString key = doublepress_key;
-            key.chop(1);
-            if (key == keycodeString
-                || key == keycodeString_RemoveMultiInput) {
+        const QString keycodeString_RemoveMultiInput = QKeyMapper_Worker::getKeycodeStringRemoveMultiInput(keycodeString);
+        for (const QString &doublepress_key : std::as_const(pressedDoublePressKeysSnapshot)) {
+            if (matchesDoublePressOriginalKey(doublepress_key, keycodeString, keycodeString_RemoveMultiInput)) {
                 int keyproc = hookBurstAndLockProc(doublepress_key, keyupdown);
                 int findindex = doublePressOriginalKeysMap.value(doublepress_key, -1);
                 releaseKeys.append(doublepress_key);
@@ -18329,15 +19483,23 @@ int QKeyMapper_Worker::doublePressKeyProc(const QString &keycodeString, int keyu
             }
         }
 
-        for (const QString &key : releaseKeys) {
-            pressedDoublePressKeysList.removeAll(key);
-        }
-
-#ifdef DEBUG_LOGOUT_ON
         if (!releaseKeys.isEmpty()) {
-            qDebug() << "[doublePressKeyProc]" << releaseKeys << "KEY_UP pressedDoublePressKeysList ->" << pressedDoublePressKeysList;
-        }
+#ifdef DEBUG_LOGOUT_ON
+            QStringList updatedDoublePressKeysSnapshot;
 #endif
+            {
+                QMutexLocker locker(&s_PressedTimedKeysListMutex);
+                for (const QString &key : std::as_const(releaseKeys)) {
+                    pressedDoublePressKeysList.removeAll(key);
+                }
+#ifdef DEBUG_LOGOUT_ON
+                updatedDoublePressKeysSnapshot = pressedDoublePressKeysList;
+#endif
+            }
+#ifdef DEBUG_LOGOUT_ON
+            qDebug() << "[doublePressKeyProc]" << releaseKeys << "KEY_UP pressedDoublePressKeysList ->" << updatedDoublePressKeysSnapshot;
+#endif
+        }
     }
 
     return intercept;
@@ -18393,7 +19555,7 @@ void QKeyMapper_Worker::breakAllRunningKeySequence()
         SendInputTaskController *keyseq_break_controller = findSendInputTaskController(keyseq_orikey);
 
         if (keyseq_break_controller != Q_NULLPTR) {
-            const bool pauseActive = isKeySequencePauseActive(keyseq_break_controller);
+
 #ifdef DEBUG_LOGOUT_ON
             QString debugmessage = QString("\033[1;34m[breakAllRunningKeySequence] OriginalKey(%1) Running KeySequence breaked, task_stop_flag = INPUTSTOP_KEYSEQ\033[0m").arg(keyseq_orikey);
             qDebug().nospace().noquote() << "\033[1;34m" << debugmessage << "\033[0m";
@@ -18402,14 +19564,18 @@ void QKeyMapper_Worker::breakAllRunningKeySequence()
                 QMutexLocker locker(keyseq_break_controller->task_stop_mutex);
                 clearKeySequencePauseState(keyseq_break_controller);
                 keyseq_break_controller->task_threadpool->clear();
+                if (keyseq_break_controller->sequence) keyseq_break_controller->sequence->cancelled.storeRelease(1);
                 *keyseq_break_controller->task_stop_flag = INPUTSTOP_KEYSEQ;
                 keyseq_break_controller->task_stop_condition->wakeAll();
             }
 
-            mapLocker.unlock();
-            if (pauseActive) {
-                cleanupKeySequenceRuntimeState(keyseq_orikey);
+            if (keyseq_break_controller->task_stopping.loadAcquire() == 0
+                && keyseq_break_controller->task_threadpool != Q_NULLPTR) {
+                keyseq_break_controller->task_threadpool->start(new KeySequenceBreakCleanupTask(keyseq_orikey, *keyseq_break_controller));
             }
+
+            mapLocker.unlock();
+
         }
     }
 }
@@ -18433,7 +19599,7 @@ void QKeyMapper_Worker::breakRunningKeySequence(const QString &originalKey)
         return;
     }
 
-    const bool pauseActive = isKeySequencePauseActive(keyseq_break_controller);
+
 #ifdef DEBUG_LOGOUT_ON
     QString debugmessage = QString("\033[1;34m[breakRunningKeySequence] OriginalKey(%1) Running KeySequence breaked, task_stop_flag = INPUTSTOP_KEYSEQ\033[0m").arg(normalizedOriginalKey);
     qDebug().nospace().noquote() << "\033[1;34m" << debugmessage << "\033[0m";
@@ -18443,14 +19609,18 @@ void QKeyMapper_Worker::breakRunningKeySequence(const QString &originalKey)
         QMutexLocker locker(keyseq_break_controller->task_stop_mutex);
         clearKeySequencePauseState(keyseq_break_controller);
         keyseq_break_controller->task_threadpool->clear();
+        if (keyseq_break_controller->sequence) keyseq_break_controller->sequence->cancelled.storeRelease(1);
         *keyseq_break_controller->task_stop_flag = INPUTSTOP_KEYSEQ;
         keyseq_break_controller->task_stop_condition->wakeAll();
     }
 
-    mapLocker.unlock();
-    if (pauseActive) {
-        cleanupKeySequenceRuntimeState(normalizedOriginalKey);
+    if (keyseq_break_controller->task_stopping.loadAcquire() == 0
+        && keyseq_break_controller->task_threadpool != Q_NULLPTR) {
+        keyseq_break_controller->task_threadpool->start(new KeySequenceBreakCleanupTask(normalizedOriginalKey, *keyseq_break_controller));
     }
+
+    mapLocker.unlock();
+
 }
 
 void QKeyMapper_Worker::pauseRunningKeySequence(const QString &originalKey)
@@ -18640,6 +19810,7 @@ bool QKeyMapper_Worker::runCommand(const QString &cmdLine,
                                    int showCmd,
                                    const QString &verb)
 {
+    if (QkmAutomation::denyDemoEffect()) return false;
 #ifdef DEBUG_LOGOUT_ON
     qDebug().nospace().noquote()
         << "[runCommand] cmdLine=\"" << cmdLine
@@ -18810,10 +19981,25 @@ void QKeyMapper_Worker::onBurstKeyTimeOut(const QString burstKey, int mappingInd
     }
 }
 
-// Trigger a VButton entry by key name: sends KEY_DOWN + KEY_UP (or manages Lock state) for the matching row.
-// This is called from the VButton panel via a Qt::QueuedConnection signal invocation.
+bool QKeyMapper_Worker::queueVButtonKey(const QString &keyName, bool isKeyDown)
+{
+    if (QkmAutomation::denyDemoEffect()) return false;
+    auto work = QSharedPointer<SendInputWorkItem>::create();
+    if (s_MappingInputClosed.loadAcquire()) { return false; }
+    s_SourceReadAccess.observeRuntimeLifecycle();
+    return QMetaObject::invokeMethod(this, [this, keyName, isKeyDown, work] {
+        Q_UNUSED(work);
+        if (!m_sendInputTasksStopping && !s_MappingInputClosed.loadAcquire()) {
+            triggerVButtonKey(keyName, isKeyDown);
+        }
+    }, Qt::QueuedConnection);
+}
+
+// Process one queued VButton edge on the Worker thread.
 void QKeyMapper_Worker::triggerVButtonKey(const QString &keyName, bool isKeyDown)
 {
+    if (s_MappingInputClosed.loadAcquire()) { return; }
+    s_SourceReadAccess.observeRuntimeLifecycle();
     if (!QKeyMapper::KeyMappingDataList) {
         return;
     }
@@ -19016,7 +20202,7 @@ bool QKeyMapper_Worker::JoyStickKeysProc(QString keycodeString, int keyupdown, c
     bool returnFlag = false;
     int findindex = -1;
 
-    if (m_JoystickCapture) {
+    if (m_JoystickCapture && !s_MappingInputClosed.loadAcquire()) {
         returnFlag = (hookBurstAndLockProc(keycodeString, keyupdown) != KEY_PROC_NONE);
         findindex = QKeyMapper::findOriKeyInKeyMappingDataList(keycodeString);
     }
@@ -19026,7 +20212,7 @@ bool QKeyMapper_Worker::JoyStickKeysProc(QString keycodeString, int keyupdown, c
     bool displayswitch_detected = detectDisplaySwitchKey(keycodeString_nochanged, keyupdown);
     Q_UNUSED(mappingswitch_detected);
     Q_UNUSED(displayswitch_detected);
-    if (!m_JoystickCapture) {
+    if (!m_JoystickCapture || s_MappingInputClosed.loadAcquire()) {
         if (intercept == KEY_INTERCEPT_BLOCK_KEY_RECORD) {
             return true;
         }
@@ -19037,11 +20223,9 @@ bool QKeyMapper_Worker::JoyStickKeysProc(QString keycodeString, int keyupdown, c
     else {
         bool tabswitch_detected = detectMappingTableTabHotkeys(keycodeString_nochanged, keyupdown);
         Q_UNUSED(tabswitch_detected);
-        if (intercept == KEY_INTERCEPT_BLOCK) {
-            return true;
-        }
-        else if (intercept == KEY_INTERCEPT_LONGPRESS_HANDLED) {
-            return false;
+        bool blockTimedIntercept = false;
+        if (handleTimedInterceptBeforeCombination(keycodeString, keyupdown, intercept, blockTimedIntercept)) {
+            return blockTimedIntercept;
         }
     }
 
@@ -20194,28 +21378,33 @@ bool QKeyMapper_Worker::isCursorAtBottomRight()
 }
 #endif
 
-void QKeyMapper_Worker::clearAllBurstKeyTimersAndLockKeys()
+void QKeyMapper_Worker::clearAllBurstKeyTimersAndLockKeys(QList<MAP_KEYDATA> *keyMappingDataListToClear)
 {
+    QList<MAP_KEYDATA> *const targetKeyMappingDataList = (keyMappingDataListToClear != Q_NULLPTR)
+        ? keyMappingDataListToClear
+        : QKeyMapper::KeyMappingDataList;
     QList<QString> burstKeys;
     {
     QMutexLocker locker(&s_BurstKeyTimerMutex);
     burstKeys = s_BurstKeyTimerMap.keys();
     }
-    for (const QString &burstKey : std::as_const(burstKeys)) {
-        int findindex = QKeyMapper::findOriKeyInKeyMappingDataList(burstKey);
-        if (findindex >= 0) {
-            if (true == QKeyMapper::KeyMappingDataList->at(findindex).Lock) {
-                if (true == pressedLockKeysMap.contains(burstKey)){
-                    (*QKeyMapper::KeyMappingDataList)[findindex].LockState = LOCK_STATE_LOCKOFF;
-                    pressedLockKeysMap.remove(burstKey);
+    if (targetKeyMappingDataList != Q_NULLPTR) {
+        for (const QString &burstKey : std::as_const(burstKeys)) {
+            int findindex = QKeyMapper::findOriKeyInKeyMappingDataList(burstKey, targetKeyMappingDataList);
+            if (findindex >= 0) {
+                if (true == targetKeyMappingDataList->at(findindex).Lock) {
+                    if (true == pressedLockKeysMap.contains(burstKey)){
+                        (*targetKeyMappingDataList)[findindex].LockState = LOCK_STATE_LOCKOFF;
+                        pressedLockKeysMap.remove(burstKey);
 #ifdef DEBUG_LOGOUT_ON
-                    qDebug("[clearAllBurstKeyTimersAndLockKeys] Key \"%s\" KeyDown LockState -> OFF", burstKey.toStdString().c_str());
+                        qDebug("[clearAllBurstKeyTimersAndLockKeys] Key \"%s\" KeyDown LockState -> OFF", burstKey.toStdString().c_str());
 #endif
+                    }
                 }
-            }
 
-            // stopBurstKeyTimerForce(burstKey, findindex);
-            stopBurstKeyTimer(burstKey, findindex, QKeyMapper::KeyMappingDataList);
+                // stopBurstKeyTimerForce(burstKey, findindex);
+                stopBurstKeyTimer(burstKey, findindex, targetKeyMappingDataList);
+            }
         }
     }
 
@@ -20230,27 +21419,30 @@ void QKeyMapper_Worker::clearAllBurstKeyTimersAndLockKeys()
     }
 
     s_BurstKeyPressTimerMap.clear();
+    // A late timer can outlive its source selection; its missing row must not keep it alive.
+    qDeleteAll(s_BurstKeyTimerMap);
     s_BurstKeyTimerMap.clear();
     }
 
-    if (!s_isWorkerDestructing) {
-        for (int index = 0; index < QKeyMapper::KeyMappingDataList->size(); index++) {
-            (*QKeyMapper::KeyMappingDataList)[index].LockState = LOCK_STATE_LOCKOFF;
+    if (!s_isWorkerDestructing && targetKeyMappingDataList != Q_NULLPTR) {
+        for (int index = 0; index < targetKeyMappingDataList->size(); index++) {
+            (*targetKeyMappingDataList)[index].LockState = LOCK_STATE_LOCKOFF;
         }
     }
 }
 
 void QKeyMapper_Worker::clearAllPressedVirtualKeys()
 {
-    SendInputTaskController &controller = SendInputTask::s_GlobalSendInputTaskController;
+    const QStringList pressedVirtualKeysSnapshot = getPressedVirtualKeysListSnapshot();
+    SendInputTaskController controller = SendInputTask::s_GlobalSendInputTaskController;
     controller.sendvirtualkey_state = SENDVIRTUALKEY_STATE_FORCE;
-    for (const QString &virtualkeystr : std::as_const(pressedVirtualKeysList)) {
+    for (auto it = pressedVirtualKeysSnapshot.crbegin(); it != pressedVirtualKeysSnapshot.crend(); ++it) {
+        const QString &virtualkeystr = *it;
         QStringList mappingKeyList = QStringList() << virtualkeystr;
         QString original_key = QString(CLEAR_VIRTUALKEYS);
         // emit_sendInputKeysSignal_Wrapper(mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
         QKeyMapper_Worker::getInstance()->sendInputKeys(-1, mappingKeyList, KEY_UP, original_key, SENDMODE_FORCE_STOP, controller);
     }
-    controller.sendvirtualkey_state = SENDVIRTUALKEY_STATE_NORMAL;
 
     // QStringList pressedMappingOriginalKeys = pressedMappingKeysMap.keys();
 
@@ -20260,41 +21452,180 @@ void QKeyMapper_Worker::clearAllPressedVirtualKeys()
     // }
 }
 
-void QKeyMapper_Worker::clearPressedVirtualKeysOfMappingKeys(const QString &mappingkeys)
+void QKeyMapper_Worker::clearPressedVirtualKeysOfMappingKeys(const QString &mappingkeys, int rowindex,
+    SendInputTaskController rowController, QList<MAP_KEYDATA> *keyMappingDataList, quint64 ibInputGeneration)
 {
-    QStringList mappingKeyListToClear = splitMappingKeyString(mappingkeys, SPLIT_WITH_PLUS, true);
-
-//     QStringList pressedRealKeysListToCheck = pressedRealKeysListRemoveMultiInput;
-//     for (const QString &blockedKey : blockedKeysList) {
-//         pressedRealKeysListToCheck.removeAll(blockedKey);
-//     }
-//     QStringList pressedRealKeysListToCheckCopy = pressedRealKeysListToCheck;
-//     for (const QString &realkey : pressedRealKeysListToCheckCopy) {
-//         int findindex = QKeyMapper::findOriKeyInKeyMappingDataList(realkey);
-//         if (findindex >= 0 && !QKeyMapper::KeyMappingDataList->at(findindex).PassThrough) {
-//             pressedRealKeysListToCheck.removeAll(realkey);
-//         }
-//     }
-// #ifdef DEBUG_LOGOUT_ON
-//     qDebug().nospace() << "[clearPressedVirtualKeysOfMappingKeys] pressedRealKeysListToCheck -> " << pressedRealKeysListToCheck;
-// #endif
-
-    SendInputTaskController &controller = SendInputTask::s_GlobalSendInputTaskController;
-    controller.sendvirtualkey_state = SENDVIRTUALKEY_STATE_FORCE;
-    for (const QString &virtualkeystr : std::as_const(pressedVirtualKeysList)) {
-        if (mappingKeyListToClear.contains(virtualkeystr)
-            // && !pressedRealKeysListToCheck.contains(virtualkeystr)
-            ) {
-            QStringList mappingKeyList = QStringList() << virtualkeystr;
-            QString original_key = QString(CLEAR_VIRTUALKEYS);
-            // emit_sendInputKeysSignal_Wrapper(mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
-            QKeyMapper_Worker::getInstance()->sendInputKeys(-1, mappingKeyList, KEY_UP, original_key, SENDMODE_FORCE_STOP, controller);
-        }
-    }
-    controller.sendvirtualkey_state = SENDVIRTUALKEY_STATE_NORMAL;
+    clearPressedVirtualKeysOfMappingKeysImpl(mappingkeys, QStringList(), false, rowindex, rowController, keyMappingDataList, ibInputGeneration);
 }
 
-void QKeyMapper_Worker::clearAllNormalPressedMappingKeys(bool restart, QList<MAP_KEYDATA> *keyMappingDataListToCheck)
+void QKeyMapper_Worker::clearPressedVirtualKeysOfMappingKeysWithPendingKeys(const QString &mappingkeys, const QStringList &pendingPressedKeys, int rowindex,
+    SendInputTaskController rowController, QList<MAP_KEYDATA> *keyMappingDataList, quint64 ibInputGeneration)
+{
+    clearPressedVirtualKeysOfMappingKeysImpl(mappingkeys, pendingPressedKeys, true, rowindex, rowController, keyMappingDataList, ibInputGeneration);
+}
+
+void QKeyMapper_Worker::clearPressedVirtualKeysOfMappingKeysImpl(const QString &mappingkeys, const QStringList &pendingPressedKeys, bool limitToPendingKeys, int rowindex,
+    SendInputTaskController rowController, QList<MAP_KEYDATA> *keyMappingDataList, quint64 ibInputGeneration)
+{
+    const bool hasRowData = (keyMappingDataList && rowindex >= 0 && rowindex < keyMappingDataList->size());
+    const int sendMethod = hasRowData ? keyMappingDataList->at(rowindex).SendMappingKeyMethod : SENDMAPPINGKEY_METHOD_SENDINPUT;
+    if (hasRowData && sendMethod == SENDMAPPINGKEY_METHOD_SENDMESSAGE) return;
+    QStringList mappingKeyListToClear = splitMappingKeyString(mappingkeys, SPLIT_WITH_PLUS, true);
+    if (mappingKeyListToClear.isEmpty()) {
+        return;
+    }
+
+    if (hasRowData && sendMethod == SENDMAPPINGKEY_METHOD_IBINPUT) {
+        // A native KEY_UP cannot clear the selected driver's retained report,
+        // and IBInput driver events bypass pressedVirtualKeysList (dwExtraInfo == 0).
+        // Driver feedback has no original dwExtraInfo; its real-key echo is not a release ownership test.
+        rowController.sendvirtualkey_state = SENDVIRTUALKEY_STATE_FORCE;
+        for (auto it = mappingKeyListToClear.crbegin(); it != mappingKeyListToClear.crend(); ++it) {
+            const QString &key = *it;
+            if ((VirtualKeyCodeMap.contains(key) || VirtualMouseButtonMap.contains(key))
+                && (!limitToPendingKeys || pendingPressedKeys.contains(key))
+                && !isPressedMappingKeysContains(key)) {
+                sendInputKeys(rowindex, QStringList{key}, KEY_UP, QString(CLEAR_VIRTUALKEYS),
+                    SENDMODE_FORCE_STOP, rowController, keyMappingDataList, ibInputGeneration);
+            }
+        }
+        return;
+    }
+
+#if defined(FAKERINPUT_SUPPORT) && !defined(FAKERINPUT_EXTRAINFO)
+    if (hasRowData && sendMethod == SENDMAPPINGKEY_METHOD_FAKERINPUT) {
+        // Local HID reports identify this backend's holds, not device readback or physical-key ownership.
+        // Native control keys retain the accepted-DOWN and real-key safeguards even before their Hook echo.
+        rowController.sendvirtualkey_state = SENDVIRTUALKEY_STATE_FORCE;
+        SendInputTaskController fallbackController = SendInputTask::s_GlobalSendInputTaskController;
+        fallbackController.activeSequence = rowController.activeSequence;
+        fallbackController.sendvirtualkey_state = SENDVIRTUALKEY_STATE_FORCE;
+        const QStringList pressedVirtualKeysSnapshot = getPressedVirtualKeysListSnapshot();
+        for (auto it = mappingKeyListToClear.crbegin(); it != mappingKeyListToClear.crend(); ++it) {
+            const QString &key = *it;
+            if ((!VirtualKeyCodeMap.contains(key) && !VirtualMouseButtonMap.contains(key))
+                || (limitToPendingKeys && !pendingPressedKeys.contains(key))
+                || isPressedMappingKeysContains(key)) {
+                continue;
+            }
+            if (isFakerInputVirtualKeyInReport(key)) {
+                sendInputKeys(rowindex, QStringList{key}, KEY_UP, QString(CLEAR_VIRTUALKEYS),
+                    SENDMODE_FORCE_STOP, rowController, keyMappingDataList, ibInputGeneration);
+            }
+            else if (VirtualKeyCodeMap.contains(key) && isNativeControlKey(VirtualKeyCodeMap.value(key).KeyCode)
+                && (pressedVirtualKeysSnapshot.contains(key) || pendingPressedKeys.contains(key))
+                && !isPressedRealKeysRemoveMultiInputContains(key)) {
+                sendInputKeys(-1, QStringList{key}, KEY_UP, QString(CLEAR_VIRTUALKEYS),
+                    SENDMODE_FORCE_STOP, fallbackController, keyMappingDataList, ibInputGeneration);
+            }
+        }
+        return;
+    }
+#endif
+
+    QStringList pressedVirtualKeysSnapshot = getPressedVirtualKeysListSnapshot();
+    for (const QString &pendingKey : pendingPressedKeys) {
+        if (!pendingKey.isEmpty() && !pressedVirtualKeysSnapshot.contains(pendingKey)) {
+            pressedVirtualKeysSnapshot.append(pendingKey);
+        }
+    }
+
+    SendInputTaskController controller = SendInputTask::s_GlobalSendInputTaskController;
+    controller.activeSequence = rowController.activeSequence;
+    controller.sendvirtualkey_state = SENDVIRTUALKEY_STATE_FORCE;
+    for (auto it = pressedVirtualKeysSnapshot.crbegin(); it != pressedVirtualKeysSnapshot.crend(); ++it) {
+        const QString &virtualkeystr = *it;
+        if (mappingKeyListToClear.contains(virtualkeystr)
+            && (!limitToPendingKeys || pendingPressedKeys.contains(virtualkeystr))
+            && !isPressedMappingKeysContains(virtualkeystr) && !isPressedRealKeysRemoveMultiInputContains(virtualkeystr)) {
+            QStringList mappingKeyList = QStringList() << virtualkeystr;
+            QString original_key = QString(CLEAR_VIRTUALKEYS);
+            QKeyMapper_Worker::getInstance()->sendInputKeys(-1, mappingKeyList, KEY_UP, original_key, SENDMODE_FORCE_STOP, controller, keyMappingDataList, ibInputGeneration);
+        }
+    }
+}
+
+void QKeyMapper_Worker::cleanupInterruptedKeySequenceState(const QString &normalizedOriginalKey, int rowindex, QList<MAP_KEYDATA> *keyMappingDataList, quint64 ibInputGeneration, const QSharedPointer<KeySequenceContext> &sequence)
+{
+    if (ibInputGeneration != qkmCurrentIbInputGeneration()) return;
+    const QString canonicalOriginalKey = normalizeRunningKeySequenceOriginalKey(normalizedOriginalKey);
+    if (canonicalOriginalKey.isEmpty()) {
+        return;
+    }
+
+    const bool wasRunning = isRunningKeySequenceOriginalKey(canonicalOriginalKey);
+    const QString keySequencePrefix = canonicalOriginalKey + ":" + KEYSEQUENCE_STR;
+    QStringList removedMappingKeys;
+    bool removedAnyEntry = false;
+    {
+        QMutexLocker locker(&s_PressedMappingKeysMapMutex);
+        for (auto it = pressedMappingKeysMap.begin(); it != pressedMappingKeysMap.end(); ) {
+            const QString &mapKey = it.key();
+            if (mapKey == canonicalOriginalKey || mapKey.startsWith(keySequencePrefix)) {
+                for (const QString &mappingSegment : std::as_const(it.value())) {
+                    if (!mappingSegment.isEmpty() && !removedMappingKeys.contains(mappingSegment)) {
+                        removedMappingKeys.append(mappingSegment);
+                    }
+                }
+                it = pressedMappingKeysMap.erase(it);
+                removedAnyEntry = true;
+            }
+            else {
+                ++it;
+            }
+        }
+    }
+
+    if (removedAnyEntry) {
+        QList<MAP_KEYDATA> *targetKeyMappingDataList = keyMappingDataList;
+        if (targetKeyMappingDataList == Q_NULLPTR) {
+            targetKeyMappingDataList = QKeyMapper::KeyMappingDataList;
+        }
+
+        int resolvedRowIndex = rowindex;
+        if (resolvedRowIndex < 0 && targetKeyMappingDataList != Q_NULLPTR) {
+            resolvedRowIndex = QKeyMapper::findOriKeyInKeyMappingDataList(canonicalOriginalKey, targetKeyMappingDataList);
+        }
+
+        if (targetKeyMappingDataList != Q_NULLPTR
+            && resolvedRowIndex >= 0
+            && resolvedRowIndex < targetKeyMappingDataList->size()
+            && targetKeyMappingDataList->at(resolvedRowIndex).FloatingButton_Enable) {
+            emit updateFloatingButtonPressedState_Signal(resolvedRowIndex, false);
+        }
+
+        const QString combinedMappingKeys = removedMappingKeys.join(SEPARATOR_PLUS);
+        if (!combinedMappingKeys.isEmpty()) {
+            SendInputTaskController cleanupController = SendInputTask::s_GlobalSendInputTaskController;
+            cleanupController.activeSequence = sequence;
+            if (sequence) clearPressedVirtualKeysOfMappingKeysWithPendingKeys(combinedMappingKeys, sequence->heldKeys,
+                resolvedRowIndex, cleanupController, targetKeyMappingDataList, ibInputGeneration);
+            else clearPressedVirtualKeysOfMappingKeys(combinedMappingKeys, resolvedRowIndex, cleanupController, targetKeyMappingDataList, ibInputGeneration);
+
+#if defined(FAKERINPUT_SUPPORT) && defined(FAKERINPUT_EXTRAINFO)
+            const bool useFakerInput = (targetKeyMappingDataList != Q_NULLPTR
+                && resolvedRowIndex >= 0
+                && resolvedRowIndex < targetKeyMappingDataList->size()
+                && targetKeyMappingDataList->at(resolvedRowIndex).SendMappingKeyMethod == SENDMAPPINGKEY_METHOD_FAKERINPUT);
+            if (useFakerInput) {
+                const QStringList mappingKeyListToClear = splitMappingKeyString(combinedMappingKeys, SPLIT_WITH_PLUS, true);
+                for (auto it = mappingKeyListToClear.crbegin(); it != mappingKeyListToClear.crend(); ++it) {
+                    const QString &mappingkey = *it;
+                    if (QKeyMapper_Worker::VirtualKeyCodeMap.contains(mappingkey)
+                        && !isPressedMappingKeysContains(mappingkey) && !isPressedRealKeysRemoveMultiInputContains(mappingkey)) {
+                        V_KEYCODE vkeycode = QKeyMapper_Worker::VirtualKeyCodeMap.value(mappingkey);
+                        FakerInputClient_sendKeyboardInput(vkeycode.KeyCode, vkeycode.ExtenedFlag, KEY_UP, 0);
+                    }
+                }
+            }
+#endif
+        }
+    }
+
+    if (removedAnyEntry || wasRunning) cleanupKeySequenceRuntimeState(canonicalOriginalKey, keyMappingDataList);
+}
+
+void QKeyMapper_Worker::clearAllNormalPressedMappingKeys(bool restart, QList<MAP_KEYDATA> *keyMappingDataListToCheck, QList<MAP_KEYDATA> *keyMappingDataListToClear)
 {
     QHash<QString, QStringList> pressedMappingKeysMapCopy;
     {
@@ -20313,7 +21644,12 @@ void QKeyMapper_Worker::clearAllNormalPressedMappingKeys(bool restart, QList<MAP
     qDebug().nospace().noquote() << "\033[1;34m[clearAllNormalPressedMappingKeys] Current pressedMappingKeysMap -> " << pressedMappingKeysMap <<"\033[0m";
 #endif
 
-    QList<MAP_KEYDATA> *KeyMappingDataList_ToClear = QKeyMapper::KeyMappingDataList;
+    QList<MAP_KEYDATA> *KeyMappingDataList_ToClear = (keyMappingDataListToClear != Q_NULLPTR)
+        ? keyMappingDataListToClear
+        : QKeyMapper::KeyMappingDataList;
+    if (KeyMappingDataList_ToClear == Q_NULLPTR) {
+        return;
+    }
 
     QList<int> clearedRowIndexList;
     QStringList pressedOriginalKeys = pressedMappingKeysMapCopy.keys();
@@ -20338,7 +21674,7 @@ void QKeyMapper_Worker::clearAllNormalPressedMappingKeys(bool restart, QList<MAP
                 }
                 QStringList pure_mappingKeys = KeyMappingDataList_ToClear->at(findindex).Pure_MappingKeys;
                 for (const QString &keycodeString : std::as_const(pure_mappingKeys)) {
-                    if (pressedVirtualKeysList.contains(keycodeString)) {
+                    if (isPressedVirtualKeysContains(keycodeString)) {
 #ifdef DEBUG_LOGOUT_ON
                         QString debugmessage = QString("[clearAllNormalPressedMappingKeys] VirtualKey \"%1\" of OriginalKey(%2) is still pressed down on Mapping stop, send KEY_UP to clear directly.").arg(keycodeString, real_originalkey);
                         qDebug().nospace().noquote() << "\033[1;34m" << debugmessage << "\033[0m";
@@ -20349,7 +21685,7 @@ void QKeyMapper_Worker::clearAllNormalPressedMappingKeys(bool restart, QList<MAP
                         else {
                             QKeyMapper_Worker::getInstance()->sendSpecialVirtualKey(keycodeString, KEY_UP);
                         }
-                        pressedVirtualKeysList.removeAll(keycodeString);
+                        removePressedVirtualKey(keycodeString);
                     }
                 }
                 cleared = true;
@@ -20373,7 +21709,7 @@ void QKeyMapper_Worker::clearAllNormalPressedMappingKeys(bool restart, QList<MAP
 
 #ifdef DEBUG_LOGOUT_ON
     qDebug().nospace().noquote() << "\033[1;34m[clearAllNormalPressedMappingKeys] Cleared pressedMappingKeysMap -> " << pressedMappingKeysMap <<"\033[0m";
-    qDebug().nospace().noquote() << "\033[1;34m[clearAllNormalPressedMappingKeys] Cleared pressedVirtualKeysList -> " << pressedVirtualKeysList <<"\033[0m";
+    qDebug().nospace().noquote() << "\033[1;34m[clearAllNormalPressedMappingKeys] Cleared pressedVirtualKeysList -> " << getPressedVirtualKeysListSnapshot() <<"\033[0m";
     qDebug().nospace().noquote() << "\033[1;34m[clearAllNormalPressedMappingKeys] clearedRowIndexList -> " << clearedRowIndexList <<"\033[0m";
 #endif
 
@@ -20421,6 +21757,7 @@ void QKeyMapper_Worker::clearCustomKeyFlags(bool restart)
 
 void QKeyMapper_Worker::clearAllPressedRealCombinationKeys()
 {
+    QMutexLocker locker(&s_PressedRealKeysListMutex);
     QStringList newPressedRealKeysList;
     for (const QString& key : std::as_const(pressedRealKeysList)) {
         if (false == key.contains(SEPARATOR_PLUS)) {
@@ -20470,7 +21807,7 @@ void QKeyMapper_Worker::collectExchangeKeysList()
     }
 }
 
-bool QKeyMapper_Worker::isPressedMappingKeysContains(QString &key)
+bool QKeyMapper_Worker::isPressedMappingKeysContains(const QString &key)
 {
     bool pressedmappingkeys_isempty = false;
     {
@@ -20490,7 +21827,7 @@ bool QKeyMapper_Worker::isPressedMappingKeysContains(QString &key)
 
     for (const QStringList &mappingkeys : std::as_const(remainPressedMappingKeys)){
         for (const QString &mapkey : std::as_const(mappingkeys)){
-            if (mapkey == key) {
+            if (mapkey == key || splitMappingKeyString(mapkey, SPLIT_WITH_PLUS, true).contains(key)) {
                 result = true;
                 break;
             }
@@ -20543,11 +21880,10 @@ void QKeyMapper_Worker::clearGlobalSendInputTaskControllerThreadPool()
 
 void QKeyMapper_Worker::releasePressedRealKeysOfOriginalKeys(void)
 {
-    if (pressedRealKeysListRemoveMultiInput.isEmpty()) {
+    QStringList pressedRealKeysListToCheck = getPressedRealKeysListRemoveMultiInputSnapshot();
+    if (pressedRealKeysListToCheck.isEmpty()) {
         return;
     }
-
-    QStringList pressedRealKeysListToCheck = pressedRealKeysListRemoveMultiInput;
 
     QStringList keycodeStringListToRelease;
     for (const MAP_KEYDATA &keymapdata : std::as_const(*QKeyMapper::KeyMappingDataList)) {
@@ -20729,16 +22065,18 @@ int QKeyMapper_Worker::makeKeySequenceInputarray(QStringList &keyseq_list, INPUT
 }
 #endif
 
-void QKeyMapper_Worker::sendKeySequenceList(QStringList &keyseq_list, QString &original_key, int sendmode, int sendvirtualkey_state)
+void QKeyMapper_Worker::sendKeySequenceList(QStringList &keyseq_list, QString &original_key, int sendmode, int sendvirtualkey_state, QList<MAP_KEYDATA> *keyMappingDataList, const QSharedPointer<KeySequenceContext> &sequence)
 {
+    if (sequence && sequence->cancelled.loadAcquire()) return;
 #ifdef DEBUG_LOGOUT_ON
     qDebug().nospace().noquote() << "[sendKeySequenceList]" << " original_key(" << original_key << "), sendmode(" << sendmode << ")";
 #endif
 
-    int findindex = QKeyMapper::findOriKeyInKeyMappingDataList(original_key);
+    if (keyMappingDataList == Q_NULLPTR) { keyMappingDataList = QKeyMapper::KeyMappingDataList; }
+    int findindex = QKeyMapper::findOriKeyInKeyMappingDataList(original_key, keyMappingDataList);
     if (sendmode == SENDMODE_NORMAL) {
         if (findindex >= 0) {
-            int repeat_mode = QKeyMapper::KeyMappingDataList->at(findindex).RepeatMode;
+            int repeat_mode = keyMappingDataList->at(findindex).RepeatMode;
             if (repeat_mode != REPEAT_MODE_NONE) {
                 sendvirtualkey_state = SENDVIRTUALKEY_STATE_KEYSEQ_REPEAT;
 #ifdef DEBUG_LOGOUT_ON
@@ -20752,6 +22090,10 @@ void QKeyMapper_Worker::sendKeySequenceList(QStringList &keyseq_list, QString &o
     int index = 1;
     int size = keyseq_list.size();
     for (const QString &keyseq : std::as_const(keyseq_list)){
+        if (sequence && sequence->cancelled.loadAcquire()) {
+            cleanupInterruptedKeySequenceState(original_key, findindex, keyMappingDataList, sequence->ibGeneration, sequence);
+            return;
+        }
         QStringList mappingKeyList = QStringList() << keyseq;
 
         if (sendmode == SENDMODE_KEYSEQ_HOLDDOWN) {
@@ -20760,8 +22102,8 @@ void QKeyMapper_Worker::sendKeySequenceList(QStringList &keyseq_list, QString &o
         /* Add for KeySequenceHoldDown >>> */
         if (sendmode == SENDMODE_KEYSEQ_HOLDDOWN && index == size) {
             QString original_key_forKeySeq = original_key + ":" + KEYSEQUENCE_STR + HOLDDOWN_STR;
-            emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key_forKeySeq, SENDMODE_KEYSEQ_HOLDDOWN, sendvirtualkey_state);
-            emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key_forKeySeq, SENDMODE_KEYSEQ_HOLDDOWN, sendvirtualkey_state);
+            emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key_forKeySeq, SENDMODE_KEYSEQ_HOLDDOWN, sendvirtualkey_state, keyMappingDataList, sequence);
+            emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key_forKeySeq, SENDMODE_KEYSEQ_HOLDDOWN, sendvirtualkey_state, keyMappingDataList, sequence);
         }
         else {
             QStringList runningKeysSnapshot;
@@ -20785,8 +22127,8 @@ void QKeyMapper_Worker::sendKeySequenceList(QStringList &keyseq_list, QString &o
             //     emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key_forKeySeq, SENDMODE_KEYSEQ_NORMAL, sendvirtualkey_state);
             //     emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key_forKeySeq, SENDMODE_KEYSEQ_NORMAL, sendvirtualkey_state);
             // }
-            emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key_forKeySeq, SENDMODE_KEYSEQ_NORMAL, sendvirtualkey_state);
-            emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key_forKeySeq, SENDMODE_KEYSEQ_NORMAL, sendvirtualkey_state);
+            emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key_forKeySeq, SENDMODE_KEYSEQ_NORMAL, sendvirtualkey_state, keyMappingDataList, sequence);
+            emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key_forKeySeq, SENDMODE_KEYSEQ_NORMAL, sendvirtualkey_state, keyMappingDataList, sequence);
         }
         /* Add for KeySequenceHoldDown <<< */
 
@@ -20821,6 +22163,7 @@ QKeyMapper_Hook_Proc::~QKeyMapper_Hook_Proc()
 
 void QKeyMapper_Hook_Proc::HookProcThreadStarted()
 {
+    if (QkmAutomation::denyDemoEffect()) return;
 #ifdef DEBUG_LOGOUT_ON
     qDebug("[HookProcThreadStarted] currentThread -> Name:%s, ID:0x%08X", QThread::currentThread()->objectName().toLatin1().constData(), QThread::currentThreadId());
 #endif
@@ -20894,6 +22237,11 @@ void QKeyMapper_Hook_Proc::HookProcThreadFinished()
 #ifdef DEBUG_LOGOUT_ON
     qInfo("[SetHookProc] HookProcThreadFinished() Keyboard Hook & Mouse Hook Stopped.");
 #endif
+}
+
+void QKeyMapper_Hook_Proc::reachInputFence(quint64 generation)
+{
+    if (generation != 0) { emit inputFenceReached_Signal(generation); }
 }
 
 void QKeyMapper_Hook_Proc::onSetHookProcKeyHook()
@@ -21204,7 +22552,7 @@ QString getRealOriginalKey(const QString &original_key)
     return original_key.left(original_key.indexOf(":"));
 }
 
-QStringList expandRepeatKeys(const QStringList &inputKeys, int nesting_level, bool skipOnlyOnce)
+QStringList expandRepeatKeys(const QStringList &inputKeys, int nesting_level, bool skipOnlyOnce, bool collectOnly)
 {
     // Check nesting level limit
     if (nesting_level > WRAPPER_NESTING_LEVEL_MAX) {
@@ -21241,10 +22589,10 @@ QStringList expandRepeatKeys(const QStringList &inputKeys, int nesting_level, bo
 
             // Recursively expand any nested Repeat in the inner content
             // Note: Macro expansion should be done before calling expandRepeatKeys
-            QStringList expandedInnerKeys = expandRepeatKeys(innerKeys, nesting_level + 1, skipOnlyOnce);
+            QStringList expandedInnerKeys = expandRepeatKeys(innerKeys, nesting_level + 1, skipOnlyOnce, collectOnly);
 
             // Append the expanded inner keys repeat_count times
-            for (int i = 0; i < repeat_count; ++i) {
+            for (int i = 0; i < (collectOnly ? 1 : repeat_count); ++i) {
                 result.append(expandedInnerKeys);
             }
 
@@ -21278,10 +22626,10 @@ QStringList expandRepeatKeys(const QStringList &inputKeys, int nesting_level, bo
             QStringList innerKeys = splitMappingKeyString(onlyonce_content, SPLIT_WITH_NEXT);
 
             // Recursively expand any nested Repeat/OnlyOnce in the inner content
-            QStringList expandedInnerKeys = expandRepeatKeys(innerKeys, nesting_level + 1, skipOnlyOnce);
+            QStringList expandedInnerKeys = expandRepeatKeys(innerKeys, nesting_level + 1, skipOnlyOnce, collectOnly);
 
             // Append the expanded inner keys only for the first cycle
-            for (int i = 0; i < onlyonce_count; ++i) {
+            for (int i = 0; i < (collectOnly ? 1 : onlyonce_count); ++i) {
                 result.append(expandedInnerKeys);
             }
 
@@ -21296,10 +22644,11 @@ QStringList expandRepeatKeys(const QStringList &inputKeys, int nesting_level, bo
         }
     }
 
+    if (collectOnly) result.removeDuplicates();
     return result;
 }
 
-QStringList expandMacroKeys(const QStringList &inputKeys, int nesting_level, QSet<QString> *expandingMacros, bool skipOnlyOnce)
+QStringList expandMacroKeys(const QStringList &inputKeys, int nesting_level, QSet<QString> *expandingMacros, bool skipOnlyOnce, bool collectOnly)
 {
     // Check nesting level limit to prevent deeply nested recursion
     if (nesting_level > WRAPPER_NESTING_LEVEL_MAX) {
@@ -21387,16 +22736,16 @@ QStringList expandMacroKeys(const QStringList &inputKeys, int nesting_level, QSe
             QStringList macroKeys = splitMappingKeyString(macroContent, SPLIT_WITH_NEXT);
 
             // Recursively expand any nested Macro in the macro content
-            QStringList expandedMacroKeys = expandMacroKeys(macroKeys, nesting_level + 1, expandingMacros, skipOnlyOnce);
+            QStringList expandedMacroKeys = expandMacroKeys(macroKeys, nesting_level + 1, expandingMacros, skipOnlyOnce, collectOnly);
 
             // Remove current macro from the expanding set after recursion completes
             expandingMacros->remove(macroIdentifier);
 
             // Also expand any Repeat{...}x... patterns in the expanded macro keys
-            expandedMacroKeys = expandRepeatKeys(expandedMacroKeys, 0, skipOnlyOnce);
+            expandedMacroKeys = expandRepeatKeys(expandedMacroKeys, 0, skipOnlyOnce, collectOnly);
 
             // Append the expanded macro keys repeatCount times
-            for (int i = 0; i < repeatCount; ++i) {
+            for (int i = 0; i < (collectOnly ? 1 : repeatCount); ++i) {
                 result.append(expandedMacroKeys);
             }
 
@@ -21413,64 +22762,92 @@ QStringList expandMacroKeys(const QStringList &inputKeys, int nesting_level, QSe
         }
     }
 
+    if (collectOnly) result.removeDuplicates();
     return result;
 }
 
-SendInputTask::SendInputTask(int rowindex, const QStringList &inputKeys, int keyupdown, const QString &original_key, int sendmode, int sendvirtualkey_state, QList<MAP_KEYDATA> *keyMappingDataList) :
+SendInputTask::SendInputTask(int rowindex, const QStringList &inputKeys, int keyupdown, const QString &original_key, int sendmode, int sendvirtualkey_state, QList<MAP_KEYDATA> *keyMappingDataList, quint64 ibInputGeneration, const QSharedPointer<KeySequenceContext> &sequence) :
     m_rowindex(rowindex),
     m_inputKeys(inputKeys),
     m_keyupdown(keyupdown),
     m_original_key(original_key),
     m_real_originalkey(original_key),
     m_sendmode(sendmode),
-    m_sendvirtualkey_state(sendvirtualkey_state)
+    m_sendvirtualkey_state(sendvirtualkey_state),
+    m_ibInputGeneration(ibInputGeneration),
+    m_sequence(sequence)
 {
+    QKeyMapper_Worker::s_SourceReadAccess.observeRuntimeLifecycle();
+
+    if (sequence) { m_ibInputSnapshot = sequence->snapshot; }
+    else if (ibInputGeneration) { QMutexLocker lock(ibInputSnapshotMutex()); m_ibInputSnapshot=*ibInputSnapshot(); }
     // Set the real original key
     m_real_originalkey = getRealOriginalKey(original_key);
 
     // Save current mapping table pointer to avoid array bounds issues during tab switching
-    if (keyMappingDataList != Q_NULLPTR) {
-        m_keyMappingDataList = keyMappingDataList;
-    }
+    if (m_ibInputSnapshot) m_keyMappingDataList=m_ibInputSnapshot.data();
+    else m_keyMappingDataList = sequence ? sequence->source : (keyMappingDataList ? keyMappingDataList : QKeyMapper::KeyMappingDataList);
 
     {
         // Lock the map access mutex
         QMutexLocker mapLocker(&s_SendInputTaskControllerMapMutex);
 
-        // Check if the Controller for this original key already exists
-        if (!s_SendInputTaskControllerMap.contains(m_real_originalkey)) {
-            // Create a new Controller struct and insert it into the map
-            SendInputTaskController controller;
-            controller.task_threadpool = new QThreadPool();
-            controller.task_threadpool->setMaxThreadCount(1);
-            controller.task_stop_mutex = new QMutex();
-            controller.task_stop_condition = new QWaitCondition();
-            controller.task_stop_flag = new QAtomicInt(INPUTSTOP_NONE);
-            controller.task_pause_state = new QAtomicInt(KEYSEQUENCE_PAUSE_STATE_NONE);
-            controller.sendvirtualkey_state = SENDVIRTUALKEY_STATE_NORMAL;
-            controller.task_rowindex = INITIAL_ROW_INDEX;
-            controller.task_keyup_sent = false;
-            s_SendInputTaskControllerMap.insert(m_real_originalkey, controller);
-        }
-        else {
-            SendInputTaskController *controller = Q_NULLPTR;
-            controller = &s_SendInputTaskControllerMap[m_real_originalkey];
-            if (keyupdown == KEY_UP) {
-                controller->task_keyup_sent = true;
-            }
-            else {
-                controller->task_keyup_sent = false;
+        auto &controller = ensureSendInputTaskController(m_real_originalkey);
+        controller.task_keyup_sent = keyupdown == KEY_UP;
+        const bool isSequenceStep = original_key.contains(":" + QString(KEYSEQUENCE_STR));
+        const bool root = isKeySequence(inputKeys) && !isSequenceStep;
+        const bool isSequenceTask = (sendmode != SENDMODE_FORCE_STOP)
+            && (isSequenceStep || root || sendmode == SENDMODE_KEYSEQ_REPEAT);
+        if (!m_sequence && keyupdown == KEY_DOWN && sendmode != SENDMODE_KEYSEQ_REPEAT
+            && (root || isSequenceStep)) {
+            if (root || !controller.sequence) {
+                m_sequence = sequenceContext(rowindex, m_keyMappingDataList, ibInputGeneration);
+                controller.sequence = m_sequence;
             }
         }
+        if (!m_sequence && isSequenceTask) m_sequence = controller.sequence;
     }
 }
 
 void SendInputTask::run()
 {
-    // Retrieve the controller for m_real_originalkey
-    SendInputTaskController *controller = Q_NULLPTR;
-    controller = &s_SendInputTaskControllerMap[m_real_originalkey];
+    if (QkmAutomation::denyDemoEffect()) return;
+    SendInputTaskController *controller = nullptr;
+    QSharedPointer<KeySequenceContext> previous;
+    {
+        QMutexLocker mapLocker(&s_SendInputTaskControllerMapMutex);
+        controller = findSendInputTaskController(m_real_originalkey);
+        if (!controller || m_ibInputGeneration != qkmCurrentIbInputGeneration()) return;
+        if (m_sequence && m_keyupdown == KEY_DOWN
+            && (m_sequence->cancelled.loadAcquire() || controller->sequence != m_sequence)) return;
+        if (m_sequence && m_keyupdown == KEY_UP && controller->activeSequence != m_sequence) return;
+        if (m_sequence && controller->activeSequence != m_sequence) {
+            previous = controller->activeSequence;
+            controller->activeSequence = m_sequence;
+        }
+    }
+    if (previous && previous->cancelled.loadAcquire()) {
+        QKeyMapper_Worker::getInstance()->cleanupInterruptedKeySequenceState(
+            m_real_originalkey, previous->row, previous->source, previous->ibGeneration, previous);
+        QMutexLocker mapLocker(&s_SendInputTaskControllerMapMutex);
+        if (!m_sequence->cancelled.loadAcquire() && controller->sequence == m_sequence) {
+            controller->task_stop_flag->testAndSetOrdered(INPUTSTOP_KEYSEQ, INPUTSTOP_NONE);
+            if (m_keyupdown == KEY_DOWN && m_sendmode != SENDMODE_KEYSEQ_REPEAT && isKeySequence(m_inputKeys)
+                && m_keyMappingDataList && m_rowindex >= 0 && m_rowindex < m_keyMappingDataList->size()
+                && m_keyMappingDataList->at(m_rowindex).RepeatMode == REPEAT_MODE_BYTIMES)
+                QKeyMapper_Worker::s_KeySequenceRepeatCount[m_real_originalkey] = 0;
+        }
+    }
     if (m_keyupdown == KEY_DOWN && controller->task_stopping.loadAcquire()) {
+        return;
+    }
+    if (m_sequence && m_keyupdown == KEY_UP && m_sequence->cancelled.loadAcquire()) {
+        QKeyMapper_Worker::getInstance()->cleanupInterruptedKeySequenceState(
+            m_real_originalkey, m_rowindex, m_keyMappingDataList, m_ibInputGeneration, m_sequence);
+        QMutexLocker mapLocker(&s_SendInputTaskControllerMapMutex);
+        if (controller->sequence == m_sequence
+            || (controller->sequence && !controller->sequence->cancelled.loadAcquire()))
+            controller->task_stop_flag->testAndSetOrdered(INPUTSTOP_KEYSEQ, INPUTSTOP_NONE);
         return;
     }
 
@@ -21488,9 +22865,19 @@ void SendInputTask::run()
 
     if (waitForKeySequencePauseToClear(controller, m_original_key, m_keyupdown)) {
         clearKeySequencePauseState(controller);
-        *controller->task_stop_flag = INPUTSTOP_NONE;
+        const bool keySeqInterrupted = (controller->task_stop_flag != Q_NULLPTR
+            && controller->task_stop_flag->loadAcquire() == INPUTSTOP_KEYSEQ);
+        if (controller->task_stop_flag != Q_NULLPTR) {
+            controller->task_stop_flag->testAndSetOrdered(INPUTSTOP_KEYSEQ, INPUTSTOP_NONE);
+        }
         controller->sendvirtualkey_state = SENDVIRTUALKEY_STATE_NORMAL;
         controller->task_rowindex = INITIAL_ROW_INDEX;
+        if (keySeqInterrupted && controller->task_stopping.loadAcquire() == 0) {
+            QKeyMapper_Worker *worker = QKeyMapper_Worker::getInstance();
+            if (worker != Q_NULLPTR) {
+                worker->cleanupInterruptedKeySequenceState(m_real_originalkey, m_rowindex, m_keyMappingDataList, m_ibInputGeneration, m_sequence);
+            }
+        }
         return;
     }
 
@@ -21517,7 +22904,13 @@ void SendInputTask::run()
     else if (m_sendvirtualkey_state == SENDVIRTUALKEY_STATE_FORCE) {
         controller->sendvirtualkey_state = SENDVIRTUALKEY_STATE_FORCE;
     }
-    QKeyMapper_Worker::getInstance()->sendInputKeys(m_rowindex, m_inputKeys, m_keyupdown, m_original_key, m_sendmode, *controller, m_keyMappingDataList);
+    SendInputTaskController context;
+    {
+        QMutexLocker mapLocker(&s_SendInputTaskControllerMapMutex);
+        context = *controller;
+        context.activeSequence = m_sequence;
+    }
+    QKeyMapper_Worker::getInstance()->sendInputKeys(m_rowindex, m_inputKeys, m_keyupdown, m_original_key, m_sendmode, context, m_keyMappingDataList, m_ibInputGeneration);
     controller->sendvirtualkey_state = SENDVIRTUALKEY_STATE_NORMAL;
     controller->task_rowindex = INITIAL_ROW_INDEX;
 
@@ -21552,6 +22945,16 @@ void SendInputTask::initSendInputTaskControllerMap()
             s_SendInputTaskControllerMap.insert(originalKey, controller);
         }
     }
+}
+
+bool SendInputTask::poolsFinished()
+{
+    QMutexLocker mapLocker(&s_SendInputTaskControllerMapMutex);
+    for (const SendInputTaskController &controller : std::as_const(s_SendInputTaskControllerMap)) {
+        if (!controller.task_threadpool || !controller.task_threadpool->waitForDone(0)) { return false; }
+    }
+    return s_GlobalSendInputTaskController.task_threadpool
+        && s_GlobalSendInputTaskController.task_threadpool->waitForDone(0);
 }
 
 void SendInputTask::clearSendInputTaskControllerMap()

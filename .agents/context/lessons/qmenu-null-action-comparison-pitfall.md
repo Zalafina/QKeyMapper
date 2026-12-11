@@ -34,7 +34,7 @@ if (optionalAction != Q_NULLPTR && selectedAction == optionalAction) { ... }
 
 ## QKeyMapper Instance
 
-File: [qkeymapper.cpp:15054](QKeyMapper/qkeymapper.cpp#L15054)
+File: `QKeyMapper/qkeymapper.cpp` (floating-button context menu handler)
 
 ```cpp
 QAction *syncGroupMoveAction = Q_NULLPTR;                        // stays Q_NULLPTR when SyncGroupId == 0
@@ -49,6 +49,6 @@ else if (selectedAction == syncGroupMoveAction) {                // ← BUG: bot
 }
 ```
 
-Caused `armFloatingButtonSyncGroupMoveState` to fire when any ungrouped button's context menu was dismissed. Also exposed latent bug with [[syncgroupid-zero-sentinel-guard]].
+Caused `armFloatingButtonSyncGroupMoveState` to fire when any ungrouped button's context menu was dismissed. Also exposed latent bug with [syncgroupid-zero-sentinel-guard.md](syncgroupid-zero-sentinel-guard.md).
 
 **Why:** QMenu::exec() returns null on dismiss; conditionally-created QAction may also be null. Add when: any new conditional QMenu::exec() usage.

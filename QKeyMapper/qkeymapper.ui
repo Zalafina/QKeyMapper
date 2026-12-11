@@ -78,7 +78,7 @@
        </property>
        <item>
         <widget class="QWidget" name="leftPanelWidget">
-         <layout class="QVBoxLayout" name="leftPanelVerticalLayout">
+         <layout class="QVBoxLayout" name="leftPanelVerticalLayout" stretch="0,0,1">
           <property name="leftMargin">
            <number>0</number>
           </property>
@@ -1127,7 +1127,7 @@
                  </widget>
                 </item>
                 <item row="3" column="1">
-                 <widget class="QLabel" name="FakerInputStatusLabel">
+                 <widget class="StatusFrameLabel" name="FakerInputStatusLabel">
                   <property name="frameShape">
                    <enum>QFrame::Shape::WinPanel</enum>
                   </property>
@@ -1192,6 +1192,23 @@
                   </property>
                  </widget>
                 </item>
+                  <item row="5" column="0">
+                   <widget class="QPushButton" name="ibInputSettingsButton">
+                    <property name="text"><string>IbInput settings</string></property>
+                    <property name="minimumSize"><size><width>141</width><height>22</height></size></property>
+                    <property name="maximumSize"><size><width>141</width><height>22</height></size></property>
+                    <property name="focusPolicy"><enum>Qt::NoFocus</enum></property>
+                    <property name="autoDefault"><bool>false</bool></property>
+                   </widget>
+                  </item>
+                  <item row="5" column="1">
+                   <widget class="StatusFrameLabel" name="ibInputStatusLabel">
+                    <property name="frameShape"><enum>QFrame::WinPanel</enum></property>
+                    <property name="frameShadow"><enum>QFrame::Sunken</enum></property>
+                    <property name="alignment"><set>Qt::AlignCenter</set></property>
+                    <property name="text"><string>IbInput: Not connected</string></property>
+                   </widget>
+                  </item>
                </layout>
               </item>
               <item>
@@ -1343,7 +1360,7 @@
                  </spacer>
                 </item>
                 <item>
-                 <widget class="QLabel" name="ViGEmBusStatusLabel">
+                 <widget class="StatusFrameLabel" name="ViGEmBusStatusLabel">
                   <property name="sizePolicy">
                    <sizepolicy hsizetype="Preferred" vsizetype="Fixed">
                     <horstretch>0</horstretch>
@@ -1929,7 +1946,7 @@
                  </spacer>
                 </item>
                 <item>
-                 <widget class="QLabel" name="multiInputStatusLabel">
+                 <widget class="StatusFrameLabel" name="multiInputStatusLabel">
                   <property name="sizePolicy">
                    <sizepolicy hsizetype="Preferred" vsizetype="Fixed">
                     <horstretch>0</horstretch>
@@ -2998,6 +3015,11 @@
   <customwidget>
    <class>SettingSelectComboBox</class>
    <extends>QComboBox</extends>
+   <header>qkeymapper.h</header>
+  </customwidget>
+  <customwidget>
+   <class>StatusFrameLabel</class>
+   <extends>QLabel</extends>
    <header>qkeymapper.h</header>
   </customwidget>
  </customwidgets>

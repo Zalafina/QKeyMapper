@@ -964,19 +964,13 @@ void QMacroListDialog::exportMacroListToFile()
     QSettings exportFile(export_filename, QSettings::IniFormat);
     QKeyMapperQtCompat::setIniCodecUtf8(exportFile);
 
-    // Convert OrderedMap to QVariantList for INI storage
-    QVariantList macroList;
-    for (auto it = exportMacroList.begin(); it != exportMacroList.end(); ++it) {
-        QVariantMap macroMap;
-        macroMap[MACROLIST_FIELD_MACRONAME] = it.key();
-        macroMap[MACROLIST_FIELD_MACROCONTENT] = it.value().MappingMacro;
-        macroMap[MACROLIST_FIELD_MACROCATEGORY] = it.value().Category;
-        macroMap[MACROLIST_FIELD_MACRONOTE] = it.value().Note;
-        macroList.append(macroMap);
-    }
-
-    exportFile.setValue(MACROLIST_EXPORT, macroList);
+    exportFile.setValue(MACROLIST_EXPORT, QKeyMapper::serializeMappingMacros(exportMacroList));
     exportFile.sync();
+    if (exportFile.status() != QSettings::NoError) {
+        emit QKeyMapper::getInstance()->showPopupMessage_Signal(
+            tr("Could not write the macro export file."), FAILURE_COLOR, 3000);
+        return;
+    }
 
     // Show success popup message
     QString popupMessage = tr("Successfully exported %1 macro(s).").arg(exportMacroList.size());
@@ -1041,25 +1035,8 @@ void QMacroListDialog::importMacroListFromFile()
         return;
     }
 
-    // Parse imported macro data
     OrderedMap<QString, MappingMacroData> importMacroList;
-    QVariantList macroList = macroListVar.toList();
-    for (const QVariant &macroVar : std::as_const(macroList)) {
-        if (!macroVar.canConvert<QVariantMap>()) {
-            continue;
-        }
-
-        QVariantMap macroMap = macroVar.toMap();
-
-        QString macroName = macroMap.value(MACROLIST_FIELD_MACRONAME).toString();
-        QString macroContent = macroMap.value(MACROLIST_FIELD_MACROCONTENT).toString();
-        QString category = macroMap.value(MACROLIST_FIELD_MACROCATEGORY).toString();
-        QString note = macroMap.value(MACROLIST_FIELD_MACRONOTE).toString();
-
-        if (!macroName.isEmpty()) {
-            importMacroList[macroName] = MappingMacroData{ macroContent, category, note };
-        }
-    }
+    QKeyMapper::deserializeMappingMacros(macroListVar.toList(), importMacroList);
 
     if (importMacroList.isEmpty()) {
         QString popupMessage = tr("No valid macro data found in the selected file.");
@@ -1069,14 +1046,7 @@ void QMacroListDialog::importMacroListFromFile()
         return;
     }
 
-    // Check for duplicate macro names
-    QStringList duplicateNames;
-    for (auto it = importMacroList.begin(); it != importMacroList.end(); ++it) {
-        if (macroDataList->contains(it.key())) {
-            duplicateNames.append(it.key());
-        }
-    }
-
+    const auto duplicateNames = macroImportConflicts(*macroDataList, importMacroList);
     bool overwriteDuplicates = false;
     if (!duplicateNames.isEmpty()) {
         // Ask user whether to overwrite duplicates
@@ -1097,29 +1067,7 @@ void QMacroListDialog::importMacroListFromFile()
         overwriteDuplicates = (reply == QMessageBox::Yes);
     }
 
-    // Record the starting row for new items (for selection after import)
-    // int originalRowCount = macroDataList->size();
-    int importedCount = 0;
-
-    // Import macro data
-    for (auto it = importMacroList.begin(); it != importMacroList.end(); ++it) {
-        const QString &macroName = it.key();
-        const MappingMacroData &macroData = it.value();
-
-        if (macroDataList->contains(macroName)) {
-            if (overwriteDuplicates) {
-                // Use insert() to move existing key to end and update value
-                macroDataList->insert(macroName, macroData);
-                ++importedCount;
-            }
-            // If not overwriting, skip this macro
-        }
-        else {
-            // New macro, insert at end
-            macroDataList->insert(macroName, macroData);
-            ++importedCount;
-        }
-    }
+    const int importedCount = int(appendImportedMacros(*macroDataList, importMacroList, overwriteDuplicates).size());
 
     if (importedCount == 0) {
         QString popupMessage = tr("No new macro data was imported.");
@@ -1129,13 +1077,7 @@ void QMacroListDialog::importMacroListFromFile()
         return;
     }
 
-    // Refresh the table display
-    if (ui->macroListTabWidget->currentWidget() == ui->macrolist) {
-        refreshMacroListTabWidget(ui->macrolistTable, QKeyMapper::s_MappingMacroList);
-    }
-    else {
-        refreshMacroListTabWidget(ui->universalmacrolistTable, QKeyMapper::s_UniversalMappingMacroList);
-    }
+    refreshMacroListTabWidget(macroDataTable, *macroDataList);
 
     // Calculate the new row range for imported items
     int newRowCount = macroDataList->size();
@@ -1167,10 +1109,227 @@ void QMacroListDialog::importMacroListFromFile()
 #endif
 }
 
+QStringList QMacroListDialog::macroImportConflicts(const OrderedMap<QString, MappingMacroData> &list,
+                                                  const OrderedMap<QString, MappingMacroData> &incoming)
+{
+    QStringList names;
+    for (auto it = incoming.begin(); it != incoming.end(); ++it) {
+        if (list.contains(it.key())) names.append(it.key());
+    }
+    return names;
+}
+
+QStringList QMacroListDialog::appendImportedMacros(OrderedMap<QString, MappingMacroData> &list,
+                                                  const OrderedMap<QString, MappingMacroData> &incoming, bool overwrite)
+{
+    QStringList names;
+    for (auto it = incoming.begin(); it != incoming.end(); ++it) {
+        if (!overwrite && list.contains(it.key())) continue;
+        // insert() moves an overwritten entry to the end with the other imported entries.
+        list.insert(it.key(), it.value());
+        names.append(it.key());
+    }
+    return names;
+}
+
+ValidationResult QMacroListDialog::validateMacroRename(const OrderedMap<QString, MappingMacroData> &list,
+                                                       const QString &oldName, QString &normalizedNewName)
+{
+    normalizedNewName = normalizedMacroText(normalizedNewName);
+    if (!list.contains(oldName)) {
+        return {false, QStringLiteral("Macro does not exist.")};
+    }
+    if (normalizedNewName.isEmpty()) {
+        return {false, tr("Macro name cannot be empty.")};
+    }
+    if (normalizedNewName.contains(QLatin1Char(')'))) {
+        return {false, tr("Macro name cannot contain ')' character.")};
+    }
+    if (normalizedNewName != oldName && list.contains(normalizedNewName)) {
+        return {false, tr("Macro name \"%1\" already exists.").arg(normalizedNewName)};
+    }
+    return {true, {}};
+}
+
+bool QMacroListDialog::moveContiguousMacroRange(OrderedMap<QString, MappingMacroData> &list,
+                                                int topRow, int bottomRow, MacroMoveDirection direction,
+                                                int *newTopRowOut)
+{
+    const int total = list.size();
+    if (total <= 0 || topRow < 0 || bottomRow < topRow || bottomRow >= total) {
+        return false;
+    }
+    const int span = bottomRow - topRow + 1;
+    if ((direction == MacroMoveDirection::Up || direction == MacroMoveDirection::Top) && topRow <= 0) {
+        if (newTopRowOut) *newTopRowOut = topRow;
+        return false;
+    }
+    if ((direction == MacroMoveDirection::Down || direction == MacroMoveDirection::Bottom) && bottomRow >= total - 1) {
+        if (newTopRowOut) *newTopRowOut = topRow;
+        return false;
+    }
+
+    QList<QString> keysList = list.keys();
+    int targetTop = topRow;
+    switch (direction) {
+    case MacroMoveDirection::Up:
+        for (int row = topRow; row <= bottomRow; ++row) {
+            keysList.move(row, row - 1);
+        }
+        targetTop = topRow - 1;
+        break;
+    case MacroMoveDirection::Down:
+        for (int row = bottomRow; row >= topRow; --row) {
+            keysList.move(row, row + 1);
+        }
+        targetTop = topRow + 1;
+        break;
+    case MacroMoveDirection::Top: {
+        QList<QString> movedKeys;
+        movedKeys.reserve(span);
+        for (int row = topRow; row <= bottomRow; ++row) {
+            movedKeys.append(keysList.at(row));
+        }
+        for (int row = bottomRow; row >= topRow; --row) {
+            keysList.removeAt(row);
+        }
+        for (int i = movedKeys.size() - 1; i >= 0; --i) {
+            keysList.insert(0, movedKeys.at(i));
+        }
+        targetTop = 0;
+        break;
+    }
+    case MacroMoveDirection::Bottom: {
+        QList<QString> movedKeys;
+        movedKeys.reserve(span);
+        for (int row = topRow; row <= bottomRow; ++row) {
+            movedKeys.append(keysList.at(row));
+        }
+        for (int row = bottomRow; row >= topRow; --row) {
+            keysList.removeAt(row);
+        }
+        for (const QString &key : std::as_const(movedKeys)) {
+            keysList.append(key);
+        }
+        targetTop = total - span;
+        break;
+    }
+    }
+
+    OrderedMap<QString, MappingMacroData> reordered;
+    for (const QString &key : std::as_const(keysList)) {
+        reordered[key] = list.value(key);
+    }
+    list = std::move(reordered);
+    if (newTopRowOut) *newTopRowOut = targetTop;
+    return true;
+}
+
+OrderedMap<QString, MappingMacroData> QMacroListDialog::buildDuplicatedMacros(
+    const OrderedMap<QString, MappingMacroData> &targetList,
+    const OrderedMap<QString, MappingMacroData> &sourceEntries,
+    const QString &copySuffix)
+{
+    OrderedMap<QString, MappingMacroData> insertMacroDataList;
+    for (auto it = sourceEntries.begin(); it != sourceEntries.end(); ++it) {
+        QString macroName = it.key();
+        MappingMacroData macroData = it.value();
+
+        if (targetList.contains(macroName)) {
+            const QString baseName = macroName + copySuffix;
+            QString newName = baseName;
+
+            if (targetList.contains(newName) || insertMacroDataList.contains(newName)) {
+                bool uniqueNameFound = false;
+                for (int i = 1; i <= 999; ++i) {
+                    const QString tempName = QString("%1%2").arg(baseName).arg(i, 3, 10, QChar('0'));
+                    if (!targetList.contains(tempName) && !insertMacroDataList.contains(tempName)) {
+                        newName = tempName;
+                        uniqueNameFound = true;
+                        break;
+                    }
+                }
+                if (!uniqueNameFound) {
+                    continue;
+                }
+            }
+            macroName = newName;
+        }
+
+        if (insertMacroDataList.contains(macroName)) {
+            const QString baseName = macroName + copySuffix;
+            QString newName = baseName;
+            if (targetList.contains(newName) || insertMacroDataList.contains(newName)) {
+                bool uniqueNameFound = false;
+                for (int i = 1; i <= 999; ++i) {
+                    const QString tempName = QString("%1(%2)").arg(baseName).arg(i, 3, 10, QChar('0'));
+                    if (!targetList.contains(tempName) && !insertMacroDataList.contains(tempName)) {
+                        newName = tempName;
+                        uniqueNameFound = true;
+                        break;
+                    }
+                }
+                if (!uniqueNameFound) {
+                    continue;
+                }
+            }
+            macroName = newName;
+        }
+
+        if (targetList.contains(macroName) || insertMacroDataList.contains(macroName)) {
+            continue;
+        }
+
+        insertMacroDataList[macroName] = macroData;
+    }
+    return insertMacroDataList;
+}
+
+int QMacroListDialog::insertMacrosAtRow(OrderedMap<QString, MappingMacroData> &targetList,
+                                        const OrderedMap<QString, MappingMacroData> &entries,
+                                        int insertRow)
+{
+    if (entries.isEmpty()) {
+        return 0;
+    }
+    const int boundedInsertRow = qBound(0, insertRow, targetList.size());
+    if (boundedInsertRow >= targetList.size()) {
+        for (auto it = entries.begin(); it != entries.end(); ++it) {
+            targetList[it.key()] = it.value();
+        }
+    } else {
+        targetList.insertAt(boundedInsertRow, entries);
+    }
+    return entries.size();
+}
+
 void QMacroListDialog::addMacroToList()
 {
     const bool allowInsertBySelection = (QApplication::keyboardModifiers() & Qt::ShiftModifier);
     addMacroToListInternal(allowInsertBySelection);
+}
+
+QString QMacroListDialog::normalizedMacroText(QString text)
+{
+    static const QRegularExpression lineBreaks(R"([\r\n]+)");
+    return text.replace(lineBreaks, QStringLiteral(" ")).trimmed();
+}
+
+ValidationResult QMacroListDialog::validateMacroInput(const QString &name, QString &content)
+{
+    if (name.isEmpty()) return {false, tr("Macro name cannot be empty.")};
+    if (name.contains(QLatin1Char(')'))) return {false, tr("Macro name cannot contain ')' character.")};
+    auto result = QKeyMapper::validateMappingKeyString(content);
+    if (!result.isValid) result.errorMessage = tr("Macro") + QStringLiteral(" -> ") + result.errorMessage;
+    return result;
+}
+
+QStringList QMacroListDialog::reconcileMacroComments(const MappingMacroData &previous, const QString &content)
+{
+    const auto before = splitMappingKeyString(QKeyMapper::getTrimmedMappingKeyString(previous.MappingMacro), SPLIT_WITH_NEXT);
+    const auto after = splitMappingKeyString(QKeyMapper::getTrimmedMappingKeyString(content), SPLIT_WITH_NEXT);
+    return before == after ? previous.MacroComments
+        : QKeyMapper::reconcileMappingKeyComments(before, previous.MacroComments, after);
 }
 
 void QMacroListDialog::addMacroToListInternal(bool allowInsertBySelection)
@@ -1188,54 +1347,18 @@ void QMacroListDialog::addMacroToListInternal(bool allowInsertBySelection)
     qDebug() << "[QMacroListDialog::addMacroToList] Add macro to" << currentTabStr;
 #endif
 
-    static QRegularExpression simplified_regex(R"([\r\n]+)");
-
-    QString macroname_str = ui->macroNameLineEdit->text();
-    macroname_str.replace(simplified_regex, " ");
-    macroname_str = macroname_str.trimmed();
-
-    QString macro_str = ui->macroContentLineEdit->text();
-    macro_str.replace(simplified_regex, " ");
-    macro_str = macro_str.trimmed();
-
-    QString category_str = ui->categoryLineEdit->text();
-    category_str.replace(simplified_regex, " ");
-    category_str = category_str.trimmed();
-
-    QString macronote_str = ui->macroNoteLineEdit->text();
-    macronote_str.replace(simplified_regex, " ");
-    macronote_str = macronote_str.trimmed();
-
-    if (macro_str.isEmpty()) {
-        return;
-    }
+    const QString macroname_str = normalizedMacroText(ui->macroNameLineEdit->text());
+    QString macro_str = normalizedMacroText(ui->macroContentLineEdit->text());
+    const QString category_str = normalizedMacroText(ui->categoryLineEdit->text());
+    const QString macronote_str = normalizedMacroText(ui->macroNoteLineEdit->text());
+    if (macro_str.isEmpty()) return;
 
     QString popupMessage;
     QString popupMessageColor;
     int popupMessageDisplayTime = POPUP_MESSAGE_DISPLAY_TIME_DEFAULT;
-
-    if (macroname_str.isEmpty()) {
-        popupMessageColor = FAILURE_COLOR;
-        popupMessage = tr("Macro name cannot be empty.");
-        emit QKeyMapper::getInstance()->showPopupMessage_Signal(popupMessage, popupMessageColor, popupMessageDisplayTime);
-        return;
-    }
-
-    // Validate macro name does not contain ')' character
-    // This ensures the macro can be referenced correctly in Macro(name) syntax
-    if (macroname_str.contains(')')) {
-        popupMessageColor = FAILURE_COLOR;
-        popupMessage = tr("Macro name cannot contain ')' character.");
-        emit QKeyMapper::getInstance()->showPopupMessage_Signal(popupMessage, popupMessageColor, popupMessageDisplayTime);
-        return;
-    }
-
-    ValidationResult result = QKeyMapper::validateMappingKeyString(macro_str);
-
+    const auto result = validateMacroInput(macroname_str, macro_str);
     if (!result.isValid) {
-        popupMessageColor = FAILURE_COLOR;
-        popupMessage = tr("Macro") + " -> " + result.errorMessage;
-        emit QKeyMapper::getInstance()->showPopupMessage_Signal(popupMessage, popupMessageColor, popupMessageDisplayTime);
+        emit QKeyMapper::getInstance()->showPopupMessage_Signal(result.errorMessage, FAILURE_COLOR, popupMessageDisplayTime);
         return;
     }
 
@@ -1289,23 +1412,7 @@ void QMacroListDialog::addMacroToListInternal(bool allowInsertBySelection)
         m_PendingMacroComments.clear();
         m_PendingMacroSegments.clear();
     } else if (isUpdate) {
-        // Segments changed without SeqEdit session: reconcile stored comments
-        QStringList oldSegs = splitMappingKeyString(
-            QKeyMapper::getTrimmedMappingKeyString(previousMacroData.MappingMacro), SPLIT_WITH_NEXT);
-        QStringList newSegs = splitMappingKeyString(
-            QKeyMapper::getTrimmedMappingKeyString(macro_str), SPLIT_WITH_NEXT);
-        if (oldSegs != newSegs) {
-            newMacroData.MacroComments = QKeyMapper::reconcileMappingKeyComments(
-                oldSegs, previousMacroData.MacroComments, newSegs);
-#ifdef DEBUG_LOGOUT_ON
-            qDebug() << "[addMacroToListInternal] (no pending) oldSegs:" << oldSegs
-                     << "storedComments:" << previousMacroData.MacroComments
-                     << "-> newSegs:" << newSegs
-                     << "-> MacroComments:" << newMacroData.MacroComments;
-#endif
-        } else {
-            newMacroData.MacroComments = previousMacroData.MacroComments;
-        }
+        newMacroData.MacroComments = reconcileMacroComments(previousMacroData, macro_str);
     }
 
     // Insert or update macro in the list
@@ -2492,27 +2599,12 @@ void QMacroListDialog::macroTableCellChanged(int row, int column)
                 QString popupMessageColor;
                 int popupMessageDisplayTime = POPUP_MESSAGE_DISPLAY_TIME_DEFAULT;
 
-                if (newMacroName.isEmpty()) {
+                const ValidationResult renameValidation = validateMacroRename(*macroDataList, macroName, newMacroName);
+                if (!renameValidation.isValid) {
                     macroDataTable->item(row, column)->setText(macroName);
 
                     popupMessageColor = FAILURE_COLOR;
-                    popupMessage = tr("Macro name cannot be empty.");
-                    emit QKeyMapper::getInstance()->showPopupMessage_Signal(popupMessage, popupMessageColor, popupMessageDisplayTime);
-                    return;
-                }
-                else if (newMacroName.contains(')')) {
-                    macroDataTable->item(row, column)->setText(macroName);
-
-                    popupMessageColor = FAILURE_COLOR;
-                    popupMessage = tr("Macro name cannot contain ')' character.");
-                    emit QKeyMapper::getInstance()->showPopupMessage_Signal(popupMessage, popupMessageColor, popupMessageDisplayTime);
-                    return;
-                }
-                else if (macroNameList.contains(newMacroName)) {
-                    macroDataTable->item(row, column)->setText(macroName);
-
-                    popupMessageColor = FAILURE_COLOR;
-                    popupMessage = tr("Macro name \"%1\" already exists.").arg(newMacroName);
+                    popupMessage = renameValidation.errorMessage;
                     emit QKeyMapper::getInstance()->showPopupMessage_Signal(popupMessage, popupMessageColor, popupMessageDisplayTime);
                     return;
                 }
@@ -3413,77 +3505,23 @@ int QMacroListDialog::insertMacroDataFromCopiedListAtAbsoluteRow(int insertRow)
         return inserted_count;
     }
 
-    // Build list of macro data to insert, handling duplicate names.
-    OrderedMap<QString, MappingMacroData> insertMacroDataList;
-    for (auto it = s_CopiedMacroData.begin(); it != s_CopiedMacroData.end(); ++it) {
-        QString macroName = it.key();
-        MappingMacroData macroData = it.value();
+    // Build list of macro data to insert, handling duplicate names via shared helper.
+    const OrderedMap<QString, MappingMacroData> insertMacroDataList =
+        buildDuplicatedMacros(*macroDataList, s_CopiedMacroData, tr("_copy"));
 
-        // Check if macro name already exists.
-        if (macroDataList->contains(macroName)) {
-            QString baseName = macroName + tr("_copy");
-            QString newName = baseName;
-
-            if (macroDataList->contains(newName) || insertMacroDataList.contains(newName)) {
-                bool uniqueNameFound = false;
-                for (int i = 1; i <= 999; ++i) {
-                    QString tempName = QString("%1%2").arg(baseName).arg(i, 3, 10, QChar('0'));
-                    if (!macroDataList->contains(tempName) && !insertMacroDataList.contains(tempName)) {
-                        newName = tempName;
-                        uniqueNameFound = true;
-                        break;
-                    }
-                }
-                if (!uniqueNameFound) {
-                    continue;
-                }
-            }
-
-            macroName = newName;
-        }
-
-        // Also check if the new name already exists in our insert list.
-        if (insertMacroDataList.contains(macroName)) {
-            QString baseName = macroName + tr("_copy");
-            QString newName = baseName;
-            if (insertMacroDataList.contains(newName)) {
-                bool uniqueNameFound = false;
-                for (int i = 1; i <= 999; ++i) {
-                    QString tempName = QString("%1(%2)").arg(baseName).arg(i, 3, 10, QChar('0'));
-                    if (!macroDataList->contains(tempName) && !insertMacroDataList.contains(tempName)) {
-                        newName = tempName;
-                        uniqueNameFound = true;
-                        break;
-                    }
-                }
-                if (!uniqueNameFound) {
-                    continue;
-                }
-            }
-            macroName = newName;
-        }
-
-        insertMacroDataList[macroName] = macroData;
-    }
-
-    inserted_count = insertMacroDataList.size();
     if (insertMacroDataList.isEmpty()) {
-        return inserted_count;
+        return 0;
     }
 
     const int boundedInsertRow = qBound(0, insertRow, macroDataList->size());
+    inserted_count = insertMacrosAtRow(*macroDataList, insertMacroDataList, boundedInsertRow);
 
-    if (boundedInsertRow >= macroDataList->size()) {
-        for (auto it = insertMacroDataList.begin(); it != insertMacroDataList.end(); ++it) {
-            (*macroDataList)[it.key()] = it.value();
-        }
-    }
-    else {
-        macroDataList->insertAt(boundedInsertRow, insertMacroDataList);
-    }
-
-    // Refresh table display.
+    // Refresh table display, category filter, and mark settings dirty.
     refreshMacroListTabWidget(macroDataTable, *macroDataList);
+    if (inserted_count > 0) {
+        updateMacroCategoryFilterComboBox();
+        notifySaveSettingDirty();
+    }
 
     if (inserted_count > 0) {
         const int startRow = qBound(0, boundedInsertRow, macroDataTable->rowCount() - 1);
@@ -3542,27 +3580,12 @@ void QMacroListDialog::selectedMacroItemsMoveUp()
     int topRow = range.topRow();
     int bottomRow = range.bottomRow();
 
-    if (topRow <= 0) {
+    if (!moveContiguousMacroRange(*macroDataList, topRow, bottomRow, MacroMoveDirection::Up)) {
 #ifdef DEBUG_LOGOUT_ON
         qDebug() << "[MoveUpMacroItem] Cannot move up, already at the top";
 #endif
         return;
     }
-
-    // Get all keys in order
-    QList<QString> keysList = macroDataList->keys();
-
-    // Move the selected rows up by one
-    for (int row = topRow; row <= bottomRow; ++row) {
-        keysList.move(row, row - 1);
-    }
-
-    // Rebuild the OrderedMap with new order
-    OrderedMap<QString, MappingMacroData> newMacroList;
-    for (const QString &key : std::as_const(keysList)) {
-        newMacroList[key] = macroDataList->value(key);
-    }
-    *macroDataList = newMacroList;
 
 #ifdef DEBUG_LOGOUT_ON
     qDebug().nospace().noquote() << "[selectedMacroItemsMoveUp] MoveUp: topRow(" << topRow << "), bottomRow(" << bottomRow << ")";
@@ -3624,37 +3647,12 @@ void QMacroListDialog::selectedMacroItemsMoveToTop()
     int topRow = range.topRow();
     int bottomRow = range.bottomRow();
 
-    if (topRow <= 0) {
+    if (!moveContiguousMacroRange(*macroDataList, topRow, bottomRow, MacroMoveDirection::Top)) {
 #ifdef DEBUG_LOGOUT_ON
         qDebug() << "[MoveToTop] Already at the top";
 #endif
         return;
     }
-
-    // Get all keys in order
-    QList<QString> keysList = macroDataList->keys();
-
-    // Move the selected rows to the top (preserve order)
-    QList<QString> movedKeys;
-    // Save selected keys in order
-    for (int row = topRow; row <= bottomRow; ++row) {
-        movedKeys.append(keysList.at(row));
-    }
-    // Remove selected keys from bottom to top
-    for (int row = bottomRow; row >= topRow; --row) {
-        keysList.removeAt(row);
-    }
-    // Insert keys at the top in original order
-    for (int i = movedKeys.size() - 1; i >= 0; --i) {
-        keysList.insert(0, movedKeys.at(i));
-    }
-
-    // Rebuild the OrderedMap with new order
-    OrderedMap<QString, MappingMacroData> newMacroList;
-    for (const QString &key : std::as_const(keysList)) {
-        newMacroList[key] = macroDataList->value(key);
-    }
-    *macroDataList = newMacroList;
 
 #ifdef DEBUG_LOGOUT_ON
     qDebug().nospace().noquote() << "[selectedMacroItemsMoveToTop] MoveTop: topRow(" << topRow << "), bottomRow(" << bottomRow << ")";
@@ -3716,27 +3714,12 @@ void QMacroListDialog::selectedMacroItemsMoveDown()
     int topRow = range.topRow();
     int bottomRow = range.bottomRow();
 
-    if (bottomRow >= macroDataTable->rowCount() - 1) {
+    if (!moveContiguousMacroRange(*macroDataList, topRow, bottomRow, MacroMoveDirection::Down)) {
 #ifdef DEBUG_LOGOUT_ON
         qDebug() << "[MoveDownMacroItem] Cannot move down, already at the bottom";
 #endif
         return;
     }
-
-    // Get all keys in order
-    QList<QString> keysList = macroDataList->keys();
-
-    // Move the selected rows down by one
-    for (int row = bottomRow; row >= topRow; --row) {
-        keysList.move(row, row + 1);
-    }
-
-    // Rebuild the OrderedMap with new order
-    OrderedMap<QString, MappingMacroData> newMacroList;
-    for (const QString &key : std::as_const(keysList)) {
-        newMacroList[key] = macroDataList->value(key);
-    }
-    *macroDataList = newMacroList;
 
 #ifdef DEBUG_LOGOUT_ON
     qDebug().nospace().noquote() << "[selectedMacroItemsMoveDown] MoveDown: topRow(" << topRow << "), bottomRow(" << bottomRow << ")";
@@ -3798,37 +3781,12 @@ void QMacroListDialog::selectedMacroItemsMoveToBottom()
     int topRow = range.topRow();
     int bottomRow = range.bottomRow();
 
-    if (bottomRow >= macroDataTable->rowCount() - 1) {
+    if (!moveContiguousMacroRange(*macroDataList, topRow, bottomRow, MacroMoveDirection::Bottom)) {
 #ifdef DEBUG_LOGOUT_ON
         qDebug() << "[MoveToBottom] Already at the bottom";
 #endif
         return;
     }
-
-    // Get all keys in order
-    QList<QString> keysList = macroDataList->keys();
-
-    // Move the selected rows to the bottom (preserve order)
-    QList<QString> movedKeys;
-    // Save selected keys in order
-    for (int row = topRow; row <= bottomRow; ++row) {
-        movedKeys.append(keysList.at(row));
-    }
-    // Remove selected keys from bottom to top
-    for (int row = bottomRow; row >= topRow; --row) {
-        keysList.removeAt(row);
-    }
-    // Append keys to the bottom in original order
-    for (int i = 0; i < movedKeys.size(); ++i) {
-        keysList.append(movedKeys.at(i));
-    }
-
-    // Rebuild the OrderedMap with new order
-    OrderedMap<QString, MappingMacroData> newMacroList;
-    for (const QString &key : std::as_const(keysList)) {
-        newMacroList[key] = macroDataList->value(key);
-    }
-    *macroDataList = newMacroList;
 
 #ifdef DEBUG_LOGOUT_ON
     qDebug().nospace().noquote() << "[selectedMacroItemsMoveToBottom] MoveBottom: topRow(" << topRow << "), bottomRow(" << bottomRow << ")";
@@ -3861,6 +3819,11 @@ void QMacroListDialog::selectedMacroItemsMoveToBottom()
 #endif
 }
 
+void QMacroListDialog::removeMacros(OrderedMap<QString, MappingMacroData> &list, const QStringList &names)
+{
+    for (const auto &name : names) list.remove(name);
+}
+
 void QMacroListDialog::deleteMacroSelectedItems()
 {
     MacroListDataTableWidget *macroDataTable = getCurrentMacroDataTable();
@@ -3888,7 +3851,7 @@ void QMacroListDialog::deleteMacroSelectedItems()
 #endif
 
     // Collect macro names to delete
-    QList<QString> macroNamesToDelete;
+    QStringList macroNamesToDelete;
     for (int row = topRow; row <= bottomRow; ++row) {
         QTableWidgetItem *nameItem = macroDataTable->item(row, MACRO_NAME_COLUMN);
         if (nameItem) {
@@ -3897,9 +3860,7 @@ void QMacroListDialog::deleteMacroSelectedItems()
     }
 
     // Remove from data list
-    for (const QString &macroName : std::as_const(macroNamesToDelete)) {
-        macroDataList->remove(macroName);
-    }
+    removeMacros(*macroDataList, macroNamesToDelete);
 
     // Refresh the display
     refreshMacroListTabWidget(macroDataTable, *macroDataList);

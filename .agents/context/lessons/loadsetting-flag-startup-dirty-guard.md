@@ -36,8 +36,8 @@ In the constructor, the order must be:
 
 ## Related
 
-- `markSaveSettingDirty()` at `qkeymapper.cpp:35174` — guarded by `if (loadSetting_flag || m_SaveSettingDirty) return;`
-- `connectSettingDirtySignals()` at `qkeymapper.cpp:35030` — connects 6 categories of widget signals to `markSaveSettingDirty()`
+- `QKeyMapper::markSaveSettingDirty()` in `QKeyMapper/qkeymapper.cpp` — guarded by `if (loadSetting_flag || m_SaveSettingDirty) return;`
+- `QKeyMapper::connectSettingDirtySignals()` in `QKeyMapper/qkeymapper.cpp` — connects 6 categories of widget signals to `markSaveSettingDirty()`
 - Dialog constructors use "set initial values first, then connect notifyDirty signals" — this is the safe pattern for dialog-level dirty tracking.
 
 **Why:** Two bugs were found (2026-07-11) where `markSaveSettingDirty` was incorrectly called during startup:

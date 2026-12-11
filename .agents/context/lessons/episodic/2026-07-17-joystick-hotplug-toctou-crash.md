@@ -30,6 +30,6 @@ Changed `joystickAdded` signal signature from `QJoystickDevice*` to `const QJoys
 - New-style connect syntax auto-adjusted to signature change — no manual connect statement updates needed
 
 ## Related Patterns
-- [[qt-queued-connection-pointer-toctou]] — Generic pattern for this class of bug
+- [qt-queued-connection-pointer-toctou.md](../qt-queued-connection-pointer-toctou.md) — Generic pattern for this class of bug
 
 **Why**: The `joystickAdded`/`joystickRemoved` signal signature asymmetry (pointer vs value) was the root cause — this is a code smell worth checking for in other cross-thread signal connections. **How to apply**: When reviewing Qt cross-thread signals, check that every `T*` parameter's lifetime extends past the queued delivery window. Prefer value types or `QSharedPointer<T>`.

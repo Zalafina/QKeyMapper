@@ -39,6 +39,9 @@ Put (Join-Path $testRoot 'fixture-ignore') ''
 Git $seed @('config', 'core.excludesfile', (Join-Path $testRoot 'fixture-ignore'))
 Put "$seed/QKeyMapper/QKeyMapper.rc" 'VALUE "ProductVersion", "v1.5.0.20261016"'
 Put "$seed/tracked.txt" 'initial'
+foreach ($path in @('src/main.rs','Cargo.toml','Cargo.lock','rust-toolchain.toml')) {
+    Put "$seed/mcp_bridge_rust/$path" "fixture-$path"
+}
 Git $seed @('add', '.')
 Git $seed @('commit', '-m', 'fixture baseline')
 $variants = @()
@@ -117,6 +120,44 @@ $baseline = Join-Path $testRoot 'baseline'
 $work = Join-Path $testRoot 'work'
 $release = Join-Path $testRoot 'release'
 $stage = Join-Path $work 'staging/QKeyMapper_Qt6_x64'
+$mcp = Join-Path $work 'verified-sidecar'
+Put "$mcp/$script:McpBinary" 'verified Rust EXE fixture'
+Put "$mcp/$script:McpLicense" 'combined project and dependency notices'
+$verifiedLicense = Get-Item -LiteralPath "$mcp/$script:McpLicense"
+Put "$mcp/README.md" 'Sidecar instructions'
+Put "$mcp/QKeyMapper-LICENSE.txt" 'Sidecar license'
+$inputs = @('src','Cargo.toml','Cargo.lock','rust-toolchain.toml')
+$inputObjects = (Invoke-Git $seed (@('rev-parse') + @($inputs | ForEach-Object { "HEAD:mcp_bridge_rust/$_" }))).Output -split '\r?\n'
+$sourceObjects = @{}
+for ($i = 0; $i -lt $inputs.Count; $i++) { $sourceObjects[$inputs[$i]] = $inputObjects[$i] }
+$mcpManifest = @{
+    schema_version = 1; architecture = 'x86_64-pc-windows-msvc'; binary = 'qkeymapper_mcp.exe'
+    app_local = @{}; rust_sources = $sourceObjects
+    files = @(
+        @{path = $script:McpBinary}
+        @{path = $script:McpLicense; bytes = $verifiedLicense.Length; sha256 = (Get-FileHash -LiteralPath $verifiedLicense.FullName).Hash}
+    )
+}
+Put "$mcp/bundle-manifest.json" ($mcpManifest | ConvertTo-Json -Depth 4)
+$componentInput = Join-Path $testRoot 'component-input'
+New-Item -ItemType Directory -Path $componentInput | Out-Null
+$archive = Join-Path $componentInput 'QKeyMapperMcp-x64.zip'
+$digestFile = Join-Path $componentInput 'QKeyMapperMcp-x64.sha256'
+[IO.Compression.ZipFile]::CreateFromDirectory($mcp, $archive, [IO.Compression.CompressionLevel]::Optimal, $true)
+Put $digestFile ('0' * 64)
+Expect-Failure { Read-McpSidecarInput $componentInput $seed } 'SHA256.*不符' 'sidecar input rejects a mismatched ZIP digest'
+Put $digestFile (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+Check ((Read-McpSidecarInput $componentInput $seed).Archive -eq $archive) 'sidecar input accepts the authorized ZIP, license and matching Rust sources'
+$componentZip = [IO.Compression.ZipFile]::Open($archive, [IO.Compression.ZipArchiveMode]::Update)
+try { $componentZip.GetEntry("verified-sidecar/$script:McpLicense").Delete() } finally { $componentZip.Dispose() }
+Put $digestFile (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+Expect-Failure { Read-McpSidecarInput $componentInput $seed } '缺少有效的.*QKeyMapper-MCP-Licenses.txt' 'sidecar input rejects an archive without the combined license even when the archive digest matches'
+Put "$baseline/mcp/runtime/python.exe" 'stale bundled Python'
+Put "$baseline/mcp/bundle-manifest.json" 'stale component manifest'
+Put "$baseline/mcp/README.md" 'stale component guide'
+Put "$baseline/qkeymapper-mcp-rust.exe" 'stale root bridge'
+Put "$baseline/$script:McpBinary" 'stale standalone bridge'
+Put "$baseline/licenses/$script:McpLicense" 'stale combined license'
 Put "$baseline/映射表模版/keep.ini" 'template'
 Put "$baseline/keymapdata.ini" 'private runtime data'
 Put "$baseline/sound.wav" 'runtime wav'
@@ -139,7 +180,39 @@ foreach ($variant in $variants) {
     Put "$variantRepo/QKeyMapper/ahk_utils/readme.txt" 'readme'
     Put "$variantRepo/QKeyMapper_Keyname.pdf" "keys-$($variant.Name)"
     Put "$variantRepo/readme/QKeyMapper使用手册.html" $manualContent
-    Prepare-Package $baseline $variantStage $variantRepo $release $work
+    $architecture = if ($variant.Name -eq 'Qt5_x86') { 'x86' } else { 'x64' }
+    foreach ($arch in @('x64','x86')) {
+        Put "$variantRepo/QKeyMapper/IbInputSimulator/lib/$arch/IbInputSimulator.dll" "vendor-$arch"
+    }
+    foreach ($name in $script:IbInputLicenseFiles) { Put "$variantRepo/QKeyMapper/IbInputSimulator/licenses/$name" "license-$name" }
+    if ($architecture -eq 'x64') {
+        foreach ($name in $script:RazerDriverFiles) { Put "$variantRepo/QKeyMapper/RazerDriver/$name" "owned-$name" }
+        Put "$variantRepo/QKeyMapper/RazerDriver/INTEGRATION_GUIDE.md" 'developer reference'
+    }
+    Put "$baseline/RazerDriver/INTEGRATION_GUIDE.md" 'stale developer reference'
+    Put "$baseline/RazerDriver/manage_driver.bat" 'stale manager'
+    Prepare-Package $baseline $variantStage $variantRepo $release $work $architecture $mcp
+    Check (-not (Test-Path -LiteralPath "$variantStage/mcp")) "$($variant.Name) excludes the component directory, manifest and guide"
+    Check (-not (Test-Path -LiteralPath "$variantStage/qkeymapper-mcp-rust.exe")) "$($variant.Name) excludes the stale root bridge"
+    if ($architecture -eq 'x64') {
+        Check ((Get-FileHash -LiteralPath "$variantStage/$script:McpBinary").Hash -eq
+               (Get-FileHash -LiteralPath "$mcp/$script:McpBinary").Hash) "$($variant.Name) gets the verified sibling Rust binary"
+        Check ((Get-FileHash -LiteralPath "$variantStage/licenses/$script:McpLicense").Hash -eq
+               (Get-FileHash -LiteralPath $verifiedLicense.FullName).Hash) "$($variant.Name) gets the verified combined notice"
+        Check (-not (Test-Path -LiteralPath "$variantStage/bundle-manifest.json")) "$($variant.Name) excludes the component manifest at the root"
+        Check (-not (Test-Path -LiteralPath "$variantStage/README.md")) "$($variant.Name) excludes the component guide at the root"
+    } else {
+        Check (-not (Test-Path -LiteralPath "$variantStage/$script:McpBinary")) 'Qt5 x86 excludes the standalone bridge'
+        Check (-not (Test-Path -LiteralPath "$variantStage/licenses/$script:McpLicense")) 'Qt5 x86 excludes stale MCP licenses'
+    }
+    Check ([IO.File]::ReadAllText("$variantStage/IbInputSimulator.dll") -ceq "vendor-$architecture") "$($variant.Name) deploys matching IbInput DLL"
+    Check (Test-Path -LiteralPath "$variantStage/licenses/IbInputSimulator/IbInputSimulator-LICENSE.txt") "$($variant.Name) includes IbInput license"
+    if ($architecture -eq 'x64') {
+        Check ([IO.File]::ReadAllText("$variantStage/RazerDriver/manage_driver.bat") -ceq 'owned-manage_driver.bat') "$($variant.Name) includes manual driver manager"
+    } else {
+        Check (-not (Test-Path -LiteralPath "$variantStage/RazerDriver")) 'Qt5_x86 excludes the entire driver directory, including stale baseline content'
+    }
+    Check (-not (Test-Path -LiteralPath "$variantStage/RazerDriver/INTEGRATION_GUIDE.md")) "$($variant.Name) excludes developer reference from source and stale baseline"
     Check ([IO.File]::ReadAllText("$variantStage/QKeyMapper使用手册.html") -ceq $manualContent) "$($variant.Name) deploys current manual from its own repository"
     Check ([IO.File]::ReadAllText("$variantStage/QKeyMapper按键名称说明.pdf") -ceq "keys-$($variant.Name)") "$($variant.Name) keeps and refreshes keyname PDF"
     foreach ($name in $obsoleteDocuments) { Check (-not (Test-Path -LiteralPath (Join-Path $variantStage $name))) "$($variant.Name) excludes $name" }
@@ -154,9 +227,23 @@ foreach ($variant in $variants) {
         $reader = [IO.StreamReader]::new($entry.Open(), [Text.Encoding]::UTF8)
         try { Check ($reader.ReadToEnd() -ceq $manualContent) "$($variant.Name) ZIP manual matches its repository" } finally { $reader.Dispose() }
         Check ($null -ne $archive.GetEntry("QKeyMapper_$($variant.Name)/QKeyMapper按键名称说明.pdf")) "$($variant.Name) ZIP retains keyname PDF"
+        if ($architecture -eq 'x86') {
+            Check (@($archive.Entries | Where-Object { $_.FullName -like '*/RazerDriver/*' }).Count -eq 0) 'Qt5_x86 ZIP contains no Razer driver payload'
+        }
         foreach ($name in $obsoleteDocuments) { Check ($null -eq $archive.GetEntry("QKeyMapper_$($variant.Name)/$name")) "$($variant.Name) ZIP excludes $name" }
     } finally { $archive.Dispose() }
+    if ($architecture -eq 'x86') {
+        $archive = [IO.Compression.ZipFile]::Open($variantZip, [IO.Compression.ZipArchiveMode]::Update)
+        try { $null = $archive.CreateEntry("QKeyMapper_$($variant.Name)/$script:McpBinary") } finally { $archive.Dispose() }
+        Expect-Failure { Assert-PackageZip $variantZip $variantStage } '不适用的 MCP' 'Qt5 x86 ZIP rejects a misplaced standalone bridge'
+    }
 }
+$driverSource = "$repo/QKeyMapper/RazerDriver/x64/RzDev_0306.sys"
+$driverSaved = [IO.File]::ReadAllText($driverSource)
+Remove-Item -LiteralPath $driverSource
+Expect-Failure { Prepare-Package $baseline $stage $repo $release $work } '缺少必需文件.*RzDev_0306.sys' 'missing driver payload blocks staging before reset'
+Check ([IO.File]::ReadAllText("$stage/RazerDriver/manage_driver.bat") -ceq 'owned-manage_driver.bat') 'missing driver source preserves existing stage'
+Put $driverSource $driverSaved
 Check ([IO.File]::ReadAllText("$baseline/QKeyMapper使用手册.html") -ceq 'old manual') 'baseline manual is not overwritten'
 foreach ($name in $obsoleteDocuments) { Check (Test-Path -LiteralPath (Join-Path $baseline $name)) "baseline $name is not deleted" }
 $originalManual = [IO.File]::ReadAllText("$repo/readme/QKeyMapper使用手册.html")
@@ -174,7 +261,19 @@ Check (Test-Path -LiteralPath "$baseline/keymapdata.ini") 'maintained baseline u
 Check (-not (Test-Path -LiteralPath "$stage/old.pdb")) 'PDB excluded'
 $zip = Join-Path $work 'QKeyMapper_v1.5.0.20261016_Qt6_x64.zip'
 Assert-PackageZip $zip $stage
-Check $true 'ZIP root, contents, EXE and manual hashes and updater name checked'
+Check $true 'ZIP root, contents, EXE, manual and MCP file hashes and updater name checked'
+foreach ($relative in @($script:McpBinary, "licenses/$script:McpLicense")) {
+    $file = Join-Path $stage $relative
+    $original = [IO.File]::ReadAllText($file)
+    Put $file ('!' * $original.Length)
+    Expect-Failure { Assert-PackageZip $zip $stage } ('不一致.*' + [regex]::Escape($relative)) "same-length stale ZIP member $relative rejected by hash"
+    Put $file $original
+}
+$stagedLicense = Join-Path $stage "licenses/$script:McpLicense"
+$originalLicense = [IO.File]::ReadAllText($stagedLicense)
+Remove-Item -LiteralPath $stagedLicense
+Expect-Failure { Assert-PackageZip $zip $stage } '缺少必需文件.*QKeyMapper-MCP-Licenses.txt' 'x64 ZIP requires the combined license in stage'
+Put $stagedLicense $originalLicense
 Expect-Failure { Assert-PackageZip "$work/invalid.zip" $stage } '文件名不符合' 'invalid updater filename rejected'
 Put "$stage/QKeyMapper使用手册.html" ($originalManual.Replace('current', 'changed'))
 Expect-Failure { Assert-PackageZip $zip $stage } '不一致.*QKeyMapper使用手册.html' 'same-length stale ZIP manual rejected by hash'

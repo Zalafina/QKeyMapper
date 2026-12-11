@@ -23,8 +23,17 @@
 #include <QScrollArea>
 #include <QColor>
 #include <QPointer>
+#include <QJsonObject>
+#include <QDeadlineTimer>
+#include <atomic>
+#include <memory>
+#include <optional>
+#include <functional>
+#include "automation/qkm_safe_image_asset.h"
 
 class QkmUiScale;
+class InputOwnerFence;
+class QkmIbInputPopup;
 
 #if (QT_VERSION < QT_VERSION_CHECK(6, 0, 0))
 #include <QtWin>
@@ -97,6 +106,10 @@ class QkmUiScale;
 #include "qmappingsequenceedit.h"
 #include "qpointpickerdialog.h"
 
+namespace QkmAutomation { class ControlDialog; class DiagnosticEventLog; class MappingChangeStore; class TargetDisplayController; class WindowAccess; struct AutomationRequest;
+struct ConfigurationSaveBinding; struct DiagnosticEventOwner; struct MappingChangeOwner; struct MappingChangePreview; struct MappingChangeRequest; }
+namespace QkmDiagnostics { struct Result; }
+
 namespace Ui {
 class QKeyMapper;
 }
@@ -104,6 +117,7 @@ class QKeyMapper;
 // class QFrame;
 // class QLabel;
 class QSplitterHandle;
+enum class OriginalKeyTriggerType;
 
 struct MAP_PROCESSINFO
 {
@@ -175,6 +189,7 @@ struct PopupNotificationOptions {
     int yOffset = QKeyMapperConstants::NOTIFICATION_Y_OFFSET_DEFAULT;                       // Y offset
 
     QString iconPath;                                                                       // Optional icon path (PNG/ICO)
+    QIcon preloadedIcon;                                                                    // Optional verified icon instance
     int iconPosition = QKeyMapperConstants::TAB_CUSTOMIMAGE_POSITION_DEFAULT;               // Icon position
     int iconPadding = 0;                                                                    // Padding between icon and text
 };
@@ -188,6 +203,7 @@ struct FloatingWindowOptions {
     bool mousePassThrough = QKeyMapperConstants::FLOATINGWINDOW_MOUSE_PASSTHROUGH_DEFAULT;  // Mouse pass-through
     int borderRadius = QKeyMapperConstants::FLOATINGWINDOW_RADIUS_DEFAULT;                  // Border radius
     QString iconPath;                                                                       // Icon file path (.ico/.png)
+    QIcon preloadedIcon;                                                                    // Optional verified icon instance
     int iconPadding = 0;                                                                    // Padding between icon and window border
 };
 
@@ -395,12 +411,12 @@ public:
     explicit KeyMappingDataTableWidget(QWidget *parent = Q_NULLPTR)
         : QTableWidget(parent), m_DraggedTopRow(-1), m_DraggedBottomRow(-1) {}
 
+    bool hasActiveEditor() const { return state() == QAbstractItemView::EditingState; }
+
     // Category filtering methods
-    // void setCategoryFilter(const QString &category);
-    void setCategoryFilters(const QSet<QString> &categories);
+    void setCategoryFilters(const std::optional<QSet<QString>> &categories);
     void clearCategoryFilter();
     void clearCategoryFilters();
-    QStringList getAvailableCategories() const;
     void setFloatingColumnVisible(bool visible);
     bool isFloatingColumnVisible() const;
     void setCategoryColumnVisible(bool visible);
@@ -439,9 +455,9 @@ private:
     bool m_CommonRowsCollapsed = false;
 public:
     // Current category filters:
-    // - Empty set means "All" (no filtering)
-    // - Empty-string element (""), when present, represents the built-in "Blank" option
-    QSet<QString> m_CategoryFilters;
+    // An unset filter shows all categories. An empty set shows none.
+    // An empty string in the set matches blank categories.
+    std::optional<QSet<QString>> m_CategoryFilters;
 
     int commonSeparatorDisplayRow() const { return m_CommonSeparatorDisplayRow; }
     void setCommonSeparatorDisplayRow(int row) { m_CommonSeparatorDisplayRow = row; }
@@ -462,6 +478,8 @@ struct KeyMappingTab_Info
     bool IsCommonTab = false;
     Qt::CheckState TabHideNotification;
     QString TabCustomImage_Path;
+    QIcon TabCustomImage_Icon;
+    QList<QSize> TabCustomImage_AvailableSizes;
     int TabCustomImage_ShowPosition;
     int TabCustomImage_Padding;
     bool TabCustomImage_ShowAsTrayIcon;
@@ -477,6 +495,198 @@ struct KeyMappingTab_Info
     QString FloatingWindow_MousePassThroughSwitchKey;
     KeyMappingDataTableWidget *KeyMappingDataTable;
     QList<MAP_KEYDATA> *KeyMappingData;
+};
+
+struct TabFloatingWindowSettings
+{
+    QColor backgroundColor = QKeyMapperConstants::FLOATINGWINDOW_BACKGROUND_COLOR_DEFAULT;
+    int size = QKeyMapperConstants::FLOATINGWINDOW_SIZE_DEFAULT.width();
+    int radius = QKeyMapperConstants::FLOATINGWINDOW_RADIUS_DEFAULT;
+    double opacity = QKeyMapperConstants::FLOATINGWINDOW_OPACITY_DEFAULT;
+    int referencePoint = QKeyMapperConstants::FLOATINGWINDOW_REFERENCEPOINT_DEFAULT;
+    int positionX = QKeyMapperConstants::FLOATINGWINDOW_POSITION_DEFAULT.x();
+    int positionY = QKeyMapperConstants::FLOATINGWINDOW_POSITION_DEFAULT.y();
+    bool mousePassThrough = QKeyMapperConstants::FLOATINGWINDOW_MOUSE_PASSTHROUGH_DEFAULT;
+    QString mousePassThroughSwitchKey = QString::fromLatin1(QKeyMapperConstants::FLOATINGWINDOW_MOUSE_PASSTHROUGH_SWITCHKEY_DEFAULT);
+};
+
+struct TabCustomImageSettings
+{
+    QString imagePath;
+    int showPosition = QKeyMapperConstants::TAB_CUSTOMIMAGE_POSITION_DEFAULT;
+    int padding = QKeyMapperConstants::TAB_CUSTOMIMAGE_PADDING_DEFAULT;
+    bool showAsTrayIcon = QKeyMapperConstants::TAB_CUSTOMIMAGE_SHOW_AS_TRAYICON_DEFAULT;
+    bool showAsFloatingWindow = QKeyMapperConstants::TAB_CUSTOMIMAGE_SHOW_AS_FLOATINGWINDOW_DEFAULT;
+    QSize trayIconPixel;
+};
+
+struct MappingCrosshairSettings
+{
+    QColor centerColor = QKeyMapperConstants::CROSSHAIR_CENTERCOLOR_DEFAULT_QCOLOR;
+    int centerSize = QKeyMapperConstants::CROSSHAIR_CENTERSIZE_DEFAULT;
+    int centerOpacity = QKeyMapperConstants::CROSSHAIR_CENTEROPACITY_DEFAULT;
+    QColor crosshairColor = QKeyMapperConstants::CROSSHAIR_CROSSHAIRCOLOR_DEFAULT_QCOLOR;
+    int crosshairWidth = QKeyMapperConstants::CROSSHAIR_CROSSHAIRWIDTH_DEFAULT;
+    int crosshairLength = QKeyMapperConstants::CROSSHAIR_CROSSHAIRLENGTH_DEFAULT;
+    int crosshairOpacity = QKeyMapperConstants::CROSSHAIR_CROSSHAIROPACITY_DEFAULT;
+    bool showCenter = true;
+    bool showTop = true;
+    bool showBottom = true;
+    bool showLeft = true;
+    bool showRight = true;
+    int xOffset = QKeyMapperConstants::CROSSHAIR_X_OFFSET_DEFAULT;
+    int yOffset = QKeyMapperConstants::CROSSHAIR_Y_OFFSET_DEFAULT;
+};
+
+struct MappingFloatingButtonSettings
+{
+    bool enable = QKeyMapperConstants::FLOATINGBUTTON_ENABLE_DEFAULT;
+    QString label;
+    bool showOnMappingStart = QKeyMapperConstants::FLOATINGBUTTON_SHOWONMAPPINGSTART_DEFAULT;
+    bool showToolTip = QKeyMapperConstants::FLOATINGBUTTON_SHOWTOOLTIP_DEFAULT;
+    bool syncPressedLockedState = QKeyMapperConstants::FLOATINGBUTTON_SYNCPRESSEDLOCKEDSTATE_DEFAULT;
+    bool alwaysOnTop = QKeyMapperConstants::FLOATINGBUTTON_ALWAYSONTOP_DEFAULT;
+    bool mousePassThrough = QKeyMapperConstants::FLOATINGBUTTON_MOUSE_PASSTHROUGH_DEFAULT;
+    bool dragToMove = QKeyMapperConstants::FLOATINGBUTTON_DRAGTOMOVE_DEFAULT;
+    int syncGroupId = QKeyMapperConstants::FLOATINGBUTTON_SYNCGROUPID_DEFAULT;
+    QColor buttonColor = QKeyMapperConstants::FLOATINGBUTTON_BUTTON_COLOR_DEFAULT_QCOLOR;
+    QColor pressedColor = QKeyMapperConstants::FLOATINGBUTTON_PRESSED_COLOR_DEFAULT_QCOLOR;
+    QColor lockedColor = QKeyMapperConstants::FLOATINGBUTTON_LOCKED_COLOR_DEFAULT_QCOLOR;
+    QColor textColor = QKeyMapperConstants::FLOATINGBUTTON_TEXT_COLOR_DEFAULT_QCOLOR;
+    QColor borderColor = QKeyMapperConstants::FLOATINGBUTTON_BORDER_COLOR_DEFAULT_QCOLOR;
+    int borderWidth = QKeyMapperConstants::FLOATINGBUTTON_BORDER_WIDTH_DEFAULT;
+    int width = QKeyMapperConstants::FLOATINGBUTTON_WIDTH_DEFAULT;
+    int height = QKeyMapperConstants::FLOATINGBUTTON_HEIGHT_DEFAULT;
+    int fontSize = QKeyMapperConstants::FLOATINGBUTTON_FONT_SIZE_DEFAULT;
+    int fontWeight = QKeyMapperConstants::FLOATINGBUTTON_FONT_WEIGHT_DEFAULT;
+    QString fontFamily;
+    int radius = QKeyMapperConstants::FLOATINGBUTTON_RADIUS_DEFAULT;
+    double normalOpacity = QKeyMapperConstants::FLOATINGBUTTON_OPACITY_DEFAULT;
+    double pressedOpacity = QKeyMapperConstants::FLOATINGBUTTON_OPACITY_DEFAULT;
+    double lockedOpacity = QKeyMapperConstants::FLOATINGBUTTON_OPACITY_DEFAULT;
+    bool enableGradientFill = QKeyMapperConstants::FLOATINGBUTTON_ENABLEGRADIENTFILL_DEFAULT;
+    bool enableHoverAnimation = QKeyMapperConstants::FLOATINGBUTTON_ENABLEHOVERANIMATION_DEFAULT;
+    int hoverEffectStrength = QKeyMapperConstants::FLOATINGBUTTON_HOVER_EFFECT_STRENGTH_DEFAULT;
+    int hoverGlowStrength = QKeyMapperConstants::FLOATINGBUTTON_HOVER_GLOW_STRENGTH_DEFAULT;
+    int hoverContrastMode = QKeyMapperConstants::FLOATINGBUTTON_HOVER_CONTRASTMODE_DEFAULT;
+    QColor hoverCustomColor = QKeyMapperConstants::FLOATINGBUTTON_HOVER_CUSTOM_COLOR_DEFAULT_QCOLOR;
+    int hoverAnimationDuration = QKeyMapperConstants::FLOATINGBUTTON_HOVER_ANIMATION_DURATION_DEFAULT;
+    int referencePoint = QKeyMapperConstants::FLOATINGWINDOW_REFERENCEPOINT_DEFAULT;
+    int xOffset = QKeyMapperConstants::FLOATINGBUTTON_X_OFFSET_DEFAULT;
+    int yOffset = QKeyMapperConstants::FLOATINGBUTTON_Y_OFFSET_DEFAULT;
+};
+
+struct FloatingButtonSyncGroupOffsetChange
+{
+    int sourceTabIndex = -1;
+    int sourceRow = -1;
+    bool isCommon = false;
+    QString originalKey;
+    int beforeX = 0;
+    int beforeY = 0;
+    int afterX = 0;
+    int afterY = 0;
+};
+
+struct GeneralUiPreferencesSettings
+{
+    int language = QKeyMapperConstants::LANGUAGE_CHINESE;
+    int theme = QKeyMapperConstants::UI_PALETTE_SYSTEMDEFAULT;
+    int notificationPosition = QKeyMapperConstants::NOTIFICATION_POSITION_DEFAULT;
+    bool showProcessList = true;
+    int updateSite = QKeyMapperConstants::UPDATE_SITE_GITHUB;
+    bool startupMinimized = false;
+    QString windowSwitchKey = QString::fromLatin1(QKeyMapperConstants::DISPLAYSWITCH_KEY_DEFAULT);
+
+    bool operator==(const GeneralUiPreferencesSettings &other) const
+    {
+        return language == other.language
+            && theme == other.theme
+            && notificationPosition == other.notificationPosition
+            && showProcessList == other.showProcessList
+            && updateSite == other.updateSite
+            && startupMinimized == other.startupMinimized
+            && windowSwitchKey == other.windowSwitchKey;
+    }
+
+    bool operator!=(const GeneralUiPreferencesSettings &other) const
+    {
+        return !(*this == other);
+    }
+};
+
+struct GeneralBehaviorSettings
+{
+    bool startupAutoMonitoring = false;
+    bool closeToSystemTray = false;
+    bool closeToSystemTrayDecided = false;
+    int mappingStartActionMode = 0;
+
+    bool operator==(const GeneralBehaviorSettings &other) const
+    {
+        return startupAutoMonitoring == other.startupAutoMonitoring
+            && closeToSystemTray == other.closeToSystemTray
+            && closeToSystemTrayDecided == other.closeToSystemTrayDecided
+            && mappingStartActionMode == other.mappingStartActionMode;
+    }
+
+    bool operator!=(const GeneralBehaviorSettings &other) const
+    {
+        return !(*this == other);
+    }
+};
+
+struct MappingHotkeysSettings
+{
+    QString mappingStartKey;
+    QString mappingStopKey;
+
+    bool operator==(const MappingHotkeysSettings &other) const
+    {
+        return mappingStartKey == other.mappingStartKey
+            && mappingStopKey == other.mappingStopKey;
+    }
+
+    bool operator!=(const MappingHotkeysSettings &other) const
+    {
+        return !(*this == other);
+    }
+};
+
+struct Gyro2MouseParamsSettings
+{
+    double xSpeed = QKeyMapperConstants::GYRO2MOUSE_SPEED_DEFAULT;
+    double ySpeed = QKeyMapperConstants::GYRO2MOUSE_SPEED_DEFAULT;
+    double minXSensitivity = QKeyMapperConstants::GYRO2MOUSE_MIN_GYRO_SENS_DEFAULT;
+    double maxXSensitivity = QKeyMapperConstants::GYRO2MOUSE_MAX_GYRO_SENS_DEFAULT;
+    double minYSensitivity = QKeyMapperConstants::GYRO2MOUSE_MIN_GYRO_SENS_DEFAULT;
+    double maxYSensitivity = QKeyMapperConstants::GYRO2MOUSE_MAX_GYRO_SENS_DEFAULT;
+    double minThreshold = QKeyMapperConstants::GYRO2MOUSE_MIN_GYRO_THRESHOLD_DEFAULT;
+    double maxThreshold = QKeyMapperConstants::GYRO2MOUSE_MAX_GYRO_THRESHOLD_DEFAULT;
+};
+
+struct VJoyMouseSettings
+{
+    int xSensitivity = QKeyMapperConstants::VIRTUAL_JOYSTICK_SENSITIVITY_DEFAULT;
+    int ySensitivity = QKeyMapperConstants::VIRTUAL_JOYSTICK_SENSITIVITY_DEFAULT;
+    bool invertX = false;
+    bool invertY = false;
+    int recenterTimeoutMs = QKeyMapperConstants::MOUSE2VJOY_RECENTER_TIMEOUT_DEFAULT;
+    bool lockCursor = false;
+    bool directMode = false;
+};
+
+struct ForzaSettings
+{
+    double brakeThreshold = QKeyMapperConstants::GRIP_THRESHOLD_BRAKE_DEFAULT;
+    double accelThreshold = QKeyMapperConstants::GRIP_THRESHOLD_ACCEL_DEFAULT;
+    int dataPort = QKeyMapperConstants::DATA_PORT_DEFAULT;
+};
+
+struct SystemFilterKeySettings
+{
+    bool enableSystemFilterKey = QKeyMapperConstants::ENABLE_SYSTEM_FILTERKEY_CHECKED_DEFAULT;
+    bool disableClickSoundOnEnable = QKeyMapperConstants::DISABLE_FILTERKEY_CLICKSOUND_ON_ENABLE_DEFAULT;
 };
 
 struct ActiveKeyMappingRowSourceInfo
@@ -626,6 +836,38 @@ private:
 
     QWidget *m_KeyMapper_ptr = Q_NULLPTR;
     SettingSelectComboBoxPopup *m_SettingSelectPopup = Q_NULLPTR;
+};
+
+// QLabel subclass that adds horizontal breathing room via sizeHint without
+// overwriting QFrame's internal frame-width contentsMargins().
+class StatusFrameLabel : public QLabel
+{
+public:
+    explicit StatusFrameLabel(QWidget *parent = Q_NULLPTR, Qt::WindowFlags f = Qt::WindowFlags())
+        : QLabel(parent, f)
+    {}
+
+    QSize sizeHint() const override
+    {
+        QSize sz = QLabel::sizeHint();
+        sz.rwidth() += scaledHorizontalPadding() * 2;
+        return sz;
+    }
+
+    QSize minimumSizeHint() const override
+    {
+        QSize sz = QLabel::minimumSizeHint();
+        sz.rwidth() += scaledHorizontalPadding() * 2;
+        return sz;
+    }
+
+private:
+    int scaledHorizontalPadding() const
+    {
+        const qreal pt = font().pointSizeF();
+        const qreal ratio = (pt > 0.0) ? (pt / 9.0) : 1.0;
+        return qMax(2, qRound(6.0 * ratio));
+    }
 };
 
 class SettingSelectComboBoxPopup : public QFrame
@@ -1176,6 +1418,10 @@ private:
 class QKeyMapper : public QMainWindow
 {
     Q_OBJECT
+#ifdef QKM_LIFECYCLE_TESTING
+    friend class QkmMappingStopTestAccess;
+    friend class QkmMappingAdditionTestAccess;
+#endif
 
     friend class KeyListComboBox;
     friend class KeyListComboBoxPopup;
@@ -1184,6 +1430,11 @@ class QKeyMapper : public QMainWindow
 public:
     explicit QKeyMapper(QWidget *parent = Q_NULLPTR);
     ~QKeyMapper();
+    bool showMcpControlDialog();
+    void presentMcpPairingPrompt();
+    void clearMcpPairingAlert();
+    void recordExternalDiagnosticUnavailable(quint32 error);
+    void recordExternalDiagnosticResult(const QkmDiagnostics::Result &result);
 
     static QKeyMapper *getInstance()
     {
@@ -1223,7 +1474,8 @@ public:
         KEYMAP_IDLE = 0U,
         KEYMAP_CHECKING,
         KEYMAP_MAPPING_GLOBAL,
-        KEYMAP_MAPPING_MATCHED
+        KEYMAP_MAPPING_MATCHED,
+        KEYMAP_STOPPING
     };
     Q_ENUM(KeyMapStatus)
 
@@ -1285,6 +1537,8 @@ public:
     static bool isWindowInIgnoreList(QString &processname, QString &windowtitle, QString &classname);
     static bool isViGEmBusInstalled(void);
     static bool isFakerInputInstalled(void);
+    void showIbInputSettings(QWidget *anchor, bool background = false);
+    void refreshIbInputUi();
     static bool checkForSysDevice(const wchar_t* searchHardwareId);
 
     static void setDisplayScaleValue(double scale);
@@ -1322,6 +1576,30 @@ public:
     static ValidationResult validateSingleMappingKey(const QString &mapkey, int nesting_level = 0);
     static ValidationResult validateUnlockOriginalKeyString(const QString &originalkeystr);
     static ValidationResult validateMappingKeyString(QString &mappingkeystr);
+    struct AutomationKeySyntaxAnalysis {
+        bool containsDirectRun = false;
+        bool containsTransitiveRun = false;
+        bool unclassifiable = false;
+        bool exceedsExpansionLimit = false;
+        bool referencesConfigMacro = false;
+        quint64 estimatedExpandedLength = 0;
+        QString runReferenceChain;
+        QStringList referencedMacros;
+        QStringList unresolvedMacros;
+        bool blocked() const { return containsDirectRun || containsTransitiveRun || unclassifiable || exceedsExpansionLimit; }
+        bool blockedForUniversalScope() const { return blocked() || referencesConfigMacro; }
+    };
+    static bool isAutomationSendOnOriginalKey(const QString &originalKey);
+    static bool isAutomationSendOnStopOriginalKey(const QString &originalKey);
+    static AutomationKeySyntaxAnalysis analyzeAutomationMappingSequence(
+        const QStringList &segments,
+        const OrderedMap<QString, MappingMacroData> &configMacros,
+        const OrderedMap<QString, MappingMacroData> &universalMacros);
+    static bool isAutomationRowStartSafe(
+        const MAP_KEYDATA &row,
+        const OrderedMap<QString, MappingMacroData> &configMacros,
+        const OrderedMap<QString, MappingMacroData> &universalMacros);
+    static void computeBurstAndLockEligibility(const MAP_KEYDATA &keymapdata, bool &burstEnabled, bool &lockEnabled);
     static bool checkOriginalkeyStr(const QString &originalkeystr);
     static bool checkMappingkeyStr(QString &mappingkeystr);
     static void collectMappingTableTabHotkeys(void);
@@ -1469,15 +1747,19 @@ public:
     void syncCommonMappingDataForSave(void);
     static int firstNormalMappingTabIndex(void);
     static int countNormalMappingTabs(void);
+    enum class TabNameCheck { InvalidTab, Empty, Unchanged, Reserved, Duplicate, Accepted };
+    static TabNameCheck checkMappingTabName(int tabIndex, const QString &name);
     static bool isTabTextDuplicate(const QString &tabName);
     static bool isTabTextDuplicateInStringList(const QString &tabName, const QStringList &tabNameList);
     static ValidationResult validateCombinationKey(QString &input);
+    static ValidationResult normalizeAndValidateTabHotkey(QString &hotkey);
     static int tabIndexToSwitchByTabHotkey(const QString &hotkey_string, bool *isSame = nullptr);
     static int tabIndexToSwitchByTabName(const QString &tabName);
     static bool exportKeyMappingDataToFile(int tabindex, const QString &filename);
     struct MappingDataInsertSummary;
     static bool importKeyMappingDataFromFile(int tabindex, const QString &filename, MappingDataInsertSummary *insertSummary = Q_NULLPTR);
     static QString buildMappingDataInsertResultMessage(const QString &successMessage, const MappingDataInsertSummary &summary);
+    static void updateMappingKeyValues(MAP_KEYDATA &data, const QString &mappingkeystr, bool keyUp);
     static void updateKeyMappingDataListMappingKeys(int rowindex, const QString &mappingkeystr);
     static void updateKeyMappingDataListKeyUpMappingKeys(int rowindex, const QString &mappingkeystr);
     static bool validateSendTimingByKeyMapData(const MAP_KEYDATA &keymapdata);
@@ -1485,12 +1767,25 @@ public:
     static bool isSelectColorDialogVisible(void);
     static bool isWindowFullscreen(HWND hwnd);
 
+    static QString resolveExistingTabCustomImagePath(const QString &storedPath);
+    static QIcon loadTabCustomImageForDisplay(
+        const QString &storedPath,
+        QList<QSize> *availableSizesOut = Q_NULLPTR,
+        QString *normalizedPathOut = Q_NULLPTR);
+    static QIcon loadTabCustomImage(QString &imagepath, QList<QSize> *availableSizesOut = Q_NULLPTR);
+    static QList<QSize> sortedTabCustomImageAvailableSizes(const QString &imagePath);
+    static QList<QSize> sortedTabCustomImageAvailableSizesFromIcon(const QIcon &icon);
+    static QSize deriveTabCustomImagePixelAfterImageChange(
+        const QString &beforePath, const QSize &beforePixel,
+        const QString &afterPath, const QList<QSize> &afterSizes);
     static QIcon setTabCustomImage(int tabindex, QString &imagepath);
     static void clearTabCustomImage(int tabindex);
     static QIcon loadSettingCustomIcon(QString &iconpath);
 
 signals:
     void HotKeyDisplaySwitchActivated_Signal(const QString &hotkey_string);
+    void mappingCleanupTimedOut_Signal(quint64 operation);
+    void mappingCleanupCompleted_Signal(quint64 operation, bool timedOut);
     // void HotKeyMappingSwitchActivated_Signal(const QString &hotkey_string);
     void HotKeyMappingStart_Signal(const QString &hotkey_string);
     void HotKeyMappingStop_Signal(const QString &hotkey_string);
@@ -1627,6 +1922,8 @@ public slots:
     bool syncKeyMappingTabWidgetPagesFromTabInfoList(QWidget *currentWidget = Q_NULLPTR, QWidget *lastWidget = Q_NULLPTR);
     bool recoverKeyMappingTabWidgetOrderAfterTabMoved(int from, int to);
     void finalizeCommonMappingTabAtIndex(int tabIndex, bool showNameConflictWarning = false);
+    QString availableMappingTabName(const QString &requestedName) const;
+    static QString availableMappingTabCopyName(const QString &sourceName);
     bool addTabToKeyMappingTabWidget(const QString& customTabName = QString(), bool activateNewTab = false);
     bool addCommonMappingTabToKeyMappingTabWidget(void);
     void ensureCommonMappingTabExists(void);
@@ -1720,6 +2017,7 @@ public slots:
     // void on_deleteSelectedButton_clicked();
 
     void clearCurrentMappingTable(void);
+    bool clearCurrentMappingTableData();
     // void on_clearallButton_clicked();
 
     // Button toggle state members (survive button deletion, used by menu actions)
@@ -1769,6 +2067,7 @@ private slots:
 
     void on_vButtonPanelSetupButton_clicked();
     void onVButtonPanelSettingsAccepted();
+    void applyVButtonPanelSettings(const VButtonPanelSettings &settings, bool syncDialog);
     void onShowVButtonPanelRequested(bool visible);
     void onSyncVButtonPanel(bool showPanel);
     void onShowFloatingButtonStartFromCurrentKeyMappingRow(int rowindex, const QString &floatingbutton_keystr);
@@ -1884,11 +2183,11 @@ private:
     void recordLastAutoMatchedSetting(const QString &settingName);
     void startLastAutoMatchedSettingTimer();
     void clearLastAutoMatchedSetting();
-    bool switchBackToLastMatchedSetting();
+    bool switchBackToLastMatchedSetting(const QString &settingToRestore);
     bool removeSettingByIndex(int targetSettingIndex);
-    QStringList getCurrentCategoryFilters() const;
+    std::optional<QSet<QString>> getCurrentCategoryFilters() const;
     bool isCategoryFilterVisible() const;
-    void restoreCategoryFilterState(const QStringList& filters, bool showState);
+    void restoreCategoryFilterState(const std::optional<QSet<QString>> &filters, bool showState);
     QPoint floatingButtonReferenceBasePoint(const MAP_KEYDATA &keymapdata) const;
     int findCurrentTabEnabledRowIndexByOriginalKey(const QString &originalKey) const;
     int findCurrentTabRowIndexFromActiveKeyMappingRow(int rowindex) const;
@@ -1947,7 +2246,7 @@ private:
         ~CategoryFilterStateGuard();
     private:
         QKeyMapper* m_parent;
-        QStringList m_savedFilters;
+        std::optional<QSet<QString>> m_savedFilters;
         bool m_savedShowState;
     };
 
@@ -1972,6 +2271,9 @@ private:
     void setKeyMappingTabWidgetWideMode(void);
     void setKeyMappingTabWidgetNarrowMode(void);
     void applyResizeLayout(int dw, int dh);
+    QJsonObject collectAutomationMainWindowGeometry(void) const;
+    QList<int> defaultMainTableSplitterSizes(void) const;
+    void applyMainWindowBaseSize(const QSize &baseSize);
     void resetMainTableSplitterToDefault(void);
     void updateSplitterHandleToolTip(void);
     void updateMinimumWindowSize(void);
@@ -2078,12 +2380,137 @@ public:
     void refreshKeyMappingDataTableByTabIndex(int tabindex, bool commonReordered = false);
     void refreshKeyMappingDataTable(KeyMappingDataTableWidget *mappingDataTable, QList<MAP_KEYDATA> *mappingDataList, bool commonReordered = false);
     void updateKeyMappingDataTableItem(KeyMappingDataTableWidget *mappingDataTable, QList<MAP_KEYDATA> *mappingDataList, int row, int column);
-    void updateKeyMappingTabWidgetTabDisplay(int tabindex);
+    void updateKeyMappingTabWidgetTabDisplay(int tabindex, const QIcon *preloadedIcon = Q_NULLPTR);
     void updateTableWidgetItem(int tabindex, int row, int column);
     void updateSaveSettingActionIcon(QAction *action) const;
     void requestSaveSettingDirty(void);
+    bool setMappingTabCommonInheritance(int tabIndex, bool includeCommon);
+    int applyBatchCategoryChange(KeyMappingDataTableWidget *mappingDataTable, const QList<int> &rows, const QString &category);
+    bool setMappingSourceRowMode(QList<MAP_KEYDATA> &rows, int row, int column, bool enabled);
+    bool setMappingSourceRowBurstTiming(int row, std::optional<int> pressMs, std::optional<int> releaseMs);
+    bool setMappingSourceRowLockOptions(int row, std::optional<bool> mappingKeyUnlock, std::optional<bool> disableOriginalKeyUnlock);
+    bool setMappingSourceRowSendTiming(int row, int timing);
+    bool setMappingSourceRowSequenceOptions(int row, std::optional<bool> holdDown, std::optional<int> repeatMode,
+                                           std::optional<int> repeatTimes);
+    bool setMappingSourceRowInputOptions(int tabIndex, int row, std::optional<bool> passThrough,
+                                        std::optional<bool> checkComboOrder, std::optional<bool> unbreakable);
+    bool setMappingSourceRowAdvancedOptions(int row, std::optional<int> fixedVKeyCode, std::optional<int> pasteTextMode,
+                                           std::optional<bool> disableFnKeySwitch);
+    int applyOriginalKeyTriggerChange(KeyMappingDataTableWidget *mappingDataTable, const QList<int> &rows,
+                                      OriginalKeyTriggerType triggerType, int pressTime, QString *errorMessage);
+    bool setMappingSourceRowNote(int tabIndex, int row, const QString &note);
+    bool setMappingTabNotificationMode(int tabIndex, Qt::CheckState mode);
+    bool setMappingTabNotificationColors(int tabIndex, const QColor &font, const QColor &background);
+    TabFloatingWindowSettings getMappingTabFloatingWindowSettings(int tabIndex) const;
+    bool setMappingTabFloatingWindowSettings(int tabIndex, const TabFloatingWindowSettings &settings);
+    TabCustomImageSettings getMappingTabCustomImageSettings(int tabIndex) const;
+    bool setMappingTabCustomImageSettings(
+        int tabIndex,
+        const TabCustomImageSettings &settings,
+        const QList<QSize> *precomputedAfterSizes = Q_NULLPTR,
+        const QIcon *preloadedIcon = Q_NULLPTR,
+        bool deferTabDisplayRefresh = false);
+    MappingCrosshairSettings getMappingSourceRowCrosshairSettings(int tabIndex, int row) const;
+    bool setMappingSourceRowCrosshairSettings(int tabIndex, int row, const MappingCrosshairSettings &settings);
+    bool setMappingSourceRowKeyComments(int tabIndex, int row, const std::optional<QStringList> &mappingComments, const std::optional<QStringList> &keyUpComments);
+    static MappingFloatingButtonSettings floatingButtonSettingsFromRow(const MAP_KEYDATA &row);
+    static void writeFloatingButtonSettingsToRow(MAP_KEYDATA &row, const MappingFloatingButtonSettings &settings);
+    static bool isValidFloatingButtonSettings(const MappingFloatingButtonSettings &settings);
+    static bool floatingButtonSettingsEqual(const MappingFloatingButtonSettings &a, const MappingFloatingButtonSettings &b);
+    bool applyFloatingButtonDragCoordinateSetting(bool enabled);
+    bool setFloatingButtonSyncGroupNoteSetting(int groupId, const QString &note);
+    QList<FloatingButtonSyncGroupOffsetChange> planFloatingButtonSyncGroupOffsetDelta(
+        int sourceTabIndex,
+        int groupId,
+        int deltaX,
+        int deltaY,
+        int excludeSourceRow = -1) const;
+    int applyFloatingButtonSyncGroupOffsetDelta(
+        int sourceTabIndex,
+        int groupId,
+        int deltaX,
+        int deltaY,
+        int excludeSourceRow = -1,
+        bool notifySourceChange = false);
+    MappingFloatingButtonSettings getMappingSourceRowFloatingButtonSettings(int tabIndex, int row) const;
+    bool setMappingSourceRowFloatingButtonSettings(int tabIndex, int row, const MappingFloatingButtonSettings &settings);
+    GeneralUiPreferencesSettings getGeneralUiPreferencesSettings() const;
+    bool applyProcessListVisibleSetting(bool visible);
+    bool applyWindowSwitchKeySetting(const QString &canonicalKey);
+    bool applyGeneralUiPreferencesSettings(const GeneralUiPreferencesSettings &settings, bool includeWindowSwitchKey = true);
+    GeneralBehaviorSettings getGeneralBehaviorSettings() const;
+    bool applyGeneralBehaviorSettings(const GeneralBehaviorSettings &settings, bool markCloseToSystemTrayDecided = false);
+    MappingHotkeysSettings getMappingHotkeysSettings() const;
+    bool applyMappingStartKeySetting(const QString &canonicalKey);
+    bool applyMappingStopKeySetting(const QString &canonicalKey);
+    bool applyMappingHotkeysSettings(const MappingHotkeysSettings &settings, bool includeStartKey = true, bool includeStopKey = true);
+    bool isProfileDescriptionEditable() const;
+    QString getProfileDescriptionSetting() const;
+    bool applyProfileDescriptionSetting(const QString &description);
+    Gyro2MouseParamsSettings getGyro2MouseParamsSettings(void) const;
+    bool applyGyro2MouseParamsSettings(const Gyro2MouseParamsSettings &settings);
+    void resetGyro2MouseParamsToDefaults(void);
+    bool isVJoyMouseSettingsEditable(void) const;
+    VJoyMouseSettings getVJoyMouseSettings(void) const;
+    bool applyVJoyMouseSettings(const VJoyMouseSettings &settings);
+    void resetVJoyMouseSettingsToDefaults(void);
+    ForzaSettings getForzaSettings(void) const;
+    bool applyForzaSettings(const ForzaSettings &settings);
+    void resetForzaSettingsToDefaults(void);
+    SystemFilterKeySettings getSystemFilterKeySettings(void) const;
+    bool applySystemFilterKeySettings(const SystemFilterKeySettings &settings, bool markDirty = true);
+    void resetSystemFilterKeySettingsToDefaults(void);
+    bool isMultiInputFilterKeysEditable(void) const;
+    bool getMultiInputFilterKeysSetting(void) const;
+    bool applyMultiInputFilterKeysSetting(bool enabled, bool markDirty = true);
+    void resetMultiInputFilterKeysToDefault(void);
+    bool isProfileCustomIconEditable(void) const;
+    QString getProfileCustomIconPath(void) const;
+    bool applyProfileCustomIconPath(const QString &iconPath, const QIcon *preloadedIcon = Q_NULLPTR);
 private:
     void refreshAllKeyMappingTabWidget(void);
+    QString automationSourceReadBasis(void) const;
+    QJsonObject collectAutomationState(bool includeAssetMetadata = false) const;
+    QJsonObject automationMappingDisplay() const;
+    QString automationIbInputPreferencesRevision() const;
+    QJsonObject collectAutomationCatalog(void) const;
+    QJsonObject collectAutomationSourceSnapshot(QString &errorCode) const;
+    QJsonObject collectAutomationSourceSnapshotWithAccess(QString &errorCode) const;
+    static QJsonObject automationPostChangeSourceBinding(const QJsonObject &snapshot,
+        const QkmAutomation::MappingChangeOwner &owner, int sourceTab, int sourceRow);
+    void handleAutomationSourceQuery(const QkmAutomation::AutomationRequest &request);
+    void handleAutomationDemoContextQuery(const QkmAutomation::AutomationRequest &request);
+    void handleAutomationWindowCapture(const QkmAutomation::AutomationRequest &request);
+    QWidget *automationSettingsDialogForRole(const QString &role) const;
+    QByteArray automationSettingsFingerprintForRole(const QString &role) const;
+    void handleAutomationMappingSettings(const QkmAutomation::AutomationRequest &request, bool closing);
+    void handleAutomationMappingEditor(const QkmAutomation::AutomationRequest &request);
+    void handleAutomationMappingEditorClose(const QkmAutomation::AutomationRequest &request);
+    void handleAutomationMappingChange(const QkmAutomation::AutomationRequest &request);
+    void handleAutomationConfigurationImport(const QkmAutomation::AutomationRequest &request,
+        const QkmAutomation::MappingChangeRequest &validation, const QkmAutomation::MappingChangeOwner &owner,
+        const QkmAutomation::MappingChangePreview *applying);
+    void handleAutomationConfigurationList(const QkmAutomation::AutomationRequest &request,
+        const QkmAutomation::MappingChangeRequest &validation, const QkmAutomation::MappingChangeOwner &owner,
+        const QkmAutomation::MappingChangePreview *applying);
+    void handleAutomationRequest(const QkmAutomation::AutomationRequest &request);
+    void handleAutomationCatalogQuery(const QkmAutomation::AutomationRequest &request);
+    void handleAutomationDiagnosticEventsQuery(const QkmAutomation::AutomationRequest &request);
+    void handleAutomationDiagnosticsQuery(const QkmAutomation::AutomationRequest &request);
+    void handleAutomationDevicesQuery(const QkmAutomation::AutomationRequest &request);
+    void handleAutomationIbInputProbe(const QkmAutomation::AutomationRequest &request);
+    void cancelPendingAutomationIbInputProbe();
+    QJsonObject collectAutomationCurrentConfigurationSummary() const;
+    void handleAutomationShowTargetWindow(const QkmAutomation::AutomationRequest &request);
+    void handleAutomationObserveTargetWindow(const QkmAutomation::AutomationRequest &request);
+    void handleAutomationClearTargetDisplay(const QkmAutomation::AutomationRequest &request);
+    void recordAutomationDiagnosticEvent(const QString &category, const QString &event, const QString &severity,
+        const QString &status = QString(), const QString &errorCode = QString(),
+        const QJsonObject &details = QJsonObject(), const QString &operationId = QString(),
+        const QkmAutomation::DiagnosticEventOwner *owner = nullptr);
+    void handleAutomationMacroExport(const QkmAutomation::AutomationRequest &request);
+    void handleAutomationMappingTableExport(const QkmAutomation::AutomationRequest &request);
+    void handleAutomationConfigurationExport(const QkmAutomation::AutomationRequest &request);
     void updateMousePointsList(void);
     void reloadUILanguage(void);
     void setUILanguage(int languageindex);
@@ -2126,16 +2553,40 @@ public:
     bool clearKeyListFavoriteItems(KeyListCollectionType collectionType);
     bool pushKeyListRecentItem(KeyListCollectionType collectionType, const QString &itemText);
     bool clearKeyListRecentItems(KeyListCollectionType collectionType);
+    static OrderedMap<QString, IgnoreWindowInfo> buildDefaultIgnoreWindowInfoList(void);
+    static bool ignoreWindowInfoMapsEqual(const OrderedMap<QString, IgnoreWindowInfo> &lhs, const OrderedMap<QString, IgnoreWindowInfo> &rhs);
     static void initIgnoreWindowInfoList(void);
     static void updateIgnoreWindowInfoListDescriptionTranslation(void);
     static void saveIgnoreRulesToINI(void);
     static void loadIgnoreRulesFromINI(void);
+    struct IgnoreRuleUpsertResult {
+        bool valid = false;
+        bool existed = false;
+        bool changed = false;
+        int index = -1;
+        QString normalizedName;
+    };
+    static bool ignoreWindowInfoEquals(const IgnoreWindowInfo &lhs, const IgnoreWindowInfo &rhs);
+    static IgnoreRuleUpsertResult upsertIgnoreWindowInfoRule(const IgnoreWindowInfo &rule, QIgnoreWindowInfoListDialog *dialog = nullptr);
+    static int removeIgnoreWindowInfoRules(const QStringList &ruleNames, QIgnoreWindowInfoListDialog *dialog = nullptr);
+    static bool restoreDefaultIgnoreWindowInfoRules(QIgnoreWindowInfoListDialog *dialog = nullptr);
+    bool restoreProcessPathToProcessLineEdit(void);
+    bool setDisplayScaleEnum(int scaleEnum);
     static void saveMacroListToINI(const QString &setting_groupname);
     static void loadMacroListFromINI(const QString &setting_groupname);
     static void saveUniversalMacroListToINI(void);
     static void loadUniversalMacroListFromINI(void);
+    static QVariantList serializeMappingMacros(const OrderedMap<QString, MappingMacroData> &macros);
+    static int deserializeMappingMacros(const QVariantList &macroList,
+                                        OrderedMap<QString, MappingMacroData> &macros);
 private:
-    QString loadKeyMapSetting(const QString &settingtext, bool load_all = false, bool preserveVButtonPanelVisibility = false);
+    static QVariantList serializeIgnoreRules(const OrderedMap<QString, IgnoreWindowInfo> &rules);
+    static QVariantList serializeSyncGroupNotes(const QHash<int, QString> &notes);
+    static QVariantList serializeCommonMappingData(const QList<MAP_KEYDATA> &data);
+    QString loadKeyMapSetting(const QString &settingtext, bool load_all = false, bool preserveVButtonPanelVisibility = false, bool loadRootBlankOnly = false);
+    QString loadSelectedSettingGroup(const QString &group);
+    bool reloadRootBlankSettingGroup(void);
+    bool selectEmptySettingGroup(void);
     void loadEmptyMapSetting(void);
     void loadGeneralSetting(void);
     void rebuildSettingSelectComboBox(QSettings &settingFile, QStringList *validGroups = Q_NULLPTR);
@@ -2146,9 +2597,89 @@ private:
     void appendSettingSelectOrderIfMissing(QSettings &settingFile, const QString &settingName);
     void removeSettingSelectOrderEntry(QSettings &settingFile, const QString &settingName);
     void setCurrentSettingSelectByGroupName(const QString &settingName);
-    bool moveSettingSelectOrderEntry(const QString &settingName, int targetUserIndex);
+    void refreshSettingSelectOrder(QSettings &settingFile);
+    bool moveSettingSelectOrderEntry(const QString &settingName, int targetUserIndex, bool showWriteFailure = true);
     bool removeSettingByName(const QString &settingName);
-    void saveKeyListSharedCollectionsToINI(QSettings &settingFile) const;
+    bool removeSettingByIndex(int targetSettingIndex, bool interactive, bool allowCurrentSelection = false);
+    struct SettingSaveResult {
+        enum class Failure { None, StateRejected, InvalidTarget, OverwriteCancelled,
+            ConfigurationUnavailable, WriteFailed, ReloadFailed };
+        QString settingName;
+        Failure failure = Failure::None;
+        bool diskSaved = false;
+        bool reloaded = false;
+        bool backupAttempted = false;
+        bool backupSucceeded = false;
+    };
+    SettingSaveResult saveKeyMapSettingWithResult(bool showSuccessPopup);
+    SettingSaveResult finalizeSettingSave(QSettings &settingFile, const QVariantMap &valuesBeforeSave,
+        const QStringList &keysBeforeSave, SettingSaveResult result, int tabIndexBeforeSaveReload, bool showSuccessPopup);
+    struct SettingSaveTarget {
+        enum class Error { None, EmptyName, InvalidCharacters, GlobalSelectionRequired };
+        QString settingName;
+        QString errorMessage;
+        Error error = Error::None;
+        bool saveGlobalSetting = false;
+        bool createNewSetting = false;
+        bool requiresOverwriteConfirmation = false;
+        bool ok() const { return error == Error::None; }
+    };
+    struct SettingSaveValues {
+        enum class Error { None, InvalidTarget, HotKeyInputNotSettled, EditorBusy, SourceUnavailable };
+        OrderedMap<QString, QVariant> values;
+        Error error = Error::None;
+        bool appendSettingOrder = false;
+    };
+    struct SettingSavePreparation {
+        enum class Error { None, ReadFailed, FileTooLarge, SnapshotFailed, FormatError, InvalidTarget,
+            ValuesUnavailable, DiskChanged, FingerprintUnavailable, InvalidPreparation, CacheContentChanged };
+        Error error = Error::ReadFailed;
+        QString configurationPath;
+        bool configurationExists = false;
+        QByteArray configurationData;
+        SettingSaveTarget target;
+        SettingSaveValues values;
+        QString revision;
+        bool ok() const { return error == Error::None && !revision.isEmpty(); }
+    };
+    SettingSavePreparation prepareSettingSave(const QString &requestedName, const QString &currentSelectedSetting,
+        bool globalSelected, int languageIndex, const QString &sourceRevision) const;
+    static SettingSavePreparation::Error readSettingSaveFile(const QString &path, QByteArray &bytes, bool &exists);
+    static SettingSavePreparation::Error compareSettingSaveCache(const QSettings &cache, const SettingSavePreparation &preparation);
+    void initializeAutomationSettingsReader();
+    struct AutomationSettingSavePreparation {
+        SettingSavePreparation save;
+        QJsonObject context;
+        QJsonObject scope;
+        QDeadlineTimer expiresAt;
+        QString errorCode;
+        bool ok() const { return errorCode.isEmpty() && save.ok(); }
+    };
+    SettingSaveResult savePreparedSettingWithResult(const SettingSavePreparation &preparation, bool showSuccessPopup,
+        const std::function<bool()> &admitCommit = {});
+    AutomationSettingSavePreparation prepareAutomationSettingSave(const QkmAutomation::AutomationRequest &request,
+        const QString &requestedName) const;
+    static QString automationDemoContextFingerprint(const AutomationSettingSavePreparation &candidate);
+    AutomationSettingSavePreparation revalidateAutomationSettingSave(const QkmAutomation::AutomationRequest &request,
+        const QkmAutomation::ConfigurationSaveBinding &expected, bool confirmScope, bool confirmOverwrite) const;
+    SettingSaveResult executeAutomationSettingSave(const QkmAutomation::AutomationRequest &request,
+        const QkmAutomation::ConfigurationSaveBinding &expected, bool confirmScope, bool confirmOverwrite, QString &errorCode);
+    bool hasOpenMappingEditor(const QWidget *allowedEditor = nullptr) const;
+    static QString settingSaveValuesFingerprint(const SettingSaveTarget &target, const SettingSaveValues &values,
+        const QString &configurationPath, bool configurationExists, const QByteArray &configurationData, const QString &sourceRevision);
+    SettingSaveValues collectSettingSaveValues(const SettingSaveTarget &target, const QSettings &settingFile, int languageIndex) const;
+    static QPair<QString, ValidationResult> analyzeHotKeyLineEditText(const QString &text);
+    SettingSaveTarget analyzeSettingSaveTarget(const QString &requestedName, const QString &currentSelectedSetting,
+        bool globalSelected, const QStringList &groups) const;
+    OrderedMap<QString, QVariant> collectGeneralSettingSaveValues(int languageIndex) const;
+    QList<MAP_KEYDATA> collectMappingRowsForSave(int tabIndex) const;
+    QList<MAP_KEYDATA> collectCommonRowsForSave() const;
+    OrderedMap<QString, QVariant> collectMappingTableSaveValues(bool projectRuntimeState = false) const;
+    OrderedMap<QString, QVariant> collectProfileParameterSaveValues() const;
+    OrderedMap<QString, QVariant> collectWindowMatchSaveValues(const QString &savedFilePathString) const;
+    OrderedMap<QString, QVariant> collectProfileMappingOptionSaveValues() const;
+    OrderedMap<QString, QVariant> collectProfileInputSaveValues() const;
+    OrderedMap<QString, QVariant> collectVButtonPanelSaveValues() const;
     void loadKeyListSharedCollectionsFromINI(QSettings &settingFile);
     QStringList *getKeyListSharedItemsRef(KeyListCollectionType collectionType, KeyListSharedDataType dataType);
     const QStringList *getKeyListSharedItemsRef(KeyListCollectionType collectionType, KeyListSharedDataType dataType) const;
@@ -2164,8 +2695,43 @@ private:
     void setKeyPressTypeComboBoxItems(const QString &normalText, const QString &longPressText, const QString &doublePressText);
     void updatePressTimeSpinBoxEnabledState();
     void changeControlEnableStatus(bool status);
+    struct MappingAdditionPlan {
+        int tabIndex = -1;
+        QString tabInternalName;
+        QPointer<KeyMappingDataTableWidget> table;
+        quint64 sourceEpoch = 0;
+        quint64 loadGeneration = 0;
+        quint64 runtimeRevision = 0;
+        qsizetype sourceSize = 0;
+        int insertRow = -1;
+        int sendMethod = 0;
+        QString originalKey;
+        QString mappingKey;
+        bool disabled = false;
+        QList<QPair<int, int>> disableRows;
+        QString confirmationMessage;
+        QString warningMessage;
+        QString errorCode;
+        QString errorMessage;
+        bool ok() const { return errorCode.isEmpty() && tabIndex >= 0; }
+    };
+    bool mappingAdditionAllowed(int tabIndex) const;
+    bool windowGeometryAdjustmentAllowed() const;
+    void setKeyMapStatus(KeyMapStatus status);
+    bool verifyAutomationAfterStop(const QkmAutomation::MappingChangeOwner &owner, const QString &stopOperationId, QString &errorOut);
+    QString automationRunGuiState() const;
+    QString automationIdleContextBusyMessage(const QString &fallback) const;
+    bool removeMappingRows(int sourceTabIndex, QList<int> sourceRows, int topDisplayRow);
+    void moveMappingRowsByOne(int topSourceRow, int bottomSourceRow, int topDisplayRow, int bottomDisplayRow, int step);
+    void moveMappingRowsToEdge(int firstSourceRow, int lastSourceRow, bool toTop);
+    void refreshMovedMappingRows(int firstDisplayRow, int lastDisplayRow, bool anchorAtStart);
+    MappingAdditionPlan prepareMappingAddition(int tabIndex, int insertRow,
+        const QString &originalKey, const QString &mappingKey, int sendMethod = 0) const;
+    ValidationResult commitMappingAddition(const MappingAdditionPlan &plan, bool confirmCommonConflict,
+        bool openSetupDialog = false);
+    void addMappingFromGui(const QString &originalKey, const QString &mappingKey, bool openSetupDialog = false);
     MAP_KEYDATA createDefaultKeyMappingData(const QString &originalKey, const QString &mappingKey, bool disabled) const;
-    void insertNewMappingData(const MAP_KEYDATA &newKeyMappingData, bool openSetupDialog = false);
+    void insertNewMappingData(const MAP_KEYDATA &newKeyMappingData, int insertRow, bool openSetupDialog);
 public:
     void addFixedDefaultMappingAndOpenSetup(void);
 private:
@@ -2195,6 +2761,7 @@ private:
     void updateCustomNotificationDialogTitle(void);
     bool hasStoredCustomNotificationStyle(const QSettings &settingFile, const QString &settingSelectStr) const;
     void loadCustomNotificationStyleSettings(const QSettings &settingFile, const QString &settingSelectStr);
+    OrderedMap<QString, QVariant> collectCustomNotificationStyleSaveValues(const QSettings &settingFile, const QString &saveSettingSelectStr) const;
     void saveCustomNotificationStyleSettings(QSettings &settingFile, const QString &saveSettingSelectStr);
     void ensureCustomNotificationStyleInitialized(void);
 
@@ -2308,7 +2875,7 @@ public:
     static int s_TransParentWindowInitialY;
     static int s_TransParentWindowInitialWidth;
     static int s_TransParentWindowInitialHeight;
-    KeyMapStatus m_KeyMapStatus;
+    QAtomicInt m_KeyMapStatus;
 
 private:
     QMenu *m_MappingStartActionMenu = Q_NULLPTR;
@@ -2316,6 +2883,8 @@ private:
     QAction *m_MappingStartOnlyAction = Q_NULLPTR;
     QAction *m_MappingStartSaveAction = Q_NULLPTR;
     MappingStartActionMode m_MappingStartActionMode = MAPPINGSTART_ACTION_ONLY;
+    bool m_CloseToSystemTrayDecided = false;
+    bool m_PendingCloseToSystemTrayDecided = false;
     bool m_MainWindowCtrlPressed = false;
     bool m_MainWindowCtrlOverrideActive = false;
     bool m_SaveSettingDirty = false;
@@ -2434,11 +3003,24 @@ public:
     ExclusiveGroupConflictResolutionResult autoDisableRowIfExclusiveGroupConflict(int tabindex, int row, bool showPopup = true, bool updateTableWidget = true);
 
 private:
+    struct OriginalKeyConflictAnalysis {
+        bool sourceAvailable = false;
+        bool disableCurrentRow = false;
+        QList<QPair<int, int>> disableOtherRows;
+        QString confirmationMessage;
+    };
+    OriginalKeyConflictAnalysis analyzeOriginalKeyConflict(int tabindex, int row, const QString &originalKey, bool disabled,
+                                                          const QList<MAP_KEYDATA> *candidateRows = nullptr) const;
+    OriginalKeyConflictAnalysis analyzeExclusiveEnableConflict(int tabindex, int row) const;
+
+    int insertPreparedKeyMappingDataAtTargetRow(int targetTabIndex, int insertRow, QList<MAP_KEYDATA> &targetRows,
+                                                const QList<MAP_KEYDATA> &rowsToInsert);
     MappingDataInsertSummary prepareMappingDataForInsertion(int targetTabIndex,
                                                             const QList<MAP_KEYDATA> &sourceMappingData,
                                                             QList<MAP_KEYDATA> *insertMappingDataList,
-                                                            bool allowCommonConflictPrompt = true);
-    CommonPriorityRepairSummary reconcileCommonPriorityConflicts(void);
+                                                            QList<QPair<int, int>> *pendingCommonConflicts = nullptr);
+    QList<QPair<int, int>> collectCommonPriorityConflicts(const QList<MAP_KEYDATA> &commonRows) const;
+    CommonPriorityRepairSummary reconcileCommonPriorityConflicts(bool includeDetached = false);
     void queuePendingCommonPriorityRepairSummary(const CommonPriorityRepairSummary &summary);
     void flushPendingCommonPriorityRepairAfterLoad(void);
 
@@ -2459,6 +3041,7 @@ public:
     QAction *m_TrayIconMenu_MappingSwitchAction;
     QAction *m_TrayIconMenu_ShowHideAction;
     QAction *m_TrayIconMenu_QuitAction;
+    QAction *m_TrayIconMenu_McpAction = Q_NULLPTR;
 private:
     enum DisplaySwitchMode {
         DISPLAYSWITCHMODE_TRAY = 0U,
@@ -2532,6 +3115,13 @@ private:
     QAction *m_ActionHideDisabled = Q_NULLPTR;
     QAction *m_ActionShowCategory = Q_NULLPTR;
     int m_Current_UIPalette = QKeyMapperConstants::UI_PALETTE_INITIAL;
+    QkmIbInputPopup *m_IbInputPopup = Q_NULLPTR;
+    bool m_IbInputStopPending = false;
+    bool m_IbInputMatchDeferred = false;
+    bool m_IbInputProbePending = false;
+    bool m_IbInputProbeTimedOut = false;
+    std::shared_ptr<std::atomic<int>> m_IbInputProbeGate;
+    QTimer *m_IbInputProbeTimer = Q_NULLPTR;
     ActionPopup *m_SettingBackupActionPopup = Q_NULLPTR;
     QFileDialog *m_SelectSettingCustomIconFileDialog = Q_NULLPTR;
     QStringList m_FavoriteOriginalKeys;
@@ -2545,6 +3135,41 @@ private:
     QNotificationSetupDialog *m_CustomNotificationSetupDialog = Q_NULLPTR;
     bool m_CustomNotificationStyleInitialized = false;
     QGeneralAdvancedDialog *m_GeneralAdvancedDialog = Q_NULLPTR;
+    QkmAutomation::ControlDialog *m_McpControlDialog = Q_NULLPTR;
+    QString m_McpTrayPairingRequestId;
+    bool m_McpPairingAlertActive = false;
+    QkmAutomation::WindowAccess *m_AutomationWindows = Q_NULLPTR;
+    std::unique_ptr<QkmAutomation::MappingChangeStore> m_AutomationMappingChanges;
+    std::unique_ptr<QkmAutomation::DiagnosticEventLog> m_AutomationDiagnosticEvents;
+    std::unique_ptr<QkmAutomation::TargetDisplayController> m_AutomationTargetDisplay;
+    std::unique_ptr<const QSettings> m_AutomationSettingsReader;
+    quint64 m_MappingLoadGeneration = 0;
+    quint64 m_AutomationSourceEpoch = 0;
+    quint64 m_AutomationRunLoadGeneration = 0;
+    quint64 m_AutomationRunSourceEpoch = 0;
+    quint64 m_AutomationSourceCleanupRevision = 0;
+    quint64 m_AutomationSourceCleanupGeneration = 0;
+    quint64 m_AutomationRunStateEpoch = 0;
+    QString m_LoadedMappingSettingGroup;
+    bool m_MappingSourceLoading = false;
+    bool m_MappingSourceLoadAccepted = false;
+    enum class MappingStopPhase { None, BeforeWorker, AfterWorker, Sends, FinalOwners, GuiTail };
+    void beginMappingStop();
+    void requestMappingStopFence(MappingStopPhase phase);
+    void onMappingStopOwnersReached(quint64 generation);
+    void onMappingStopSendDrain(quint64 generation, const QString &outcome);
+    void finishMappingStop(quint64 operation, quint64 generation);
+    void noteMappingStopTimeout();
+    void updateMappingStopButtonTooltip();
+    InputOwnerFence *m_mappingStopFence = nullptr;
+    QTimer *m_mappingStopDeadline = nullptr;
+    MappingStopPhase m_mappingStopPhase = MappingStopPhase::None;
+    quint64 m_mappingStopOperation = 0;
+    quint64 m_mappingStopFenceGeneration = 0;
+    bool m_mappingStopTimedOut = false;
+    bool m_mappingStopButtonWasEnabled = true;
+    QString m_mappingStopButtonTooltip;
+    QString m_mappingStopRestoreSetting;
     QIgnoreWindowInfoListDialog *m_IgnoreRulesListDialog = Q_NULLPTR;
     QMappingAdvancedDialog *m_MappingAdvancedDialog = Q_NULLPTR;
     QList<MAP_KEYDATA> m_CommonMappingData;  // dedicated common mapping data (survives detach)
@@ -2624,6 +3249,7 @@ private:
     QLabel *m_FloatingButtonDragCoordinateLabel = Q_NULLPTR;
     HWND m_FloatingButtonLastTrackHWND = NULL;
     RECT m_FloatingButtonLastTrackClientRect = {};
+    mutable QkmAutomation::SafeTabImageSizeCache m_TabImageSizeCache;
 #ifdef USE_CUSTOMSTYLE
     CustomSpinBoxStyle *m_CustomSpinBoxStyle = Q_NULLPTR;
 #endif

@@ -5,7 +5,7 @@
 ## 依赖与生成
 
 - 生成：Python 3.9+，标准库即可；有多套Python时选择真实解释器，避免Windows商店占位命令。
-- 网页检查：Node.js、可供其加载的Playwright及本机Chrome／Edge。通过正常Node包解析查找，找不到时用`--module`传包目录或`QKM_PLAYWRIGHT_MODULE`。不自动下载浏览器或安装依赖。
+- 网页检查：Node.js、仓库内隔离安装的 `playwright-core`（或可用 `playwright` 模块）及本机 Chrome／Edge。`check_browser.cjs` 会优先自动探测仓库被忽略目录 `out/tools/playwright/node_modules/playwright-core`（及 `playwright`），也支持用 `--module`（接受相对或绝对路径）或 `QKM_PLAYWRIGHT_MODULE` 显式指定。若该目录尚未安装，Agent 可直接在仓库根目录运行 `npm install --prefix out/tools/playwright playwright-core` 安装到仓库内 `out/tools/playwright/`（仅安装协议核心包、不下载额外浏览器、不影响系统全局环境），并在输出中向用户反馈已按需安装；本机仍需已安装 Chrome／Edge。
 - 新界面截图：Windows开发PC、PowerShell 7、Qt6.8.3 x64 MSVC套件、MSVC x64工具、JOM及Windows SDK的mt.exe。Qt通过`-QtRoot`、QTDIR或PATH查找，VS通过vswhere或`-VcVars`，JOM可用`-Jom`指定。依赖不齐时报具体路径，不跳过或安装驱动。
 
 ```powershell
@@ -16,7 +16,7 @@ node "$skill/scripts/check_browser.cjs" --chapters quickstart,gamepad --query �
 
 `--chapters`接受逗号分隔的article／section ID，`--query`可重复。检查只在忽略目录生成独立HTML副本、结果和页面截图；成功不等于所有搜索结果语义正确，仍需审阅对应结果及截图。脚本检查两种阅读主题、PNG解码、离线资源、窄窗口、首章图片放大／Escape，以及存在“返回”按钮时的直接打开边界和代表链接返回位置；不取代按改动追加的键盘、主题存储或连续历史导航检查。搜索按article直接子section索引，预期结果应核对section ID，而不是文章ID。
 
-首个被检查章节有复制按钮时，还会用隔离的剪贴板接口替身检查请求文字及“不跳转”，不读取／改写系统剪贴板。这不证明所有浏览器权限环境均能自动写剪贴板；修改复制功能时另补拒绝／缺失API的手动回退、并列示例和Unicode名称。
+首个被检查章节有行内复制按钮（`.copy-code`）或提示词／配置块复制按钮（`.copy-block-btn`）时，还会用隔离的剪贴板接口替身分别检查请求文字及“不跳转”，不读取／改写系统剪贴板。这不证明所有浏览器权限环境均能自动写剪贴板；修改复制功能时另补拒绝／缺失API的手动回退、并列示例和Unicode名称。
 
 ## 构建和启动观察助手
 

@@ -37,4 +37,4 @@ metadata:
 
 ## Source
 
-[[add-new-mapping-row-target-bug]] — 2026-07-12 修复的实际 bug
+[2026-07-12-add-new-mapping-row-target-bug.md](episodic/2026-07-12-add-new-mapping-row-target-bug.md) — 2026-07-12 修复的实际 bug

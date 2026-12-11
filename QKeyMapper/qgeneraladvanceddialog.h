@@ -40,10 +40,14 @@ public:
     void setGlobalSettingSwitchTimeout(unsigned int timeout);
     void setDisableGlobalMappingInFullscreen(bool enabled);
     void setGlobalMappingFullscreenAllowedProcesses(const QString &processes);
+    void editGlobalMappingFullscreenAllowedProcesses(const QString &processes);
     bool getSaveWindowSize(void) const;
     void setSaveWindowSize(bool save);
     bool getSaveSplitterPosition(void) const;
     void setSaveSplitterPosition(bool save);
+
+signals:
+    void mcpControlRequested();
 
 protected:
     bool event(QEvent *event) override;

@@ -37,7 +37,7 @@ QObject::connect(sender, &Sender::signalWithPointer,
 Wrap in `QSharedPointer<T>` — Qt serializes smart pointers correctly.
 
 ## Related Bugs in This Project
-- [[joystick-hotplug-toctou-crash]] — This exact pattern caused gamepad hot-plug crashes
-- [[qtablewidget-context-menu-stale-pointer]] — Similar stale pointer but different root cause (event loop re-entrancy vs cross-thread queue)
+- [2026-07-17-joystick-hotplug-toctou-crash.md](episodic/2026-07-17-joystick-hotplug-toctou-crash.md) — This exact pattern caused gamepad hot-plug crashes
+- [qtablewidget-context-menu-stale-pointer.md](qtablewidget-context-menu-stale-pointer.md) — Similar stale pointer but different root cause (event loop re-entrancy vs cross-thread queue)
 
 **Why**: Raw pointers in signal arguments silently become dangling across `Qt::QueuedConnection` — the compiler gives no warning. **How to apply**: When reviewing cross-thread signal-slot connections, check every `T*` signal parameter. If the sender thread owns the object and the connection is `Qt::QueuedConnection`, it's a latent crash.

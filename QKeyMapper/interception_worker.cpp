@@ -2,6 +2,8 @@
 
 #include "qkeymapper_constants.h"
 #include "qkeymapper_qt_compat.h"
+#include "automation/qkm_demo_mode.h"
+#include "qkm_input_producer_work.h"
 
 #include <QByteArray>
 #include <QCoreApplication>
@@ -9,9 +11,11 @@
 #include <QFile>
 #include <QRegularExpression>
 #include <QSettings>
+#include <QScopeGuard>
 #include <QTextStream>
 #include <QThread>
 #include <libusb.h>
+#include <optional>
 #include <windows.h>
 #include <setupapi.h>
 
@@ -25,8 +29,8 @@ QAtomicBool Interception_Worker::s_InterceptLoopbreak = QAtomicBool();
 QAtomicBool Interception_Worker::s_FilterKeys = QAtomicBool(true);
 QList<InputDevice> Interception_Worker::KeyboardDeviceList = QList<InputDevice>();
 QList<InputDevice> Interception_Worker::MouseDeviceList = QList<InputDevice>();
-InterceptionDevice Interception_Worker::lastOperateKeyboardDevice = INITIAL_KEYBOARD_INDEX;
-InterceptionDevice Interception_Worker::lastOperateMouseDevice = INITIAL_MOUSE_INDEX;
+std::atomic<InterceptionDevice> Interception_Worker::lastOperateKeyboardDevice{INITIAL_KEYBOARD_INDEX};
+std::atomic<InterceptionDevice> Interception_Worker::lastOperateMouseDevice{INITIAL_MOUSE_INDEX};
 QHash<QString, USBDeviceInfo> Interception_Worker::s_USBIDsMap;
 QStringList Interception_Worker::disabledKeyboardList;
 QStringList Interception_Worker::disabledMouseList;
@@ -75,10 +79,22 @@ void Interception_Worker::InterceptionThreadStarted()
 
     InterceptionDevice device;
     InterceptionStroke stroke;
+    m_receiveLoopActive = true;
+    const auto finishLoop = qScopeGuard([this] {
+        m_receiveLoopActive = false;
+        acknowledgeInputFences();
+    });
 
     while(s_InterceptLoopbreak == false)
     {
+        // Declared before receivedStroke so acknowledgements follow its release and forwarding.
+        const auto finishIteration = qScopeGuard([this] { acknowledgeInputFences(); });
         int receive_ret = interception_receive(s_InterceptionContext, device = interception_wait_with_timeout(s_InterceptionContext, 1), &stroke, 1);
+        // A received stroke survives processEvents() and its eventual native forwarding.
+        std::optional<InputProducerWorkItem> receivedStroke;
+        if (receive_ret > 0) {
+            receivedStroke.emplace();
+        }
 
         if (s_InterceptLoopbreak) {
 #ifdef DEBUG_LOGOUT_ON
@@ -95,10 +111,10 @@ void Interception_Worker::InterceptionThreadStarted()
         if (!s_InterceptStart) {
             if(interception_is_mouse(device))
             {
-                lastOperateMouseDevice = device;
+                lastOperateMouseDevice.store(device, std::memory_order_relaxed);
             }
             else {
-                lastOperateKeyboardDevice = device;
+                lastOperateKeyboardDevice.store(device, std::memory_order_relaxed);
             }
 #ifdef DEBUG_LOGOUT_ON
             qDebug().nospace() << "[KeyInterceptionWorker] Intercept is stopped!";
@@ -109,7 +125,7 @@ void Interception_Worker::InterceptionThreadStarted()
 
         if(interception_is_mouse(device))
         {
-            lastOperateMouseDevice = device;
+            lastOperateMouseDevice.store(device, std::memory_order_relaxed);
             int index = device - INTERCEPTION_MOUSE(0);
             if (MouseDeviceList.at(index).disabled) {
 #ifdef DEBUG_LOGOUT_ON
@@ -199,7 +215,7 @@ void Interception_Worker::InterceptionThreadStarted()
         }
         else
         {
-            lastOperateKeyboardDevice = device;
+            lastOperateKeyboardDevice.store(device, std::memory_order_relaxed);
             int index = device - INTERCEPTION_KEYBOARD(0);
             if (KeyboardDeviceList.at(index).disabled) {
 #ifdef DEBUG_LOGOUT_ON
@@ -264,8 +280,24 @@ void Interception_Worker::InterceptionThreadStarted()
     stopInterception();
 }
 
+void Interception_Worker::requestInputFence(quint64 generation)
+{
+    if (generation == 0) { return; }
+    m_pendingInputFences.append(generation);
+    if (!m_receiveLoopActive) { acknowledgeInputFences(); }
+}
+
+void Interception_Worker::acknowledgeInputFences()
+{
+    if (m_pendingInputFences.isEmpty()) { return; }
+    QList<quint64> pending;
+    pending.swap(m_pendingInputFences);
+    for (quint64 generation : pending) { emit inputFenceReached_Signal(generation); }
+}
+
 bool Interception_Worker::doLoadInterception()
 {
+    if (QkmAutomation::denyDemoEffect()) return false;
     bool result = false;
     s_InterceptionContext = interception_create_context();
     if (s_InterceptionContext == Q_NULLPTR) {
@@ -407,6 +439,7 @@ void Interception_Worker::setRebootRequiredFlag()
 
 void Interception_Worker::startInterception()
 {
+    if (QkmAutomation::denyDemoEffect()) return;
     if (s_InterceptionContext == Q_NULLPTR) {
         return;
     }
@@ -852,6 +885,7 @@ QString Interception_Worker::getDeviceDescription(InterceptionDevice device)
 
 void Interception_Worker::setInputDeviceDisabled(InterceptionDevice device, bool disabled)
 {
+    if (QkmAutomation::denyDemoEffect()) return;
     if (interception_is_invalid(device)) {
 #ifdef DEBUG_LOGOUT_ON
         qDebug().nospace() << "[setInputDeviceDisabled] Invalid InputDevice[" << device << "]";

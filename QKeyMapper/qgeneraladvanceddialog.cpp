@@ -3,6 +3,7 @@
 #include "qkeymapper.h"
 #include "qkeymapper_constants.h"
 #include "qstyle_singletons.h"
+#include "automation/qkm_control_dialog.h"
 
 #include <QApplication>
 
@@ -101,6 +102,7 @@ QGeneralAdvancedDialog::QGeneralAdvancedDialog(QWidget *parent)
     QObject::connect(ui->globalSettingSwitchTimerSpinBox, QOverload<int>::of(&QSpinBox::valueChanged),
                      this, [notifyDirty](int) { notifyDirty(); });
 
+    connect(ui->mcpControlButton, &QPushButton::clicked, this, &QGeneralAdvancedDialog::mcpControlRequested);
     setUILanguage(0);
     updateStartupSpecifyPositionState();
     updateGlobalMappingFullscreenState();
@@ -111,10 +113,10 @@ QGeneralAdvancedDialog::~QGeneralAdvancedDialog()
     delete ui;
 }
 
-void QGeneralAdvancedDialog::setUILanguage(int languageindex)
+void QGeneralAdvancedDialog::setUILanguage(int)
 {
-    Q_UNUSED(languageindex);
     setWindowTitle(tr("General Advanced Setting"));
+    ui->mcpControlButton->setText(QkmAutomation::ControlDialog::title());
 
     ui->startupPositionGroupBox->setTitle(tr("Startup Position"));
     ui->startupPositionLabel->setText(tr("Startup Position"));
@@ -251,6 +253,15 @@ void QGeneralAdvancedDialog::setDisableGlobalMappingInFullscreen(bool enabled)
 void QGeneralAdvancedDialog::setGlobalMappingFullscreenAllowedProcesses(const QString &processes)
 {
     ui->fullscreenGlobalMappingProcessLineEdit->setText(processes);
+}
+
+void QGeneralAdvancedDialog::editGlobalMappingFullscreenAllowedProcesses(const QString &processes)
+{
+    if (ui->fullscreenGlobalMappingProcessLineEdit->text() == processes) {
+        return;
+    }
+    ui->fullscreenGlobalMappingProcessLineEdit->setText(processes);
+    emit ui->fullscreenGlobalMappingProcessLineEdit->textEdited(ui->fullscreenGlobalMappingProcessLineEdit->text());
 }
 
 bool QGeneralAdvancedDialog::event(QEvent *event)

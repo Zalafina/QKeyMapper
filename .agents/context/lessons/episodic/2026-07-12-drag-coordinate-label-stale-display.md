@@ -16,7 +16,7 @@ metadata:
 
 ## Root Cause
 
-`updateDragCoordinateLabel()` 在 [qkeymapper.cpp:495](QKeyMapper/qkeymapper.cpp#L495) 有 `!label->isVisible()` 守卫：
+`QKeyMapper::updateDragCoordinateLabel()`（`QKeyMapper/qkeymapper.cpp`）有 `!label->isVisible()` 守卫（已沉淀为通用卡片 [qt-toplevel-widget-cleanup-and-update.md](../qt-toplevel-widget-cleanup-and-update.md)）：
 
 ```cpp
 if (label == Q_NULLPTR || !label->isVisible()) return;

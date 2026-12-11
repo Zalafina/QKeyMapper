@@ -4,10 +4,33 @@
 #include "ui_qmappingadvanceddialog.h"
 #include "qkeymapper_constants.h"
 #include "qstyle_singletons.h"
+#include "automation/qkm_window_access.h"
+#include <QApplication>
+#include <QSpinBox>
+#include <QDoubleSpinBox>
+#include <QThread>
 
 using namespace QKeyMapperConstants;
 
 QMappingAdvancedDialog *QMappingAdvancedDialog::m_instance = Q_NULLPTR;
+
+QByteArray QMappingAdvancedDialog::automationEditorFingerprint() const
+{
+    if (!qApp || QThread::currentThread() != qApp->thread() || thread() != qApp->thread()) return {};
+    // shortcut: current advanced spins are decimal without special text; extend this guard for new formats.
+    for (const auto *spin : findChildren<QAbstractSpinBox *>()) {
+        if (!spin->hasAcceptableInput()) return {};
+        bool ok = false;
+        if (const auto *integer = qobject_cast<const QSpinBox *>(spin)) {
+            const int pending = integer->locale().toInt(integer->cleanText(), &ok);
+            if (!ok || pending != integer->value()) return {};
+        } else if (const auto *decimal = qobject_cast<const QDoubleSpinBox *>(spin)) {
+            const double pending = decimal->locale().toDouble(decimal->cleanText(), &ok);
+            if (!ok || (pending != decimal->value() && !qFuzzyCompare(pending, decimal->value()))) return {};
+        } else return {};
+    }
+    return QkmAutomation::windowInputFingerprint(this);
+}
 
 QMappingAdvancedDialog::QMappingAdvancedDialog(QWidget *parent)
     : QDialog(parent)
@@ -344,6 +367,94 @@ void QMappingAdvancedDialog::initGamepadThresholdSpinBoxes()
     });
 }
 
+void QMappingAdvancedDialog::setGamepadThresholds(const GamepadThresholdSettings &settings)
+{
+    auto normalizeTriplet = [](int &pressOrPush, int &light, int &release) {
+        pressOrPush = qBound(GAMEPAD_THRESHOLD_PERCENT_MIN, pressOrPush, GAMEPAD_THRESHOLD_PERCENT_MAX);
+        release = qBound(GAMEPAD_THRESHOLD_PERCENT_MIN, release, pressOrPush);
+        light = qBound(release, light, pressOrPush);
+    };
+
+    GamepadThresholdSettings normalized = settings;
+    normalizeTriplet(normalized.ltPress, normalized.ltLightPress, normalized.ltRelease);
+    normalizeTriplet(normalized.rtPress, normalized.rtLightPress, normalized.rtRelease);
+    normalizeTriplet(normalized.lsPush, normalized.lsLightPush, normalized.lsRelease);
+    normalizeTriplet(normalized.rsPush, normalized.rsLightPush, normalized.rsRelease);
+
+    struct SpinTarget {
+        QSpinBox *spin;
+        int value;
+    };
+    const SpinTarget entries[12] = {
+        { ui->LT_Threshold_PressSpinBox, normalized.ltPress },
+        { ui->LT_Threshold_LightPressSpinBox, normalized.ltLightPress },
+        { ui->LT_Threshold_ReleaseSpinBox, normalized.ltRelease },
+        { ui->RT_Threshold_PressSpinBox, normalized.rtPress },
+        { ui->RT_Threshold_LightPressSpinBox, normalized.rtLightPress },
+        { ui->RT_Threshold_ReleaseSpinBox, normalized.rtRelease },
+        { ui->LS_Threshold_PushSpinBox, normalized.lsPush },
+        { ui->LS_Threshold_LightPushSpinBox, normalized.lsLightPush },
+        { ui->LS_Threshold_ReleaseSpinBox, normalized.lsRelease },
+        { ui->RS_Threshold_PushSpinBox, normalized.rsPush },
+        { ui->RS_Threshold_LightPushSpinBox, normalized.rsLightPush },
+        { ui->RS_Threshold_ReleaseSpinBox, normalized.rsRelease },
+    };
+
+    bool changed = false;
+    bool prevBlocked[12]{};
+    for (int i = 0; i < 12; ++i) {
+        if (entries[i].spin->value() != entries[i].value) {
+            changed = true;
+        }
+        prevBlocked[i] = entries[i].spin->blockSignals(true);
+    }
+
+    // Clear per-triplet min/max locks before assigning all 12 values so sequential updates cannot clamp them.
+    for (const SpinTarget &entry : entries) {
+        entry.spin->setRange(GAMEPAD_THRESHOLD_PERCENT_MIN, GAMEPAD_THRESHOLD_PERCENT_MAX);
+        entry.spin->setValue(entry.value);
+    }
+
+    for (int group = 0; group < 4; ++group) {
+        QSpinBox *pressSpin = entries[group * 3 + 0].spin;
+        QSpinBox *lightSpin = entries[group * 3 + 1].spin;
+        QSpinBox *releaseSpin = entries[group * 3 + 2].spin;
+        pressSpin->setMinimum(lightSpin->value());
+        lightSpin->setMinimum(releaseSpin->value());
+        lightSpin->setMaximum(pressSpin->value());
+        releaseSpin->setMaximum(lightSpin->value());
+    }
+
+    for (int i = 0; i < 12; ++i) {
+        entries[i].spin->blockSignals(prevBlocked[i]);
+    }
+
+    if (changed) {
+        if (QKeyMapper *keyMapper = QKeyMapper::getInstance()) {
+            keyMapper->requestSaveSettingDirty();
+        }
+    }
+}
+
+void QMappingAdvancedDialog::resetGamepadThresholdsToDefaults(void)
+{
+    const GamepadThresholdSettings defaults{
+        GAMEPAD_TRIGGER_PRESS_THRESHOLD_PERCENT_DEFAULT,
+        GAMEPAD_TRIGGER_LIGHTPRESS_THRESHOLD_PERCENT_DEFAULT,
+        GAMEPAD_TRIGGER_RELEASE_THRESHOLD_PERCENT_DEFAULT,
+        GAMEPAD_TRIGGER_PRESS_THRESHOLD_PERCENT_DEFAULT,
+        GAMEPAD_TRIGGER_LIGHTPRESS_THRESHOLD_PERCENT_DEFAULT,
+        GAMEPAD_TRIGGER_RELEASE_THRESHOLD_PERCENT_DEFAULT,
+        GAMEPAD_STICK_PUSH_THRESHOLD_PERCENT_DEFAULT,
+        GAMEPAD_STICK_LIGHTPUSH_THRESHOLD_PERCENT_DEFAULT,
+        GAMEPAD_STICK_RELEASE_THRESHOLD_PERCENT_DEFAULT,
+        GAMEPAD_STICK_PUSH_THRESHOLD_PERCENT_DEFAULT,
+        GAMEPAD_STICK_LIGHTPUSH_THRESHOLD_PERCENT_DEFAULT,
+        GAMEPAD_STICK_RELEASE_THRESHOLD_PERCENT_DEFAULT,
+    };
+    setGamepadThresholds(defaults);
+}
+
 int QMappingAdvancedDialog::getMouseXSpeed()
 {
     return ui->mouseXSpeedSpinBox->value();
@@ -381,6 +492,22 @@ QString QMappingAdvancedDialog::getShowWindowPointKey()
 
 QString QMappingAdvancedDialog::getShowScreenPointKey()
 {
+    return ui->showScreenPointKeyComboBox->currentText();
+}
+
+QString QMappingAdvancedDialog::getCanonicalShowWindowPointKey(void) const
+{
+    if (ui->showWindowPointKeyComboBox->currentIndex() == FUNCTION_KEY_NONE_INDEX) {
+        return QString::fromLatin1(FUNCTION_KEY_NONE);
+    }
+    return ui->showWindowPointKeyComboBox->currentText();
+}
+
+QString QMappingAdvancedDialog::getCanonicalShowScreenPointKey(void) const
+{
+    if (ui->showScreenPointKeyComboBox->currentIndex() == FUNCTION_KEY_NONE_INDEX) {
+        return QString::fromLatin1(FUNCTION_KEY_NONE);
+    }
     return ui->showScreenPointKeyComboBox->currentText();
 }
 
@@ -629,6 +756,11 @@ void QMappingAdvancedDialog::setCustomNotificationPosition(int position)
 void QMappingAdvancedDialog::setProcessIconAsTrayIconEnabled(bool enabled)
 {
     ui->ProcessIconAsTrayIconCheckBox->setEnabled(enabled);
+}
+
+bool QMappingAdvancedDialog::isProcessIconAsTrayIconEnabled(void) const
+{
+    return ui->ProcessIconAsTrayIconCheckBox->isEnabled();
 }
 
 void QMappingAdvancedDialog::updateCustomNotificationState()

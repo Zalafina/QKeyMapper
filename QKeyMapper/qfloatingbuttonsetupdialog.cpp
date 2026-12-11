@@ -109,47 +109,6 @@ bool shouldIncludeCommonMappingRows(int tabIndex)
         && tabInfo.IncludeCommonMappingTable;
 }
 
-// Apply sync group offset delta to rows in the given data list that match groupId.
-// Returns the number of rows updated.
-int applySyncGroupDeltaToDataList(QList<MAP_KEYDATA> *dataList, int tabIndex,
-                                  int groupId, int excludeRow,
-                                  int deltaX, int deltaY,
-                                  QKeyMapper *keyMapper)
-{
-    if (dataList == Q_NULLPTR || keyMapper == Q_NULLPTR) {
-        return 0;
-    }
-
-    int count = 0;
-    for (int row = 0; row < dataList->size(); ++row) {
-        if (tabIndex >= 0 && row == excludeRow) {
-            continue;
-        }
-        MAP_KEYDATA &data = (*dataList)[row];
-        if (data.FloatingButton_SyncGroupId != groupId) {
-            continue;
-        }
-
-        if (deltaX != 0) {
-            data.FloatingButton_X_Offset = qMax(FLOATINGBUTTON_OFFSET_MIN,
-                qMin(FLOATINGBUTTON_OFFSET_MAX, data.FloatingButton_X_Offset + deltaX));
-        }
-        if (deltaY != 0) {
-            data.FloatingButton_Y_Offset = qMax(FLOATINGBUTTON_OFFSET_MIN,
-                qMin(FLOATINGBUTTON_OFFSET_MAX, data.FloatingButton_Y_Offset + deltaY));
-        }
-
-        // Refresh on-screen position for visible group member buttons
-        ActiveKeyMappingRowSourceInfo otherInfo;
-        otherInfo.SourceTabIndex = tabIndex;
-        otherInfo.SourceRow = row;
-        keyMapper->refreshFloatingButtonPositionForSource(otherInfo);
-
-        ++count;
-    }
-    return count;
-}
-
 // Count rows matching groupId in a data list (excluding excludeRow).
 int countGroupMembersInDataList(QList<MAP_KEYDATA> *dataList, int groupId, int excludeRow)
 {
@@ -658,9 +617,8 @@ QFloatingButtonSetupDialog::QFloatingButtonSetupDialog(QWidget *parent)
                 const int groupId = m_SyncGroupIdSpinBox->value();
                 if (groupId > 0) {
                     if (QKeyMapper *keyMapper = QKeyMapper::getInstance()) {
-                        keyMapper->setSyncGroupNote(groupId, text);
+                        keyMapper->setFloatingButtonSyncGroupNoteSetting(groupId, text);
                     }
-                    notifySaveSettingDirty();
                 }
             });
     #if (QT_VERSION >= QT_VERSION_CHECK(6, 0, 0))
@@ -668,14 +626,12 @@ QFloatingButtonSetupDialog::QFloatingButtonSetupDialog(QWidget *parent)
     #else
     connect(m_SyncGroupMoveCheckBox, &QCheckBox::stateChanged, this, &QFloatingButtonSetupDialog::onAnyControlChanged);
     #endif
-    #if (QT_VERSION >= QT_VERSION_CHECK(6, 0, 0))
-    connect(m_ShowDragCoordinateCheckBox, &QCheckBox::checkStateChanged, this, &QFloatingButtonSetupDialog::onAnyControlChanged);
-    #else
-    connect(m_ShowDragCoordinateCheckBox, &QCheckBox::stateChanged, this, &QFloatingButtonSetupDialog::onAnyControlChanged);
-    #endif
-    connect(m_ShowDragCoordinateCheckBox, &QCheckBox::toggled, this, [](bool checked) {
+    connect(m_ShowDragCoordinateCheckBox, &QCheckBox::toggled, this, [this](bool checked) {
+        if (m_isLoading) {
+            return;
+        }
         if (QKeyMapper *keyMapper = QKeyMapper::getInstance()) {
-            keyMapper->setFloatingButtonDragCoordinateEnabled(checked);
+            keyMapper->applyFloatingButtonDragCoordinateSetting(checked);
         }
     });
 
@@ -1660,24 +1616,25 @@ void QFloatingButtonSetupDialog::applyToCurrentItem()
 
     MAP_KEYDATA &keymapdata = (*mappingDataList)[m_ItemRow];
 
-    keymapdata.FloatingButton_Enable = m_EnableCheckBox->isChecked();
-    keymapdata.FloatingButton_Label = m_LabelLineEdit->text();
-    keymapdata.FloatingButton_ShowOnMappingStart = m_ShowOnStartCheckBox->isChecked();
-    keymapdata.FloatingButton_ShowToolTip = m_ShowToolTipCheckBox->isChecked();
-    keymapdata.FloatingButton_SyncPressedLockedState = m_SyncPressedLockedStateCheckBox->isChecked();
-    keymapdata.FloatingButton_AlwaysOnTop = m_AlwaysOnTopCheckBox->isChecked();
-    keymapdata.FloatingButton_MousePassThrough = m_MousePassThroughCheckBox->isChecked();
-    keymapdata.FloatingButton_DragToMove = m_DragToMoveCheckBox->isChecked();
-    keymapdata.FloatingButton_EnableGradientFill = m_EnableGradientFillCheckBox->isChecked();
-    keymapdata.FloatingButton_EnableHoverAnimation = m_EnableHoverAnimationCheckBox->isChecked();
-    keymapdata.FloatingButton_HoverEffectStrength = m_HoverEffectStrengthSpinBox->value();
-    keymapdata.FloatingButton_HoverGlowStrength = m_HoverGlowStrengthSpinBox->value();
-    keymapdata.FloatingButton_HoverContrastMode = qBound(FLOATINGBUTTON_HOVER_CONTRASTMODE_MIN,
-                                                         m_HoverContrastModeComboBox->currentIndex(),
-                                                         FLOATINGBUTTON_HOVER_CONTRASTMODE_MAX);
-    keymapdata.FloatingButton_HoverAnimationDuration = m_HoverAnimationDurationSpinBox->value();
-    if (keymapdata.FloatingButton_HoverContrastMode == FLOATINGBUTTON_HOVER_CONTRASTMODE_CUSTOM) {
-        keymapdata.FloatingButton_HoverCustomColor = m_HoverCustomColorPicker->getColor();
+    MappingFloatingButtonSettings settings = QKeyMapper::floatingButtonSettingsFromRow(keymapdata);
+    settings.enable = m_EnableCheckBox->isChecked();
+    settings.label = m_LabelLineEdit->text();
+    settings.showOnMappingStart = m_ShowOnStartCheckBox->isChecked();
+    settings.showToolTip = m_ShowToolTipCheckBox->isChecked();
+    settings.syncPressedLockedState = m_SyncPressedLockedStateCheckBox->isChecked();
+    settings.alwaysOnTop = m_AlwaysOnTopCheckBox->isChecked();
+    settings.mousePassThrough = m_MousePassThroughCheckBox->isChecked();
+    settings.dragToMove = m_DragToMoveCheckBox->isChecked();
+    settings.enableGradientFill = m_EnableGradientFillCheckBox->isChecked();
+    settings.enableHoverAnimation = m_EnableHoverAnimationCheckBox->isChecked();
+    settings.hoverEffectStrength = m_HoverEffectStrengthSpinBox->value();
+    settings.hoverGlowStrength = m_HoverGlowStrengthSpinBox->value();
+    settings.hoverContrastMode = qBound(FLOATINGBUTTON_HOVER_CONTRASTMODE_MIN,
+                                        m_HoverContrastModeComboBox->currentIndex(),
+                                        FLOATINGBUTTON_HOVER_CONTRASTMODE_MAX);
+    settings.hoverAnimationDuration = m_HoverAnimationDurationSpinBox->value();
+    if (settings.hoverContrastMode == FLOATINGBUTTON_HOVER_CONTRASTMODE_CUSTOM) {
+        settings.hoverCustomColor = m_HoverCustomColorPicker->getColor();
     }
 
     const int currentTabIndex = QKeyMapper::s_KeyMappingTabWidgetCurrentIndex;
@@ -1691,28 +1648,29 @@ void QFloatingButtonSetupDialog::applyToCurrentItem()
         }
     }
 
-    keymapdata.FloatingButton_Width = m_WidthSpinBox->value();
-    keymapdata.FloatingButton_Height = m_HeightSpinBox->value();
-    keymapdata.FloatingButton_FontSize = m_FontSizeSpinBox->value();
-    keymapdata.FloatingButton_FontWeight = qBound(FLOATINGBUTTON_FONT_WEIGHT_MIN, m_FontWeightComboBox->currentIndex(), FLOATINGBUTTON_FONT_WEIGHT_MAX);
-    keymapdata.FloatingButton_FontFamily = m_FontFamily;
-    keymapdata.FloatingButton_Radius = m_RadiusSpinBox->value();
-    keymapdata.FloatingButton_BorderWidth = m_BorderWidthSpinBox->value();
-    keymapdata.FloatingButton_NormalOpacity = m_NormalOpacitySpinBox->value();
-    keymapdata.FloatingButton_PressedOpacity = m_PressedOpacitySpinBox->value();
-    keymapdata.FloatingButton_LockedOpacity = m_LockedOpacitySpinBox->value();
-    keymapdata.FloatingButton_Opacity = keymapdata.FloatingButton_NormalOpacity;
+    settings.width = m_WidthSpinBox->value();
+    settings.height = m_HeightSpinBox->value();
+    settings.fontSize = m_FontSizeSpinBox->value();
+    settings.fontWeight = qBound(FLOATINGBUTTON_FONT_WEIGHT_MIN, m_FontWeightComboBox->currentIndex(), FLOATINGBUTTON_FONT_WEIGHT_MAX);
+    settings.fontFamily = m_FontFamily;
+    settings.radius = m_RadiusSpinBox->value();
+    settings.borderWidth = m_BorderWidthSpinBox->value();
+    settings.normalOpacity = m_NormalOpacitySpinBox->value();
+    settings.pressedOpacity = m_PressedOpacitySpinBox->value();
+    settings.lockedOpacity = m_LockedOpacitySpinBox->value();
 
-    keymapdata.FloatingButton_ReferencePoint = m_ReferencePointComboBox->currentIndex();
-    keymapdata.FloatingButton_X_Offset = m_OffsetXSpinBox->value();
-    keymapdata.FloatingButton_Y_Offset = m_OffsetYSpinBox->value();
-    keymapdata.FloatingButton_SyncGroupId = m_SyncGroupIdSpinBox->value();
+    settings.referencePoint = m_ReferencePointComboBox->currentIndex();
+    settings.xOffset = m_OffsetXSpinBox->value();
+    settings.yOffset = m_OffsetYSpinBox->value();
+    settings.syncGroupId = m_SyncGroupIdSpinBox->value();
 
-    keymapdata.FloatingButton_ButtonColor = m_ButtonColorPicker->getColor();
-    keymapdata.FloatingButton_PressedColor = m_PressedColorPicker->getColor();
-    keymapdata.FloatingButton_LockedColor = m_LockedColorPicker->getColor();
-    keymapdata.FloatingButton_TextColor = m_TextColorPicker->getColor();
-    keymapdata.FloatingButton_BorderColor = m_BorderColorPicker->getColor();
+    settings.buttonColor = m_ButtonColorPicker->getColor();
+    settings.pressedColor = m_PressedColorPicker->getColor();
+    settings.lockedColor = m_LockedColorPicker->getColor();
+    settings.textColor = m_TextColorPicker->getColor();
+    settings.borderColor = m_BorderColorPicker->getColor();
+
+    QKeyMapper::writeFloatingButtonSettingsToRow(keymapdata, settings);
 
     updateStyleCodeDisplay();
 }
@@ -1903,6 +1861,7 @@ void QFloatingButtonSetupDialog::updateGroupMemberCountLabel()
 
 void QFloatingButtonSetupDialog::syncGroupNoteFromData()
 {
+    const QSignalBlocker noteBlocker(m_SyncGroupNoteLineEdit);
     const int groupId = m_SyncGroupIdSpinBox->value();
     if (groupId <= 0) {
         m_SyncGroupNoteLineEdit->clear();
@@ -1960,52 +1919,16 @@ void QFloatingButtonSetupDialog::applySyncGroupOffsetDelta()
                         << " delta=(" << deltaX << "," << deltaY << ")";
 #endif
 
-    QList<MAP_KEYDATA> *mappingDataList = currentTabFullKeyMappingDataList(this);
-    if (mappingDataList == Q_NULLPTR) {
-        return;
-    }
-
     QKeyMapper *keyMapper = QKeyMapper::getInstance();
     const int tabIndex = currentSourceTabIndexForFloatingButtonDialog(this);
-
-    // Apply delta to current tab's group members
-    applySyncGroupDeltaToDataList(mappingDataList, tabIndex, groupId, m_ItemRow,
-                                  deltaX, deltaY, keyMapper);
-
-    // Also apply delta to the other tab's group members (bidirectional)
-    if (QKeyMapper::isCommonMappingFeatureEnabled()) {
-        const int commonTab = QKeyMapper::findCommonMappingTabIndex();
-        if (commonTab >= 0) {
-            const bool sourceIsCommon = QKeyMapper::isCommonMappingTabIndex(tabIndex);
-
-            if (!sourceIsCommon && shouldIncludeCommonMappingRows(tabIndex)
-                && commonTab != tabIndex && commonTab < QKeyMapper::s_KeyMappingTabInfoList.size()) {
-                // Source is a regular tab → also process common tab
-                QList<MAP_KEYDATA> *commonDataList =
-                    QKeyMapper::s_KeyMappingTabInfoList.at(commonTab).KeyMappingData;
-                applySyncGroupDeltaToDataList(commonDataList, commonTab, groupId, -1,
-                                              deltaX, deltaY, keyMapper);
-            } else if (sourceIsCommon) {
-                // Source is the common tab → also process the regular display tab
-                const int displayTab = QKeyMapper::s_KeyMappingTabWidgetCurrentIndex;
-                if (displayTab >= 0 && displayTab != commonTab
-                    && shouldIncludeCommonMappingRows(displayTab)
-                    && displayTab < QKeyMapper::s_KeyMappingTabInfoList.size()) {
-                    QList<MAP_KEYDATA> *displayDataList =
-                        QKeyMapper::s_KeyMappingTabInfoList.at(displayTab).KeyMappingData;
-                    applySyncGroupDeltaToDataList(displayDataList, displayTab, groupId, -1,
-                                                  deltaX, deltaY, keyMapper);
-                }
-            }
-        }
-    }
-
-    // Also refresh the current button's on-screen position immediately.
-    // applyToCurrentItem() already updated its MAP_KEYDATA offset, but the
-    // queued settingsApplied signal may be delayed (especially for common tab
-    // buttons where onFloatingButtonSettingsApplied triggers heavy
-    // refreshTabsForSourceTabChange). Move the widget here synchronously.
     if (keyMapper != Q_NULLPTR) {
+        keyMapper->applyFloatingButtonSyncGroupOffsetDelta(tabIndex, groupId, deltaX, deltaY, m_ItemRow, false);
+
+        // Also refresh the current button's on-screen position immediately.
+        // applyToCurrentItem() already updated its MAP_KEYDATA offset, but the
+        // queued settingsApplied signal may be delayed (especially for common tab
+        // buttons where onFloatingButtonSettingsApplied triggers heavy
+        // refreshTabsForSourceTabChange). Move the widget here synchronously.
         ActiveKeyMappingRowSourceInfo currentInfo;
         currentInfo.SourceTabIndex = tabIndex;
         currentInfo.SourceRow = m_ItemRow;

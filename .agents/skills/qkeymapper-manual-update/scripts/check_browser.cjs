@@ -21,8 +21,43 @@ function options(argv) {
   return out;
 }
 
+function resolvePlaywrightModule(explicit, repo) {
+  const candidates = [];
+  if (explicit) {
+    const cwdResolved = path.resolve(explicit);
+    const repoResolved = path.resolve(repo, explicit);
+    if (fs.existsSync(cwdResolved)) candidates.push(cwdResolved);
+    else if (fs.existsSync(repoResolved)) candidates.push(repoResolved);
+    else candidates.push(explicit);
+  } else {
+    for (const rel of [
+      'out/tools/playwright/node_modules/playwright-core',
+      'out/tools/playwright/node_modules/playwright',
+    ]) {
+      const full = path.join(repo, rel);
+      if (fs.existsSync(full)) candidates.push(full);
+    }
+    candidates.push('playwright-core', 'playwright');
+  }
+  let lastError = null;
+  for (const target of candidates) {
+    try {
+      return {modulePath: target, api: require(target)};
+    } catch (e) {
+      lastError = e;
+    }
+  }
+  throw Error(
+    'Unable to load playwright-core/playwright. Install locally into ignored out/ via: ' +
+    'npm install --prefix out/tools/playwright playwright-core' +
+    (lastError ? ' (' + lastError.message + ')' : '')
+  );
+}
+
 async function run(opt) {
-  const {chromium} = require(opt.module || process.env.QKM_PLAYWRIGHT_MODULE || 'playwright');
+  const repo = path.resolve(__dirname, '../../../..');
+  const resolved = resolvePlaywrightModule(opt.module || process.env.QKM_PLAYWRIGHT_MODULE || '', repo);
+  const {chromium} = resolved.api;
   fs.mkdirSync(opt.output, {recursive: true});
   const isolated = path.join(opt.output, 'isolated');
   fs.mkdirSync(isolated, {recursive: true});
@@ -90,6 +125,22 @@ async function run(opt) {
         assert.strictEqual(await page.evaluate(() => location.hash), hash, 'Copy must not navigate');
         copyChecked = true;
       }
+      let copyBlockChecked = false;
+      const copyBlock = page.locator('article:visible .copy-block-btn').first();
+      if (await copyBlock.count()) {
+        const expected = await copyBlock.evaluate(btn => {
+          const block = btn.closest('.copy-block');
+          const code = block ? block.querySelector('pre code, pre') : null;
+          return code ? (code.textContent || '') : '';
+        });
+        assert(expected.length > 0, 'Copy block must contain non-empty text');
+        const hash = await page.evaluate(() => location.hash);
+        await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {configurable: true, value: {writeText(value) { window.manualCopyBlockCheck = value; return Promise.resolve(); }}}));
+        await copyBlock.click();
+        await page.waitForFunction(value => window.manualCopyBlockCheck === value, expected);
+        assert.strictEqual(await page.evaluate(() => location.hash), hash, 'Copy block must not navigate');
+        copyBlockChecked = true;
+      }
       let backChecked = false;
       if (await back.count()) {
         const link = page.locator('article:visible a[href^="#"]').first();
@@ -107,7 +158,7 @@ async function run(opt) {
       }
       assert.deepStrictEqual(errors, []);
       assert.deepStrictEqual(external, []);
-      reports.push({channel, browser: browser.version(), chapters: opt.chapters, queries: opt.queries, imageChecked, copyChecked, backChecked, errors, external});
+      reports.push({channel, browser: browser.version(), playwrightModule: resolved.modulePath, chapters: opt.chapters, queries: opt.queries, imageChecked, copyChecked, copyBlockChecked, backChecked, errors, external});
       await context.close();
     } finally { await browser.close(); }
   }

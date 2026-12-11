@@ -2,6 +2,10 @@
 #include <QDir>
 #include <QTimer>
 #include "qkeymapper_qt_compat.h"
+#include "automation/qkm_demo_mode.h"
+#include "automation/qkm_demo_host.h"
+#include "automation/qkm_demo_setup.h"
+#include <memory>
 #include "qkeymapper.h"
 #include "diagnostics/crash_monitor.h"
 #include "qkeymapper_worker.h"
@@ -370,6 +374,11 @@ static bool IsProcessRunAsAdmin()
 
 int main(int argc, char *argv[])
 {
+    QStringList startupArguments;
+    for (int index = 1; index < argc; ++index) startupArguments.append(QString::fromLocal8Bit(argv[index]));
+    const auto startupPurpose = QkmAutomation::parseStartupPurpose(startupArguments);
+    if (!QkmAutomation::initializeStartupPurpose(startupPurpose)) return ERROR_INVALID_PARAMETER;
+    if (startupPurpose == QkmAutomation::StartupPurpose::ConfigurationOnly) QkmAutomation::prepareInheritedDemoSetup();
 #ifdef QKM_REQUIRE_ADMIN
     if (!IsProcessRunAsAdmin()) {
         // Priority 1: Read LanguageIndex from keymapdata.ini (user's saved preference)
@@ -419,6 +428,8 @@ int main(int argc, char *argv[])
     }
 #endif
 
+    if (startupPurpose == QkmAutomation::StartupPurpose::DemoHost) return QkmAutomation::runDemoHost(argc, argv);
+
 #ifdef LOGOUT_TOFILE
     QkmDiagnostics::Session diagnostics(QT_VERSION_STR, "diagnostic");
 #else
@@ -437,7 +448,7 @@ int main(int argc, char *argv[])
         }
     }
     QkmDiagnostics::markProgress();
-    SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
+    if (!QkmAutomation::configurationOnlyDemo()) SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
 
     if (QOperatingSystemVersion::current() < QOperatingSystemVersion::Windows10) {
         qputenv("QT_OPENGL", "software");
@@ -515,7 +526,10 @@ int main(int argc, char *argv[])
 #endif
 #ifdef SINGLE_APPLICATION
     QkmDiagnostics::markProgress();
-    SingleApplication app(argc, argv);
+    std::unique_ptr<QApplication> application;
+    if (QkmAutomation::configurationOnlyDemo()) application = std::make_unique<QApplication>(argc, argv);
+    else application = std::make_unique<SingleApplication>(argc, argv);
+    QApplication &app = *application;
 #else
     QApplication app(argc, argv);
 #endif
@@ -573,24 +587,39 @@ int main(int argc, char *argv[])
     QkmDiagnostics::markProgress();
 
     QKeyMapper w;
+    std::unique_ptr<QkmAutomation::DemoSetupEndpoint> demoSetup;
+    if (QkmAutomation::configurationOnlyDemo())
+        demoSetup = std::make_unique<QkmAutomation::DemoSetupEndpoint>([&w] { return w.showMcpControlDialog(); }, &w);
+    if (QkmAutomation::configurationOnlyDemo()) {
+        for (const char *name : {"keymapButton", "installInterceptionButton", "installFakerInputButton", "installViGEmBusButton",
+                "uninstallViGEmBusButton", "multiInputDeviceListButton", "checkUpdateButton", "autoStartupCheckBox", "startupAutoMonitoringCheckBox",
+                "autoStartMappingCheckBox", "enableVirtualJoystickCheckBox"}) {
+            if (auto *control = w.findChild<QWidget *>(QLatin1String(name))) control->setEnabled(false);
+        }
+    }
     QkmDiagnostics::markProgress();
     QObject::connect(&crashMonitor, &QkmCrashMonitor::diagnosticMessage, &w,
                      [&w](const QString &message) {
         // Diagnostic availability must remain visible when mapping notifications are disabled.
         w.showNotificationPopup(message, PopupNotificationOptions{});
     });
+    QObject::connect(&crashMonitor, &QkmCrashMonitor::diagnosticUnavailable, &w,
+                     &QKeyMapper::recordExternalDiagnosticUnavailable);
+    QObject::connect(&crashMonitor, &QkmCrashMonitor::diagnosticResultObserved, &w,
+                     &QKeyMapper::recordExternalDiagnosticResult);
     QTimer::singleShot(0, &w, [&crashMonitor]() {
         QkmDiagnostics::markPhase(QkmDiagnostics::Running);
         crashMonitor.announce();
     });
     emit QKeyMapper::getInstance()->updateGamepadSelectComboBox_Signal(QKeyMapperConstants::JOYSTICK_INVALID_INSTANCE_ID);
-    emit QKeyMapper::getInstance()->checkOSVersionMatched_Signal();
+    if (!QkmAutomation::configurationOnlyDemo()) emit QKeyMapper::getInstance()->checkOSVersionMatched_Signal();
 #ifndef ENABLE_SYSTEMFILTERKEYS_DEFAULT
-    emit QKeyMapper::getInstance()->checkFilterKeysEnabled_Signal();
+    if (!QkmAutomation::configurationOnlyDemo()) emit QKeyMapper::getInstance()->checkFilterKeysEnabled_Signal();
 #endif
 
 #ifdef SINGLE_APPLICATION
-    QObject::connect(&app, &SingleApplication::showUp, &w, &QKeyMapper::otherInstancesStarted);
+    if (auto *single = qobject_cast<SingleApplication *>(&app))
+        QObject::connect(single, &SingleApplication::showUp, &w, &QKeyMapper::otherInstancesStarted);
 #endif
 
     // QMainWindow window flags
@@ -605,11 +634,13 @@ int main(int argc, char *argv[])
 #endif
     }
     else {
+        if (QkmAutomation::configurationOnlyDemo()) w.setAttribute(Qt::WA_ShowWithoutActivating, true);
         w.show();
     }
 
     int ret = app.exec();
     QkmDiagnostics::markPhase(QkmDiagnostics::Stopping);
+    QKeyMapper_Worker::s_MappingInputClosed.storeRelease(true);
 
     Interception_Worker::interceptionLoopBreak();
     interceptionThread->quit();
@@ -617,14 +648,20 @@ int main(int argc, char *argv[])
     delete interceptionThread;
     QkmDiagnostics::markProgress();
 
+    // Finish callbacks admitted before shutdown while retaining Hook release bookkeeping.
+    if (hookprocThread->isRunning()) {
+        QMetaObject::invokeMethod(keymapper_hook_proc, [] {}, Qt::BlockingQueuedConnection);
+    }
+
+    // Drain accepted KEY_UP tasks while the GUI, mapping data and worker loop are alive.
+    QMetaObject::invokeMethod(keymapper_worker, "setWorkerKeyUnHook", Qt::BlockingQueuedConnection);
+    QMetaObject::invokeMethod(keymapper_worker, "shutdownSendInputTasks", Qt::BlockingQueuedConnection);
+
     hookprocThread->quit();
     hookprocThread->wait();
     delete hookprocThread;
     QkmDiagnostics::markProgress();
 
-    // Drain accepted KEY_UP tasks while the GUI, mapping data and worker loop are alive.
-    QMetaObject::invokeMethod(keymapper_worker, "setWorkerKeyUnHook", Qt::BlockingQueuedConnection);
-    QMetaObject::invokeMethod(keymapper_worker, "shutdownSendInputTasks", Qt::BlockingQueuedConnection);
     workerThread->quit();
     workerThread->wait();
     delete workerThread;

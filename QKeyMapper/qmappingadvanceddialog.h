@@ -23,17 +23,38 @@ public:
     }
 
     void setUILanguage(int languageindex);
+    QByteArray automationEditorFingerprint() const;
+
+    struct GamepadThresholdSettings {
+        int ltPress;
+        int ltLightPress;
+        int ltRelease;
+        int rtPress;
+        int rtLightPress;
+        int rtRelease;
+        int lsPush;
+        int lsLightPush;
+        int lsRelease;
+        int rsPush;
+        int rsLightPush;
+        int rsRelease;
+    };
 
     void initGamepadThresholdSpinBoxes(void);
+    void setGamepadThresholds(const GamepadThresholdSettings &settings);
+    void resetGamepadThresholdsToDefaults(void);
 
     int getMouseXSpeed(void);
     int getMouseYSpeed(void);
     int getMousePollingInterval(void);
     bool getProcessIconAsTrayIcon(void);
+    bool isProcessIconAsTrayIconEnabled(void) const;
     bool getAcceptVirtualGamepadInput(void);
     bool getCommonMappingTableEnabled(void);
     QString getShowWindowPointKey(void);
     QString getShowScreenPointKey(void);
+    QString getCanonicalShowWindowPointKey(void) const;
+    QString getCanonicalShowScreenPointKey(void) const;
     int getLeftTriggerPressThreshold(void);
     int getLeftTriggerLightPressThreshold(void);
     int getLeftTriggerReleaseThreshold(void);

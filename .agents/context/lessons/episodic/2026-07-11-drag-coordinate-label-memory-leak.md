@@ -12,7 +12,9 @@ metadata:
 
 ## Situation
 
-VLD 报告 `qkeymapper.cpp:444` 处 `new DragCoordinateLabel()` 分配 40 字节从未释放。
+VLD 报告 `QKeyMapper::ensureDragCoordinateLabel()`（`QKeyMapper/qkeymapper.cpp`）中 `new DragCoordinateLabel()` 分配 40 字节从未释放。
+
+> 已沉淀为通用卡片：[qt-toplevel-widget-cleanup-and-update.md](../qt-toplevel-widget-cleanup-and-update.md)
 
 ## Root Cause
 

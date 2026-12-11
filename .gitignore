@@ -4,6 +4,7 @@ build-*/*
 build-*
 *-build-*
 .vscode/
+/.claude/settings.local.json
 .infcode/
 plan/
 *.TMP
@@ -39,3 +40,5 @@ out/
 scratch/
 *.obj
 
+# Python bytecode caches
+__pycache__/
