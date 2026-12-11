@@ -1,4 +1,4 @@
-# PC-W10 收尾交付验收记录（WIN10-RELEASE-293 ～ WIN10-FORZA-UDP-296）
+# PC-W10 收尾交付验收记录（WIN10-RELEASE-293 ～ WIN10-TASKBAR-ALERT-297）
 
 [返回唯一主计划](qkeymapper_mcp_automation_plan_codex.md) · [能力与等价性矩阵](capability_matrix.md) · [历史验证总表](validation.md) · [目录规则](../README.md)
 
@@ -48,11 +48,11 @@
 - **PE 与同级 Sidecar 烟测（普通非提权）**：解包全部 3 份最终 ZIP 至 `out/win10_release_rehearsal/unpacked/`，验证 `QKeyMapper.exe`、`QKeyMapperCrashReporter.exe`、`IbInputSimulator.dll` 及 x64 `qkeymapper_mcp.exe` 的 PE 架构与 `dumpbin /dependents`（`logs/unpacked_pe_and_sidecar_smoke.json`、`logs/pe_dependents_*.log`）；在最小 `PATH` 下分别对 `Qt6_x64` 与 `Qt5_x64` 解包目录内同级 `qkeymapper_mcp.exe --protocol-fixture` 实跑协议与 75 字节 PNG 烟测，均 `unexpected_modules=0`、`exit_code=0`。
 - **三包正式 `QKeyMapper.exe` 私有桌面最小 `PATH` 启动加载烟测（受管管理员目标，PID `26496`）**：
   - **首轮 v1 观测记录**：未预置 `CloseToSystemtray_Decided=true` 时，`Qt6_x64` 正常在私有桌面 `QkmRelSmoke_Qt6_x64_6f6ed5f57f` 启动创建主窗，但在 `Close` 发送 `WM_CLOSE` 时触发了产品既有首次关闭提示模态 `QMessageBox`（`qkeymapper.cpp:35891` `isCloseToSystemtray()`），致受管 `Close` 返回 `Test process did not close gracefully`（PID `30028` 停留于私有桌面，随后经用户手工终止并注销 `win10-rel-smoke-qt6-x64`；不计作产品缺陷，原件保留于 `logs/private_minimal_path_smoke.log`）。
-  - **复跑 v2 全通记录**：将三份解包目录完整复制至 `out/win10_release_rehearsal/smoke_runtime/`（保持 `unpacked/` 纯净），仅预置 3 行 `keymapdata.ini`（`CloseToSystemtray=false` / `CloseToSystemtray_Decided=true`），全部 3 个正式 EXE 在独立私有桌面最小 `PATH`（`C:\WINDOWS\System32;C:\WINDOWS`）下均无缺 DLL 报错、正常创建主窗并优雅退出码 **`0`**（`logs/private_minimal_path_smoke_v2.log`）：
+  - **复跑 v2 三包实测与尾部汇总报错披露**：将三份解包目录完整复制至 `out/win10_release_rehearsal/smoke_runtime/`（保持 `unpacked/` 纯净），仅预置 3 行 `keymapdata.ini`（`CloseToSystemtray=false` / `CloseToSystemtray_Decided=true`）；三份正式 EXE 在各自独立私有桌面最小 `PATH`（`C:\WINDOWS\System32;C:\WINDOWS`）下均无缺 DLL 报错、正常创建主窗并经受管 `Close` 优雅退出码 **`0`**（`logs/private_minimal_path_smoke_v2.log`）：
     - `Qt6_x64`（`8279DCCF`，PID `29976`，桌面 `QkmRelSmoke2_Qt6_x64_dc04772d07`）：`Qt683QWindowIcon` `"QKeyMapper v1.5.0.20261018 Qt6_x64"` `1145x759`，`native_exit_code=0`；
     - `Qt5_x64`（`4FD48B73`，PID `17484`，桌面 `QkmRelSmoke2_Qt5_x64_b8749468b1`）：`Qt5152QWindowIcon` `"QKeyMapper v1.5.0.20261018 Qt5_x64"` `1145x759`，`native_exit_code=0`；
     - `Qt5_x86`（`18D155EC`，PID `30360`，桌面 `QkmRelSmoke2_Qt5_x86_fc2edbf8fe`）：`Qt5152QWindowIcon` `"QKeyMapper v1.5.0.20261018 Qt5_x86"` `1145x759`，`native_exit_code=0`（WOW64 下 32 位依赖加载正常）。
-  - **收尾核实**：`REMAINING_QKM_PROCS=0`；控制器 PID `26496` 快照 `logs/controller_after_slice1.json` 证实 `scope={}`、`owned_targets=[]`、`registered_target_count=0`、`unresolved_starts=[]`。
+  - **脚本尾部报错与收尾证据边界**：三项产品烟测全部记录 `"passed": true` 后，外层包装脚本在末尾读取 `final_state["pid"]` 汇总输出时抛出 `KeyError: 'pid'` 终止（`logs/private_minimal_path_smoke_v2.log:79-85`），因此未生成包装脚本的汇总文件与总通过标记；另本切片未单独落盘全机进程清查日志，收尾清理证据以控制器 PID `26496` 快照 `logs/controller_after_slice1.json` 为限（证实 `scope={}`、`owned_targets=[]`、`registered_target_count=0`、`unresolved_starts=[]`）。
 
 ### 4. 未执行边界与合入 `master` 后正式发布 4 步核对单
 
@@ -71,11 +71,11 @@
 - **显示拓扑与桌面执行边界**：
   - 双显示器混合 DPI 实机环境：主屏 `\\.\DISPLAY1` `3840x2160`（工作区 `[0,0,3840,2100]`，**150% DPI `144`**）＋ 扩展虚拟屏 `\\.\DISPLAY15` `2560x1440`（工作区 `[3840,0,6400,1390]`，**125% DPI `120`**）。
   - Antigravity 内置命令终端位于隔离沙箱桌面 `exebox-WCZEA3BB2ZXFNEWT4EJLYDTL6V`，不可枚举或截取 `WinSta0\Default`；全部 `Default` 桌面枚举、GDI `BitBlt` 实拍与人工鼠标引导均在用户本机外部普通（非提权）PowerShell 终端于真实 `Default` 桌面运行（严格不绕过沙箱），被测正式 `QKeyMapper.exe` 启停与 `product_ui_actions.ps1` UIA 动作经活跃受管控制器 PID **`26496`** 执行，全程零映射按键输入，未触碰用户日常软件。
-- **两段原始运行证据**（原件与全部 15 张真实 GDI `BitBlt` PNG 留存本机忽略目录 `out/win10_target07_294/`，全部 PNG 已由 Agent 自主读图核验）：
-  - **Part 1（阶段 2.1 ～ 2.6A）**：`run_tag=win10_20261211_150241_be3c7a`，PID `30132`（`main_hwnd=11996864`），`out/win10_target07_294/slice2_summary.json`；末尾进入 2.6B 时因隔离目录默认停留在空白草稿（`group=""`），`configuration.save(setting_name="QKeyMapperGlobalSetting")` 触发 [qkeymapper.cpp](../../QKeyMapper/qkeymapper.cpp#L25365-L25369) 既有的 `GlobalSelectionRequired` 保护拒返 `invalid_arguments`（非产品缺陷，收尾已自动退出清零）。
-  - **Part 2（阶段 2.6B 补跑）**：`run_tag=win10_part2_20261211_151350_cd3a82`，PID `29784`（`main_hwnd=1183728`），`out/win10_target07_294/slice2_part2_summary.json`；空白草稿保存至新建隔离配置名 `Win10TrayAcceptance` 以持久化 `[General]/CloseToSystemtray`，`SLICE2_PART2_PASSED`，`native_exit_code=0`。
+- **两段原始运行证据**（原件与共 **17 张**真实 GDI `BitBlt` PNG 留存本机忽略目录 `out/win10_target07_294/`，其中 Part 1 引用 15 张、Part 2 引用 2 张 `s2_10`/`s2_11`，已由 Agent 逐张读图核验）：
+  - **Part 1（阶段 2.1 ～ 2.6A，`all_passed=false`）**：`run_tag=win10_20261211_150241_be3c7a`，PID `30132`（`main_hwnd=11996864`），`out/win10_target07_294/slice2_summary.json`；阶段 2.1～2.6A 均通过，末尾进入 2.6B 时因隔离目录默认停留在空白草稿（`group=""`），`configuration.save(setting_name="QKeyMapperGlobalSetting")` 触发 [qkeymapper.cpp](../../QKeyMapper/qkeymapper.cpp#L25365-L25369) 既有的 `GlobalSelectionRequired` 保护拒返 `invalid_arguments` 致该轮总标志为 `false`（非产品缺陷，收尾已自动退出清零）。
+  - **Part 2（阶段 2.6B 托盘补跑，`all_passed=true`）**：`run_tag=win10_part2_20261211_151350_cd3a82`，PID `29784`（`main_hwnd=1183728`），`out/win10_target07_294/slice2_part2_summary.json`；空白草稿保存至新建隔离配置名 `Win10TrayAcceptance` 以持久化 `[General]/CloseToSystemtray`，`SLICE2_PART2_PASSED`，`native_exit_code=0`。
 
-### 1. 分阶段实屏核验明细（15 张实拍 PNG 全量审图）
+### 1. 分阶段实屏核验明细（已测子项与 17 张实拍 PNG）
 
 | 阶段 | 验收项 | 结果 | 关键量化指标与审图结论（`out/win10_target07_294/shots/`） |
 |---|---|---|---|
@@ -89,9 +89,10 @@
 | **2.6A** | 最小化主窗态发起配对不误还原／不抢焦点 | **PASS**（另记 Win10 任务栏观察） | `MinimizeMainWindow` 后释放单管道槽并由辅助客户端发起 `qkm_request_pairing`：`main_iconic_before=true` → `main_iconic_after=true`（不误还原）、`fg_before == fg_after`（外部 PowerShell PID `17924` 不被抢焦） |
 | **2.6B** | Win10 托盘隐藏通知、点击直开与 `CloseToSystemtray=false` 恢复（Part 2） | **PASS** | MCP `general.set_behavior`＋`configuration.save("Win10TrayAcceptance")` 写入 `CloseToSystemtray=true`，点 `×` 隐藏至托盘后辅助客户端发起 `qkm_request_pairing`：`main_hidden_after_pairing=true`、`fg_unchanged_before_click=true`（PID `16032`），Win10 通知送达（`s2_10_win10_tray_balloon.png` 任务栏右下角操作中心气泡图标点亮为实心白，右下角弹出区由用户桌面置顶 PiP 窗口覆盖）；用户点击通知直开并激活【Agent / MCP 控制】（`mcp_dialog_opened_and_activated_on_click=true`，`s2_11_tray_clicked_mcp_open.png` 显示待批 PID `20880` 与已配对列表）；随后 `show_only` 从托盘无黄框唤出主窗，MCP 回写并落盘 `CloseToSystemtray=false`（`ini_close_to_systemtray_false_verified=true`），受管 `Close` 退出码 **`0`** |
 
-### 2. Win10 平台实测观察与收尾核实
+### 2. Win10 平台实测观察、未验子项与收尾核实
 
-- **Win10 任务栏橙色闪烁实测差异（非阻塞观察，本切片零产品源码改动）**：在 `2.1`（主窗后台可见，`s2_01a/b`）与 `2.6a`（主窗最小化，`s2_09a/b`）中，[QKeyMapper::presentMcpPairingPrompt()](../../QKeyMapper/qkeymapper.cpp#L34864-L34870) 调用 `QApplication::alert(m_McpControlDialog, 0)`；由于归属子对话窗 `m_McpControlDialog` 在 Win10（`10.0.19045`）无独立任务栏项，`FlashWindowEx` 未点亮父主窗的任务栏图标橙色高亮（不抢焦、控制窗弹出、最小化保持及托盘隐藏态 Win10 原生通知送达均正常）。是否补充对非隐藏父主窗调用 `QApplication::alert(this, 0)` 留待用户拍板。
+- **本切片未覆盖的计划子项（明确标为未验）**：Tooltip 仅实屏核验了禁用态 `Read` 复选框悬停显示（`s2_01c_tooltip_disabled_read.png`），`Configure`／`Run` 复选框 Tooltip 悬停与收起未单独抓图实屏；最小化态仅实屏核验了父主窗最小化，**最小化控制窗**本身提醒未单独实屏；模态重绑清框路径实屏走的是 `confirm`，**模态路径 `cancel` 清框**未单独实屏。
+- **Win10 任务栏橙色闪烁实测差异（后续已在切片 5 `WIN10-TASKBAR-ALERT-297` 修复闭合）**：在 `2.1`（主窗后台可见，`s2_01a/b`）与 `2.6a`（主窗最小化，`s2_09a/b`）中，[QKeyMapper::presentMcpPairingPrompt()](../../QKeyMapper/qkeymapper.cpp#L34855-L34895) 在 `3f3c7b91` 上仅调用 `QApplication::alert(m_McpControlDialog, 0)`；由于归属子对话窗 `m_McpControlDialog` 在 Win10（`10.0.19045`）无独立任务栏项，未点亮父主窗任务栏图标橙色高亮（该观察后续已在切片 5 `3ac7a934` → `a8f81878` 补修并实屏复验闭合）。
 - **收尾核实**：Part 1 与 Part 2 结束后均核实 `remaining_qkm_procs=0`，受管控制器 PID `26496` 快照证实 `status="active"`、`scope={}`、`owned_targets=[]`、`registered_target_count=0`、`unresolved_starts=[]`。
 
 ---
@@ -109,12 +110,12 @@
 | **3.2** | MCP 配置 `Win10Slice3Ds4`、`Gyro2Mouse` 参数保存与 `qkm_start_mapping` | **PASS** | 经 `qkm_preview_changes`＋`qkm_apply_changes` 写入窗口匹配、`auto_match_foreground=false`、4 行映射（`Joy-Key1(A/×) -> A`、`Joy-LS-Right -> D`、`Joy-Gyro2Mouse -> Joy-Gyro2Mouse`、`Joy-Key5(LB) -> Gyro2Mouse-Move`）、`gyro2mouse_params`（`x/y_speed=12`、`min/max_sens=10/20`、`min/max_threshold=1/15`）与 `gyro2mouse_options`（`mouse_x_source=1`、`mouse_y_source=0`、`revert=false`），显式 `configuration.save("Win10Slice3Ds4")` 落盘后调用 `qkm_start_mapping`（`operation_id=de1dd1851a46447db4dfca45b0c14c92`、`status="completed"`、`monitoring_enabled=true`） |
 | **3.3** | 实体 DS4 按键（`×`）与左摇杆（`LS-Right`）物理触发 | **PASS** | 接收窗获焦后观测到 `gui_state="mapping_matched"`；物理按压 DS4 `×` 触发 `A` **`2/2` 配对收放**（`raw_downs=2, raw_ups=2`），右推左摇杆回中触发 `D` **`2/2` 配对收放**（`raw_downs=2, raw_ups=2`），`still_down_after_release=[]`、`a_stuck_vk=false`、`d_stuck_vk=false` |
 | **3.4** | 实体 DS4 陀螺仪 `Gyro2Mouse` 体感鼠标闭环 | **PASS** | 按住 DS4 `L1`（`Gyro2Mouse-Move`）转动/俯仰手柄产生有效 X/Y 鼠标位移 **`cum_abs_dx=129 px`、`cum_abs_dy=215 px`**（`nonzero_move_samples=4`）；松开 `L1` 静置后在 `0.8 s` 静止窗内 **`post_release_max_drift_px=0`**，无失控漂移 |
-| **3.5** | `qkm_stop_mapping` ＋ `after_stop_operation_id` 链式写入与冷持久化核验 | **PASS** | `qkm_stop_mapping`（`operation_id=e68edcbb7cbf4b769e7e358acea0a2ba`、`status="completed"`）后 `qkm_get_state` 报 `gui_state="idle"`、`worker_state_sample="stopped"`、`stop_completion="observed"`（`A`/`D` 均无粘键；随后 `0.5 s` 采样记录到鼠标移动 `26 px`，属停后自然手动/桌面扰动而非陀螺仪持续漂移）；以该 `stop_operation_id` 链式 `after_stop_operation_id` 预览提交 `Joy-Key2(B/○) -> B` 并保存，核实 `keymapdata.ini` 持久化 `[Win10Slice3Ds4]`、`Joy-Gyro2Mouse`、`Joy-Key2(B/○)` 与 `Gyro2Mouse_XSpeed=12` |
+| **3.5** | `qkm_stop_mapping` ＋ `after_stop_operation_id` 链式写入与落盘 INI 校验 | **PASS**（另记未隔离位移采样与冷读边界） | `qkm_stop_mapping`（`operation_id=e68edcbb7cbf4b769e7e358acea0a2ba`、`status="completed"`）后 `qkm_get_state` 报 `gui_state="idle"`、`worker_state_sample="stopped"`、`stop_completion="observed"`（`A`/`D` 均无粘键）；停后另一次 `0.5 s` 光标采样记录到 `26 px` 位移（因脚本仅比对两点坐标、**未隔离位移来源**，该项既不能归因为手动/桌面扰动，也不能单独证明停后陀螺仪位移为零；松开 `L1` 后 `0.8 s` 静止窗 `0 px` 与停止完成态仍有效）；以该 `stop_operation_id` 链式 `after_stop_operation_id` 预览提交 `Joy-Key2(B/○) -> B` 并保存，直接读盘校验 `keymapdata.ini` 包含 `[Win10Slice3Ds4]`、`Joy-Gyro2Mouse`、`Joy-Key2(B/○)` 与 `Gyro2Mouse_XSpeed=12`（**已落盘校验，未另起独立进程验证重启冷读回**） |
 
 ### 2. 收尾与边界核实
 
 - **退场核实**：受管 `Close` 优雅退出 `native_exit_code=0`，`remaining_qkm_procs=0`；控制器 PID `26496` 快照（`out/win10_gamepad_gyro_295/controller_after_slice3.json`）核实 `status="active"`、`scope={}`、`owned_targets=[]`、`unresolved_starts=[]`（早先因脚本将 `process_match_mode` 误设 `1=EQUALS` 中止的一次目标登记 ID `win10-s3-3fa46193` 无运行中进程且授权范围已清空，留待控制器到期回收）。
-- **边界披露**：本切片实测了 DS4 `gyro_state="enabled"` 常态传感器读回与 `Gyro2Mouse` 闭环，未额外实测在系统／手柄侧手动禁用传感器以触发 `gyro_state="disabled"` 分支（该分支已由双 Qt 组件单测 `deviceObservation` 覆盖）。
+- **边界披露**：① 本切片实测了 DS4 `gyro_state="enabled"` 常态传感器读回与 `Gyro2Mouse` 闭环，未额外实测在系统／手柄侧手动禁用传感器以触发 `gyro_state="disabled"` 分支（该分支已由双 Qt 组件单测 `deviceObservation` 覆盖）；② 3.5 的停后 `0.5 s` `26 px` 采样未隔离位移来源，且链式保存后仅核对了磁盘 INI，未另起进程做重启冷读回。
 
 ---
 
@@ -127,7 +128,7 @@
 | 子项 | 目标与构建产物 | 运行方式与桌面／权限 | 结果与原始日志（`out/win10_forza_udp_296/`） |
 |---|---|---|---|
 | **4A-1a** | `QKeyMapper/tests/forza_auto_state` 默认并发套件（Qt 6.8.3 Release，`QKeyMapperForzaAutoStateTest.exe` `SHA-256: DA3BA15C...`，**0 警告**） | 普通权限无窗口控制台，`PID 9188` | **PASS**（`exit=0`）：`last_release_interleave`、`threshold_stack_and_both_triggers`、`same_mutex_reentry_boundary`、`empty_keys_fallback_and_invalid_indices`、`concurrent_press_release_reset_and_reuse` 5/5 全通，共 **`PASS 30662 checks`**（`forza_auto_state_qt6/build.log`、`forza_default.log`） |
-| **4A-1b** | `QKeyMapper/tests/forza_auto_state` Worker 生命周期入口（`QKM_FORZA_TEST_LIFECYCLE=1`，同产物 `DA3BA15C...`） | 普通权限私有桌面 `QkmForza_689e3134`，独立隔离 runtime + 合成 INI（`ForzaLifecycleFixture=true`、`DataPortNumber=15300`），`PID 29852`、`HWND 1772938` | **PASS**（`exit=0`）：`lifecycle_stop_start_restart_tab_switch` 通过，共 **`PASS 141 checks`**（`forza_lifecycle.log`） |
+| **4A-1b** | `QKeyMapper/tests/forza_auto_state` Worker 生命周期入口（`QKM_FORZA_TEST_LIFECYCLE=1`，同产物 `DA3BA15C...`） | 普通权限私有桌面 `QkmForza_689e3134`，独立隔离 runtime + 合成 INI（`ForzaLifecycleFixture=true`、`DataPortNumber=15300`），`PID 29852`、`HWND 1772938` | **PASS**（`exit=0`）：`lifecycle_stop_start_restart_tab_switch` 通过，共 **`PASS 141 checks`**（原日志含非提权枚举 HID 设备时预期的 `CreateFile failed: 5` 随后 `Success: Found my device..`；`forza_lifecycle.log`） |
 | **4A-2** | `QKeyMapper/tests/sendinput_lifecycle` `ibinput_*` 9 项专项回归（Qt 6.8.3 Release + `CONFIG+=ibinput_output_probe`，`QKeyMapperSendInputLifecycleTest.exe` `SHA-256: bce639c6...`，**0 警告**） | 经受管 `gsudo` 控制器 PID `26496` 在 9 个独立私有桌面 `QkmIbInput_1..9_*` 顺序运行（`run_ibinput_suite.py`） | **9/9 PASS**：`ibinput_direct_switch_deadlock`（PID `27800`）、`ibinput_restart_stop_deadlock`（PID `8260`）、`ibinput_seamless_to_sendinput_leak`（PID `27056`）、`ibinput_zero_timeout_global_switch`（PID `29736`）、`ibinput_duplicate_unhook_preserves_stop_action`（PID `4284`）、`ibinput_mixed_switch_releases_outputs`（PID `10844`）、`ibinput_defer_load_preserves_stop_action`（PID `28828`）、`ibinput_direct_switch_uses_old_source`（PID `11072`）、`ibinput_abc_switch_preserves_old_source`（PID `25944`）全部 `exit=0`、`workAtExit=0`、`producersAtExit=0`、`ib_passed=True`、`faults=[]`；控制器登记已注销（`sendinput_lifecycle_qt6/build.log`、`ibinput_suite_summary.json`、`ibinput_results/*.json`） |
 
 ### 2. 切片 4B：Forza Horizon 6 实车 UDP 遥测（`127.0.0.1:5300`）与虚拟 X360 扳机归零闭环
@@ -139,29 +140,26 @@
 | **4B.0** | FH6 进程探测与 `127.0.0.1:5300` 被动 UDP 遥测嗅探 | **PASS** | 启动前核实 `5300` 空闲（`preflight_port_owners=[]`）；探测到 `forzahorizon6.exe`（`PID 10516`，`Forza Horizon 6`）；实收 618 帧 UDP 包中采满 15 帧 `is_race_on=1` 有效遥测，包长稳定 **`324 B`（`FH_Dash`）**、`timestamp_ms_delta=469 ms`、`car_ordinal=1229`、`car_class=5`、`car_pi=900`、`drivetrain=2`、`engine_max_rpm=8500.0`；采样后立即关闭嗅探套接字并核实端口释放 |
 | **4B.1** | ViGEm 虚拟 X360 挂载、MCP 配置 `forza_settings` 与 `qkm_start_mapping` | **PASS** | 隔离实例启动后新建 XInput 虚拟手柄 **`Slot 0`**（`xinput_before=[]`）；`devices.read` 核实 `virtual_backends.vigem` `available=true`/`virtual_gamepad_enabled=true`/`active_target_count=1`/`configured_slots=[{index:0,type:"X360",attached:true}]`；经正式 MCP 写入窗口匹配、`auto_match_foreground=false`、`forza_settings`（`data_port=5300`、`brake_threshold=0.95`、`accel_threshold=1.25`）及 4 行映射（`W -> vJoy-Key12(RT)_ACCEL`、`S -> vJoy-Key11(LT)_BRAKE`、`A -> vJoy-LS-Left`、`D -> vJoy-LS-Right`），保存为 `Win10Slice4bForzaFH6` 并校验 INI 落盘；调用 `qkm_start_mapping`（`operation_id=4a22bdb6d4d046a9a40a37170fb7270f`、`status="completed"`） |
 | **4B.2** | FH6 实车驾驶 UDP 端口绑定与 `RT`/`LT` 实时遥测调节 | **PASS** | FH6 前台匹配（`matched_seen=true`），经 Win32 `GetExtendedUdpTable` 核实隔离实例 `PID 7196` 实际绑定 **`127.0.0.1:5300`**（`udp_bound_by_qkm=true`）；100 Hz `XInputGetState(0)` 采得实车加速与刹车动态调制曲线：**`RT` 26 个非零调节值（范围 `15..255`，自默认初始 `191` 上冲至 `255`、打滑时最低回撤至 `15` 再恢复至 `255`）**、**`LT` 13 个非零调节值（范围 `95..192`，自默认初始 `95` 随遥测动态递增调节）** |
-| **4B.3** | 扳机非零输出中触发 `qkm_stop_mapping` 与瞬时归零校验 | **PASS** | 在实车持续按住刹车键、虚拟手柄输出 **`LT=245, RT=0`**（`packet=102`，持续非零 ≥400 ms）的状态下调用 `qkm_stop_mapping`（`operation_id=995f18440837462989b2ef1ce0002b14`、`stop_call_duration_ms=125.0 ms`、`status="completed"`、`gui_state="idle"`、`worker_state_sample="stopped"`、`stop_completion="observed"`）；停止完成瞬间 `dt_ms=0.0` 首帧即 **`LT=0, RT=0`**，连续 50 帧（500 ms）`post_stop_max_lt=0`、`post_stop_max_rt=0`，且 `GetExtendedUdpTable` 核实 `127.0.0.1:5300` 已释放（`post_stop_qkm_udp_owners=[]`） |
+| **4B.3** | 扳机非零输出中触发 `qkm_stop_mapping` 与停后归零校验 | **PASS** | 在实车持续按住刹车键、虚拟手柄输出 **`LT=245, RT=0`**（`packet=102`，持续非零 ≥400 ms）的状态下调用 `qkm_stop_mapping`（`operation_id=995f18440837462989b2ef1ce0002b14`；从发出停映射请求到轮询确认 `status="completed"` 共耗时 `stop_call_duration_ms=125.0 ms`，状态报 `gui_state="idle"`、`worker_state_sample="stopped"`、`stop_completion="observed"`）；停止完成后的首个样本（`dt_ms=0.0`）已归零 **`LT=0, RT=0`**（未单独测量物理归零瞬间延迟），连续 50 帧（500 ms）均保持 `post_stop_max_lt=0`、`post_stop_max_rt=0`，且 `GetExtendedUdpTable` 核实 `127.0.0.1:5300` 已释放（`post_stop_qkm_udp_owners=[]`） |
 | **4B.4** | `after_stop_operation_id` 链式更新 `forza_settings`、落盘与退场核实 | **PASS** | 凭停止回执 `995f18440837462989b2ef1ce0002b14` 链式调用 `configuration.set_forza_settings`（更新为 `brake_threshold=0.90`、`accel_threshold=1.50`、`data_port=5300`）并 `configuration.save`，核实状态回读与 `keymapdata.ini` 数值落盘一致；受管 `Close` 优雅退出 `native_exit_code=0`，`vjoy_slot_detached=true`（XInput Slot 0 干净卸载），`remaining_qkm_procs=0`，受管控制器 PID `26496` 目标登记已注销且 `scope={}`、`owned_targets=[]`、`unresolved_starts=[]` |
 
 ### 3. 收尾边界披露
 
-- **实车端口策略**：本次 FH6 全程沿用长期实测默认端口 `127.0.0.1:5300`，未发生端口绑定冲突或丢包，因此未触发备用非默认端口对照分支；`forza_auto_state` 生命周期测试已覆盖非默认 `DataPortNumber=15300`。
+- **实车端口与采样口径**：本次 FH6 实车全程沿用默认端口 `127.0.0.1:5300`（游戏进程 `forzahorizon6.exe` PID `10516`，监听的隔离 `QKeyMapper` PID `7196`）；**本轮成功收包并驱动虚拟手柄调制，未见端口绑定冲突，产品侧收包率／丢包未量化**，因此未触发实车备用非默认端口对照分支（`DataPortNumber=15300` 证据限于 `forza_auto_state` Worker 生命周期测试）。
 - **职责不混记**：4A-1（`forza_auto_state`）、4A-2（`sendinput_lifecycle` `ibinput_*` 9 项）与 4B（FH6 实车 UDP + ViGEm X360 实机闭环）三组证据独立建档、互不替代。
 
 ---
 
 ## WIN10-TASKBAR-ALERT-297：Win10/Win11 配对提示父主窗任务栏闪烁与防残留清除修复（2026-12-11）
 
-- **修复背景**：切片 2（`WIN10-TARGET07-294`）在 Win10 实屏观察到 `QKeyMapper::presentMcpPairingPrompt()` 仅对归属子对话窗 `m_McpControlDialog` 调用 `QApplication::alert(m_McpControlDialog, 0)`，由于归属 `QDialog(this)` 在 Windows 上无独立任务栏项，未能点亮父主窗的任务栏橙色闪烁提示。经用户批准在本分支顺手补修并做轻量比例回归，形成独立第 5 笔本地提交。
-- **最小源码与单测变更（5 文件）**：
-  - `QKeyMapper/automation/qkm_control_dialog.{h,cpp}`：新增 `pairingPromptCleared()` 信号；在 `finishPending()`（仅 `hadPending` 为真时）与 `changeEvent(QEvent::ActivationChange)`（窗口激活时）发出清除通知。
-  - `QKeyMapper/qkeymapper.{h,cpp}`：`presentMcpPairingPrompt()` 在 `!isHidden() && !isActiveWindow() && !m_McpControlDialog->isActiveWindow()` 时对父主窗额外调用 `QApplication::alert(this, 0)` 并置 `m_McpPairingAlertActive=true`（不抢焦点、不还原最小化主窗、不影响托盘隐藏通知）；新增 `clearMcpPairingAlert()`（连接 `pairingPromptCleared()` 并在主窗自身 `ActivationChange` 激活时同步触发），对已创建原生句柄的 `this` 与 `m_McpControlDialog` 调用 `FlashWindowEx(FLASHW_STOP)`，杜绝直接点击子弹窗审批或配对超时后的橙色常亮残留。
-  - `QKeyMapper/tests/mcp_control/test_mcp_control.cpp`：在 `controlDialogUxRefinements()` 中增补 `pairingPromptCleared` 信号断言（覆盖批准完成、服务端超时清除，以及无待批状态禁用 MCP 不误触发）。
-- **轻量比例验证结果（原始日志与截图存本机忽略目录 `out/win10_taskbar_alert_297/`）**：
-  1. **Qt 6.8.3 Release 增量构建**：`out/build_qt6/release/QKeyMapper.exe`（`SHA-256: CE3BD6A4...`，**0 警告**，`build_qt6.log`）。
-  2. **Qt 5.15.2 Release 增量构建**：`out/build_qt5_5152/release/QKeyMapper.exe`（`SHA-256: 3E6F5988...`，**0 产品警告**，仅既有批准官方 `qtmain.lib LNK4099`，`build_qt5.log`）。
-  3. **Qt 6 组件单测 `QKeyMapperMcpControlTest`**（0 警告，`build_mcp_control_qt6.log`）：`controlDialogUxRefinements` ＋ `targetPromptFrameLifecycle` **4/4 PASS**（`4708 ms`，`mcp_control_test.log`）。
-  4. **Win10 `Default` 桌面任务栏实屏验证与自主审图**（`run_taskbar_flash_check.py`，`taskbar_flash_summary.json`，隔离副本 `CE3BD6A4` `PID 12760`，5 张真实任务栏 PNG `shots/tb_00..05.png` 均经自主审图核眼）：
-     - **测试 A（后台可见主窗发起配对）**：任务栏 `QKeyMapper` 图标点亮醒目 Win10 橙色（`orange 28 -> 824 px`，`+796 px`，`tb_00_baseline.png` vs `tb_01_bg_flashing.png`），前台窗保持引导窗（`PID 29444`，`fg_unchanged=true`）；
-     - **测试 B（直接点击 MCP 子弹窗【拒绝】、未点父主窗）**：任务栏橙色高亮即时彻底熄灭（`824 -> 28 px` 精确回落基线，`tb_02_after_dialog_reject_cleared.png`）；
-     - **测试 C（最小化主窗发起配对 ＋ 禁用自动清除）**：主窗保持最小化（`iconic_after_pairing=true`）、前台保持外部 PowerShell（`PID 21884`，`fg_unchanged=true`）、任务栏点亮橙色（`28 -> 824 px`，`+796 px`，`tb_04_min_flashing.png`）；经受管 `Disable` 触发 `finishPending()` 后橙色高亮即时熄灭（`824 -> 28 px`，`tb_05_min_disabled_cleared.png`）；受管 `Close` 退出码 **`0`**、`remaining_qkm_procs=0`。
-- **说明**：合入 `master` 后按既定 4 步发布核对单重编正式三包时将自然纳入本修复；切片 1–4 在 `3f3c7b91` 上已验证的发布链路、双屏、DS4/陀螺仪与 FH6 实车结论不受本次局部 UI 提示修复影响。
+- **修复背景与演进**：
+  - **首轮修复（`3ac7a934`）**：响应切片 2（`WIN10-TARGET07-294`）Win10 实屏观察，给 `ControlDialog` 新增 `pairingPromptCleared()`（`finishPending()` 且 `hadPending` 为真、或 `changeEvent(ActivationChange && isActiveWindow())` 时发出），在 `QKeyMapper` 中对非隐藏非活动父主窗追加任务栏提醒，并新增 `clearMcpPairingAlert()`（连接 `pairingPromptCleared()` 与主窗激活）调用 `FlashWindowEx(FLASHW_STOP)` 防残留。
+  - **r1 复审发现与闭环修复（`a8f81878`）**：Codex r1 指出 `3ac7a934` 混合使用 `QApplication::alert(this, 0)` 启动与原生 `FlashWindowEx(FLASHW_STOP)` 停止会导致 Qt Windows 后端内部 `AlertState` 残留，使同一未激活后台父 HWND 在超时或断连后的第 2 次连续配对被跳过。`a8f81878` 将 `QKeyMapper::presentMcpPairingPrompt()` 与 `clearMcpPairingAlert()` 中的启动与停止统一收口为单一原生 Win32 助手 `setWidgetTaskbarAlert(QWidget *, bool)`（在已存在的 `internalWinId()` 上成对调用 `FlashWindowEx(FLASHW_ALL | FLASHW_TIMERNOFG)` 与 `FlashWindowEx(FLASHW_STOP)`），彻底绕开 Qt `AlertState` 状态分叉；同时在 `test_mcp_control.cpp` 的 `controlDialogUxRefinements()` 中增补客户端断连取消配对（`pairClient3.kill()`）触发 `pairingPromptCleared()` 的断言。
+- **比例验证结果（原始日志与截图存本机忽略目录 `out/win10_taskbar_alert_297/` 与 `out/win10_taskbar_alert_297/r2/`）**：
+  1. **r1 轮（基于 `3ac7a934`，保留原件）**：Qt 6.8.3 Release（`CE3BD6A4`，0 警告，`build_qt6.log`）、Qt 5.15.2 Release（`3E6F5988`，0 产品警告＋1 条批准 `qtmain.lib LNK4099`，`build_qt5.log`）、Qt6 `QKeyMapperMcpControlTest`（4 passed，`mcp_control_test.log`）及 Win10 `Default` 桌面 A/B/C 3 场景＋**6 张实拍任务栏 PNG**（`shots/tb_00..05.png`，PID `12760`，`taskbar_flash_summary.json`）：后台主窗亮橙 `28→824 px` 不抢焦、直接点 MCP 子弹窗【拒绝】回落 `28 px`、最小化主窗亮橙 `28→824 px` 保最小化不抢焦且 `Disable` 回落 `28 px`，`native_exit_code=0`、`remaining_qkm_procs=0`。
+  2. **r2 修复复验（基于 `a8f81878`）**：
+     - **Qt 6.8.3 Release 增量构建**：`out/build_qt6/release/QKeyMapper.exe`（`SHA-256: 480E1233...`，**0 警告**，`r2/build_qt6.log`）；
+     - **Qt 5.15.2 Release 增量构建**：`out/build_qt5_5152/release/QKeyMapper.exe`（`SHA-256: FF590549...`，**0 产品警告**，仅既有批准官方 `qtmain.lib LNK4099`，`r2/build_qt5.log`）；
+     - **Qt 6 组件单测 `QKeyMapperMcpControlTest`**（0 警告，`r2/build_mcp_control_qt6.log`）：`controlDialogUxRefinements`（覆盖批准、服务端超时与客户端断连 3 条 `pairingPromptCleared` 路径及无待批禁用不误发）＋`targetPromptFrameLifecycle` **4 passed, 0 failed**（2 用例＋初始化/清理，`5676 ms`，`r2/mcp_control_test.log`）；
+     - **Win10 `Default` 桌面连续后台配对实屏复验与自主审图**（`run_taskbar_flash_check_r2.py`，`r2/taskbar_flash_r2_summary.json`，隔离副本 `480E1233` `PID 28044`，**5 张实拍任务栏 PNG `r2/shots/tb_r2_00..04.png` 全量自主审图核眼**）：固定同一未激活后台父主窗 `main_hwnd=55447190`（两轮之间不激活、不最小化、不关闭父窗，前台窗始终为引导窗 `PID 30332` `hwnd=2691524`，`fg_unchanged_all=true`）：第 1 轮配对亮橙 **`28 → 824 px`（`+796 px`）** → 断开客户端连接触发 `connection_closed` 后 4 帧稳定回落 **`28 px`** → 等待过 1 s 限流后直接发起第 2 轮连续配对，同一后台父 HWND 再次亮橙 **`28 → 824 px`（`+796 px`）** → 断开第 2 客户端后 4 帧稳定回落 **`28 px`**；受管 `Close` 退出码 **`0`**、`remaining_qkm_procs=0`。
+- **说明**：合入 `master` 后按既定 4 步发布核对单重编正式三包时将自然纳入本修复；切片 1–4 在 `3f3c7b91` 上已验证的发布链路、双屏、DS4/陀螺仪与 FH6 实车结论按其基线和范围复用。Win11 未单独重跑本批实屏。
