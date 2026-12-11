@@ -33,10 +33,12 @@ public:
 
 signals:
     void pairingPromptReady();
+    void pairingPromptCleared();
 
 protected:
     void done(int result) override;
     void showEvent(QShowEvent *event) override;
+    void changeEvent(QEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:

@@ -1432,6 +1432,7 @@ public:
     ~QKeyMapper();
     bool showMcpControlDialog();
     void presentMcpPairingPrompt();
+    void clearMcpPairingAlert();
     void recordExternalDiagnosticUnavailable(quint32 error);
     void recordExternalDiagnosticResult(const QkmDiagnostics::Result &result);
 
@@ -3136,6 +3137,7 @@ private:
     QGeneralAdvancedDialog *m_GeneralAdvancedDialog = Q_NULLPTR;
     QkmAutomation::ControlDialog *m_McpControlDialog = Q_NULLPTR;
     QString m_McpTrayPairingRequestId;
+    bool m_McpPairingAlertActive = false;
     QkmAutomation::WindowAccess *m_AutomationWindows = Q_NULLPTR;
     std::unique_ptr<QkmAutomation::MappingChangeStore> m_AutomationMappingChanges;
     std::unique_ptr<QkmAutomation::DiagnosticEventLog> m_AutomationDiagnosticEvents;

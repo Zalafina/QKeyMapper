@@ -10,6 +10,7 @@
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
+#include <QEvent>
 #include <QFileInfo>
 #include <QGridLayout>
 #include <QGroupBox>
@@ -796,6 +797,7 @@ void ControlDialog::showPending()
 
 void ControlDialog::finishPending()
 {
+    const bool hadPending = !m_pending.requestId.isEmpty();
     stopPairingCountdown();
     m_pending = {};
     m_peerExecutable.clear();
@@ -811,6 +813,7 @@ void ControlDialog::finishPending()
             resize(width(), clamped);
         }
     }
+    if (hadPending) emit pairingPromptCleared();
 }
 
 void ControlDialog::done(int result)
@@ -818,6 +821,14 @@ void ControlDialog::done(int result)
     if (!m_pending.requestId.isEmpty()) m_server.rejectPairing(m_pending.requestId);
     finishPending();
     QDialog::done(result);
+}
+
+void ControlDialog::changeEvent(QEvent *event)
+{
+    QDialog::changeEvent(event);
+    if (event && event->type() == QEvent::ActivationChange && isActiveWindow()) {
+        emit pairingPromptCleared();
+    }
 }
 
 bool ControlDialog::eventFilter(QObject *watched, QEvent *event)

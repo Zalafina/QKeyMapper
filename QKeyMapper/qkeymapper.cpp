@@ -3847,6 +3847,8 @@ QKeyMapper::QKeyMapper(QWidget *parent) :
     m_McpControlDialog = new QkmAutomation::ControlDialog(this);
     connect(m_McpControlDialog, &QkmAutomation::ControlDialog::pairingPromptReady,
         this, &QKeyMapper::presentMcpPairingPrompt);
+    connect(m_McpControlDialog, &QkmAutomation::ControlDialog::pairingPromptCleared,
+        this, &QKeyMapper::clearMcpPairingAlert);
     m_AutomationDiagnosticEvents = std::make_unique<QkmAutomation::DiagnosticEventLog>();
     m_AutomationTargetDisplay = std::make_unique<QkmAutomation::TargetDisplayController>(nullptr);
     m_McpControlDialog->server().setRequestHandler([this](QkmAutomation::AutomationRequest request) {
@@ -16323,6 +16325,9 @@ void QKeyMapper::changeEvent(QEvent *event)
     }
 
     QMainWindow::changeEvent(event);
+    if (event->type() == QEvent::ActivationChange && isActiveWindow()) {
+        clearMcpPairingAlert();
+    }
 #ifdef DEBUG_LOGOUT_ON
     if (event->type() == QEvent::WindowStateChange) {
         scheduleScaleDiagnostics(QStringLiteral("window-state-change"));
@@ -34869,6 +34874,14 @@ void QKeyMapper::presentMcpPairingPrompt()
         QApplication::alert(m_McpControlDialog, 0);
     }
 
+    // Owned QDialog shares its parent's taskbar entry on Windows; alert the non-hidden inactive
+    // main window so Win10/Win11 taskbar flashing surfaces the cue without stealing focus or
+    // restoring a minimized main window.
+    if (!isHidden() && !isActiveWindow() && !m_McpControlDialog->isActiveWindow()) {
+        QApplication::alert(this, 0);
+        m_McpPairingAlertActive = true;
+    }
+
     // Owned QDialog shares its parent's taskbar entry; when the main window is hidden in the tray,
     // also send a non-activating tray notification so the user has a visible cue and click target.
     if (isHidden() && m_SysTrayIcon && m_SysTrayIcon->isVisible() && QSystemTrayIcon::supportsMessages()) {
@@ -34879,6 +34892,24 @@ void QKeyMapper::presentMcpPairingPrompt()
             QSystemTrayIcon::Information,
             10000);
     }
+}
+
+void QKeyMapper::clearMcpPairingAlert()
+{
+    if (!m_McpPairingAlertActive) return;
+    m_McpPairingAlertActive = false;
+    const auto stopFlash = [](QWidget *widget) {
+        if (!widget) return;
+        const WId wid = widget->internalWinId();
+        if (!wid) return;
+        FLASHWINFO flash = {};
+        flash.cbSize = sizeof(flash);
+        flash.hwnd = reinterpret_cast<HWND>(wid);
+        flash.dwFlags = FLASHW_STOP;
+        FlashWindowEx(&flash);
+    };
+    stopFlash(this);
+    stopFlash(m_McpControlDialog);
 }
 
 void QKeyMapper::initSysTrayIcon()

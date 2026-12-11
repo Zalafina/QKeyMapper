@@ -9219,6 +9219,7 @@ void McpControlTest::controlDialogUxRefinements()
 
     // Synthetic / inactive pairingRequested signals must NOT emit pairingPromptReady or arm tray clicks.
     QSignalSpy promptReadySpy(&dialog, &ControlDialog::pairingPromptReady);
+    QSignalSpy promptClearedSpy(&dialog, &ControlDialog::pairingPromptCleared);
     ProcessIdentity invalidPeer{};
     invalidPeer.processId = 0;
     invalidPeer.creationTime = 0;
@@ -9288,6 +9289,8 @@ void McpControlTest::controlDialogUxRefinements()
     QCOMPARE(pairClient1.exitCode(), 0);
     QTRY_VERIFY_WITH_TIMEOUT(!approvalBox->isVisible(), 2000);
     QCOMPARE(dialog.height(), preApprovalHeight);
+    const int clearedAfterApprove = promptClearedSpy.count();
+    QVERIFY(clearedAfterApprove >= 1);
 
     // Wait past the 1 s server rate limit, then verify real server approval timeout clears the tray-click gate
     // AND preserves user-driven manual dialog resize height (UI-58B-LAYOUT).
@@ -9314,12 +9317,16 @@ void McpControlTest::controlDialogUxRefinements()
         2500);
     QTRY_COMPARE_WITH_TIMEOUT(pairClient2.state(), QProcess::NotRunning, 3000);
     QCOMPARE(dialog.height(), manualHeight);
+    const int clearedAfterTimeout = promptClearedSpy.count();
+    QVERIFY(clearedAfterTimeout > clearedAfterApprove);
 
-    // Disabling MCP resets copy feedback button back to "Copy path" and disables it.
+    // Disabling MCP resets copy feedback button back to "Copy path" and disables it
+    // without spuriously re-emitting pairingPromptCleared when no pairing is pending.
     clickCheckBox(dialog, "mcpEnabled");
     QVERIFY(!dialog.server().isEnabled());
     QVERIFY(!copyBtn->isEnabled());
     QCOMPARE(copyBtn->text(), ControlDialog::tr("Copy path"));
+    QCOMPARE(promptClearedSpy.count(), clearedAfterTimeout);
 }
 
 #include "test_mcp_control.moc"

@@ -146,3 +146,22 @@
 
 - **实车端口策略**：本次 FH6 全程沿用长期实测默认端口 `127.0.0.1:5300`，未发生端口绑定冲突或丢包，因此未触发备用非默认端口对照分支；`forza_auto_state` 生命周期测试已覆盖非默认 `DataPortNumber=15300`。
 - **职责不混记**：4A-1（`forza_auto_state`）、4A-2（`sendinput_lifecycle` `ibinput_*` 9 项）与 4B（FH6 实车 UDP + ViGEm X360 实机闭环）三组证据独立建档、互不替代。
+
+---
+
+## WIN10-TASKBAR-ALERT-297：Win10/Win11 配对提示父主窗任务栏闪烁与防残留清除修复（2026-12-11）
+
+- **修复背景**：切片 2（`WIN10-TARGET07-294`）在 Win10 实屏观察到 `QKeyMapper::presentMcpPairingPrompt()` 仅对归属子对话窗 `m_McpControlDialog` 调用 `QApplication::alert(m_McpControlDialog, 0)`，由于归属 `QDialog(this)` 在 Windows 上无独立任务栏项，未能点亮父主窗的任务栏橙色闪烁提示。经用户批准在本分支顺手补修并做轻量比例回归，形成独立第 5 笔本地提交。
+- **最小源码与单测变更（5 文件）**：
+  - `QKeyMapper/automation/qkm_control_dialog.{h,cpp}`：新增 `pairingPromptCleared()` 信号；在 `finishPending()`（仅 `hadPending` 为真时）与 `changeEvent(QEvent::ActivationChange)`（窗口激活时）发出清除通知。
+  - `QKeyMapper/qkeymapper.{h,cpp}`：`presentMcpPairingPrompt()` 在 `!isHidden() && !isActiveWindow() && !m_McpControlDialog->isActiveWindow()` 时对父主窗额外调用 `QApplication::alert(this, 0)` 并置 `m_McpPairingAlertActive=true`（不抢焦点、不还原最小化主窗、不影响托盘隐藏通知）；新增 `clearMcpPairingAlert()`（连接 `pairingPromptCleared()` 并在主窗自身 `ActivationChange` 激活时同步触发），对已创建原生句柄的 `this` 与 `m_McpControlDialog` 调用 `FlashWindowEx(FLASHW_STOP)`，杜绝直接点击子弹窗审批或配对超时后的橙色常亮残留。
+  - `QKeyMapper/tests/mcp_control/test_mcp_control.cpp`：在 `controlDialogUxRefinements()` 中增补 `pairingPromptCleared` 信号断言（覆盖批准完成、服务端超时清除，以及无待批状态禁用 MCP 不误触发）。
+- **轻量比例验证结果（原始日志与截图存本机忽略目录 `out/win10_taskbar_alert_297/`）**：
+  1. **Qt 6.8.3 Release 增量构建**：`out/build_qt6/release/QKeyMapper.exe`（`SHA-256: CE3BD6A4...`，**0 警告**，`build_qt6.log`）。
+  2. **Qt 5.15.2 Release 增量构建**：`out/build_qt5_5152/release/QKeyMapper.exe`（`SHA-256: 3E6F5988...`，**0 产品警告**，仅既有批准官方 `qtmain.lib LNK4099`，`build_qt5.log`）。
+  3. **Qt 6 组件单测 `QKeyMapperMcpControlTest`**（0 警告，`build_mcp_control_qt6.log`）：`controlDialogUxRefinements` ＋ `targetPromptFrameLifecycle` **4/4 PASS**（`4708 ms`，`mcp_control_test.log`）。
+  4. **Win10 `Default` 桌面任务栏实屏验证与自主审图**（`run_taskbar_flash_check.py`，`taskbar_flash_summary.json`，隔离副本 `CE3BD6A4` `PID 12760`，5 张真实任务栏 PNG `shots/tb_00..05.png` 均经自主审图核眼）：
+     - **测试 A（后台可见主窗发起配对）**：任务栏 `QKeyMapper` 图标点亮醒目 Win10 橙色（`orange 28 -> 824 px`，`+796 px`，`tb_00_baseline.png` vs `tb_01_bg_flashing.png`），前台窗保持引导窗（`PID 29444`，`fg_unchanged=true`）；
+     - **测试 B（直接点击 MCP 子弹窗【拒绝】、未点父主窗）**：任务栏橙色高亮即时彻底熄灭（`824 -> 28 px` 精确回落基线，`tb_02_after_dialog_reject_cleared.png`）；
+     - **测试 C（最小化主窗发起配对 ＋ 禁用自动清除）**：主窗保持最小化（`iconic_after_pairing=true`）、前台保持外部 PowerShell（`PID 21884`，`fg_unchanged=true`）、任务栏点亮橙色（`28 -> 824 px`，`+796 px`，`tb_04_min_flashing.png`）；经受管 `Disable` 触发 `finishPending()` 后橙色高亮即时熄灭（`824 -> 28 px`，`tb_05_min_disabled_cleared.png`）；受管 `Close` 退出码 **`0`**、`remaining_qkm_procs=0`。
+- **说明**：合入 `master` 后按既定 4 步发布核对单重编正式三包时将自然纳入本修复；切片 1–4 在 `3f3c7b91` 上已验证的发布链路、双屏、DS4/陀螺仪与 FH6 实车结论不受本次局部 UI 提示修复影响。
