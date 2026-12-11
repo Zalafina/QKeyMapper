@@ -1356,3 +1356,5 @@ PC-W10：69的51项／原生场景及70的67项／普通日志验证见[记录](
 CACHE72：[公共测试入口](cache72_validation.md)。
 
 C1-B2-TABLE：[证据](map67c1_validation.md)。
+
+PC-W10 收尾验收（`WIN10-RELEASE-293` 起）：[PC-W10 收尾验收记录](win10_closeout_validation.md)。
