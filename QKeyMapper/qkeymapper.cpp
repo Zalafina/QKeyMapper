@@ -34852,11 +34852,27 @@ bool QKeyMapper::showMcpControlDialog()
     return m_McpControlDialog->isVisible();
 }
 
+static bool setWidgetTaskbarAlert(QWidget *widget, bool active)
+{
+    if (!widget) return false;
+    const WId wid = widget->internalWinId();
+    if (!wid) return false;
+    FLASHWINFO flash = {};
+    flash.cbSize = sizeof(flash);
+    flash.hwnd = reinterpret_cast<HWND>(wid);
+    flash.dwFlags = active ? (FLASHW_ALL | FLASHW_TIMERNOFG) : FLASHW_STOP;
+    flash.uCount = 0;
+    flash.dwTimeout = 0;
+    FlashWindowEx(&flash);
+    return true;
+}
+
 void QKeyMapper::presentMcpPairingPrompt()
 {
     if (!m_McpControlDialog || QkmAutomation::configurationOnlyDemo()) return;
     const QString requestId = m_McpControlDialog->pendingPairingRequestId();
     if (requestId.isEmpty()) return;
+    bool alerted = false;
     if (m_McpControlDialog->isHidden()) {
         const bool previousNoActivate = m_McpControlDialog->testAttribute(Qt::WA_ShowWithoutActivating);
         const QPointer<QkmAutomation::ControlDialog> dialog = m_McpControlDialog;
@@ -34866,19 +34882,21 @@ void QKeyMapper::presentMcpPairingPrompt()
         m_McpControlDialog->setAttribute(Qt::WA_ShowWithoutActivating, true);
         m_McpControlDialog->show();
         m_McpControlDialog->raise();
-        QApplication::alert(m_McpControlDialog, 0);
+        alerted = setWidgetTaskbarAlert(m_McpControlDialog, true) || alerted;
     } else if (m_McpControlDialog->isMinimized()) {
         // Never call showNormal() here: Qt's Windows backend invokes SW_SHOWNORMAL which steals foreground focus.
-        QApplication::alert(m_McpControlDialog, 0);
+        alerted = setWidgetTaskbarAlert(m_McpControlDialog, true) || alerted;
     } else if (!m_McpControlDialog->isActiveWindow()) {
-        QApplication::alert(m_McpControlDialog, 0);
+        alerted = setWidgetTaskbarAlert(m_McpControlDialog, true) || alerted;
     }
 
-    // Owned QDialog shares its parent's taskbar entry on Windows; alert the non-hidden inactive
-    // main window so Win10/Win11 taskbar flashing surfaces the cue without stealing focus or
-    // restoring a minimized main window.
+    // Owned QDialog shares its parent's taskbar entry on Windows; pair Win32 FlashWindowEx start/stop
+    // directly on existing HWNDs so Qt QPA's internal AlertState cannot suppress repeated background
+    // alerts after timeout or disconnect, without stealing focus or restoring a minimized main window.
     if (!isHidden() && !isActiveWindow() && !m_McpControlDialog->isActiveWindow()) {
-        QApplication::alert(this, 0);
+        alerted = setWidgetTaskbarAlert(this, true) || alerted;
+    }
+    if (alerted) {
         m_McpPairingAlertActive = true;
     }
 
@@ -34898,18 +34916,8 @@ void QKeyMapper::clearMcpPairingAlert()
 {
     if (!m_McpPairingAlertActive) return;
     m_McpPairingAlertActive = false;
-    const auto stopFlash = [](QWidget *widget) {
-        if (!widget) return;
-        const WId wid = widget->internalWinId();
-        if (!wid) return;
-        FLASHWINFO flash = {};
-        flash.cbSize = sizeof(flash);
-        flash.hwnd = reinterpret_cast<HWND>(wid);
-        flash.dwFlags = FLASHW_STOP;
-        FlashWindowEx(&flash);
-    };
-    stopFlash(this);
-    stopFlash(m_McpControlDialog);
+    setWidgetTaskbarAlert(this, false);
+    setWidgetTaskbarAlert(m_McpControlDialog, false);
 }
 
 void QKeyMapper::initSysTrayIcon()

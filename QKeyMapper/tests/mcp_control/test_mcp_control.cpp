@@ -9320,13 +9320,29 @@ void McpControlTest::controlDialogUxRefinements()
     const int clearedAfterTimeout = promptClearedSpy.count();
     QVERIFY(clearedAfterTimeout > clearedAfterApprove);
 
+    // Consecutive pairing request cancelled by client disconnect must also emit pairingPromptCleared.
+    QTest::qWait(1100);
+    dialog.server().setPairingApprovalTimeoutMsForTest(5000);
+    Client pairClient3;
+    QVERIFY(pairClient3.launch(dialog.server(), root.path() + QStringLiteral("/client3"), QStringLiteral("pair")));
+    QTRY_COMPARE_WITH_TIMEOUT(promptReadySpy.count(), 3, 3000);
+    QVERIFY(dialog.hasPendingPairing());
+    pairClient3.kill();
+    QTRY_COMPARE_WITH_TIMEOUT(pairClient3.state(), QProcess::NotRunning, 3000);
+    QTRY_VERIFY_WITH_TIMEOUT(
+        !dialog.hasPendingPairing()
+        && !approvalBox->isVisible()
+        && promptClearedSpy.count() > clearedAfterTimeout,
+        2500);
+    const int clearedAfterDisconnect = promptClearedSpy.count();
+
     // Disabling MCP resets copy feedback button back to "Copy path" and disables it
     // without spuriously re-emitting pairingPromptCleared when no pairing is pending.
     clickCheckBox(dialog, "mcpEnabled");
     QVERIFY(!dialog.server().isEnabled());
     QVERIFY(!copyBtn->isEnabled());
     QCOMPARE(copyBtn->text(), ControlDialog::tr("Copy path"));
-    QCOMPARE(promptClearedSpy.count(), clearedAfterTimeout);
+    QCOMPARE(promptClearedSpy.count(), clearedAfterDisconnect);
 }
 
 #include "test_mcp_control.moc"
