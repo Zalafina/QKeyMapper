@@ -93,3 +93,25 @@
 
 - **Win10 任务栏橙色闪烁实测差异（非阻塞观察，本切片零产品源码改动）**：在 `2.1`（主窗后台可见，`s2_01a/b`）与 `2.6a`（主窗最小化，`s2_09a/b`）中，[QKeyMapper::presentMcpPairingPrompt()](../../QKeyMapper/qkeymapper.cpp#L34864-L34870) 调用 `QApplication::alert(m_McpControlDialog, 0)`；由于归属子对话窗 `m_McpControlDialog` 在 Win10（`10.0.19045`）无独立任务栏项，`FlashWindowEx` 未点亮父主窗的任务栏图标橙色高亮（不抢焦、控制窗弹出、最小化保持及托盘隐藏态 Win10 原生通知送达均正常）。是否补充对非隐藏父主窗调用 `QApplication::alert(this, 0)` 留待用户拍板。
 - **收尾核实**：Part 1 与 Part 2 结束后均核实 `remaining_qkm_procs=0`，受管控制器 PID `26496` 快照证实 `status="active"`、`scope={}`、`owned_targets=[]`、`registered_target_count=0`、`unresolved_starts=[]`。
+
+---
+
+## WIN10-GAMEPAD-GYRO-295：Sony DualShock 4 v2 实体手柄与陀螺仪输入闭环（2026-12-11）
+
+- **源码与硬件基线**：`codex/qkeymapper-mcp-control`（代码基线 `3f3c7b91`，接续切片 2 文档提交 `9f692cb1`；**零产品／Sidecar／测试源码改动**）。复用切片 1 正式解包 `Qt6_x64` `QKeyMapper.exe`（`8279DCCF`）与静态 CRT `qkeymapper_mcp.exe`（`06154B06`）；实体硬件为本机有线连接的 **Sony DualShock 4 v2**（`USB\VID_054C&PID_09CC&MI_03` / `HID\VID_054C&PID_09CC&MI_03`）。
+- **权限与安全边界**：由外部普通 `Default` 终端运行 [run_slice3.py](../../out/win10_gamepad_gyro_295/run_slice3.py)（受管控制器 PID `26496` 启停，最终轮次 `run_tag=win10_slice3_20261211_174100_b8e97c`，PID `20656`，`main_hwnd=2887854`，`receiver_hwnd=1577012`）；按安全护栏（`product_ui_actions.ps1:46` 拒绝在 `Default` 桌面自动代勾 `RunMapping`），由用户在【Agent / MCP 控制】人工核对并批准 `scopes=7`（`read` / `configure` / `run_mapping`）；MCP 仅配置精准匹配自有接收窗（`process_name="python.exe"` `CONTAINS` + `window_title="Win10Slice3Ds4Receiver"` `EQUALS`、`auto_match_foreground=false`），零向系统其他应用发键。
+
+### 1. 分阶段实机验证结果（原始证据 `out/win10_gamepad_gyro_295/slice3_summary.json`）
+
+| 阶段 | 验收项 | 结果 | 关键实测指标 |
+|---|---|---|---|
+| **3.1** | `devices.read` 实体 DS4＋陀螺仪脱敏读回 | **PASS** | `snapshot_bytes=5,735 B`（`<= 12 KiB`）；`sdl_initialized=true`、`total_count=1`、`non_blacklisted_count=1`、`virtual_blacklisted_count=0`；精确识别 `vendor_id_hex="0x054C"`、`product_id_hex="0x09CC"`、`catalog_vendor_name="Sony Corp."`、`catalog_product_name="DualShock 4 [CUH-ZCT2x]"`、`axes_count=6`、`buttons_count=16`、`power_level="wired"`、`player_index=0`/`player_suffix="@0"`、`is_virtual_blacklisted=false`、`has_gyro=true`、`has_accel=true`、`sensor_disabled=false`、`gyro_state="enabled"`；严格仅输出 `has_name=true`/`has_serial=true` 布尔标记，零原始设备名／序列号泄漏 |
+| **3.2** | MCP 配置 `Win10Slice3Ds4`、`Gyro2Mouse` 参数保存与 `qkm_start_mapping` | **PASS** | 经 `qkm_preview_changes`＋`qkm_apply_changes` 写入窗口匹配、`auto_match_foreground=false`、4 行映射（`Joy-Key1(A/×) -> A`、`Joy-LS-Right -> D`、`Joy-Gyro2Mouse -> Joy-Gyro2Mouse`、`Joy-Key5(LB) -> Gyro2Mouse-Move`）、`gyro2mouse_params`（`x/y_speed=12`、`min/max_sens=10/20`、`min/max_threshold=1/15`）与 `gyro2mouse_options`（`mouse_x_source=1`、`mouse_y_source=0`、`revert=false`），显式 `configuration.save("Win10Slice3Ds4")` 落盘后调用 `qkm_start_mapping`（`operation_id=de1dd1851a46447db4dfca45b0c14c92`、`status="completed"`、`monitoring_enabled=true`） |
+| **3.3** | 实体 DS4 按键（`×`）与左摇杆（`LS-Right`）物理触发 | **PASS** | 接收窗获焦后观测到 `gui_state="mapping_matched"`；物理按压 DS4 `×` 触发 `A` **`2/2` 配对收放**（`raw_downs=2, raw_ups=2`），右推左摇杆回中触发 `D` **`2/2` 配对收放**（`raw_downs=2, raw_ups=2`），`still_down_after_release=[]`、`a_stuck_vk=false`、`d_stuck_vk=false` |
+| **3.4** | 实体 DS4 陀螺仪 `Gyro2Mouse` 体感鼠标闭环 | **PASS** | 按住 DS4 `L1`（`Gyro2Mouse-Move`）转动/俯仰手柄产生有效 X/Y 鼠标位移 **`cum_abs_dx=129 px`、`cum_abs_dy=215 px`**（`nonzero_move_samples=4`）；松开 `L1` 静置后在 `0.8 s` 静止窗内 **`post_release_max_drift_px=0`**，无失控漂移 |
+| **3.5** | `qkm_stop_mapping` ＋ `after_stop_operation_id` 链式写入与冷持久化核验 | **PASS** | `qkm_stop_mapping`（`operation_id=e68edcbb7cbf4b769e7e358acea0a2ba`、`status="completed"`）后 `qkm_get_state` 报 `gui_state="idle"`、`worker_state_sample="stopped"`、`stop_completion="observed"`（`A`/`D` 均无粘键；随后 `0.5 s` 采样记录到鼠标移动 `26 px`，属停后自然手动/桌面扰动而非陀螺仪持续漂移）；以该 `stop_operation_id` 链式 `after_stop_operation_id` 预览提交 `Joy-Key2(B/○) -> B` 并保存，核实 `keymapdata.ini` 持久化 `[Win10Slice3Ds4]`、`Joy-Gyro2Mouse`、`Joy-Key2(B/○)` 与 `Gyro2Mouse_XSpeed=12` |
+
+### 2. 收尾与边界核实
+
+- **退场核实**：受管 `Close` 优雅退出 `native_exit_code=0`，`remaining_qkm_procs=0`；控制器 PID `26496` 快照（`out/win10_gamepad_gyro_295/controller_after_slice3.json`）核实 `status="active"`、`scope={}`、`owned_targets=[]`、`unresolved_starts=[]`（早先因脚本将 `process_match_mode` 误设 `1=EQUALS` 中止的一次目标登记 ID `win10-s3-3fa46193` 无运行中进程且授权范围已清空，留待控制器到期回收）。
+- **边界披露**：本切片实测了 DS4 `gyro_state="enabled"` 常态传感器读回与 `Gyro2Mouse` 闭环，未额外实测在系统／手柄侧手动禁用传感器以触发 `gyro_state="disabled"` 分支（该分支已由双 Qt 组件单测 `deviceObservation` 覆盖）。
