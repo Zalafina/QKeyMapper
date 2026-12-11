@@ -115,3 +115,34 @@
 
 - **退场核实**：受管 `Close` 优雅退出 `native_exit_code=0`，`remaining_qkm_procs=0`；控制器 PID `26496` 快照（`out/win10_gamepad_gyro_295/controller_after_slice3.json`）核实 `status="active"`、`scope={}`、`owned_targets=[]`、`unresolved_starts=[]`（早先因脚本将 `process_match_mode` 误设 `1=EQUALS` 中止的一次目标登记 ID `win10-s3-3fa46193` 无运行中进程且授权范围已清空，留待控制器到期回收）。
 - **边界披露**：本切片实测了 DS4 `gyro_state="enabled"` 常态传感器读回与 `Gyro2Mouse` 闭环，未额外实测在系统／手柄侧手动禁用传感器以触发 `gyro_state="disabled"` 分支（该分支已由双 Qt 组件单测 `deviceObservation` 覆盖）。
+
+---
+
+## WIN10-FORZA-UDP-296：Forza 离线／私有桌面回归、IbInput 9 项专项回归与 Forza Horizon 6 实车 UDP 遥测闭环（2026-12-11）
+
+- **源码与环境基线**：`codex/qkeymapper-mcp-control`（代码基线 `3f3c7b91`，接续切片 3 文档提交 `67cc219a`；**零产品／Sidecar／测试源码改动**）。切片 **4A** 在当前基线 `3f3c7b91` 上分别构建并全通了两套独立维护回归（明确区分职责边界，不混记）：`forza_auto_state`（Forza 遥测自动油门/刹车状态机与 Worker 启停/切表生命周期）与 `sendinput_lifecycle` `ibinput_*` 9 项专项回归（近期 `86705f26..3f3c7b91` IbInput 直接切表、旧表输出释放与停止清理修复）。切片 **4B** 复用切片 1 正式解包 `Qt6_x64` `QKeyMapper.exe`（`8279DCCF`）与静态 CRT `qkeymapper_mcp.exe`（`06154B06`），联调真实 **Forza Horizon 6**（`forzahorizon6.exe`，窗口标题 `Forza Horizon 6`）与本机 `ViGEmBus` 虚拟 `X360` 手柄（`Slot 0`）。
+
+### 1. 切片 4A：离线并发与私有桌面专项回归（均基于 `3f3c7b91`，0 警告）
+
+| 子项 | 目标与构建产物 | 运行方式与桌面／权限 | 结果与原始日志（`out/win10_forza_udp_296/`） |
+|---|---|---|---|
+| **4A-1a** | `QKeyMapper/tests/forza_auto_state` 默认并发套件（Qt 6.8.3 Release，`QKeyMapperForzaAutoStateTest.exe` `SHA-256: DA3BA15C...`，**0 警告**） | 普通权限无窗口控制台，`PID 9188` | **PASS**（`exit=0`）：`last_release_interleave`、`threshold_stack_and_both_triggers`、`same_mutex_reentry_boundary`、`empty_keys_fallback_and_invalid_indices`、`concurrent_press_release_reset_and_reuse` 5/5 全通，共 **`PASS 30662 checks`**（`forza_auto_state_qt6/build.log`、`forza_default.log`） |
+| **4A-1b** | `QKeyMapper/tests/forza_auto_state` Worker 生命周期入口（`QKM_FORZA_TEST_LIFECYCLE=1`，同产物 `DA3BA15C...`） | 普通权限私有桌面 `QkmForza_689e3134`，独立隔离 runtime + 合成 INI（`ForzaLifecycleFixture=true`、`DataPortNumber=15300`），`PID 29852`、`HWND 1772938` | **PASS**（`exit=0`）：`lifecycle_stop_start_restart_tab_switch` 通过，共 **`PASS 141 checks`**（`forza_lifecycle.log`） |
+| **4A-2** | `QKeyMapper/tests/sendinput_lifecycle` `ibinput_*` 9 项专项回归（Qt 6.8.3 Release + `CONFIG+=ibinput_output_probe`，`QKeyMapperSendInputLifecycleTest.exe` `SHA-256: bce639c6...`，**0 警告**） | 经受管 `gsudo` 控制器 PID `26496` 在 9 个独立私有桌面 `QkmIbInput_1..9_*` 顺序运行（`run_ibinput_suite.py`） | **9/9 PASS**：`ibinput_direct_switch_deadlock`（PID `27800`）、`ibinput_restart_stop_deadlock`（PID `8260`）、`ibinput_seamless_to_sendinput_leak`（PID `27056`）、`ibinput_zero_timeout_global_switch`（PID `29736`）、`ibinput_duplicate_unhook_preserves_stop_action`（PID `4284`）、`ibinput_mixed_switch_releases_outputs`（PID `10844`）、`ibinput_defer_load_preserves_stop_action`（PID `28828`）、`ibinput_direct_switch_uses_old_source`（PID `11072`）、`ibinput_abc_switch_preserves_old_source`（PID `25944`）全部 `exit=0`、`workAtExit=0`、`producersAtExit=0`、`ib_passed=True`、`faults=[]`；控制器登记已注销（`sendinput_lifecycle_qt6/build.log`、`ibinput_suite_summary.json`、`ibinput_results/*.json`） |
+
+### 2. 切片 4B：Forza Horizon 6 实车 UDP 遥测（`127.0.0.1:5300`）与虚拟 X360 扳机归零闭环
+
+- **权限与安全边界**：由外部普通 `Default` 终端运行 [run_slice4b_forza.py](../../out/win10_forza_udp_296/run_slice4b_forza.py)（受管控制器 PID `26496` 启停隔离副本 `QKeyMapperMcpAcceptance_TargetA.exe`，最终轮次 `run_tag=win10_slice4b_20261211_181034_23a2a0`，`PID 7196`）；用户在【Agent / MCP 控制】人工核对并批准 `scopes=7`（`read` / `configure` / `run_mapping`）；MCP 仅配置精准匹配 `forzahorizon6.exe`（`CONTAINS`）的临时档案 `Win10Slice4bForzaFH6`（`auto_match_foreground=false`），未改动日常配置。
+
+| 阶段 | 验收项 | 结果 | 关键实测指标（`out/win10_forza_udp_296/slice4b_summary.json`） |
+|---|---|---|---|
+| **4B.0** | FH6 进程探测与 `127.0.0.1:5300` 被动 UDP 遥测嗅探 | **PASS** | 启动前核实 `5300` 空闲（`preflight_port_owners=[]`）；探测到 `forzahorizon6.exe`（`PID 10516`，`Forza Horizon 6`）；实收 618 帧 UDP 包中采满 15 帧 `is_race_on=1` 有效遥测，包长稳定 **`324 B`（`FH_Dash`）**、`timestamp_ms_delta=469 ms`、`car_ordinal=1229`、`car_class=5`、`car_pi=900`、`drivetrain=2`、`engine_max_rpm=8500.0`；采样后立即关闭嗅探套接字并核实端口释放 |
+| **4B.1** | ViGEm 虚拟 X360 挂载、MCP 配置 `forza_settings` 与 `qkm_start_mapping` | **PASS** | 隔离实例启动后新建 XInput 虚拟手柄 **`Slot 0`**（`xinput_before=[]`）；`devices.read` 核实 `virtual_backends.vigem` `available=true`/`virtual_gamepad_enabled=true`/`active_target_count=1`/`configured_slots=[{index:0,type:"X360",attached:true}]`；经正式 MCP 写入窗口匹配、`auto_match_foreground=false`、`forza_settings`（`data_port=5300`、`brake_threshold=0.95`、`accel_threshold=1.25`）及 4 行映射（`W -> vJoy-Key12(RT)_ACCEL`、`S -> vJoy-Key11(LT)_BRAKE`、`A -> vJoy-LS-Left`、`D -> vJoy-LS-Right`），保存为 `Win10Slice4bForzaFH6` 并校验 INI 落盘；调用 `qkm_start_mapping`（`operation_id=4a22bdb6d4d046a9a40a37170fb7270f`、`status="completed"`） |
+| **4B.2** | FH6 实车驾驶 UDP 端口绑定与 `RT`/`LT` 实时遥测调节 | **PASS** | FH6 前台匹配（`matched_seen=true`），经 Win32 `GetExtendedUdpTable` 核实隔离实例 `PID 7196` 实际绑定 **`127.0.0.1:5300`**（`udp_bound_by_qkm=true`）；100 Hz `XInputGetState(0)` 采得实车加速与刹车动态调制曲线：**`RT` 26 个非零调节值（范围 `15..255`，自默认初始 `191` 上冲至 `255`、打滑时最低回撤至 `15` 再恢复至 `255`）**、**`LT` 13 个非零调节值（范围 `95..192`，自默认初始 `95` 随遥测动态递增调节）** |
+| **4B.3** | 扳机非零输出中触发 `qkm_stop_mapping` 与瞬时归零校验 | **PASS** | 在实车持续按住刹车键、虚拟手柄输出 **`LT=245, RT=0`**（`packet=102`，持续非零 ≥400 ms）的状态下调用 `qkm_stop_mapping`（`operation_id=995f18440837462989b2ef1ce0002b14`、`stop_call_duration_ms=125.0 ms`、`status="completed"`、`gui_state="idle"`、`worker_state_sample="stopped"`、`stop_completion="observed"`）；停止完成瞬间 `dt_ms=0.0` 首帧即 **`LT=0, RT=0`**，连续 50 帧（500 ms）`post_stop_max_lt=0`、`post_stop_max_rt=0`，且 `GetExtendedUdpTable` 核实 `127.0.0.1:5300` 已释放（`post_stop_qkm_udp_owners=[]`） |
+| **4B.4** | `after_stop_operation_id` 链式更新 `forza_settings`、落盘与退场核实 | **PASS** | 凭停止回执 `995f18440837462989b2ef1ce0002b14` 链式调用 `configuration.set_forza_settings`（更新为 `brake_threshold=0.90`、`accel_threshold=1.50`、`data_port=5300`）并 `configuration.save`，核实状态回读与 `keymapdata.ini` 数值落盘一致；受管 `Close` 优雅退出 `native_exit_code=0`，`vjoy_slot_detached=true`（XInput Slot 0 干净卸载），`remaining_qkm_procs=0`，受管控制器 PID `26496` 目标登记已注销且 `scope={}`、`owned_targets=[]`、`unresolved_starts=[]` |
+
+### 3. 收尾边界披露
+
+- **实车端口策略**：本次 FH6 全程沿用长期实测默认端口 `127.0.0.1:5300`，未发生端口绑定冲突或丢包，因此未触发备用非默认端口对照分支；`forza_auto_state` 生命周期测试已覆盖非默认 `DataPortNumber=15300`。
+- **职责不混记**：4A-1（`forza_auto_state`）、4A-2（`sendinput_lifecycle` `ibinput_*` 9 项）与 4B（FH6 实车 UDP + ViGEm X360 实机闭环）三组证据独立建档、互不替代。
