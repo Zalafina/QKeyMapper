@@ -62,3 +62,34 @@
   2. 按 [Release使用说明.md](../../scripts/release/Release使用说明.md#L15-L26) 的带备份脚本，将仓内 `scripts/release/` 4 文件同步到 `F:\work\code\mygit_hub\release\temp\release_packages\`（替换 `2026-10-19` 旧版 `build_release.ps1`）；
   3. 基于拟发布的 `master` SHA 执行 `build_windows.ps1` + `package_windows.py` 生成 `QKeyMapperMcp-x64.zip`，**并由 stdout JSON 的 `sha256` 字段显式写出 `QKeyMapperMcp-x64.sha256`**，一并放入 `F:\work\code\mygit_hub\release\temp\release_packages\`；
   4. 运行 `.\build_release.bat -CheckOnly` 通过后运行 `.\build_release.bat`，沿切片 1 已验通的同一顶层入口链路完成 `F:\work\code\mygit_hub\release\temp\release_packages\latest_release` 与三个 `Qt*_dump_analyze` 的**逐文件替换（失败时尝试按 `_work\previous_release` 回滚）**。
+
+---
+
+## WIN10-TARGET07-294：Win10 双屏混合 DPI 实屏验收（`TARGET-07` / `DESIGN-58-B` / `show_only` / Tooltip / 模态重绑 / 托盘通知，2026-12-11）
+
+- **源码与测试基线**：`codex/qkeymapper-mcp-control`（代码基线 `3f3c7b91`，接续切片 1 文档提交 `2b4ab58d`；**零产品／Sidecar／测试源码改动**）。直接复用切片 1 正式解包产物 `Qt6_x64` `QKeyMapper.exe`（`8279DCCF`，于白名单隔离目录改名为 `QKeyMapperMcpAcceptance_TargetA.exe`）与静态 CRT `qkeymapper_mcp.exe`（`06154B06`）。
+- **显示拓扑与桌面执行边界**：
+  - 双显示器混合 DPI 实机环境：主屏 `\\.\DISPLAY1` `3840x2160`（工作区 `[0,0,3840,2100]`，**150% DPI `144`**）＋ 扩展虚拟屏 `\\.\DISPLAY15` `2560x1440`（工作区 `[3840,0,6400,1390]`，**125% DPI `120`**）。
+  - Antigravity 内置命令终端位于隔离沙箱桌面 `exebox-WCZEA3BB2ZXFNEWT4EJLYDTL6V`，不可枚举或截取 `WinSta0\Default`；全部 `Default` 桌面枚举、GDI `BitBlt` 实拍与人工鼠标引导均在用户本机外部普通（非提权）PowerShell 终端于真实 `Default` 桌面运行（严格不绕过沙箱），被测正式 `QKeyMapper.exe` 启停与 `product_ui_actions.ps1` UIA 动作经活跃受管控制器 PID **`26496`** 执行，全程零映射按键输入，未触碰用户日常软件。
+- **两段原始运行证据**（原件与全部 15 张真实 GDI `BitBlt` PNG 留存本机忽略目录 `out/win10_target07_294/`，全部 PNG 已由 Agent 自主读图核验）：
+  - **Part 1（阶段 2.1 ～ 2.6A）**：`run_tag=win10_20261211_150241_be3c7a`，PID `30132`（`main_hwnd=11996864`），`out/win10_target07_294/slice2_summary.json`；末尾进入 2.6B 时因隔离目录默认停留在空白草稿（`group=""`），`configuration.save(setting_name="QKeyMapperGlobalSetting")` 触发 [qkeymapper.cpp](../../QKeyMapper/qkeymapper.cpp#L25365-L25369) 既有的 `GlobalSelectionRequired` 保护拒返 `invalid_arguments`（非产品缺陷，收尾已自动退出清零）。
+  - **Part 2（阶段 2.6B 补跑）**：`run_tag=win10_part2_20261211_151350_cd3a82`，PID `29784`（`main_hwnd=1183728`），`out/win10_target07_294/slice2_part2_summary.json`；空白草稿保存至新建隔离配置名 `Win10TrayAcceptance` 以持久化 `[General]/CloseToSystemtray`，`SLICE2_PART2_PASSED`，`native_exit_code=0`。
+
+### 1. 分阶段实屏核验明细（15 张实拍 PNG 全量审图）
+
+| 阶段 | 验收项 | 结果 | 关键量化指标与审图结论（`out/win10_target07_294/shots/`） |
+|---|---|---|---|
+| **2.1** | 配对不抢焦点 ＋ 禁用态 `Read` Tooltip | **PASS**（另记 Win10 任务栏观察） | 点击中立引导窗（PID `16928`）置前台后发起零参 `qkm_request_pairing`，`fg_before == fg_after`（`hwnd=50531990`）、`mcp_dialog_visible_without_activating=true`；激活【Agent / MCP 控制】悬停灰色【读取状态与设定（必需）】触发中文 Tooltip（`detected_tooltip_hwnd=65931390`，`s2_01c_tooltip_disabled_read.png` 清晰显示`"必需的基础权限，用于读取状态、配置、映射、宏、诊断信息与备份。不会修改任何设定，也不会发送系统输入。"`）；自动完成 `ApproveConfigure`＋`ApproveShowWindows`＋重连（`scopes=131`，`persistent_v2`） |
+| **2.2** | 4K 150% `#FFD400` 4px 亮/灭、Topmost 护栏与待确认槽拒 `show_only` | **PASS** | `qkm_show_target_window` 返回 `display_id=3a9592039ef0a93a7d0e0cc38c9deb55`；外框 HWND `790960` 样式 `layered/transparent/noactivate/toolwindow=true`、`topmost/appwindow=false`，DWM `[1072,464,2769,1593]` vs 外框 `[1073,464,2770,1594]`；Z 序 **`teal_topmost=14 < prompt_frame=54 < main_window=55`**（`teal_px=57,128`，`s2_02_4k150_lit_topmost.png` 蓝绿置顶邻窗稳定压在黄框之上）；净亮 **`33,780 px`** vs 灭相 **`0 px`**（`s2_03a_4k150_lit_clean.png` / `s2_03_4k150_dim.png`）；待确认槽调用 `purpose="show_only"` 严格拒返 `invalid_arguments` 且未误消黄框 |
+| **2.3A** | 物理鼠标跨屏混合 DPI 拖拽（4K 150% → 2K 125%） | **PASS** | 实证鼠标拖拽标题栏穿透黄框完整移入 `\\.\DISPLAY15`（`dpi=120` 125%）：主窗 DWM `[4280,301,5695,1243]` vs 外框 `[4280,298,5695,1241]`，底边实测 **5 物理像素**（`4 × 1.25` 精确缩放，宽 `1415 px`），亮 `16,165 px` / 灭 `0 px`（`s2_04`/`s2_04b`；注：`s2_04` 抓图矩形取样时主窗尚未完全停稳、向上继移 `51 px` 致顶边在裁切框上方 `27 px`，完整 4 边 5px 边框由紧随的 `s2_05` 全景印证） |
+| **2.3B** | 2K 125% 扩展屏最大化裁边 | **PASS** | 点击标题栏最大化穿透生效；外框 **`[3840,0,6400,1390] == work`** 精确一致（`2k125_maximized_exact_work_match=true`），顶底双边各 5 物理像素全宽 `2560 px`、`lit=39,400 px`，零压任务栏（`s2_05_2k125_maximized.png`） |
+| **2.3C** | 拖回 4K 150% 物理缩放 ＋ 主屏最大化 | **PASS** | 拖回 `\\.\DISPLAY1` 后边框物理缩放 `[890,539,2588,1670]` → `[982,615,2806,1849]`（`lit=36,564 px`，`s2_05b_4k150_resized.png` 四边严丝合缝）；4K 主屏最大化外框 **`[0,0,3840,2100] == work`** 精确一致（`4k150_maximized_exact_work_match=true`，`lit=67,784 px`，`s2_06_4k150_maximized.png` 用户置顶 Dock 与 PiP 窗仍正常居于黄框上方） |
+| **2.4** | 原生模态 `exec()` 动态子窗重绑 ＋ `confirm` 消框 | **PASS** | 打开模态【设定导出】（`SettingTransferDialog::exec()`，HWND `725462`，`!IsWindowEnabled(main_hwnd)`）后 `qkm_observe_target_window` 报告 **`target_role="modal_dialog"`**，外框精确切换至 `[1553,504,2218,1427]`（模态 DWM `[1552,504,2217,1426]`，`lit=18,912 px`，`s2_07_modal_exec_rebound.png` 清晰环绕模态窗、主窗无残框）；按 `Esc` 关闭后回切 `target_role="main_window"`（`[989,363,2813,1598]`）；`qkm_confirm_target_binding(action="confirm")` 绑定成功并立即消框（`overlay_visible_after_confirm=false`） |
+| **2.5** | 已绑定目标 `show_only` 无黄框唤出与清框 | **PASS** | `MinimizeMainWindow` 最小化后调用 `qkm_show_target_window(purpose="show_only")` 成功还原主窗（`display_active=false`、`display_state="shown_without_prompt"`、主窗外围 `#FFD400` 像素 **`0`**，`s2_08_show_only_no_frame.png`）；再调 `confirm_binding` 点亮黄框、继调 `show_only` 立即清除旧黄框 |
+| **2.6A** | 最小化主窗态发起配对不误还原／不抢焦点 | **PASS**（另记 Win10 任务栏观察） | `MinimizeMainWindow` 后释放单管道槽并由辅助客户端发起 `qkm_request_pairing`：`main_iconic_before=true` → `main_iconic_after=true`（不误还原）、`fg_before == fg_after`（外部 PowerShell PID `17924` 不被抢焦） |
+| **2.6B** | Win10 托盘隐藏通知、点击直开与 `CloseToSystemtray=false` 恢复（Part 2） | **PASS** | MCP `general.set_behavior`＋`configuration.save("Win10TrayAcceptance")` 写入 `CloseToSystemtray=true`，点 `×` 隐藏至托盘后辅助客户端发起 `qkm_request_pairing`：`main_hidden_after_pairing=true`、`fg_unchanged_before_click=true`（PID `16032`），Win10 通知送达（`s2_10_win10_tray_balloon.png` 任务栏右下角操作中心气泡图标点亮为实心白，右下角弹出区由用户桌面置顶 PiP 窗口覆盖）；用户点击通知直开并激活【Agent / MCP 控制】（`mcp_dialog_opened_and_activated_on_click=true`，`s2_11_tray_clicked_mcp_open.png` 显示待批 PID `20880` 与已配对列表）；随后 `show_only` 从托盘无黄框唤出主窗，MCP 回写并落盘 `CloseToSystemtray=false`（`ini_close_to_systemtray_false_verified=true`），受管 `Close` 退出码 **`0`** |
+
+### 2. Win10 平台实测观察与收尾核实
+
+- **Win10 任务栏橙色闪烁实测差异（非阻塞观察，本切片零产品源码改动）**：在 `2.1`（主窗后台可见，`s2_01a/b`）与 `2.6a`（主窗最小化，`s2_09a/b`）中，[QKeyMapper::presentMcpPairingPrompt()](../../QKeyMapper/qkeymapper.cpp#L34864-L34870) 调用 `QApplication::alert(m_McpControlDialog, 0)`；由于归属子对话窗 `m_McpControlDialog` 在 Win10（`10.0.19045`）无独立任务栏项，`FlashWindowEx` 未点亮父主窗的任务栏图标橙色高亮（不抢焦、控制窗弹出、最小化保持及托盘隐藏态 Win10 原生通知送达均正常）。是否补充对非隐藏父主窗调用 `QApplication::alert(this, 0)` 留待用户拍板。
+- **收尾核实**：Part 1 与 Part 2 结束后均核实 `remaining_qkm_procs=0`，受管控制器 PID `26496` 快照证实 `status="active"`、`scope={}`、`owned_targets=[]`、`registered_target_count=0`、`unresolved_starts=[]`。
