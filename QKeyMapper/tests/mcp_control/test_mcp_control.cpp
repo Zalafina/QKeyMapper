@@ -6590,6 +6590,22 @@ void McpControlTest::demoProcessLifecycle()
         QVERIFY(host.isVisible());
         auto *button = host.findChild<QPushButton *>(QStringLiteral("demoHostClose"));
         QVERIFY(button && !button->autoDefault() && button->focusPolicy() == Qt::NoFocus);
+        QVERIFY(host.windowFlags().testFlag(Qt::WindowMinimizeButtonHint));
+        QVERIFY(host.windowFlags().testFlag(Qt::WindowCloseButtonHint));
+        QVERIFY(!host.windowFlags().testFlag(Qt::WindowContextHelpButtonHint));
+        QVERIFY(!host.windowFlags().testFlag(Qt::WindowMaximizeButtonHint));
+        const HWND hostHwnd = reinterpret_cast<HWND>(host.winId());
+        QVERIFY(hostHwnd && IsWindow(hostHwnd));
+        const LONG_PTR hostStyle = GetWindowLongPtrW(hostHwnd, GWL_STYLE);
+        const LONG_PTR hostExStyle = GetWindowLongPtrW(hostHwnd, GWL_EXSTYLE);
+        QVERIFY((hostStyle & WS_MINIMIZEBOX) != 0);
+        QVERIFY((hostStyle & WS_MAXIMIZEBOX) == 0);
+        QVERIFY((hostStyle & WS_SYSMENU) != 0);
+        QVERIFY((hostExStyle & WS_EX_CONTEXTHELP) == 0);
+        const HMENU hostSysMenu = GetSystemMenu(hostHwnd, FALSE);
+        QVERIFY(hostSysMenu != nullptr);
+        const UINT closeState = GetMenuState(hostSysMenu, SC_CLOSE, MF_BYCOMMAND);
+        QVERIFY(closeState != UINT(-1) && (closeState & (MF_DISABLED | MF_GRAYED)) == 0);
         if (round) {
             QVERIFY(!host.close());
             QVERIFY(host.isVisible() && host.process().running() && sameProcess(host.process().target(), target));
@@ -6618,7 +6634,21 @@ void McpControlTest::demoProcessLifecycle()
                 }
             }
         }
-        if (!round) QTest::keyClick(&host, Qt::Key_Escape);
+        if (!round) {
+            auto *setup = host.findChild<QPushButton *>(QStringLiteral("demoHostPairing"));
+            QVERIFY(setup && setup->isEnabled());
+            host.showMinimized();
+            QTRY_VERIFY_WITH_TIMEOUT(host.isMinimized() && IsIconic(hostHwnd), 5000);
+            QTest::qWait(250);
+            QVERIFY(host.isMinimized() && IsIconic(hostHwnd));
+            QVERIFY(host.process().running() && sameProcess(host.process().target(), target));
+            QVERIFY(button->isEnabled() && setup->isEnabled());
+            host.showNormal();
+            QTRY_VERIFY_WITH_TIMEOUT(!host.isMinimized() && !IsIconic(hostHwnd) && host.isVisible(), 5000);
+            QVERIFY(host.process().running() && sameProcess(host.process().target(), target));
+            QVERIFY(button->isEnabled() && setup->isEnabled());
+            QTest::keyClick(&host, Qt::Key_Escape);
+        }
         else {
             QFile release(QDir(runtime).filePath(QStringLiteral("release-child")));
             QVERIFY(release.open(QIODevice::WriteOnly));

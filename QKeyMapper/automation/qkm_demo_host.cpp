@@ -16,6 +16,12 @@ namespace QkmAutomation {
 DemoHostDialog::DemoHostDialog(QWidget *parent) : QDialog(parent)
 {
     setObjectName(QStringLiteral("demoHostDialog"));
+    setWindowFlags(
+        (windowFlags() & ~(Qt::WindowContextHelpButtonHint | Qt::WindowMaximizeButtonHint))
+        | Qt::WindowTitleHint
+        | Qt::WindowSystemMenuHint
+        | Qt::WindowMinimizeButtonHint
+        | Qt::WindowCloseButtonHint);
     setMinimumWidth(520);
     auto *layout = new QVBoxLayout(this);
     m_status = new QLabel(this);
