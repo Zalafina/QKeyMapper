@@ -68,8 +68,9 @@ public:
     void applyAutomationCleanPreviewState();
     void restoreAutomationPreviewState(const AutomationPreviewSnapshot &snapshot);
     bool isAutomationPreviewActive() const { return m_AutomationPreviewActive; }
+    bool isAutomationPreviewTargetless() const { return m_AutomationPreviewNoTarget; }
     bool isAutomationPreviewPristine() const;
-    void cancelAutomationPreview();
+    void detachAutomationPreview();
     void refreshMappingSequenceEditTableWidget(MappingSequenceEditTableWidget *mappingSequenceEditTable, const QStringList& mappingSequenceList);
     void updateMappingKeyListComboBox(void);
     QString joinCurentMappingSequenceTable(void);
@@ -210,6 +211,7 @@ private:
     int m_HistoryIndex;
     bool m_IsRestoringHistory;
     bool m_AutomationPreviewActive = false;
+    bool m_AutomationPreviewNoTarget = false;
 };
 
 #endif // QMAPPINGSEQUENCEEDIT_H

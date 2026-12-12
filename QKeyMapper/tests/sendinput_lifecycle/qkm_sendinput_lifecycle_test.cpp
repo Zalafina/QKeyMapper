@@ -6255,8 +6255,12 @@ QJsonObject QkmMappingAdditionTestAccess::phase2SequenceHistoryPreview(QKeyMappe
     auto *combo = seq->findChild<QComboBox *>(QStringLiteral("MappingSequenceEdit_MappingKeyListComboBox"));
     auto *confirmBtn = seq->findChild<QPushButton *>(QStringLiteral("confirmButton"));
     auto *cancelBtn = seq->findChild<QPushButton *>(QStringLiteral("cancelButton"));
-    auto *itemLineEdit = mapper->m_ItemSetupDialog->findChild<QLineEdit *>(QStringLiteral("SetupDialog_MappingKeyLineEdit"));
-    if (!table || !lineEdit || !combo || !confirmBtn || !cancelBtn || !itemLineEdit || combo->count() < 3) {
+    auto *insertBtn = seq->findChild<QPushButton *>(QStringLiteral("insertMappingKeyButton"));
+    auto *itemDlg = mapper->m_ItemSetupDialog;
+    auto *itemLineEdit = itemDlg->findChild<QLineEdit *>(QStringLiteral("SetupDialog_MappingKeyLineEdit"));
+    auto *itemSeqBtn = itemDlg->findChild<QPushButton *>(QStringLiteral("mappingKey_SequenceEditButton"));
+    if (!table || !lineEdit || !combo || !confirmBtn || !cancelBtn || !insertBtn
+        || !itemLineEdit || !itemSeqBtn || combo->count() < 3) {
         evidence.insert(QStringLiteral("reason"), QStringLiteral("missing_controls"));
         return evidence;
     }
@@ -6415,19 +6419,130 @@ QJsonObject QkmMappingAdditionTestAccess::phase2SequenceHistoryPreview(QKeyMappe
         && !mapper->m_AutomationWindows->hasOwnedEditor(seqRole)
         && !mapper->hasOpenMappingEditor(nullptr);
 
-    // 7. User edits visible preview (draft modified) + sessionClosed: must NOT close or clobber user's live draft!
+    // 7a. R1-03: User types into visible preview (table still empty) + sessionClosed ->
+    //     visible draft preserved, new connection cannot take over, real Confirm click MUST NOT write back to ItemSetupDialog!
+    {
+        QSignalBlocker blockItem(itemLineEdit);
+        itemLineEdit->setText(QStringLiteral("SentinelUserDraftKey"));
+    }
+    const QByteArray itemFpBeforeTextOnly = itemDlg->automationEditorFingerprint();
     const QString refUserEdited = openPreviewAs(QStringLiteral("conn-c"));
     lineEdit->setText(QStringLiteral("UserEditedPreviewKey"));
     QCoreApplication::processEvents();
     emit server.sessionClosed();
     QCoreApplication::processEvents();
-    const bool editedDraftProtected = seq->isVisible()
+    const bool editedDisconnectDraftKept = seq->isVisible()
         && !seq->isAutomationPreviewActive()
+        && seq->isAutomationPreviewTargetless()
         && lineEdit->text() == QStringLiteral("UserEditedPreviewKey")
         && !refUserEdited.isEmpty()
+        && !mapper->m_AutomationWindows->ownsEditor(sourceRef, seqRole, QStringLiteral("conn-d"))
         && mapper->hasUnsavedSettingChanges() == dirtyBefore;
-    seq->close();
+    confirmBtn->click();
     QCoreApplication::processEvents();
+    const bool editedDisconnectConfirmNoWriteback = editedDisconnectDraftKept
+        && seq->isHidden()
+        && !seq->isAutomationPreviewTargetless()
+        && itemLineEdit->text() == QStringLiteral("SentinelUserDraftKey")
+        && !itemFpBeforeTextOnly.isEmpty()
+        && itemDlg->automationEditorFingerprint() == itemFpBeforeTextOnly
+        && mapper->hasUnsavedSettingChanges() == dirtyBefore;
+
+    // 7b. R1-03: User inserts sequence segment "A" + comment "LeakPreviewComment" into visible preview + enabledChanged(false) ->
+    //     visible draft preserved, real Confirm click MUST NOT mutate ItemSetupDialog text, pending comments/segments, or fingerprint!
+    const QByteArray itemFpBeforeSegment = itemDlg->automationEditorFingerprint();
+    const QString refSegmentEdited = openPreviewAs(QStringLiteral("conn-d"));
+    lineEdit->setText(QStringLiteral("A"));
+    insertBtn->click();
+    QCoreApplication::processEvents();
+    if (table->rowCount() >= 1 && table->item(0, QKeyMapperConstants::MAPPINGSEQUENCEEDIT_COMMENT_COLUMN)) {
+        table->item(0, QKeyMapperConstants::MAPPINGSEQUENCEEDIT_COMMENT_COLUMN)->setText(QStringLiteral("LeakPreviewComment"));
+        QCoreApplication::processEvents();
+    }
+    const bool segmentSeeded = table->rowCount() == 1
+        && seq->joinCurentMappingSequenceTable() == QStringLiteral("A")
+        && seq->captureAutomationPreviewState().mappingCommentList == QStringList{QStringLiteral("LeakPreviewComment")};
+    emit server.enabledChanged(false);
+    QCoreApplication::processEvents();
+    const bool editedDisableDraftKept = segmentSeeded
+        && seq->isVisible()
+        && !seq->isAutomationPreviewActive()
+        && seq->isAutomationPreviewTargetless()
+        && !refSegmentEdited.isEmpty()
+        && !mapper->m_AutomationWindows->ownsEditor(sourceRef, seqRole, QStringLiteral("conn-e"))
+        && mapper->hasUnsavedSettingChanges() == dirtyBefore;
+    confirmBtn->click();
+    QCoreApplication::processEvents();
+    const bool editedDisableSegmentCommentNoWriteback = editedDisableDraftKept
+        && seq->isHidden()
+        && !seq->isAutomationPreviewTargetless()
+        && itemLineEdit->text() == QStringLiteral("SentinelUserDraftKey")
+        && !itemFpBeforeSegment.isEmpty()
+        && itemDlg->automationEditorFingerprint() == itemFpBeforeSegment
+        && mapper->hasUnsavedSettingChanges() == dirtyBefore;
+
+    // 7c. R1-03: Detached edited preview + reopenMappingSequenceEditConfirm() closes cleanly without prompting or write-back.
+    const QByteArray itemFpBeforeReopen = itemDlg->automationEditorFingerprint();
+    (void)openPreviewAs(QStringLiteral("conn-e"));
+    lineEdit->setText(QStringLiteral("DetachedReopenDraft"));
+    QCoreApplication::processEvents();
+    emit server.sessionClosed();
+    QCoreApplication::processEvents();
+    const bool detachedBeforeReopen = seq->isVisible() && !seq->isAutomationPreviewActive() && seq->isAutomationPreviewTargetless();
+    seq->reopenMappingSequenceEditConfirm();
+    QCoreApplication::processEvents();
+    const bool detachedReopenNoWriteback = detachedBeforeReopen
+        && seq->isHidden()
+        && !seq->isAutomationPreviewTargetless()
+        && itemLineEdit->text() == QStringLiteral("SentinelUserDraftKey")
+        && itemDlg->automationEditorFingerprint() == itemFpBeforeReopen
+        && mapper->hasUnsavedSettingChanges() == dirtyBefore;
+
+    // 7d. R1-03: Next real mapping with the same key "A" must NOT inherit "LeakPreviewComment",
+    //     and normal Confirm on a real bound editor must still write back properly.
+    bool nextSameKeyMappingNoCommentLeak = false;
+    if (QKeyMapper::KeyMappingDataList) {
+        const auto savedRows = *QKeyMapper::KeyMappingDataList;
+        MAP_KEYDATA probeRow;
+        probeRow.Original_Key = QStringLiteral("X");
+        probeRow.Mapping_Keys = QStringList{QStringLiteral("A")};
+        probeRow.MappingKeys_Comments.clear();
+        QKeyMapper::KeyMappingDataList->append(probeRow);
+        const int probeIdx = QKeyMapper::KeyMappingDataList->size() - 1;
+        itemDlg->setTabIndex(0);
+        itemDlg->setItemRow(probeIdx);
+        itemDlg->show();
+        QCoreApplication::processEvents();
+        itemSeqBtn->click();
+        QCoreApplication::processEvents();
+        const QString openedComment = (table->rowCount() >= 1 && table->item(0, QKeyMapperConstants::MAPPINGSEQUENCEEDIT_COMMENT_COLUMN))
+            ? table->item(0, QKeyMapperConstants::MAPPINGSEQUENCEEDIT_COMMENT_COLUMN)->text()
+            : QStringLiteral("<missing>");
+        const bool realEditorClean = seq->isVisible()
+            && !seq->isAutomationPreviewActive()
+            && !seq->isAutomationPreviewTargetless()
+            && table->rowCount() == 1
+            && seq->joinCurentMappingSequenceTable() == QStringLiteral("A")
+            && openedComment.isEmpty();
+        // Verify normal Confirm write-back still works once bound to a real target.
+        lineEdit->setText(QStringLiteral("B"));
+        insertBtn->click();
+        QCoreApplication::processEvents();
+        confirmBtn->click();
+        QCoreApplication::processEvents();
+        const QString expectedJoined = QStringLiteral("A")
+            + QString::fromUtf8(QKeyMapperConstants::SEPARATOR_NEXTARROW) + QStringLiteral("B");
+        const bool realConfirmWorked = seq->isHidden()
+            && itemLineEdit->text() == expectedJoined;
+        itemDlg->close();
+        QCoreApplication::processEvents();
+        *QKeyMapper::KeyMappingDataList = savedRows;
+        nextSameKeyMappingNoCommentLeak = realEditorClean && realConfirmWorked;
+    }
+    {
+        QSignalBlocker blockItem(itemLineEdit);
+        itemLineEdit->setText(prevItemText);
+    }
 
     evidence.insert(QStringLiteral("liveBlocked"), liveBlocked);
     evidence.insert(QStringLiteral("histPopulated"), histPopulated);
@@ -6442,11 +6557,15 @@ QJsonObject QkmMappingAdditionTestAccess::phase2SequenceHistoryPreview(QKeyMappe
     evidence.insert(QStringLiteral("escapeAutoRestored"), escapeAutoRestored);
     evidence.insert(QStringLiteral("disconnectAutoCleaned"), disconnectAutoCleaned);
     evidence.insert(QStringLiteral("disableAutoCleaned"), disableAutoCleaned);
-    evidence.insert(QStringLiteral("editedDraftProtected"), editedDraftProtected);
+    evidence.insert(QStringLiteral("editedDisconnectConfirmNoWriteback"), editedDisconnectConfirmNoWriteback);
+    evidence.insert(QStringLiteral("editedDisableSegmentCommentNoWriteback"), editedDisableSegmentCommentNoWriteback);
+    evidence.insert(QStringLiteral("detachedReopenNoWriteback"), detachedReopenNoWriteback);
+    evidence.insert(QStringLiteral("nextSameKeyMappingNoCommentLeak"), nextSameKeyMappingNoCommentLeak);
     evidence.insert(QStringLiteral("passed"), liveBlocked && histPopulated && existingUserEditorUntouched
         && leftoverPresent && previewClean && captured.ok() && confirmAutoRestored && reopenAfterConfirmClean
         && cancelAutoRestored && escapeAutoRestored && disconnectAutoCleaned && disableAutoCleaned
-        && editedDraftProtected);
+        && editedDisconnectConfirmNoWriteback && editedDisableSegmentCommentNoWriteback
+        && detachedReopenNoWriteback && nextSameKeyMappingNoCommentLeak);
     return evidence;
 }
 

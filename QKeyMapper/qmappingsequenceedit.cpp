@@ -119,6 +119,7 @@ void QMappingSequenceEdit::setTitle(const QString &title)
 
 void QMappingSequenceEdit::setMappingSequence(const QString &mappingsequence)
 {
+    m_AutomationPreviewNoTarget = false;
     if (m_AutomationPreviewActive) {
         m_AutomationPreviewActive = false;
         emit automationPreviewSuperseded();
@@ -146,6 +147,7 @@ void QMappingSequenceEdit::setMappingSequence(const QString &mappingsequence)
 
 void QMappingSequenceEdit::setMappingSequenceWithComments(const QString &mappingsequence, const QStringList &comments)
 {
+    m_AutomationPreviewNoTarget = false;
     if (m_AutomationPreviewActive) {
         m_AutomationPreviewActive = false;
         emit automationPreviewSuperseded();
@@ -224,11 +226,13 @@ void QMappingSequenceEdit::applyAutomationCleanPreviewState()
         refreshMappingSequenceEditTableWidget(ui->mappingSequenceEditTable, m_MappingSequenceList);
     }
     m_AutomationPreviewActive = true;
+    m_AutomationPreviewNoTarget = true;
 }
 
 void QMappingSequenceEdit::restoreAutomationPreviewState(const AutomationPreviewSnapshot &snapshot)
 {
     m_AutomationPreviewActive = false;
+    m_AutomationPreviewNoTarget = false;
     if (!snapshot.valid) {
         return;
     }
@@ -281,8 +285,10 @@ bool QMappingSequenceEdit::isAutomationPreviewPristine() const
     return true;
 }
 
-void QMappingSequenceEdit::cancelAutomationPreview()
+void QMappingSequenceEdit::detachAutomationPreview()
 {
+    // Relinquish MCP lifecycle ownership while keeping targetless write-back blocked until
+    // a real editor entry binds a target or the dialog closes.
     m_AutomationPreviewActive = false;
 }
 
@@ -425,7 +431,7 @@ void QMappingSequenceEdit::reopenMappingSequenceEditConfirm()
     QMappingSequenceEdit *mappingSequenceEdit = QKeyMapper::getInstance()->m_MappingSequenceEdit;
 
     if (mappingSequenceEdit->isVisible()) {
-        if (m_AutomationPreviewActive) {
+        if (m_AutomationPreviewActive || m_AutomationPreviewNoTarget) {
             QKeyMapper::getInstance()->closeMappingSequenceEdit();
             return;
         }
@@ -541,9 +547,12 @@ void QMappingSequenceEdit::closeEvent(QCloseEvent *event)
     updateUndoRedoButtonsEnabled();
     m_DirectMacroName.clear();
     QDialog::closeEvent(event);
-    if (wasAutomationPreview && m_AutomationPreviewActive && isHidden()) {
-        m_AutomationPreviewActive = false;
-        emit automationPreviewClosed();
+    if (isHidden()) {
+        m_AutomationPreviewNoTarget = false;
+        if (wasAutomationPreview && m_AutomationPreviewActive) {
+            m_AutomationPreviewActive = false;
+            emit automationPreviewClosed();
+        }
     }
 }
 
@@ -553,9 +562,12 @@ void QMappingSequenceEdit::hideEvent(QHideEvent *event)
     if (event && event->spontaneous()) {
         return;
     }
-    if (m_AutomationPreviewActive && isHidden()) {
-        m_AutomationPreviewActive = false;
-        emit automationPreviewClosed();
+    if (isHidden()) {
+        m_AutomationPreviewNoTarget = false;
+        if (m_AutomationPreviewActive) {
+            m_AutomationPreviewActive = false;
+            emit automationPreviewClosed();
+        }
     }
 }
 
@@ -1302,7 +1314,7 @@ QString QMappingSequenceEdit::normalizedSegmentComment(QString comment)
 
 void QMappingSequenceEdit::on_confirmButton_clicked()
 {
-    if (m_AutomationPreviewActive) {
+    if (m_AutomationPreviewActive || m_AutomationPreviewNoTarget) {
         close();
         return;
     }

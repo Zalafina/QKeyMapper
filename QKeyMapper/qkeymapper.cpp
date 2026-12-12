@@ -47897,8 +47897,9 @@ void QKeyMapper::cleanupAutomationSequenceEditPreview(bool closePristinePreview)
             m_MappingSequenceEdit->restoreAutomationPreviewState(saved);
         }
     } else {
-        // User took over or edited the visible dialog; never close it or overwrite their live draft.
-        m_MappingSequenceEdit->cancelAutomationPreview();
+        // User took over or edited the visible dialog; never close it or overwrite their live draft,
+        // and keep targetless write-back blocked until a real edit entry loads a target or it closes.
+        m_MappingSequenceEdit->detachAutomationPreview();
         m_AutomationSavedSequenceEditState = {};
     }
 }
