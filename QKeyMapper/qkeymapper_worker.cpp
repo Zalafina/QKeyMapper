@@ -125,7 +125,7 @@ QkmIbInputClient::Requirements ibRequirements(const QList<MAP_KEYDATA> &source) 
                 if (move.hasMatch()) continue;
                 key=point.captured(1);
             }
-            if (!QkmIbInputValidation::isMovementControlKey(key) && originalKeys.contains(pureIbKey(key))) required.rejection=QCoreApplication::translate("QkmIbInputClient","IbInput output can trigger an original key; this feedback path awaits validation: %1").arg(location);
+            if (!QkmIbInputValidation::isMovementControlKey(key) && originalKeys.contains(pureIbKey(key))) required.rejection=QCoreApplication::translate("QkmIbInputClient","IbInput output will trigger an original key and cannot be used for this mapping: %1").arg(location);
             if (key.startsWith(QStringLiteral("Key2Mouse-"))) { required.capabilities|=QkmIbInputClient::RelativeMove; continue; }
             if (key==QLatin1String(MOUSE_POS_RESTORE_STR)) { required.capabilities|=QkmIbInputClient::AbsoluteMove; continue; }
             if (key.startsWith(QLatin1String(MOUSE_MOVE_RELATIVE_STR))) { required.capabilities|=QkmIbInputClient::RelativeMove; continue; }
@@ -148,7 +148,7 @@ QkmIbInputClient::Requirements ibRequirements(const QList<MAP_KEYDATA> &source) 
                     || code.KeyCode==VK_MOUSE2VJOY_HOLD || code.KeyCode==VK_CROSSHAIR_NORMAL || code.KeyCode==VK_CROSSHAIR_TYPEA
                     || code.KeyCode==VK_GYRO2MOUSE_HOLD || code.KeyCode==VK_GYRO2MOUSE_MOVE) continue;
                 if (originalKeyboardCodes.contains(code.KeyCode))
-                    required.rejection=QCoreApplication::translate("QkmIbInputClient","IbInput output can trigger an original key; this feedback path awaits validation: %1").arg(location);
+                    required.rejection=QCoreApplication::translate("QkmIbInputClient","IbInput output will trigger an original key and cannot be used for this mapping: %1").arg(location);
                 required.capabilities|=QkmIbInputClient::Keyboard; required.keys.insert(code.KeyCode);
                 if (!QkmIbInputClient::isSupportedKey(code.KeyCode))
                     required.rejection=QCoreApplication::translate("QkmIbInputClient","This IbInput key representation still awaits validation: %1").arg(location);

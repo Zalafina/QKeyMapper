@@ -7660,9 +7660,10 @@ Reason: %1</translation>
         <translation>Complex IbInput combinations, repetition, locking or stop/tab commands still await validation: %1</translation>
     </message>
     <message>
-        <location filename="../qkeymapper_worker.cpp" line="69" />
-        <source>IbInput output can trigger an original key; this feedback path awaits validation: %1</source>
-        <translation>IbInput output can trigger an original key; this feedback path awaits validation: %1</translation>
+        <location filename="../qkeymapper_worker.cpp" line="128" />
+        <location filename="../qkeymapper_worker.cpp" line="151" />
+        <source>IbInput output will trigger an original key and cannot be used for this mapping: %1</source>
+        <translation>IbInput output will trigger an original key and cannot be used for this mapping: %1</translation>
     </message>
     <message>
         <location filename="../qkeymapper_worker.cpp" line="82" />

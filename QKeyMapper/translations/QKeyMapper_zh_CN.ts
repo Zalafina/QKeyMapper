@@ -7660,9 +7660,10 @@ Reason: %1</source>
         <translation>复杂 IbInput 组合、重复、锁定或停止／切表命令尚待验证：%1</translation>
     </message>
     <message>
-        <location filename="../qkeymapper_worker.cpp" line="69" />
-        <source>IbInput output can trigger an original key; this feedback path awaits validation: %1</source>
-        <translation>IbInput 输出可能触发原始按键，此反馈路径尚待验证：%1</translation>
+        <location filename="../qkeymapper_worker.cpp" line="128" />
+        <location filename="../qkeymapper_worker.cpp" line="151" />
+        <source>IbInput output will trigger an original key and cannot be used for this mapping: %1</source>
+        <translation>IbInput 输出会触发原始按键，此映射无法使用 IbInput 发送：%1</translation>
     </message>
     <message>
         <location filename="../qkeymapper_worker.cpp" line="82" />

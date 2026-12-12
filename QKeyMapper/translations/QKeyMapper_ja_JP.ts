@@ -7660,9 +7660,10 @@ Reason: %1</source>
         <translation>複雑な IbInput の組み合わせ、繰り返し、ロック、停止／テーブル切替コマンドは検証待ちです: %1</translation>
     </message>
     <message>
-        <location filename="../qkeymapper_worker.cpp" line="69" />
-        <source>IbInput output can trigger an original key; this feedback path awaits validation: %1</source>
-        <translation>IbInput の出力が元のキーを発火する可能性があります。このフィードバック経路は検証待ちです: %1</translation>
+        <location filename="../qkeymapper_worker.cpp" line="128" />
+        <location filename="../qkeymapper_worker.cpp" line="151" />
+        <source>IbInput output will trigger an original key and cannot be used for this mapping: %1</source>
+        <translation>IbInput の出力は元のキーを再発火させるため、このマッピングでは IbInput 送信を使用できません: %1</translation>
     </message>
     <message>
         <location filename="../qkeymapper_worker.cpp" line="82" />
