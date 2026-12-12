@@ -6244,7 +6244,8 @@ QJsonObject QkmMappingAdditionTestAccess::saveResult(QKeyMapper *mapper, bool co
 QJsonObject QkmMappingAdditionTestAccess::phase2SequenceHistoryPreview(QKeyMapper *mapper)
 {
     QJsonObject evidence{{QStringLiteral("passed"), false}};
-    if (!mapper || !mapper->m_MappingSequenceEdit || !mapper->m_ItemSetupDialog) {
+    if (!mapper || !mapper->m_MappingSequenceEdit || !mapper->m_ItemSetupDialog
+        || !mapper->m_AutomationWindows || !mapper->m_McpControlDialog) {
         evidence.insert(QStringLiteral("reason"), QStringLiteral("missing_dialogs"));
         return evidence;
     }
@@ -6253,19 +6254,62 @@ QJsonObject QkmMappingAdditionTestAccess::phase2SequenceHistoryPreview(QKeyMappe
     auto *lineEdit = seq->findChild<QLineEdit *>(QStringLiteral("MappingSequenceEdit_MappingKeyLineEdit"));
     auto *combo = seq->findChild<QComboBox *>(QStringLiteral("MappingSequenceEdit_MappingKeyListComboBox"));
     auto *confirmBtn = seq->findChild<QPushButton *>(QStringLiteral("confirmButton"));
+    auto *cancelBtn = seq->findChild<QPushButton *>(QStringLiteral("cancelButton"));
     auto *itemLineEdit = mapper->m_ItemSetupDialog->findChild<QLineEdit *>(QStringLiteral("SetupDialog_MappingKeyLineEdit"));
-    if (!table || !lineEdit || !combo || !confirmBtn || !itemLineEdit || combo->count() < 3) {
+    if (!table || !lineEdit || !combo || !confirmBtn || !cancelBtn || !itemLineEdit || combo->count() < 3) {
         evidence.insert(QStringLiteral("reason"), QStringLiteral("missing_controls"));
         return evidence;
     }
+    auto &server = mapper->m_McpControlDialog->server();
+    const QString inst = server.instanceId().size() == 32 ? server.instanceId() : QString(32, QLatin1Char('1'));
+    const QString pairId = QString(32, QLatin1Char('a'));
+    const quint64 epoch = 1;
+    const QString sourceRef = QString(64, QLatin1Char('b')) + QStringLiteral(":source:0");
+    const QString seqRole = QStringLiteral("mapping_sequence_edit");
+    const QString expectedNeutralTitle = QMappingSequenceEdit::tr("Mapping Sequence Edit");
     const bool dirtyBefore = mapper->hasUnsavedSettingChanges();
     const QString prevItemText = itemLineEdit->text();
+
+    const auto querySeqRef = [&]() -> QString {
+        const auto res = mapper->m_AutomationWindows->query(inst, pairId, epoch,
+            {{QStringLiteral("entity"), QStringLiteral("windows")}, {QStringLiteral("window_role"), seqRole}});
+        if (!res.ok()) return {};
+        return res.page.value(QStringLiteral("items")).toArray().first().toObject().value(QStringLiteral("window_ref")).toString();
+    };
+    const auto resolveSeqRef = [&](const QString &ref) -> QWidget * {
+        return mapper->m_AutomationWindows->resolve(seqRole, ref, inst, pairId, epoch);
+    };
 
     // 1. Seed realistic historical edit state (sequence + comments + macro title + lineEdit + combo).
     const QString histTitle = QStringLiteral("Mapping Sequence Edit : Macro");
     const QString histSeq = QStringLiteral("A") + QString::fromUtf8(QKeyMapperConstants::SEPARATOR_NEXTARROW)
         + QStringLiteral("B") + QString::fromUtf8(QKeyMapperConstants::SEPARATOR_NEXTARROW) + QStringLiteral("C");
     const QStringList histComments{QStringLiteral("hist_step_1"), QStringLiteral("hist_step_2"), QStringLiteral("hist_step_3")};
+    const auto matchesHistory = [&]() -> bool {
+        const auto snap = seq->captureAutomationPreviewState();
+        return seq->isHidden()
+            && !seq->isVisible()
+            && !seq->isAutomationPreviewActive()
+            && snap.windowTitle == histTitle
+            && seq->joinCurentMappingSequenceTable() == histSeq
+            && snap.mappingCommentList == histComments
+            && snap.editType == QKeyMapperConstants::MAPPINGSEQUENCEEDIT_TYPE_MACROLIST_MACROCONTENT_DIRECT
+            && snap.directMacroName == QStringLiteral("SecretUserMacro")
+            && snap.mappingKeyLineText == QStringLiteral("L-Shift+Z")
+            && snap.mappingKeyComboIndex == 2
+            && table->rowCount() == 3
+            && mapper->hasUnsavedSettingChanges() == dirtyBefore;
+    };
+    const auto openPreviewAs = [&](const QString &connId) -> QString {
+        mapper->m_AutomationSavedSequenceEditState = seq->captureAutomationPreviewState();
+        seq->applyAutomationCleanPreviewState();
+        mapper->showMappingSequenceEdit();
+        QCoreApplication::processEvents();
+        const QByteArray fp = QkmAutomation::windowInputFingerprint(seq);
+        mapper->m_AutomationWindows->rememberEditor(sourceRef, fp, seqRole, connId);
+        return querySeqRef();
+    };
+
     seq->setTitle(histTitle);
     seq->setMappingSequenceWithComments(histSeq, histComments);
     seq->setMappingSequenceEditType(QKeyMapperConstants::MAPPINGSEQUENCEEDIT_TYPE_MACROLIST_MACROCONTENT_DIRECT);
@@ -6275,82 +6319,134 @@ QJsonObject QkmMappingAdditionTestAccess::phase2SequenceHistoryPreview(QKeyMappe
     seq->show();
     QCoreApplication::processEvents();
 
-    // While live editor is open, hasOpenMappingEditor(nullptr) must block MCP preview (draft protection).
+    // 1a. Existing live user editor: must block MCP AND stay untouched on sessionClosed / enabledChanged(false).
     const bool liveBlocked = mapper->hasOpenMappingEditor(nullptr);
     const bool histPopulated = table->rowCount() == 3 && seq->windowTitle() == histTitle;
+    emit server.sessionClosed();
+    emit server.enabledChanged(false);
+    QCoreApplication::processEvents();
+    const bool existingUserEditorUntouched = seq->isVisible()
+        && table->rowCount() == 3
+        && seq->joinCurentMappingSequenceTable() == histSeq
+        && lineEdit->text() == QStringLiteral("L-Shift+Z")
+        && mapper->hasUnsavedSettingChanges() == dirtyBefore;
+
     seq->close();
     QCoreApplication::processEvents();
     // Re-seed direct macro name to also prove hidden pre-close fields survive save/restore intact.
     seq->setDirectMacroName(QStringLiteral("SecretUserMacro"));
-    const bool leftoverPresent = !seq->isVisible() && seq->joinCurentMappingSequenceTable() == histSeq
-        && seq->windowTitle() == histTitle && lineEdit->text() == QStringLiteral("L-Shift+Z")
-        && combo->currentIndex() == 2;
+    const bool leftoverPresent = matchesHistory();
 
-    // 2. Open clean MCP preview: must NOT leak historical sequence, comments, macro title, lineEdit, or combo.
-    mapper->m_AutomationSavedSequenceEditState = seq->captureAutomationPreviewState();
-    seq->applyAutomationCleanPreviewState();
-    mapper->showMappingSequenceEdit();
-    QCoreApplication::processEvents();
-
-    const QString expectedNeutralTitle = QMappingSequenceEdit::tr("Mapping Sequence Edit");
+    // 2. Direct Confirm close during neutral preview: auto-restores WITHOUT any manual restore call, old ref invalid.
+    const QString refConfirm = openPreviewAs(QStringLiteral("conn-a"));
     const bool previewClean = seq->isVisible()
+        && seq->isAutomationPreviewPristine()
         && seq->windowTitle() == expectedNeutralTitle
         && table->rowCount() == 0
         && seq->joinCurentMappingSequenceTable().isEmpty()
         && lineEdit->text().isEmpty()
         && combo->currentIndex() == 0
+        && !refConfirm.isEmpty()
+        && resolveSeqRef(refConfirm) == seq
         && mapper->hasUnsavedSettingChanges() == dirtyBefore;
     const auto captured = QkmAutomation::captureOwnWindow(seq, QkmAutomation::MaxTransportWindowImageBytes);
-
-    // 3. Confirm button during neutral preview must close without clobbering ItemSetupDialog's hidden draft.
     {
         QSignalBlocker blockItem(itemLineEdit);
         itemLineEdit->setText(QStringLiteral("SentinelUserDraftKey"));
     }
     confirmBtn->click();
     QCoreApplication::processEvents();
-    const bool confirmGuarded = !seq->isVisible()
+    const bool confirmAutoRestored = matchesHistory()
         && itemLineEdit->text() == QStringLiteral("SentinelUserDraftKey")
-        && mapper->hasUnsavedSettingChanges() == dirtyBefore;
-    mapper->restoreAutomationSequenceEditState(false);
+        && resolveSeqRef(refConfirm) == nullptr
+        && !mapper->hasOpenMappingEditor(nullptr);
     {
         QSignalBlocker blockItem(itemLineEdit);
         itemLineEdit->setText(prevItemText);
     }
 
-    // 4. Open neutral preview again, then close via MCP close + restore and verify 100% lossless restoration.
-    mapper->m_AutomationSavedSequenceEditState = seq->captureAutomationPreviewState();
-    seq->applyAutomationCleanPreviewState();
-    mapper->showMappingSequenceEdit();
+    // 3. Same-session reopen immediately after direct Confirm, then direct Cancel close: preserves original history!
+    const QString refCancel = openPreviewAs(QStringLiteral("conn-a"));
+    const bool reopenAfterConfirmClean = seq->isVisible()
+        && seq->isAutomationPreviewPristine()
+        && table->rowCount() == 0
+        && seq->windowTitle() == expectedNeutralTitle
+        && !refCancel.isEmpty()
+        && refCancel != refConfirm;
+    cancelBtn->click();
     QCoreApplication::processEvents();
-    const bool secondPreviewClean = seq->isVisible() && table->rowCount() == 0 && seq->windowTitle() == expectedNeutralTitle;
-    mapper->closeMappingSequenceEdit();
-    QCoreApplication::processEvents();
-    mapper->restoreAutomationSequenceEditState(false);
+    const bool cancelAutoRestored = matchesHistory()
+        && resolveSeqRef(refCancel) == nullptr
+        && !mapper->hasOpenMappingEditor(nullptr);
 
-    const auto restoredSnap = seq->captureAutomationPreviewState();
-    const bool restoredExact = !seq->isVisible()
-        && restoredSnap.windowTitle == histTitle
-        && seq->joinCurentMappingSequenceTable() == histSeq
-        && restoredSnap.mappingCommentList == histComments
-        && restoredSnap.editType == QKeyMapperConstants::MAPPINGSEQUENCEEDIT_TYPE_MACROLIST_MACROCONTENT_DIRECT
-        && restoredSnap.directMacroName == QStringLiteral("SecretUserMacro")
-        && restoredSnap.mappingKeyLineText == QStringLiteral("L-Shift+Z")
-        && restoredSnap.mappingKeyComboIndex == 2
-        && table->rowCount() == 3
+    // 4. Same-session reopen, then Escape key close (QDialog::reject -> hideEvent): auto-restores original history!
+    const QString refEscape = openPreviewAs(QStringLiteral("conn-a"));
+    const bool escapeRefValidBefore = !refEscape.isEmpty() && resolveSeqRef(refEscape) == seq;
+    QKeyEvent escPress(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QCoreApplication::sendEvent(seq, &escPress);
+    QCoreApplication::processEvents();
+    const bool escapeAutoRestored = escapeRefValidBefore
+        && matchesHistory()
+        && resolveSeqRef(refEscape) == nullptr
+        && !mapper->hasOpenMappingEditor(nullptr);
+
+    // 5. Visible preview + sessionClosed (disconnect): hides first, restores history, invalidates ref, unblocks new session, no cross-conn ownership!
+    const QString refDisconnect = openPreviewAs(QStringLiteral("conn-a"));
+    const bool disconnectRefValidBefore = !refDisconnect.isEmpty() && resolveSeqRef(refDisconnect) == seq;
+    const bool connAOwnsNotB = mapper->m_AutomationWindows->ownsEditor(sourceRef, seqRole, QStringLiteral("conn-a"))
+        && !mapper->m_AutomationWindows->ownsEditor(sourceRef, seqRole, QStringLiteral("conn-b"));
+    emit server.sessionClosed();
+    QCoreApplication::processEvents();
+    const bool disconnectAutoCleaned = disconnectRefValidBefore
+        && connAOwnsNotB
+        && matchesHistory()
+        && resolveSeqRef(refDisconnect) == nullptr
+        && !mapper->m_AutomationWindows->hasOwnedEditor(seqRole)
+        && !mapper->hasOpenMappingEditor(nullptr);
+
+    // 6. Visible preview + enabledChanged(false) (MCP disable): hides first, restores history, invalidates ref, unblocks!
+    const QString refDisable = openPreviewAs(QStringLiteral("conn-b"));
+    const bool disableRefValidBefore = !refDisable.isEmpty() && resolveSeqRef(refDisable) == seq;
+    emit server.enabledChanged(false);
+    QCoreApplication::processEvents();
+    const bool disableAutoCleaned = disableRefValidBefore
+        && matchesHistory()
+        && resolveSeqRef(refDisable) == nullptr
+        && !mapper->m_AutomationWindows->hasOwnedEditor(seqRole)
+        && !mapper->hasOpenMappingEditor(nullptr);
+
+    // 7. User edits visible preview (draft modified) + sessionClosed: must NOT close or clobber user's live draft!
+    const QString refUserEdited = openPreviewAs(QStringLiteral("conn-c"));
+    lineEdit->setText(QStringLiteral("UserEditedPreviewKey"));
+    QCoreApplication::processEvents();
+    emit server.sessionClosed();
+    QCoreApplication::processEvents();
+    const bool editedDraftProtected = seq->isVisible()
+        && !seq->isAutomationPreviewActive()
+        && lineEdit->text() == QStringLiteral("UserEditedPreviewKey")
+        && !refUserEdited.isEmpty()
         && mapper->hasUnsavedSettingChanges() == dirtyBefore;
+    seq->close();
+    QCoreApplication::processEvents();
 
     evidence.insert(QStringLiteral("liveBlocked"), liveBlocked);
     evidence.insert(QStringLiteral("histPopulated"), histPopulated);
+    evidence.insert(QStringLiteral("existingUserEditorUntouched"), existingUserEditorUntouched);
     evidence.insert(QStringLiteral("leftoverPresent"), leftoverPresent);
     evidence.insert(QStringLiteral("previewClean"), previewClean);
     evidence.insert(QStringLiteral("captureOk"), captured.ok());
     evidence.insert(QStringLiteral("captureBytes"), int(captured.png.size()));
-    evidence.insert(QStringLiteral("confirmGuarded"), confirmGuarded);
-    evidence.insert(QStringLiteral("secondPreviewClean"), secondPreviewClean);
-    evidence.insert(QStringLiteral("restoredExact"), restoredExact);
-    evidence.insert(QStringLiteral("passed"), liveBlocked && histPopulated && leftoverPresent
-        && previewClean && captured.ok() && confirmGuarded && secondPreviewClean && restoredExact);
+    evidence.insert(QStringLiteral("confirmAutoRestored"), confirmAutoRestored);
+    evidence.insert(QStringLiteral("reopenAfterConfirmClean"), reopenAfterConfirmClean);
+    evidence.insert(QStringLiteral("cancelAutoRestored"), cancelAutoRestored);
+    evidence.insert(QStringLiteral("escapeAutoRestored"), escapeAutoRestored);
+    evidence.insert(QStringLiteral("disconnectAutoCleaned"), disconnectAutoCleaned);
+    evidence.insert(QStringLiteral("disableAutoCleaned"), disableAutoCleaned);
+    evidence.insert(QStringLiteral("editedDraftProtected"), editedDraftProtected);
+    evidence.insert(QStringLiteral("passed"), liveBlocked && histPopulated && existingUserEditorUntouched
+        && leftoverPresent && previewClean && captured.ok() && confirmAutoRestored && reopenAfterConfirmClean
+        && cancelAutoRestored && escapeAutoRestored && disconnectAutoCleaned && disableAutoCleaned
+        && editedDraftProtected);
     return evidence;
 }
 

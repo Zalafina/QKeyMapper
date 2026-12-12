@@ -56,6 +56,7 @@ public:
     void rememberEditor(const QString &sourceReference, const QByteArray &draftFingerprint,
         const QString &role = QStringLiteral("item_setup"), const QString &connection = {});
     bool ownsEditor(const QString &sourceReference, const QString &role = QStringLiteral("item_setup"), const QString &connection = {}) const;
+    bool hasOwnedEditor(const QString &role) const;
     bool editorDraftMatches(const QByteArray &draftFingerprint) const;
     quint64 mainWindowGeneration() const { return m_generations.at(0); }
 

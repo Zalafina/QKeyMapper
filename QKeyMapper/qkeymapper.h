@@ -2483,7 +2483,7 @@ private:
     void handleAutomationDemoContextQuery(const QkmAutomation::AutomationRequest &request);
     int automationMainSettingTabIndex(const QString &tabName) const;
     void restoreAutomationMainSettingTab(quint64 expectedToken = 0);
-    void restoreAutomationSequenceEditState(bool clearIfVisible);
+    void cleanupAutomationSequenceEditPreview(bool closePristinePreview);
     void handleAutomationWindowCapture(const QkmAutomation::AutomationRequest &request);
     QWidget *automationSettingsDialogForRole(const QString &role) const;
     QByteArray automationSettingsFingerprintForRole(const QString &role) const;

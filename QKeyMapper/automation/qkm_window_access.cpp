@@ -455,6 +455,13 @@ bool WindowAccess::ownsEditor(const QString &sourceReference, const QString &rol
         && !m_editorSourceReference.isEmpty() && m_editorSourceReference == sourceReference && m_editorConnection == connection;
 }
 
+bool WindowAccess::hasOwnedEditor(const QString &role) const
+{
+    return guiThread() && role == QLatin1String(Roles[m_editorIndex])
+        && m_windows[size_t(m_editorIndex)] && !m_windows[size_t(m_editorIndex)]->isHidden()
+        && !m_editorSourceReference.isEmpty();
+}
+
 bool WindowAccess::editorDraftMatches(const QByteArray &draftFingerprint) const
 {
     return guiThread() && !m_editorSourceReference.isEmpty() && draftFingerprint.size() == 32

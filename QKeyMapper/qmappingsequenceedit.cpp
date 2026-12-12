@@ -7,6 +7,7 @@
 #include "qkeymapper_qt_compat.h"
 #include "qstyle_singletons.h"
 
+#include <QHideEvent>
 #include <QScrollBar>
 
 using namespace QKeyMapperConstants;
@@ -118,7 +119,10 @@ void QMappingSequenceEdit::setTitle(const QString &title)
 
 void QMappingSequenceEdit::setMappingSequence(const QString &mappingsequence)
 {
-    m_AutomationPreviewActive = false;
+    if (m_AutomationPreviewActive) {
+        m_AutomationPreviewActive = false;
+        emit automationPreviewSuperseded();
+    }
     // New content is being loaded. Reset undo/redo history (Excel-like).
     clearHistory();
     updateUndoRedoButtonsEnabled();
@@ -142,7 +146,10 @@ void QMappingSequenceEdit::setMappingSequence(const QString &mappingsequence)
 
 void QMappingSequenceEdit::setMappingSequenceWithComments(const QString &mappingsequence, const QStringList &comments)
 {
-    m_AutomationPreviewActive = false;
+    if (m_AutomationPreviewActive) {
+        m_AutomationPreviewActive = false;
+        emit automationPreviewSuperseded();
+    }
     // New content is being loaded. Reset undo/redo history (Excel-like).
     clearHistory();
     updateUndoRedoButtonsEnabled();
@@ -246,6 +253,37 @@ void QMappingSequenceEdit::restoreAutomationPreviewState(const AutomationPreview
         refreshMappingSequenceEditTableWidget(ui->mappingSequenceEditTable, m_MappingSequenceList);
     }
     updateUndoRedoButtonsEnabled();
+}
+
+bool QMappingSequenceEdit::isAutomationPreviewPristine() const
+{
+    if (!m_AutomationPreviewActive) {
+        return false;
+    }
+    if (!m_MappingSequenceList.isEmpty() || !m_MappingCommentList.isEmpty()
+        || !m_DirectMacroName.isEmpty()
+        || m_MappingSequenceEditType != MAPPINGSEQUENCEEDIT_TYPE_ITEMSETUP_MAPPINGKEYS
+        || windowTitle() != tr("Mapping Sequence Edit")) {
+        return false;
+    }
+    if (!ui || !ui->mappingSequenceEditTable || ui->mappingSequenceEditTable->rowCount() != 0) {
+        return false;
+    }
+    if (!ui->MappingSequenceEdit_MappingKeyLineEdit
+        || !ui->MappingSequenceEdit_MappingKeyLineEdit->text().isEmpty()) {
+        return false;
+    }
+    if (ui->MappingSequenceEdit_MappingKeyListComboBox
+        && ui->MappingSequenceEdit_MappingKeyListComboBox->count() > 0
+        && ui->MappingSequenceEdit_MappingKeyListComboBox->currentIndex() != 0) {
+        return false;
+    }
+    return true;
+}
+
+void QMappingSequenceEdit::cancelAutomationPreview()
+{
+    m_AutomationPreviewActive = false;
 }
 
 void QMappingSequenceEdit::refreshMappingSequenceEditTableWidget(MappingSequenceEditTableWidget *mappingSequenceEditTable, const QStringList &mappingSequenceList)
@@ -387,6 +425,10 @@ void QMappingSequenceEdit::reopenMappingSequenceEditConfirm()
     QMappingSequenceEdit *mappingSequenceEdit = QKeyMapper::getInstance()->m_MappingSequenceEdit;
 
     if (mappingSequenceEdit->isVisible()) {
+        if (m_AutomationPreviewActive) {
+            QKeyMapper::getInstance()->closeMappingSequenceEdit();
+            return;
+        }
 
         /* Show MessageBox confirm whether join current editing mappingsequence back to lineedit */
         QString message = tr("Do you want to update the current mapping sequence to the lineedit before reopening the mapping sequence editor?");
@@ -493,12 +535,28 @@ void QMappingSequenceEdit::showEvent(QShowEvent *event)
 
 void QMappingSequenceEdit::closeEvent(QCloseEvent *event)
 {
-    m_AutomationPreviewActive = false;
+    const bool wasAutomationPreview = m_AutomationPreviewActive;
     // Dialog instance is reused. Clear history to avoid cross-session undo/redo.
     clearHistory();
     updateUndoRedoButtonsEnabled();
     m_DirectMacroName.clear();
     QDialog::closeEvent(event);
+    if (wasAutomationPreview && m_AutomationPreviewActive && isHidden()) {
+        m_AutomationPreviewActive = false;
+        emit automationPreviewClosed();
+    }
+}
+
+void QMappingSequenceEdit::hideEvent(QHideEvent *event)
+{
+    QDialog::hideEvent(event);
+    if (event && event->spontaneous()) {
+        return;
+    }
+    if (m_AutomationPreviewActive && isHidden()) {
+        m_AutomationPreviewActive = false;
+        emit automationPreviewClosed();
+    }
 }
 
 void QMappingSequenceEdit::resizeEvent(QResizeEvent *event)

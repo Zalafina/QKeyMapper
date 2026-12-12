@@ -67,6 +67,9 @@ public:
     AutomationPreviewSnapshot captureAutomationPreviewState() const;
     void applyAutomationCleanPreviewState();
     void restoreAutomationPreviewState(const AutomationPreviewSnapshot &snapshot);
+    bool isAutomationPreviewActive() const { return m_AutomationPreviewActive; }
+    bool isAutomationPreviewPristine() const;
+    void cancelAutomationPreview();
     void refreshMappingSequenceEditTableWidget(MappingSequenceEditTableWidget *mappingSequenceEditTable, const QStringList& mappingSequenceList);
     void updateMappingKeyListComboBox(void);
     QString joinCurentMappingSequenceTable(void);
@@ -120,10 +123,13 @@ public:
 signals:
     // Signal for drag and drop move operation
     void mappingSequenceTableDragDropMove_Signal(int top_row, int bottom_row, int dragged_to);
+    void automationPreviewClosed();
+    void automationPreviewSuperseded();
 
 protected:
     void showEvent(QShowEvent *event) override;
     void closeEvent(QCloseEvent *event) override;
+    void hideEvent(QHideEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
     // Override keyPressEvent to handle keyboard shortcuts for the editor.

@@ -6931,10 +6931,27 @@ void McpControlTest::editorDraftGuard()
     const QString role = QStringLiteral("mapping_advanced");
     access.rememberEditor(settingsSource, windowInputFingerprint(&advanced), role);
     QVERIFY(access.ownsEditor(settingsSource, role));
+    QVERIFY(access.hasOwnedEditor(role));
     QVERIFY(!access.ownsEditor(settingsSource));
-    advanced.hide(); QVERIFY(!access.ownsEditor(settingsSource, role));
-    advanced.show(); QVERIFY(!access.ownsEditor(settingsSource, role));
+    advanced.hide(); QVERIFY(!access.ownsEditor(settingsSource, role)); QVERIFY(!access.hasOwnedEditor(role));
+    advanced.show(); QVERIFY(!access.ownsEditor(settingsSource, role)); QVERIFY(!access.hasOwnedEditor(role));
     advanced.close();
+
+    QDialog seqEdit(&main);
+    access.trackSettingsWindow(QStringLiteral("mapping_sequence_edit"), &seqEdit);
+    seqEdit.show(); QVERIFY(QTest::qWaitForWindowExposed(&seqEdit));
+    const QString seqRole = QStringLiteral("mapping_sequence_edit");
+    const QString connA = QStringLiteral("conn-a");
+    const QString connB = QStringLiteral("conn-b");
+    access.rememberEditor(settingsSource, windowInputFingerprint(&seqEdit), seqRole, connA);
+    QVERIFY(access.hasOwnedEditor(seqRole));
+    QVERIFY(access.ownsEditor(settingsSource, seqRole, connA));
+    QVERIFY(!access.ownsEditor(settingsSource, seqRole, connB));
+    QVERIFY(!access.hasOwnedEditor(role));
+    seqEdit.hide();
+    QVERIFY(!access.hasOwnedEditor(seqRole));
+    QVERIFY(!access.ownsEditor(settingsSource, seqRole, connA));
+    seqEdit.close();
 }
 
 void McpControlTest::privateBackgroundDesktopGuard()

@@ -3858,7 +3858,7 @@ QKeyMapper::QKeyMapper(QWidget *parent) :
         this, [this](bool enabled) {
             if (!enabled) {
                 restoreAutomationMainSettingTab();
-                restoreAutomationSequenceEditState(true);
+                cleanupAutomationSequenceEditPreview(true);
                 cancelPendingAutomationIbInputProbe();
                 if (m_AutomationTargetDisplay) m_AutomationTargetDisplay->clearAll();
                 if (isInitialized() && m_AutomationMappingChanges) m_AutomationMappingChanges->clear();
@@ -3881,7 +3881,7 @@ QKeyMapper::QKeyMapper(QWidget *parent) :
     connect(&m_McpControlDialog->server(), &QkmAutomation::AutomationSessionServer::sessionClosed,
         this, [this]() {
             restoreAutomationMainSettingTab();
-            restoreAutomationSequenceEditState(true);
+            cleanupAutomationSequenceEditPreview(true);
             cancelPendingAutomationIbInputProbe();
             if (m_AutomationTargetDisplay) m_AutomationTargetDisplay->clearForSessionClosed();
         });
@@ -3974,8 +3974,14 @@ QKeyMapper::QKeyMapper(QWidget *parent) :
                      });
 
     m_MappingSequenceEdit = new QMappingSequenceEdit(this);
-    if (m_AutomationWindows && m_MappingSequenceEdit) {
-        m_AutomationWindows->trackSettingsWindow(QStringLiteral("mapping_sequence_edit"), m_MappingSequenceEdit);
+    if (m_MappingSequenceEdit) {
+        if (m_AutomationWindows) {
+            m_AutomationWindows->trackSettingsWindow(QStringLiteral("mapping_sequence_edit"), m_MappingSequenceEdit);
+        }
+        connect(m_MappingSequenceEdit, &QMappingSequenceEdit::automationPreviewClosed,
+            this, [this]() { cleanupAutomationSequenceEditPreview(false); });
+        connect(m_MappingSequenceEdit, &QMappingSequenceEdit::automationPreviewSuperseded,
+            this, [this]() { m_AutomationSavedSequenceEditState = {}; });
     }
     m_FloatingIconWindow = new QFloatingIconWindow(Q_NULLPTR);
     QString loadresult = loadKeyMapSetting(QString());
@@ -4353,7 +4359,7 @@ void QKeyMapper::registerEditorUiScale(QWidget *root)
 QKeyMapper::~QKeyMapper()
 {
     restoreAutomationMainSettingTab();
-    restoreAutomationSequenceEditState(true);
+    cleanupAutomationSequenceEditPreview(true);
     cancelPendingAutomationIbInputProbe();
     if (m_McpControlDialog) m_McpControlDialog->server().disable();
 #ifdef DEBUG_LOGOUT_ON
@@ -47747,10 +47753,13 @@ void QKeyMapper::handleAutomationMappingSettings(const QkmAutomation::Automation
     bool sequenceEditPreviewCommitted = false;
     const auto rollbackSequenceEditPreview = qScopeGuard([this, &sequenceEditPreviewOpened, &sequenceEditPreviewCommitted] {
         if (!sequenceEditPreviewOpened || sequenceEditPreviewCommitted) return;
-        if (m_MappingSequenceEdit && m_MappingSequenceEdit->isVisible()) {
-            closeMappingSequenceEdit();
+        if (m_MappingSequenceEdit && !m_MappingSequenceEdit->isHidden()) {
+            m_MappingSequenceEdit->close();
+            if (!m_MappingSequenceEdit->isHidden()) {
+                m_MappingSequenceEdit->hide();
+            }
         }
-        restoreAutomationSequenceEditState(true);
+        cleanupAutomationSequenceEditPreview(false);
     });
     if (closing) {
         if (ibInput) m_IbInputPopup->close();
@@ -47821,7 +47830,7 @@ void QKeyMapper::handleAutomationMappingSettings(const QkmAutomation::Automation
         if (!refreshesOnShow && afterFingerprint != before) { reject(QStringLiteral("editor_draft_changed")); return; }
         if (hasUnsavedSettingChanges() != dirtyBefore) { reject(QStringLiteral("editor_draft_changed")); return; }
         if (role == QStringLiteral("mapping_sequence_edit")) {
-            restoreAutomationSequenceEditState(false);
+            cleanupAutomationSequenceEditPreview(false);
         }
     } else if (refreshesOnShow) {
         if (afterFingerprint.size() != 32 || hasUnsavedSettingChanges() != dirtyBefore) {
@@ -47857,13 +47866,39 @@ void QKeyMapper::restoreAutomationMainSettingTab(quint64 expectedToken)
     m_AutomationMainSettingTabGuard.restore(ui ? ui->settingTabWidget : nullptr, expectedToken);
 }
 
-void QKeyMapper::restoreAutomationSequenceEditState(bool clearIfVisible)
+void QKeyMapper::cleanupAutomationSequenceEditPreview(bool closePristinePreview)
 {
     if (!m_AutomationSavedSequenceEditState.valid) return;
-    if (m_MappingSequenceEdit && !m_MappingSequenceEdit->isVisible()) {
+    if (!m_MappingSequenceEdit) {
+        m_AutomationSavedSequenceEditState = {};
+        return;
+    }
+    if (m_MappingSequenceEdit->isHidden()) {
         auto saved = std::exchange(m_AutomationSavedSequenceEditState, {});
         m_MappingSequenceEdit->restoreAutomationPreviewState(saved);
-    } else if (clearIfVisible) {
+        return;
+    }
+    if (!closePristinePreview) {
+        return;
+    }
+    const QByteArray currentFingerprint = automationSettingsFingerprintForRole(QStringLiteral("mapping_sequence_edit"));
+    const bool stillAutomationOwnedPristine = m_MappingSequenceEdit->isAutomationPreviewPristine()
+        && m_AutomationWindows
+        && m_AutomationWindows->hasOwnedEditor(QStringLiteral("mapping_sequence_edit"))
+        && currentFingerprint.size() == 32
+        && m_AutomationWindows->editorDraftMatches(currentFingerprint);
+    if (stillAutomationOwnedPristine) {
+        m_MappingSequenceEdit->close();
+        if (!m_MappingSequenceEdit->isHidden()) {
+            m_MappingSequenceEdit->hide();
+        }
+        if (m_MappingSequenceEdit->isHidden() && m_AutomationSavedSequenceEditState.valid) {
+            auto saved = std::exchange(m_AutomationSavedSequenceEditState, {});
+            m_MappingSequenceEdit->restoreAutomationPreviewState(saved);
+        }
+    } else {
+        // User took over or edited the visible dialog; never close it or overwrite their live draft.
+        m_MappingSequenceEdit->cancelAutomationPreview();
         m_AutomationSavedSequenceEditState = {};
     }
 }
