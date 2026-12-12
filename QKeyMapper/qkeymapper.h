@@ -30,6 +30,7 @@
 #include <optional>
 #include <functional>
 #include "automation/qkm_safe_image_asset.h"
+#include "automation/qkm_window_image.h"
 
 class QkmUiScale;
 class InputOwnerFence;
@@ -2480,6 +2481,9 @@ private:
         const QkmAutomation::MappingChangeOwner &owner, int sourceTab, int sourceRow);
     void handleAutomationSourceQuery(const QkmAutomation::AutomationRequest &request);
     void handleAutomationDemoContextQuery(const QkmAutomation::AutomationRequest &request);
+    int automationMainSettingTabIndex(const QString &tabName) const;
+    void restoreAutomationMainSettingTab(quint64 expectedToken = 0);
+    void restoreAutomationSequenceEditState(bool clearIfVisible);
     void handleAutomationWindowCapture(const QkmAutomation::AutomationRequest &request);
     QWidget *automationSettingsDialogForRole(const QString &role) const;
     QByteArray automationSettingsFingerprintForRole(const QString &role) const;
@@ -3139,6 +3143,8 @@ private:
     QString m_McpTrayPairingRequestId;
     bool m_McpPairingAlertActive = false;
     QkmAutomation::WindowAccess *m_AutomationWindows = Q_NULLPTR;
+    QkmAutomation::MainSettingTabCaptureGuard m_AutomationMainSettingTabGuard;
+    QMappingSequenceEdit::AutomationPreviewSnapshot m_AutomationSavedSequenceEditState;
     std::unique_ptr<QkmAutomation::MappingChangeStore> m_AutomationMappingChanges;
     std::unique_ptr<QkmAutomation::DiagnosticEventLog> m_AutomationDiagnosticEvents;
     std::unique_ptr<QkmAutomation::TargetDisplayController> m_AutomationTargetDisplay;

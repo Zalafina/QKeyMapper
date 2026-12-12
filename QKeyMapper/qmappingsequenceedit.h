@@ -54,6 +54,19 @@ public:
     void setMappingSequenceWithComments(const QString &mappingsequence, const QStringList &comments);
     void setMappingSequenceEditType(int edit_type);
     void setDirectMacroName(const QString &macroName);
+    struct AutomationPreviewSnapshot {
+        bool valid = false;
+        QString windowTitle;
+        QStringList mappingSequenceList;
+        QStringList mappingCommentList;
+        int editType = 0;
+        QString directMacroName;
+        QString mappingKeyLineText;
+        int mappingKeyComboIndex = 0;
+    };
+    AutomationPreviewSnapshot captureAutomationPreviewState() const;
+    void applyAutomationCleanPreviewState();
+    void restoreAutomationPreviewState(const AutomationPreviewSnapshot &snapshot);
     void refreshMappingSequenceEditTableWidget(MappingSequenceEditTableWidget *mappingSequenceEditTable, const QStringList& mappingSequenceList);
     void updateMappingKeyListComboBox(void);
     QString joinCurentMappingSequenceTable(void);
@@ -190,6 +203,7 @@ private:
     QVector<MappingSequenceHistorySnapshot> m_HistorySnapshots;
     int m_HistoryIndex;
     bool m_IsRestoringHistory;
+    bool m_AutomationPreviewActive = false;
 };
 
 #endif // QMAPPINGSEQUENCEEDIT_H

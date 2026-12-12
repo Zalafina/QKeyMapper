@@ -33,6 +33,7 @@
 #include <QListWidget>
 #include <QLocalSocket>
 #include <QSpinBox>
+#include <QTabWidget>
 #include <QTableWidget>
 #include <QSaveFile>
 #include <QScopeGuard>
@@ -6211,19 +6212,34 @@ void McpControlTest::windowObservation()
     worker.join();
     QCOMPARE(wrongThread.errorCode, QStringLiteral("context_busy"));
 
-    // Verify all 8 newly added safe settings window roles + expanded windowInputFingerprint controls.
+    // Verify all 10 added safe settings window roles (including 2-level child tracking) + expanded windowInputFingerprint controls.
+    QCOMPARE(supportedSettingsWindowRoles().size(), 12);
     for (const char *roleName : {
             "general_advanced", "macro_list", "ignore_rules", "table_setup",
-            "tray_icon_select", "notification_setup", "vbutton_panel_setup", "gyro2mouse_options"}) {
+            "tray_icon_select", "notification_setup", "vbutton_panel_setup", "gyro2mouse_options",
+            "mapping_sequence_edit", "floating_window_setup"}) {
         const QString role = QLatin1String(roleName);
         QVERIFY(isSupportedSettingsWindowRole(role));
-        auto *dlg = new QDialog(&main);
+        QDialog *intermediate = role == QStringLiteral("floating_window_setup") ? new QDialog(&main) : nullptr;
+        auto *dlg = new QDialog(intermediate ? static_cast<QWidget *>(intermediate) : static_cast<QWidget *>(&main));
         auto *spin = new QSpinBox(dlg);
         spin->setValue(10);
         auto *table = new QTableWidget(1, 1, dlg);
         table->setItem(0, 0, new QTableWidgetItem(QStringLiteral("row0")));
         auto *list = new QListWidget(dlg);
         list->addItem(QStringLiteral("item0"));
+        if (role == QStringLiteral("floating_window_setup")) {
+            // Self-registration, non-window child widget, and unrelated window must all be ignored.
+            QWidget nonWindowChild(&main);
+            QDialog unrelated;
+            access.trackSettingsWindow(role, &main);
+            access.trackSettingsWindow(role, &nonWindowChild);
+            access.trackSettingsWindow(role, &unrelated);
+            const auto beforeRes = access.query(instance, pair, 1,
+                {{QStringLiteral("entity"), QStringLiteral("windows")}, {QStringLiteral("window_role"), role}});
+            QVERIFY(beforeRes.ok());
+            QVERIFY(!beforeRes.page.value(QStringLiteral("items")).toArray().at(0).toObject().value(QStringLiteral("exists")).toBool());
+        }
         access.trackSettingsWindow(role, dlg);
         const auto hiddenRes = access.query(instance, pair, 1,
             {{QStringLiteral("entity"), QStringLiteral("windows")}, {QStringLiteral("window_role"), role}});
@@ -6275,12 +6291,17 @@ void McpControlTest::windowObservation()
         QVERIFY(dlg->close());
         QVERIFY(!access.resolve(role, ref, instance, pair, 1));
         delete dlg;
+        delete intermediate;
     }
-    QVERIFY(!isSupportedSettingsWindowRole(QStringLiteral("mcp_control")));
-    QCOMPARE(access.query(instance, pair, 1,
-        {{QStringLiteral("entity"), QStringLiteral("windows")},
-         {QStringLiteral("window_role"), QStringLiteral("mcp_control")}}).errorCode,
-        QStringLiteral("invalid_arguments"));
+    for (const char *excludedRole : {
+            "mcp_control", "input_device_list", "point_picker", "key_record", "setting_transfer"}) {
+        const QString excluded = QLatin1String(excludedRole);
+        QVERIFY(!isSupportedSettingsWindowRole(excluded));
+        QCOMPARE(access.query(instance, pair, 1,
+            {{QStringLiteral("entity"), QStringLiteral("windows")},
+             {QStringLiteral("window_role"), excluded}}).errorCode,
+            QStringLiteral("invalid_arguments"));
+    }
 }
 
 void McpControlTest::mappingEditorArguments()
@@ -6354,7 +6375,8 @@ void McpControlTest::mappingSettingsArguments()
     }
     auto closing = valid; closing.insert(QStringLiteral("window_ref"), QString(64, QLatin1Char('b')));
     QVERIFY(parseMappingSettingsCloseArguments(closing).ok());
-    for (const auto &role : {QStringLiteral("mapping_advanced"), QStringLiteral("ibinput_settings")}) {
+    for (const auto &role : {QStringLiteral("mapping_advanced"), QStringLiteral("ibinput_settings"),
+            QStringLiteral("mapping_sequence_edit"), QStringLiteral("floating_window_setup")}) {
         auto opening = valid; opening.insert(QStringLiteral("window_role"), role);
         const QByteArray original = QJsonDocument(opening).toJson(QJsonDocument::Compact);
         QVERIFY(parseMappingSettingsArguments(opening).ok());
@@ -7020,22 +7042,63 @@ void McpControlTest::windowCaptureBoundaries()
         {QStringLiteral("window_ref"), QString(64, QLatin1Char('a'))},
         {QStringLiteral("source_revision"), QString(64, QLatin1Char('b'))},
         {QStringLiteral("source_tab_ref"), QString(64, QLatin1Char('b')) + QStringLiteral(":source:0")}};
-    QVERIFY(parseWindowCaptureArguments(valid).ok());
+    const auto parsedMain = parseWindowCaptureArguments(valid);
+    QVERIFY(parsedMain.ok());
+    QVERIFY(parsedMain.mainSettingTab.isEmpty());
+    QCOMPARE(supportedMainSettingTabs().size(), 7);
+    for (const char *tabName : {
+            "windowinfo", "general", "mapping", "virtual_gamepad", "gyro2mouse", "multi_input", "forza"}) {
+        const QString tabStr = QLatin1String(tabName);
+        QVERIFY(isSupportedMainSettingTab(tabStr));
+        auto withTab = valid;
+        withTab.insert(QStringLiteral("main_setting_tab"), tabStr);
+        const auto parsedTab = parseWindowCaptureArguments(withTab);
+        QVERIFY(parsedTab.ok());
+        QCOMPARE(parsedTab.mainSettingTab, tabStr);
+    }
+    QVERIFY(!isSupportedMainSettingTab(QStringLiteral("unknown")));
+    QVERIFY(!isSupportedMainSettingTab(QStringLiteral("Forza")));
+    for (const auto &badTab : QList<QJsonValue>{
+            QJsonValue(QStringLiteral("unknown")), QJsonValue(QStringLiteral("Forza")),
+            QJsonValue(1), QJsonValue(true), QJsonValue(QJsonValue::Null)}) {
+        auto invalidTab = valid;
+        invalidTab.insert(QStringLiteral("main_setting_tab"), badTab);
+        QVERIFY(!parseWindowCaptureArguments(invalidTab).ok());
+    }
     auto item = valid;
     item[QStringLiteral("role")] = QStringLiteral("item_setup");
     QVERIFY(parseWindowCaptureArguments(item).ok());
+    auto itemWithTab = item;
+    itemWithTab.insert(QStringLiteral("main_setting_tab"), QStringLiteral("forza"));
+    QVERIFY(!parseWindowCaptureArguments(itemWithTab).ok());
     item[QStringLiteral("role")] = QStringLiteral("mapping_advanced");
     QVERIFY(parseWindowCaptureArguments(item).ok());
     item[QStringLiteral("role")] = QStringLiteral("ibinput_settings");
     QVERIFY(parseWindowCaptureArguments(item).ok());
     for (const char *roleName : {
             "general_advanced", "macro_list", "ignore_rules", "table_setup",
-            "tray_icon_select", "notification_setup", "vbutton_panel_setup", "gyro2mouse_options"}) {
+            "tray_icon_select", "notification_setup", "vbutton_panel_setup", "gyro2mouse_options",
+            "mapping_sequence_edit", "floating_window_setup"}) {
         item[QStringLiteral("role")] = QLatin1String(roleName);
         QVERIFY(parseWindowCaptureArguments(item).ok());
+        auto nonMainTab = item;
+        nonMainTab.insert(QStringLiteral("main_setting_tab"), QStringLiteral("general"));
+        QVERIFY(!parseWindowCaptureArguments(nonMainTab).ok());
     }
-    item[QStringLiteral("role")] = QStringLiteral("mcp_control");
-    QVERIFY(!parseWindowCaptureArguments(item).ok());
+    for (const char *excludedRole : {
+            "mcp_control", "input_device_list", "point_picker", "key_record", "setting_transfer"}) {
+        item[QStringLiteral("role")] = QLatin1String(excludedRole);
+        QVERIFY(!parseWindowCaptureArguments(item).ok());
+    }
+    const auto capSchema = windowCaptureCapability();
+    const auto capArgSchema = capSchema.value(QStringLiteral("arguments_schema")).toObject();
+    QVERIFY(!capArgSchema.value(QStringLiteral("required")).toArray().contains(QStringLiteral("main_setting_tab")));
+    const auto capProps = capArgSchema.value(QStringLiteral("properties")).toObject();
+    QCOMPARE(capProps.value(QStringLiteral("role")).toObject().value(QStringLiteral("enum")).toArray().size(), 14);
+    QCOMPARE(capProps.value(QStringLiteral("main_setting_tab")).toObject().value(QStringLiteral("enum")).toArray(),
+        supportedMainSettingTabs());
+    QVERIFY(capSchema.value(QStringLiteral("limitations")).toArray()
+        .contains(QStringLiteral("main_setting_tab_requires_private_background_and_show_windows_auto_restores")));
     for (const auto &extra : QList<QJsonObject>{
             {{QStringLiteral("role"), QStringLiteral("other")}}, {{QStringLiteral("role"), true}},
             {{QStringLiteral("window_ref"), QString(63, QLatin1Char('a'))}},
@@ -7075,6 +7138,60 @@ void McpControlTest::windowCaptureBoundaries()
     worker.join();
     QCOMPARE(denied.errorCode, QStringLiteral("invalid_window_context"));
     QVERIFY(denied.png.isEmpty());
+
+    // Verify MainSettingTabCaptureGuard: non-default restore, handler-layer context_busy,
+    // disconnect/sessionClosed + stale-token callback no-op, failure/dirty drift, and teardown safety.
+    QTabWidget tabs;
+    for (const char *name : {
+            "windowinfo", "general", "mapping", "virtual_gamepad", "gyro2mouse", "multi_input", "forza"}) {
+        auto *page = new QWidget(&tabs);
+        page->setObjectName(QLatin1String(name));
+        tabs.addTab(page, QLatin1String(name));
+    }
+    tabs.setCurrentIndex(2); // Non-default original tab ("mapping")
+    MainSettingTabCaptureGuard guard;
+    QVERIFY(!guard.active());
+    QCOMPARE(guard.begin(nullptr, 6, false), quint64(0));
+    QCOMPARE(guard.begin(&tabs, -1, false), quint64(0));
+    QCOMPARE(guard.begin(&tabs, 7, false), quint64(0));
+
+    const quint64 t1 = guard.begin(&tabs, 6, false); // Switch to "forza"
+    QVERIFY(t1 != 0 && guard.active() && guard.isCurrent(t1));
+    QCOMPARE(tabs.currentIndex(), 6);
+    QVERIFY(guard.matchesLiveState(&tabs, 6, false));
+    // Handler-layer re-entry must fail with token 0 (context_busy) without disturbing t1.
+    QCOMPARE(guard.begin(&tabs, 1, false), quint64(0));
+    QCOMPARE(tabs.currentIndex(), 6);
+    QVERIFY(guard.isCurrent(t1));
+
+    // Disconnect / sessionClosed restores non-default original tab immediately and invalidates t1.
+    QVERIFY(guard.restore(&tabs));
+    QVERIFY(!guard.active() && !guard.isCurrent(t1));
+    QCOMPARE(tabs.currentIndex(), 2);
+
+    // Start new capture t2 ("general"); late callback carrying stale t1 must be a strict no-op.
+    const quint64 t2 = guard.begin(&tabs, 1, false);
+    QVERIFY(t2 != 0 && t2 != t1 && guard.isCurrent(t2));
+    QCOMPARE(tabs.currentIndex(), 1);
+    QVERIFY(!guard.isCurrent(t1));
+    QVERIFY(!guard.restore(&tabs, t1));
+    QVERIFY(guard.active() && guard.isCurrent(t2));
+    QCOMPARE(tabs.currentIndex(), 1);
+
+    // Detect dirty change and external tab drift, then restore non-default original tab on failure/timeout.
+    QVERIFY(!guard.matchesLiveState(&tabs, 1, true));
+    tabs.setCurrentIndex(4);
+    QVERIFY(!guard.matchesLiveState(&tabs, 1, false));
+    QVERIFY(guard.restore(&tabs, t2));
+    QVERIFY(!guard.active() && !guard.isCurrent(t2));
+    QCOMPARE(tabs.currentIndex(), 2);
+    QVERIFY(!guard.restore(&tabs, t2)); // Idempotent
+
+    // Destructor / null widget teardown safety.
+    const quint64 t3 = guard.begin(&tabs, 5, true);
+    QVERIFY(t3 != 0 && guard.active());
+    QVERIFY(guard.restore(nullptr));
+    QVERIFY(!guard.active() && !guard.isCurrent(t3));
 }
 
 void McpControlTest::rejectAndClose_data()

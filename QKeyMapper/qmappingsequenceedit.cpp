@@ -118,6 +118,7 @@ void QMappingSequenceEdit::setTitle(const QString &title)
 
 void QMappingSequenceEdit::setMappingSequence(const QString &mappingsequence)
 {
+    m_AutomationPreviewActive = false;
     // New content is being loaded. Reset undo/redo history (Excel-like).
     clearHistory();
     updateUndoRedoButtonsEnabled();
@@ -141,6 +142,7 @@ void QMappingSequenceEdit::setMappingSequence(const QString &mappingsequence)
 
 void QMappingSequenceEdit::setMappingSequenceWithComments(const QString &mappingsequence, const QStringList &comments)
 {
+    m_AutomationPreviewActive = false;
     // New content is being loaded. Reset undo/redo history (Excel-like).
     clearHistory();
     updateUndoRedoButtonsEnabled();
@@ -175,6 +177,75 @@ void QMappingSequenceEdit::setMappingSequenceEditType(int edit_type)
 void QMappingSequenceEdit::setDirectMacroName(const QString &macroName)
 {
     m_DirectMacroName = macroName;
+}
+
+QMappingSequenceEdit::AutomationPreviewSnapshot QMappingSequenceEdit::captureAutomationPreviewState() const
+{
+    AutomationPreviewSnapshot snapshot;
+    snapshot.valid = true;
+    snapshot.windowTitle = windowTitle();
+    snapshot.mappingSequenceList = m_MappingSequenceList;
+    snapshot.mappingCommentList = m_MappingCommentList;
+    snapshot.editType = m_MappingSequenceEditType;
+    snapshot.directMacroName = m_DirectMacroName;
+    if (ui && ui->MappingSequenceEdit_MappingKeyLineEdit) {
+        snapshot.mappingKeyLineText = ui->MappingSequenceEdit_MappingKeyLineEdit->text();
+    }
+    if (ui && ui->MappingSequenceEdit_MappingKeyListComboBox) {
+        snapshot.mappingKeyComboIndex = ui->MappingSequenceEdit_MappingKeyListComboBox->currentIndex();
+    }
+    return snapshot;
+}
+
+void QMappingSequenceEdit::applyAutomationCleanPreviewState()
+{
+    setTitle(tr("Mapping Sequence Edit"));
+    setMappingSequenceWithComments(QString(), QStringList());
+    setMappingSequenceEditType(MAPPINGSEQUENCEEDIT_TYPE_ITEMSETUP_MAPPINGKEYS);
+    setDirectMacroName(QString());
+    if (ui && ui->MappingSequenceEdit_MappingKeyLineEdit) {
+        QSignalBlocker blockEdit(ui->MappingSequenceEdit_MappingKeyLineEdit);
+        ui->MappingSequenceEdit_MappingKeyLineEdit->clear();
+    }
+    if (ui && ui->MappingSequenceEdit_MappingKeyListComboBox) {
+        QSignalBlocker blockCombo(ui->MappingSequenceEdit_MappingKeyListComboBox);
+        if (ui->MappingSequenceEdit_MappingKeyListComboBox->count() > 0) {
+            ui->MappingSequenceEdit_MappingKeyListComboBox->setCurrentIndex(0);
+        }
+    }
+    if (ui && ui->mappingSequenceEditTable) {
+        refreshMappingSequenceEditTableWidget(ui->mappingSequenceEditTable, m_MappingSequenceList);
+    }
+    m_AutomationPreviewActive = true;
+}
+
+void QMappingSequenceEdit::restoreAutomationPreviewState(const AutomationPreviewSnapshot &snapshot)
+{
+    m_AutomationPreviewActive = false;
+    if (!snapshot.valid) {
+        return;
+    }
+    setTitle(snapshot.windowTitle);
+    clearHistory();
+    m_MappingSequenceList = snapshot.mappingSequenceList;
+    m_MappingCommentList = snapshot.mappingCommentList;
+    m_MappingSequenceEditType = snapshot.editType;
+    m_DirectMacroName = snapshot.directMacroName;
+    if (ui && ui->MappingSequenceEdit_MappingKeyLineEdit) {
+        QSignalBlocker blockEdit(ui->MappingSequenceEdit_MappingKeyLineEdit);
+        ui->MappingSequenceEdit_MappingKeyLineEdit->setText(snapshot.mappingKeyLineText);
+    }
+    if (ui && ui->MappingSequenceEdit_MappingKeyListComboBox) {
+        QSignalBlocker blockCombo(ui->MappingSequenceEdit_MappingKeyListComboBox);
+        if (snapshot.mappingKeyComboIndex >= 0
+            && snapshot.mappingKeyComboIndex < ui->MappingSequenceEdit_MappingKeyListComboBox->count()) {
+            ui->MappingSequenceEdit_MappingKeyListComboBox->setCurrentIndex(snapshot.mappingKeyComboIndex);
+        }
+    }
+    if (ui && ui->mappingSequenceEditTable) {
+        refreshMappingSequenceEditTableWidget(ui->mappingSequenceEditTable, m_MappingSequenceList);
+    }
+    updateUndoRedoButtonsEnabled();
 }
 
 void QMappingSequenceEdit::refreshMappingSequenceEditTableWidget(MappingSequenceEditTableWidget *mappingSequenceEditTable, const QStringList &mappingSequenceList)
@@ -422,6 +493,7 @@ void QMappingSequenceEdit::showEvent(QShowEvent *event)
 
 void QMappingSequenceEdit::closeEvent(QCloseEvent *event)
 {
+    m_AutomationPreviewActive = false;
     // Dialog instance is reused. Clear history to avoid cross-session undo/redo.
     clearHistory();
     updateUndoRedoButtonsEnabled();
@@ -1172,6 +1244,11 @@ QString QMappingSequenceEdit::normalizedSegmentComment(QString comment)
 
 void QMappingSequenceEdit::on_confirmButton_clicked()
 {
+    if (m_AutomationPreviewActive) {
+        close();
+        return;
+    }
+
     QString joined_mappingsequence = joinCurentMappingSequenceTable();
 
     // Filter comments to align with non-empty segments

@@ -3857,6 +3857,8 @@ QKeyMapper::QKeyMapper(QWidget *parent) :
     connect(&m_McpControlDialog->server(), &QkmAutomation::AutomationSessionServer::enabledChanged,
         this, [this](bool enabled) {
             if (!enabled) {
+                restoreAutomationMainSettingTab();
+                restoreAutomationSequenceEditState(true);
                 cancelPendingAutomationIbInputProbe();
                 if (m_AutomationTargetDisplay) m_AutomationTargetDisplay->clearAll();
                 if (isInitialized() && m_AutomationMappingChanges) m_AutomationMappingChanges->clear();
@@ -3878,6 +3880,8 @@ QKeyMapper::QKeyMapper(QWidget *parent) :
         });
     connect(&m_McpControlDialog->server(), &QkmAutomation::AutomationSessionServer::sessionClosed,
         this, [this]() {
+            restoreAutomationMainSettingTab();
+            restoreAutomationSequenceEditState(true);
             cancelPendingAutomationIbInputProbe();
             if (m_AutomationTargetDisplay) m_AutomationTargetDisplay->clearForSessionClosed();
         });
@@ -3938,6 +3942,10 @@ QKeyMapper::QKeyMapper(QWidget *parent) :
         m_AutomationWindows->trackSettingsWindow(QStringLiteral("notification_setup"), m_NotificationSetupDialog);
         m_AutomationWindows->trackSettingsWindow(QStringLiteral("vbutton_panel_setup"), m_VButtonPanelSetupDialog);
         m_AutomationWindows->trackSettingsWindow(QStringLiteral("gyro2mouse_options"), m_Gyro2MouseOptionDialog);
+        if (m_TableSetupDialog && m_TableSetupDialog->m_FloatingWindowSetupDialog) {
+            m_AutomationWindows->trackSettingsWindow(QStringLiteral("floating_window_setup"),
+                m_TableSetupDialog->m_FloatingWindowSetupDialog);
+        }
     }
     QObject::connect(m_VButtonPanelSetupDialog, &QVButtonPanelSetupDialog::settingsApplied,
             this, &QKeyMapper::onVButtonPanelSettingsAccepted);
@@ -3966,6 +3974,9 @@ QKeyMapper::QKeyMapper(QWidget *parent) :
                      });
 
     m_MappingSequenceEdit = new QMappingSequenceEdit(this);
+    if (m_AutomationWindows && m_MappingSequenceEdit) {
+        m_AutomationWindows->trackSettingsWindow(QStringLiteral("mapping_sequence_edit"), m_MappingSequenceEdit);
+    }
     m_FloatingIconWindow = new QFloatingIconWindow(Q_NULLPTR);
     QString loadresult = loadKeyMapSetting(QString());
     if (QkmAutomation::configurationOnlyDemo() && m_MappingSourceLoadAccepted)
@@ -4341,6 +4352,8 @@ void QKeyMapper::registerEditorUiScale(QWidget *root)
 
 QKeyMapper::~QKeyMapper()
 {
+    restoreAutomationMainSettingTab();
+    restoreAutomationSequenceEditState(true);
     cancelPendingAutomationIbInputProbe();
     if (m_McpControlDialog) m_McpControlDialog->server().disable();
 #ifdef DEBUG_LOGOUT_ON
@@ -24910,10 +24923,11 @@ bool QKeyMapper::hasOpenMappingEditor(const QWidget *allowedEditor) const
         || (m_ItemSetupDialog && m_ItemSetupDialog->m_CrosshairSetupDialog
             && m_ItemSetupDialog->m_CrosshairSetupDialog->isVisible())
         || (m_TableSetupDialog && m_TableSetupDialog != allowedEditor && m_TableSetupDialog->isVisible())
-        || (m_TableSetupDialog && m_TableSetupDialog->isFloatingWindowSetupDialogVisible())
+        || (m_TableSetupDialog && m_TableSetupDialog->m_FloatingWindowSetupDialog != allowedEditor
+            && m_TableSetupDialog->isFloatingWindowSetupDialogVisible())
         || (m_TableSetupDialog && m_TableSetupDialog->isSelectImageFileDialogVisible())
         || (m_MacroListDialog && m_MacroListDialog != allowedEditor && m_MacroListDialog->isVisible())
-        || (m_MappingSequenceEdit && m_MappingSequenceEdit->isVisible())
+        || (m_MappingSequenceEdit && m_MappingSequenceEdit != allowedEditor && m_MappingSequenceEdit->isVisible())
         || (m_MappingAdvancedDialog && m_MappingAdvancedDialog != allowedEditor && m_MappingAdvancedDialog->isVisible())
         || (m_GeneralAdvancedDialog && m_GeneralAdvancedDialog != allowedEditor && m_GeneralAdvancedDialog->isVisible())
         || (m_IgnoreRulesListDialog && m_IgnoreRulesListDialog != allowedEditor && m_IgnoreRulesListDialog->isVisible())
@@ -47509,7 +47523,8 @@ void QKeyMapper::handleAutomationMappingEditor(const QkmAutomation::AutomationRe
     if (!selected.value(QStringLiteral("attached_to_ui")).toBool() || tab != s_KeyMappingTabWidgetCurrentIndex) {
         reject(QStringLiteral("stale_source")); return;
     }
-    if (!mappingAdditionAllowed(tab) || hasOpenMappingEditor() || QApplication::activePopupWidget()
+    if (!mappingAdditionAllowed(tab) || m_AutomationMainSettingTabGuard.active() || hasOpenMappingEditor()
+        || QApplication::activePopupWidget()
         || !m_ItemSetupDialog || !m_AutomationWindows || m_KeyMappingDataTable->hasActiveEditor()) {
         reject(QStringLiteral("context_busy")); return;
     }
@@ -47631,6 +47646,10 @@ QWidget *QKeyMapper::automationSettingsDialogForRole(const QString &role) const
     if (role == QStringLiteral("notification_setup")) return m_NotificationSetupDialog;
     if (role == QStringLiteral("vbutton_panel_setup")) return m_VButtonPanelSetupDialog;
     if (role == QStringLiteral("gyro2mouse_options")) return m_Gyro2MouseOptionDialog;
+    if (role == QStringLiteral("mapping_sequence_edit")) return m_MappingSequenceEdit;
+    if (role == QStringLiteral("floating_window_setup")) {
+        return m_TableSetupDialog ? m_TableSetupDialog->m_FloatingWindowSetupDialog : nullptr;
+    }
     return nullptr;
 }
 
@@ -47679,11 +47698,14 @@ void QKeyMapper::handleAutomationMappingSettings(const QkmAutomation::Automation
         || role == QStringLiteral("ignore_rules")
         || role == QStringLiteral("table_setup")
         || role == QStringLiteral("tray_icon_select")
-        || role == QStringLiteral("vbutton_panel_setup"));
+        || role == QStringLiteral("vbutton_panel_setup")
+        || role == QStringLiteral("mapping_sequence_edit")
+        || role == QStringLiteral("floating_window_setup"));
     QWidget *editor = automationSettingsDialogForRole(role);
     QWidget *popup = QApplication::activePopupWidget();
     if ((!ibInput && !editor) || (role == QStringLiteral("vbutton_panel_setup") && !m_VButtonPanel)
         || !m_AutomationWindows || !mappingAdditionAllowed(tab)
+        || m_AutomationMainSettingTabGuard.active()
         || hasOpenMappingEditor(closing ? editor : nullptr)
         || (!closing && editor && editor->isVisible())
         || QApplication::activeModalWidget() || (popup && !(closing && ibInput && popup == editor))
@@ -47696,6 +47718,11 @@ void QKeyMapper::handleAutomationMappingSettings(const QkmAutomation::Automation
             server.instanceId(), request.pairId, request.permissionEpoch);
         if (!editor || window != editor) { reject(QStringLiteral("stale_window")); return; }
         if (role == QStringLiteral("table_setup") && m_TableSetupDialog->getTabIndex() != tab) {
+            reject(QStringLiteral("stale_source")); return;
+        }
+        if (role == QStringLiteral("floating_window_setup")
+            && (!m_TableSetupDialog || !m_TableSetupDialog->m_FloatingWindowSetupDialog
+                || m_TableSetupDialog->m_FloatingWindowSetupDialog->getTabIndex() != tab)) {
             reject(QStringLiteral("stale_source")); return;
         }
         if (!window->isVisible() || window->isMinimized()
@@ -47716,6 +47743,15 @@ void QKeyMapper::handleAutomationMappingSettings(const QkmAutomation::Automation
         reject(QStringLiteral("context_busy")); return;
     }
     if (!server.isRequestCurrent(request)) return;
+    bool sequenceEditPreviewOpened = false;
+    bool sequenceEditPreviewCommitted = false;
+    const auto rollbackSequenceEditPreview = qScopeGuard([this, &sequenceEditPreviewOpened, &sequenceEditPreviewCommitted] {
+        if (!sequenceEditPreviewOpened || sequenceEditPreviewCommitted) return;
+        if (m_MappingSequenceEdit && m_MappingSequenceEdit->isVisible()) {
+            closeMappingSequenceEdit();
+        }
+        restoreAutomationSequenceEditState(true);
+    });
     if (closing) {
         if (ibInput) m_IbInputPopup->close();
         else if (role == QStringLiteral("mapping_advanced")) closeMappingAdvancedDialog();
@@ -47727,6 +47763,8 @@ void QKeyMapper::handleAutomationMappingSettings(const QkmAutomation::Automation
         else if (role == QStringLiteral("notification_setup")) closeNotificationSetupDialog();
         else if (role == QStringLiteral("vbutton_panel_setup")) closeVButtonPanelSetupDialog();
         else if (role == QStringLiteral("gyro2mouse_options")) closeGyro2MouseAdvancedSettingDialog();
+        else if (role == QStringLiteral("mapping_sequence_edit")) closeMappingSequenceEdit();
+        else if (role == QStringLiteral("floating_window_setup")) closeFloatingWindowSetupDialog();
     } else if (ibInput) {
         showIbInputSettings(ui->ibInputSettingsButton, true);
     } else {
@@ -47749,6 +47787,15 @@ void QKeyMapper::handleAutomationMappingSettings(const QkmAutomation::Automation
             m_VButtonPanelSetupDialog->loadSettings(m_VButtonPanelSettings);
             showVButtonPanelSetupDialog();
         } else if (role == QStringLiteral("gyro2mouse_options")) showGyro2MouseAdvancedSettingWindow();
+        else if (role == QStringLiteral("mapping_sequence_edit")) {
+            m_AutomationSavedSequenceEditState = m_MappingSequenceEdit->captureAutomationPreviewState();
+            m_MappingSequenceEdit->applyAutomationCleanPreviewState();
+            sequenceEditPreviewOpened = true;
+            showMappingSequenceEdit();
+        } else if (role == QStringLiteral("floating_window_setup")) {
+            m_TableSetupDialog->m_FloatingWindowSetupDialog->setTabIndex(tab);
+            m_TableSetupDialog->m_FloatingWindowSetupDialog->show();
+        }
     }
     if (!server.isRequestCurrent(request)) return;
     const auto after = querySourceSnapshot(collectAutomationSourceSnapshot(sourceError), server.instanceId(),
@@ -47762,7 +47809,10 @@ void QKeyMapper::handleAutomationMappingSettings(const QkmAutomation::Automation
     const bool visible = window.value(QStringLiteral("qt_visible")).toBool() && window.value(QStringLiteral("native_visible")).toBool();
     if ((!closing && (!visible || window.value(QStringLiteral("minimized")).toBool()
             || !window.value(QStringLiteral("window_ref")).isString()
-            || (role == QStringLiteral("table_setup") && m_TableSetupDialog->getTabIndex() != tab)))
+            || (role == QStringLiteral("table_setup") && m_TableSetupDialog->getTabIndex() != tab)
+            || (role == QStringLiteral("floating_window_setup")
+                && (!m_TableSetupDialog || !m_TableSetupDialog->m_FloatingWindowSetupDialog
+                    || m_TableSetupDialog->m_FloatingWindowSetupDialog->getTabIndex() != tab))))
         || (closing && (window.value(QStringLiteral("qt_visible")).toBool() || window.value(QStringLiteral("native_visible")).toBool()))) {
         reject(QStringLiteral("window_unavailable")); return;
     }
@@ -47770,6 +47820,9 @@ void QKeyMapper::handleAutomationMappingSettings(const QkmAutomation::Automation
     if (closing) {
         if (!refreshesOnShow && afterFingerprint != before) { reject(QStringLiteral("editor_draft_changed")); return; }
         if (hasUnsavedSettingChanges() != dirtyBefore) { reject(QStringLiteral("editor_draft_changed")); return; }
+        if (role == QStringLiteral("mapping_sequence_edit")) {
+            restoreAutomationSequenceEditState(false);
+        }
     } else if (refreshesOnShow) {
         if (afterFingerprint.size() != 32 || hasUnsavedSettingChanges() != dirtyBefore) {
             reject(QStringLiteral("editor_draft_changed")); return;
@@ -47777,12 +47830,42 @@ void QKeyMapper::handleAutomationMappingSettings(const QkmAutomation::Automation
     } else if (afterFingerprint != before || hasUnsavedSettingChanges() != dirtyBefore) {
         reject(QStringLiteral("editor_draft_changed")); return;
     }
+    sequenceEditPreviewCommitted = true;
     if (!closing) m_AutomationWindows->rememberEditor(arguments.sourceReference, afterFingerprint, role, bindsConnection ? request.connectionId : QString());
     server.reply(request.connectionId, request.requestId, {{QStringLiteral("target"), windows.page.value(QStringLiteral("target"))},
         {QStringLiteral("role"), role}, {QStringLiteral("presentation"), QStringLiteral("private_background")},
         {QStringLiteral("activation_requested"), false}, {closing ? QStringLiteral("closed") : QStringLiteral("opened"), true},
         {QStringLiteral("source_tab_ref"), arguments.sourceReference}, {QStringLiteral("source_revision"), arguments.sourceRevision},
         {QStringLiteral("source_context"), source.page.value(QStringLiteral("source_snapshot"))}, {QStringLiteral("window"), window}});
+}
+
+int QKeyMapper::automationMainSettingTabIndex(const QString &tabName) const
+{
+    if (!ui || !ui->settingTabWidget) return -1;
+    if (tabName == QStringLiteral("windowinfo")) return ui->settingTabWidget->indexOf(ui->windowinfo);
+    if (tabName == QStringLiteral("general")) return ui->settingTabWidget->indexOf(ui->general);
+    if (tabName == QStringLiteral("mapping")) return ui->settingTabWidget->indexOf(ui->mapping);
+    if (tabName == QStringLiteral("virtual_gamepad")) return ui->settingTabWidget->indexOf(ui->virtual_gamepad);
+    if (tabName == QStringLiteral("gyro2mouse")) return ui->settingTabWidget->indexOf(ui->gyro2mouse);
+    if (tabName == QStringLiteral("multi_input")) return ui->settingTabWidget->indexOf(ui->multi_input);
+    if (tabName == QStringLiteral("forza")) return ui->settingTabWidget->indexOf(ui->forza);
+    return -1;
+}
+
+void QKeyMapper::restoreAutomationMainSettingTab(quint64 expectedToken)
+{
+    m_AutomationMainSettingTabGuard.restore(ui ? ui->settingTabWidget : nullptr, expectedToken);
+}
+
+void QKeyMapper::restoreAutomationSequenceEditState(bool clearIfVisible)
+{
+    if (!m_AutomationSavedSequenceEditState.valid) return;
+    if (m_MappingSequenceEdit && !m_MappingSequenceEdit->isVisible()) {
+        auto saved = std::exchange(m_AutomationSavedSequenceEditState, {});
+        m_MappingSequenceEdit->restoreAutomationPreviewState(saved);
+    } else if (clearIfVisible) {
+        m_AutomationSavedSequenceEditState = {};
+    }
 }
 
 void QKeyMapper::handleAutomationWindowCapture(const QkmAutomation::AutomationRequest &request)
@@ -47801,11 +47884,38 @@ void QKeyMapper::handleAutomationWindowCapture(const QkmAutomation::AutomationRe
             QStringLiteral("Use one supported role, window_ref, source_revision and source_tab_ref; no native target or path is accepted."));
         return;
     }
+    const bool switchMainSettingTab = !arguments.mainSettingTab.isEmpty();
+    if (switchMainSettingTab
+        && (request.scopes & (Read | ShowWindows | CaptureWindows)) != (Read | ShowWindows | CaptureWindows)) {
+        server.replyError(request.connectionId, request.requestId, QStringLiteral("permission_denied"),
+            QStringLiteral("ShowWindows and CaptureWindows permissions are required for main_setting_tab."));
+        return;
+    }
+    if (m_AutomationMainSettingTabGuard.active()) {
+        server.replyError(request.connectionId, request.requestId, QStringLiteral("context_busy"),
+            QStringLiteral("A main setting tab capture is already in progress."));
+        return;
+    }
+    if (switchMainSettingTab && !privateBackgroundDesktopAvailable()) {
+        server.replyError(request.connectionId, request.requestId, QStringLiteral("unsupported_desktop"),
+            QStringLiteral("main_setting_tab capture requires a verified private background desktop."));
+        return;
+    }
+    int targetSettingTabIndex = -1;
+    if (switchMainSettingTab) {
+        targetSettingTabIndex = automationMainSettingTabIndex(arguments.mainSettingTab);
+        if (targetSettingTabIndex < 0) {
+            server.replyError(request.connectionId, request.requestId, QStringLiteral("invalid_arguments"),
+                QStringLiteral("Unsupported main_setting_tab."));
+            return;
+        }
+    }
     const QDeadlineTimer deadline(5000, Qt::PreciseTimer);
-    const auto validate = [this, request, arguments](QPointer<QWidget> &window, QJsonObject &metadata) -> QString {
+    const auto validate = [this, request, arguments, switchMainSettingTab](QPointer<QWidget> &window, QJsonObject &metadata) -> QString {
         auto &current = m_McpControlDialog->server();
         if (!current.isRequestCurrent(request)) return QStringLiteral("request_not_current");
-        if (arguments.role == QStringLiteral("ibinput_settings") && !privateBackgroundDesktopAvailable())
+        if ((arguments.role == QStringLiteral("ibinput_settings") || switchMainSettingTab)
+            && !privateBackgroundDesktopAvailable())
             return QStringLiteral("unsupported_desktop");
         window = m_AutomationWindows ? m_AutomationWindows->resolve(arguments.role, arguments.windowReference,
             current.instanceId(), request.pairId, request.permissionEpoch) : nullptr;
@@ -47815,6 +47925,9 @@ void QKeyMapper::handleAutomationWindowCapture(const QkmAutomation::AutomationRe
         const auto popup = QApplication::activePopupWidget();
         if (QApplication::activeModalWidget() || (popup && !(arguments.role == QStringLiteral("ibinput_settings")
                 && popup == window.data()))) return QStringLiteral("context_busy");
+        if (switchMainSettingTab && (!ui || !ui->settingTabWidget || hasOpenMappingEditor()
+                || !m_KeyMappingDataTable || m_KeyMappingDataTable->hasActiveEditor()))
+            return QStringLiteral("context_busy");
         QString sourceError;
         const QJsonObject snapshot = collectAutomationSourceSnapshot(sourceError);
         if (snapshot.isEmpty()) return sourceError.isEmpty() ? QStringLiteral("context_busy") : sourceError;
@@ -47828,7 +47941,10 @@ void QKeyMapper::handleAutomationWindowCapture(const QkmAutomation::AutomationRe
         if (!selected.value(QStringLiteral("attached_to_ui")).toBool() || sourceTab < 0
             || (arguments.role != QStringLiteral("item_setup") && sourceTab != s_KeyMappingTabWidgetCurrentIndex)
             || (arguments.role == QStringLiteral("item_setup") && sourceTab != m_ItemSetupDialog->getTabIndex())
-            || (arguments.role == QStringLiteral("table_setup") && (!m_TableSetupDialog || sourceTab != m_TableSetupDialog->getTabIndex())))
+            || (arguments.role == QStringLiteral("table_setup") && (!m_TableSetupDialog || sourceTab != m_TableSetupDialog->getTabIndex()))
+            || (arguments.role == QStringLiteral("floating_window_setup")
+                && (!m_TableSetupDialog || !m_TableSetupDialog->m_FloatingWindowSetupDialog
+                    || sourceTab != m_TableSetupDialog->m_FloatingWindowSetupDialog->getTabIndex())))
             return QStringLiteral("stale_source");
         const auto windows = m_AutomationWindows->query(current.instanceId(), request.pairId, request.permissionEpoch,
             {{QStringLiteral("entity"), QStringLiteral("windows")}});
@@ -47839,6 +47955,9 @@ void QKeyMapper::handleAutomationWindowCapture(const QkmAutomation::AutomationRe
             {QStringLiteral("source_tab_ref"), arguments.sourceTabReference},
             {QStringLiteral("source_context"), source.page.value(QStringLiteral("source_snapshot"))},
             {QStringLiteral("presentation"), QStringLiteral("live_qt_client_ui_drafts_may_be_visible")}};
+        if (switchMainSettingTab) {
+            metadata.insert(QStringLiteral("main_setting_tab"), arguments.mainSettingTab);
+        }
         if (arguments.role == QStringLiteral("ibinput_settings")) {
             metadata.insert(QStringLiteral("settings_scope"), QStringLiteral("live_ibinput_preferences_and_passive_status"));
             metadata.insert(QStringLiteral("preferences_revision"), automationIbInputPreferencesRevision());
@@ -47889,9 +48008,34 @@ void QKeyMapper::handleAutomationWindowCapture(const QkmAutomation::AutomationRe
     QJsonObject initialMetadata;
     const QString initialError = validate(initialWindow, initialMetadata);
     if (!initialError.isEmpty()) { reject(initialError); return; }
-    QTimer::singleShot(100, this, [this, request, validate, reject, deadline, initialWindow, initialMetadata]() {
+    const bool dirtyBefore = hasUnsavedSettingChanges();
+    quint64 captureToken = 0;
+    if (switchMainSettingTab) {
+        captureToken = m_AutomationMainSettingTabGuard.begin(ui ? ui->settingTabWidget : nullptr,
+            targetSettingTabIndex, dirtyBefore);
+        if (captureToken == 0) {
+            reject(QStringLiteral("context_busy"));
+            return;
+        }
+    }
+    QTimer::singleShot(100, this, [this, request, validate, reject, deadline, initialWindow, initialMetadata,
+        switchMainSettingTab, targetSettingTabIndex, dirtyBefore, captureToken]() {
+        if (switchMainSettingTab && !m_AutomationMainSettingTabGuard.isCurrent(captureToken)) {
+            return;
+        }
+        const auto restoreGuard = qScopeGuard([this, switchMainSettingTab, captureToken] {
+            if (switchMainSettingTab) restoreAutomationMainSettingTab(captureToken);
+        });
         if (!m_McpControlDialog->server().isRequestCurrent(request)) return;
         if (deadline.hasExpired()) { reject(QStringLiteral("capture_timeout")); return; }
+        if (switchMainSettingTab) {
+            if (!ui || !ui->settingTabWidget || ui->settingTabWidget->currentIndex() != targetSettingTabIndex) {
+                reject(QStringLiteral("stale_window")); return;
+            }
+            if (hasUnsavedSettingChanges() != dirtyBefore) {
+                reject(QStringLiteral("context_busy")); return;
+            }
+        }
         QPointer<QWidget> window;
         QJsonObject metadata;
         QString error = validate(window, metadata);
@@ -47899,6 +48043,14 @@ void QKeyMapper::handleAutomationWindowCapture(const QkmAutomation::AutomationRe
         if (window != initialWindow || metadata != initialMetadata) { reject(QStringLiteral("stale_window")); return; }
         const auto image = captureOwnWindow(window.data(), MaxTransportWindowImageBytes);
         if (!image.ok()) { reject(image.errorCode); return; }
+        if (switchMainSettingTab) {
+            if (!ui || !ui->settingTabWidget || ui->settingTabWidget->currentIndex() != targetSettingTabIndex) {
+                reject(QStringLiteral("stale_window")); return;
+            }
+            if (hasUnsavedSettingChanges() != dirtyBefore) {
+                reject(QStringLiteral("context_busy")); return;
+            }
+        }
         QPointer<QWidget> afterWindow;
         QJsonObject afterMetadata;
         error = validate(afterWindow, afterMetadata);
@@ -47914,6 +48066,10 @@ void QKeyMapper::handleAutomationWindowCapture(const QkmAutomation::AutomationRe
         metadata.insert(QStringLiteral("png_base64"), QString::fromLatin1(image.png.toBase64()));
         if (QJsonDocument(metadata).toJson(QJsonDocument::Compact).size() > MaxFramePayload - 1024) {
             reject(QStringLiteral("result_too_large")); return;
+        }
+        if (switchMainSettingTab) {
+            // Restore original tab before replying so immediate back-to-back captures do not race context_busy.
+            restoreAutomationMainSettingTab(captureToken);
         }
         m_McpControlDialog->server().reply(request.connectionId, request.requestId, metadata);
     });

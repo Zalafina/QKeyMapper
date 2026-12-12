@@ -138,12 +138,28 @@ enum SettingsRole {
     VbuttonPanelSetup,
     #[serde(rename = "gyro2mouse_options")]
     Gyro2mouseOptions,
+    MappingSequenceEdit,
+    FloatingWindowSetup,
 }
 
 impl SettingsRole {
     fn is_default(&self) -> bool {
         matches!(self, Self::MappingAdvanced)
     }
+}
+
+#[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum MainSettingTab {
+    #[serde(rename = "windowinfo")]
+    Windowinfo,
+    General,
+    Mapping,
+    VirtualGamepad,
+    #[serde(rename = "gyro2mouse")]
+    Gyro2mouse,
+    MultiInput,
+    Forza,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -163,6 +179,8 @@ enum CaptureRole {
     VbuttonPanelSetup,
     #[serde(rename = "gyro2mouse_options")]
     Gyro2mouseOptions,
+    MappingSequenceEdit,
+    FloatingWindowSetup,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -1722,6 +1740,8 @@ struct Capture {
     window_ref: String,
     source_revision: String,
     source_tab_ref: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    main_setting_tab: Option<MainSettingTab>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -3320,9 +3340,17 @@ pub fn parse(tool: &str, arguments: Object) -> Result<Object, InvalidMessage> {
         "qkm_close_mapping_settings" => typed(arguments, |v: &CloseSettings| {
             tab_ref(&v.source_tab_ref) && revision(&v.window_ref)
         }),
-        "qkm_capture_window" => typed(arguments, |v: &Capture| {
-            revision(&v.window_ref) && revision(&v.source_revision) && tab_ref(&v.source_tab_ref)
-        }),
+        "qkm_capture_window" => {
+            if arguments.values().any(Value::is_null) {
+                return Err(InvalidMessage);
+            }
+            typed(arguments, |v: &Capture| {
+                revision(&v.window_ref)
+                    && revision(&v.source_revision)
+                    && tab_ref(&v.source_tab_ref)
+                    && (v.main_setting_tab.is_none() || matches!(v.role, CaptureRole::Main))
+            })
+        }
         "qkm_connect" | "qkm_request_pairing" => {
             if arguments.values().any(Value::is_null) {
                 return Err(InvalidMessage);
@@ -3416,6 +3444,8 @@ mod tests {
             "notification_setup",
             "vbutton_panel_setup",
             "gyro2mouse_options",
+            "mapping_sequence_edit",
+            "floating_window_setup",
         ] {
             arguments["window_role"] = role.into();
             assert_eq!(
@@ -3441,9 +3471,58 @@ mod tests {
                 parse("qkm_capture_window", cap.as_object().unwrap().clone()).unwrap()["role"],
                 role
             );
+            let mut non_main_tab = cap.clone();
+            non_main_tab["main_setting_tab"] = "general".into();
+            assert!(
+                parse("qkm_capture_window", non_main_tab.as_object().unwrap().clone()).is_err(),
+                "{role}"
+            );
         }
-        arguments["window_role"] = "mcp_control".into();
-        assert!(parse("qkm_open_mapping_settings", arguments.as_object().unwrap().clone()).is_err());
+        let main_cap_base = json!({
+            "role": "main",
+            "window_ref": "b".repeat(64),
+            "source_revision": "a".repeat(64),
+            "source_tab_ref": format!("{}:source:0", "a".repeat(64)),
+        });
+        let main_without_tab =
+            parse("qkm_capture_window", main_cap_base.as_object().unwrap().clone()).unwrap();
+        assert!(!main_without_tab.contains_key("main_setting_tab"));
+        for tab in [
+            "windowinfo",
+            "general",
+            "mapping",
+            "virtual_gamepad",
+            "gyro2mouse",
+            "multi_input",
+            "forza",
+        ] {
+            let mut with_tab = main_cap_base.clone();
+            with_tab["main_setting_tab"] = tab.into();
+            let parsed =
+                parse("qkm_capture_window", with_tab.as_object().unwrap().clone()).unwrap();
+            assert_eq!(parsed["main_setting_tab"], tab);
+        }
+        for bad_tab in [json!(null), json!("unknown"), json!("Forza"), json!(1)] {
+            let mut with_bad_tab = main_cap_base.clone();
+            with_bad_tab["main_setting_tab"] = bad_tab;
+            assert!(parse("qkm_capture_window", with_bad_tab.as_object().unwrap().clone()).is_err());
+        }
+        for excluded in [
+            "mcp_control",
+            "input_device_list",
+            "point_picker",
+            "key_record",
+            "setting_transfer",
+        ] {
+            arguments["window_role"] = excluded.into();
+            assert!(
+                parse(
+                    "qkm_open_mapping_settings",
+                    arguments.as_object().unwrap().clone()
+                )
+                .is_err()
+            );
+        }
     }
 
     #[test]

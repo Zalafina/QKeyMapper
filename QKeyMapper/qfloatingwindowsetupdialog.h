@@ -24,6 +24,7 @@ public:
     void setUILanguage(int languageindex);
     void resetFontSize(void);
     void setTabIndex(int tabindex);
+    int getTabIndex() const { return m_TabIndex; }
 
 protected:
     bool event(QEvent *event) override;

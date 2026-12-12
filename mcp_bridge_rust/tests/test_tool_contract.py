@@ -1719,15 +1719,27 @@ async def check_contract(exe):
                 ("qkm_capture_window", capture, (
                     {}, {**capture, "role": "other"}, {**capture, "role": "mcp_control"},
                     {**capture, "source_revision": "A" * 64},
-                    {**capture, "window_ref": window[:63]}, {**capture, "path": "capture.png"})),
+                    {**capture, "window_ref": window[:63]}, {**capture, "path": "capture.png"},
+                    {**capture, "main_setting_tab": "forza"},
+                    {**capture, "role": "main", "main_setting_tab": None},
+                    {**capture, "role": "main", "main_setting_tab": "unknown"},
+                    {**capture, "role": "main", "main_setting_tab": "Forza"},
+                    {**capture, "role": "item_setup", "main_setting_tab": "general"})),
             ):
                 for arguments in invalids:
                     denied = await client.call_tool(name, arguments)
                     assert denied.is_error is True and denied.structured_content is None, (mode, name, arguments)
                 expect_not_connected(await client.call_tool(name, valid))
+            for tab_name in (
+                "windowinfo", "general", "mapping", "virtual_gamepad",
+                "gyro2mouse", "multi_input", "forza",
+            ):
+                expect_not_connected(await client.call_tool(
+                    "qkm_capture_window", {**capture, "role": "main", "main_setting_tab": tab_name}))
             for role in (
                 "general_advanced", "macro_list", "ignore_rules", "table_setup",
                 "tray_icon_select", "notification_setup", "vbutton_panel_setup", "gyro2mouse_options",
+                "mapping_sequence_edit", "floating_window_setup",
             ):
                 expect_not_connected(await client.call_tool("qkm_query", {"entity": "windows", "window_role": role}))
                 expect_not_connected(await client.call_tool("qkm_open_mapping_settings", {**settings, "window_role": role}))

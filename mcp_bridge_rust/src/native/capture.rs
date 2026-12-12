@@ -42,8 +42,22 @@ fn validate(value: &Value, discovery: &Discovery, arguments: &Object) -> Option<
         "png_base64",
     ];
     match role {
-        "main" => {}
-        "item_setup" => names.push("edit_target"),
+        "main" => {
+            if let Some(requested_tab) = arguments.get("main_setting_tab") {
+                if !requested_tab.is_string()
+                    || value.get("main_setting_tab") != Some(requested_tab)
+                {
+                    return None;
+                }
+                names.push("main_setting_tab");
+            }
+        }
+        "item_setup" => {
+            if arguments.contains_key("main_setting_tab") {
+                return None;
+            }
+            names.push("edit_target");
+        }
         "mapping_advanced"
         | "ibinput_settings"
         | "general_advanced"
@@ -53,7 +67,12 @@ fn validate(value: &Value, discovery: &Discovery, arguments: &Object) -> Option<
         | "tray_icon_select"
         | "notification_setup"
         | "vbutton_panel_setup"
-        | "gyro2mouse_options" => {
+        | "gyro2mouse_options"
+        | "mapping_sequence_edit"
+        | "floating_window_setup" => {
+            if arguments.contains_key("main_setting_tab") {
+                return None;
+            }
             names.push("settings_scope");
             let expected = if role == "ibinput_settings" {
                 names.push("preferences_revision");
@@ -302,6 +321,8 @@ mod tests {
             "notification_setup",
             "vbutton_panel_setup",
             "gyro2mouse_options",
+            "mapping_sequence_edit",
+            "floating_window_setup",
         ] {
             args.insert("role".into(), role.into());
             let mut changed = value.clone();
@@ -325,6 +346,24 @@ mod tests {
                 }
             }
             assert!(validate(&changed, &target, &args).is_some(), "{role}");
+            let mut bad_args = args.clone();
+            bad_args.insert("main_setting_tab".into(), "forza".into());
+            assert!(validate(&changed, &target, &bad_args).is_none(), "{role}");
         }
+
+        // Verify main_setting_tab strict response matching when role == "main".
+        let mut unexpected_tab = value.clone();
+        unexpected_tab["main_setting_tab"] = "forza".into();
+        assert!(validate(&unexpected_tab, &target, arguments).is_none());
+
+        let mut tab_args = arguments.clone();
+        tab_args.insert("main_setting_tab".into(), "forza".into());
+        assert!(validate(&value, &target, &tab_args).is_none());
+        let mut mismatched_tab = value.clone();
+        mismatched_tab["main_setting_tab"] = "general".into();
+        assert!(validate(&mismatched_tab, &target, &tab_args).is_none());
+        let mut matched_tab = value.clone();
+        matched_tab["main_setting_tab"] = "forza".into();
+        assert!(validate(&matched_tab, &target, &tab_args).is_some());
     }
 }

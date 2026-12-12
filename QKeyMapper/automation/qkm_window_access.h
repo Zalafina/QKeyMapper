@@ -63,9 +63,10 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
+    static constexpr int RoleCount = 14;
     QJsonObject describe(int index, const QString &instance, const QString &pairId, quint64 permissionEpoch) const;
-    std::array<QPointer<QWidget>, 12> m_windows;
-    std::array<quint64, 12> m_generations{{1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}};
+    std::array<QPointer<QWidget>, RoleCount> m_windows;
+    std::array<quint64, RoleCount> m_generations{{1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}};
     QString m_editorSourceReference;
     QByteArray m_editorDraftFingerprint;
     QString m_editorConnection;

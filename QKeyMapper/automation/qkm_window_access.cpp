@@ -41,8 +41,11 @@ const char *const Roles[] = {
     "notification_setup",
     "vbutton_panel_setup",
     "gyro2mouse_options",
+    "mapping_sequence_edit",
+    "floating_window_setup",
 };
 constexpr int RoleCount = int(sizeof(Roles) / sizeof(Roles[0]));
+static_assert(RoleCount == 14, "Roles table must stay aligned with WindowAccess::RoleCount");
 constexpr int FirstSettingsRoleIndex = 2;
 
 int settingsRoleIndex(const QString &role)
@@ -282,8 +285,19 @@ WindowAccess::WindowAccess(QWidget *main, QWidget *itemSetup, QWidget *mappingAd
 void WindowAccess::trackSettingsWindow(const QString &role, QWidget *window)
 {
     const int index = settingsRoleIndex(role);
+    const auto *root = qobject_cast<const QWidget *>(parent());
+    bool ownedDescendant = false;
+    if (root && window && window != root) {
+        for (const QWidget *ancestor = window->parentWidget(); ancestor; ancestor = ancestor->parentWidget()) {
+            if (ancestor == root) {
+                ownedDescendant = true;
+                break;
+            }
+        }
+    }
     if (!guiThread() || index < FirstSettingsRoleIndex || !window || window->thread() != qApp->thread()
-        || window->parentWidget() != parent() || m_windows[size_t(index)] == window) return;
+        || !window->isWindow() || !ownedDescendant
+        || m_windows[size_t(index)] == window) return;
     if (m_windows[size_t(index)]) m_windows[size_t(index)]->removeEventFilter(this);
     m_windows[size_t(index)] = window;
     if (m_generations[size_t(index)] != (std::numeric_limits<quint64>::max)()) ++m_generations[size_t(index)];

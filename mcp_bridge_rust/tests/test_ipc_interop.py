@@ -83,7 +83,7 @@ async def read_mapping_help(client, fixture):
     assert "post_stop_chaining_argument" not in wf_by_id["run_and_stop_lifecycle"]["stop_tool"]
     assert wf_by_id["run_and_stop_lifecycle"]["post_stop_preview_chaining"]["consumer_tool"] == "qkm_preview_changes"
     assert "disk_ini_writes_disabled_in_demo" not in wf_by_id["demo_mode_differences"]
-    assert len(wf_by_id["window_observation_and_capture"]["explicit_settings_window_roles"]) == 10
+    assert len(wf_by_id["window_observation_and_capture"]["explicit_settings_window_roles"]) == 12
 
     diag_p1 = (await call(client, "qkm_get_help", {"topic": "diagnostics_and_ibinput", "offset": 0, "limit": 2}))["result"]
     assert diag_p1["total"] == 4 and len(diag_p1["items"]) == 2 and diag_p1["next_offset"] == 2
