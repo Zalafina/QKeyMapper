@@ -1424,6 +1424,9 @@ signals:
 public:
     struct GamepadRuntimeConfig {
         bool acceptVirtualGamepadInput = false;
+        int mouseXSpeed = QKeyMapperConstants::MOUSE_SPEED_DEFAULT;
+        int mouseYSpeed = QKeyMapperConstants::MOUSE_SPEED_DEFAULT;
+        int mousePollingInterval = QKeyMapperConstants::MOUSE_POLLING_INTERNAL_DEFAULT;
         int gyro2MouseXSource = QKeyMapperConstants::GYRO2MOUSE_MOUSE_X_INPUT_SOURCE_DEFAULT;
         int gyro2MouseYSource = QKeyMapperConstants::GYRO2MOUSE_MOUSE_Y_INPUT_SOURCE_DEFAULT;
         bool gyro2MouseXRevert = false;
@@ -1456,6 +1459,7 @@ public:
 
     void updateGamepadRuntimeConfig(const GamepadRuntimeConfig &config);
     GamepadRuntimeConfig gamepadRuntimeConfigSnapshot() const;
+    size_t gamepadMotionStateBucketCount() const { return m_gamepadMotionStateMap.bucket_count(); }
     static bool computeSafeSensorDeltaSeconds(quint64 currentTimestampNs, quint64 &lastTimestampNsInOut, float &deltaSecondsOut);
 
 public slots:
@@ -1532,8 +1536,10 @@ private:
     bool handleGamepadTouchpadGesture(const QkmGamepadTouchpadEvent &e);
     bool dispatchTouchpadDerivedKey(const QString &keycodeString, int keyupdown, const QkmGamepadDevice &joystick);
     void clearGamepadTouchpadRuntimeState(void);
-    void trackAndDispatchDeviceKey(const QkmGamepadDevice &device, const QString &baseKey, int keyupdown);
-    void releaseTrackedGamepadInputsForDevice(const QkmGamepadDevice &device);
+    void applyAcceptVirtualGamepadInputTransition(bool acceptVirtual);
+    bool isSourceHoldingLogicalKey(quint64 sourceKey, const QString &logicalKey) const;
+    void trackAndDispatchSourceKey(const QkmGamepadDevice &device, quint64 sourceKey, const QString &baseKey, int keyupdown);
+    void releaseTrackedGamepadInputsForDevice(const QkmGamepadDevice &device, bool removeActiveDevice = true);
     void releaseAllTrackedGamepadInputs(void);
     void clearAllTrackedGamepadInputBookkeeping(void);
     void resetGamepadMotionState(quint32 instanceId);
@@ -1931,13 +1937,15 @@ private:
 
     QkmGamepadManager *m_gamepadManager = Q_NULLPTR;
     bool m_guiFrontendReady = false;
+    bool m_workerAcceptVirtualGamepadInput = false;
     mutable QMutex m_gamepadConfigMutex;
     GamepadRuntimeConfig m_gamepadRuntimeConfig;
     QHash<quint32, QkmGamepadDevice> m_activeGamepadDevices;
     QHash<quint64, QStringList> m_devicePovPressedDirections;
-    QHash<quint32, QHash<QString, QString>> m_deviceHeldLogicalKeys;
-    QHash<QString, QSet<quint32>> m_logicalKeyHolders;
+    QHash<quint64, QHash<QString, QString>> m_sourceHeldLogicalKeys;
+    QHash<QString, QSet<quint64>> m_logicalKeyHolders;
     QHash<quint32, QSet<int>> m_deviceNonNeutralAxes;
+    QHash<quint32, Joystick_AxisState> m_deviceAxisStateMap;
     std::unordered_map<quint32, std::unique_ptr<GamepadMotionRuntimeState>> m_gamepadMotionStateMap;
     bool m_gamepadMotionAutoCalibrationEnabled = true;
     float m_gamepadMotionGyroThreshold = 0.36f;

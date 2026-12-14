@@ -13352,6 +13352,9 @@ void QKeyMapper::syncGamepadRuntimeConfigToWorker(void)
     QKeyMapper_Worker::GamepadRuntimeConfig config;
     if (m_MappingAdvancedDialog != Q_NULLPTR) {
         config.acceptVirtualGamepadInput = m_MappingAdvancedDialog->getAcceptVirtualGamepadInput();
+        config.mouseXSpeed = m_MappingAdvancedDialog->getMouseXSpeed();
+        config.mouseYSpeed = m_MappingAdvancedDialog->getMouseYSpeed();
+        config.mousePollingInterval = m_MappingAdvancedDialog->getMousePollingInterval();
         config.touchpadXSpeed = m_MappingAdvancedDialog->getGamepadTouchpadXSpeed();
         config.touchpadYSpeed = m_MappingAdvancedDialog->getGamepadTouchpadYSpeed();
         config.touchpadInvertX = m_MappingAdvancedDialog->getGamepadTouchpadInvertX();
@@ -30442,6 +30445,7 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
         m_MappingAdvancedDialog->setCommonMappingTableEnabled(MAPPINGTABLE_COMMON_ENABLED_DEFAULT);
     }
     m_MappingAdvancedDialog->blockSignals(false);
+    syncGamepadRuntimeConfigToWorker();
 
     // Load standalone common mapping data backup (survives tab detach)
     {
@@ -30816,6 +30820,7 @@ void QKeyMapper::loadEmptyMapSetting()
     m_MappingAdvancedDialog->setCustomNotificationPosition(ui->notificationComboBox->currentIndex());
     m_MappingAdvancedDialog->setCustomNotificationEnabled(false);
     m_MappingAdvancedDialog->blockSignals(false);
+    syncGamepadRuntimeConfigToWorker();
     m_CustomNotificationStyleInitialized = false;
     if (m_CustomNotificationSetupDialog != Q_NULLPTR && m_NotificationSetupDialog != Q_NULLPTR) {
         m_CustomNotificationSetupDialog->loadNotificationSettings(m_NotificationSetupDialog->getNotificationSettings());

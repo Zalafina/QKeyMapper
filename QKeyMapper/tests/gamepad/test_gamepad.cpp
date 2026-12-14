@@ -143,9 +143,10 @@ void testSensorTimestampSafetyAndIsolation()
     worker->onJoystickAdded(devA);
     worker->onJoystickAdded(devB);
 
-    // Run >2.5s of samples at 4ms (650 samples) across two alternating devices + extra devices
-    // to force container rehashing and exercise GamepadMotion auto-calibration stillness paths under ASan.
-    for (int i = 0; i < 650; ++i) {
+    // Prime devA and devB first so they occupy initial buckets, then insert simultaneously live
+    // extra devices until bucket_count() strictly increases (proving real unordered_map rehash),
+    // and continue driving >2.5s of stillness calibration on devA/devB AFTER rehash under ASan.
+    for (int i = 0; i < 4; ++i) {
         QkmGamepadSensorEvent evA{};
         evA.device = devA;
         evA.sensorType = QkmGamepadSensorType::Gyro;
@@ -163,9 +164,12 @@ void testSensorTimestampSafetyAndIsolation()
         worker->onJoystickSensorEvent(evB);
     }
 
-    for (quint32 extraId = 300U; extraId < 320U; ++extraId) {
+    const size_t bucketsBefore = worker->gamepadMotionStateBucketCount();
+    QList<QkmGamepadDevice> extraLiveDevices;
+    for (quint32 extraId = 300U; extraId < 364U; ++extraId) {
         QkmGamepadDevice extra = devA;
         extra.instanceId = extraId;
+        extraLiveDevices.append(extra);
         QkmGamepadSensorEvent evExtra{};
         evExtra.device = extra;
         evExtra.sensorType = QkmGamepadSensorType::Gyro;
@@ -175,9 +179,34 @@ void testSensorTimestampSafetyAndIsolation()
         worker->onJoystickSensorEvent(evExtra);
         evExtra.timestampNs = 2004000000ULL;
         worker->onJoystickSensorEvent(evExtra);
-        worker->onJoystickRemoved(extra);
+    }
+    const size_t bucketsAfter = worker->gamepadMotionStateBucketCount();
+    std::printf("[SensorRehash] m_gamepadMotionStateMap buckets: %zu -> %zu (live extra=%lld)\n",
+                bucketsBefore, bucketsAfter, static_cast<long long>(extraLiveDevices.size()));
+    CHECK(bucketsAfter > bucketsBefore);
+
+    // Continue driving devA & devB for >2.5s AFTER rehash to prove internal GamepadMotion pointers survive rehash.
+    for (int i = 4; i < 654; ++i) {
+        QkmGamepadSensorEvent evA{};
+        evA.device = devA;
+        evA.sensorType = QkmGamepadSensorType::Gyro;
+        evA.gyroY = 0.05f;
+        evA.accelZ = 1.0f;
+        evA.timestampNs = 1000000000ULL + static_cast<quint64>(i) * 4000000ULL;
+        worker->onJoystickSensorEvent(evA);
+
+        QkmGamepadSensorEvent evB{};
+        evB.device = devB;
+        evB.sensorType = QkmGamepadSensorType::Gyro;
+        evB.gyroY = -0.05f;
+        evB.accelZ = 1.0f;
+        evB.timestampNs = 50000000000ULL + static_cast<quint64>(i) * 4000000ULL;
+        worker->onJoystickSensorEvent(evB);
     }
 
+    for (const QkmGamepadDevice &extra : std::as_const(extraLiveDevices)) {
+        worker->onJoystickRemoved(extra);
+    }
     worker->onJoystickRemoved(devA);
     worker->onJoystickRemoved(devB);
 }
@@ -240,7 +269,8 @@ void testRawJoystickPovAntiStuckAndMultiDevice()
     CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-DPad-Down")));
     worker->onJoystickRemoved(rawA);
 
-    // Case 5: non-contiguous player indices P0 and P2 + unplug while holding button & stick axis.
+    // Case 5: non-contiguous player indices P0 and P2 + unplug while holding button & stick axis,
+    // verifying BOTH suffixed pressedRealKeysList AND stripped pressedRealKeysListRemoveMultiInput (A2-2).
     QkmGamepadDevice pad0;
     pad0.instanceId = 601U;
     pad0.playerIndex = 0;
@@ -260,16 +290,129 @@ void testRawJoystickPovAntiStuckAndMultiDevice()
     worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_LS_HORIZONTAL, -1.0, GameControllerEvent, pad2});
     CHECK(QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key1(A/\u00D7)@0")));
     CHECK(QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key1(A/\u00D7)@2")));
+    CHECK(QKeyMapper_Worker::getPressedRealKeysListRemoveMultiInputSnapshot().contains(QStringLiteral("Joy-Key1(A/\u00D7)")));
     CHECK(QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-LS-Left@2")));
 
-    // Unplug P2 -> P2 button & stick key release, P0 remains untouched!
+    // Unplug P2 -> P2 button & stick key release, P0 suffixed AND stripped aggregate view remain held!
     worker->onJoystickRemoved(pad2);
     CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key1(A/\u00D7)@2")));
     CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-LS-Left@2")));
     CHECK(QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key1(A/\u00D7)@0")));
+    CHECK(QKeyMapper_Worker::getPressedRealKeysListRemoveMultiInputSnapshot().contains(QStringLiteral("Joy-Key1(A/\u00D7)")));
 
     worker->onJoystickRemoved(pad0);
     CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key1(A/\u00D7)@0")));
+    CHECK(!QKeyMapper_Worker::getPressedRealKeysListRemoveMultiInputSnapshot().contains(QStringLiteral("Joy-Key1(A/\u00D7)")));
+
+    // Case 6 (A2-1): Same raw device holding hat 0 Up AND hat 1 Up simultaneously; releasing hat 0 keeps Up held.
+    worker->onJoystickAdded(rawA);
+    worker->onJoystickPOVEvent(QkmGamepadPOVEvent{0, JOYSTICK_POV_ANGLE_UP, rawA});
+    worker->onJoystickPOVEvent(QkmGamepadPOVEvent{1, JOYSTICK_POV_ANGLE_UP, rawA});
+    CHECK(QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-DPad-Up")));
+    worker->onJoystickPOVEvent(QkmGamepadPOVEvent{0, JOYSTICK_POV_ANGLE_RELEASE, rawA});
+    CHECK(QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-DPad-Up")));
+    worker->onJoystickPOVEvent(QkmGamepadPOVEvent{1, JOYSTICK_POV_ANGLE_RELEASE, rawA});
+    CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-DPad-Up")));
+    // Unmatched button Up for an unheld button must remain a safe no-op.
+    worker->onJoystickButtonEvent(QkmGamepadButtonEvent{3, false, JoystickEvent, rawA});
+    CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key4(Y/\u25B3)")));
+    worker->onJoystickRemoved(rawA);
+
+    // Case 7 (A2-3): Two playerIndex == -1 raw devices holding Left Stick Left and LT trigger simultaneously.
+    worker->onJoystickAdded(rawA);
+    worker->onJoystickAdded(rawB);
+    worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_LS_HORIZONTAL, -1.0, JoystickEvent, rawA});
+    worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_LS_HORIZONTAL, -1.0, JoystickEvent, rawB});
+    worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_LT_BUTTON, 1.0, JoystickEvent, rawA});
+    worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_LT_BUTTON, 1.0, JoystickEvent, rawB});
+    CHECK(QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-LS-Left")));
+    CHECK(QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key11(LT)")));
+
+    // Recenter rawA -> rawB still holds LS-Left and LT!
+    worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_LS_HORIZONTAL, 0.0, JoystickEvent, rawA});
+    worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_LT_BUTTON, -1.0, JoystickEvent, rawA});
+    CHECK(QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-LS-Left")));
+    CHECK(QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key11(LT)")));
+
+    // Re-push rawA and unplug rawA while holding -> rawB STILL holds LS-Left and LT!
+    worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_LS_HORIZONTAL, -1.0, JoystickEvent, rawA});
+    worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_LT_BUTTON, 1.0, JoystickEvent, rawA});
+    worker->onJoystickRemoved(rawA);
+    CHECK(QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-LS-Left")));
+    CHECK(QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key11(LT)")));
+
+    // Transition rawB LT Heavy -> Light -> Released, and unplug rawB while holding LS-Left.
+    worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_LT_BUTTON, -0.2, JoystickEvent, rawB});
+    CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key11(LT)")));
+    CHECK(QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key11(LT)_Light")));
+    worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_LT_BUTTON, -1.0, JoystickEvent, rawB});
+    CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key11(LT)_Light")));
+    worker->onJoystickRemoved(rawB);
+    CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-LS-Left")));
+
+    // Case 8 (A1 + A5): Disabling acceptVirtualGamepadInput releases blacklisted device held states without
+    // harming other devices, next press after re-enable is visible, and Joy2Mouse config fields sync cleanly.
+    QKeyMapper_Worker::GamepadRuntimeConfig cfg;
+    cfg.acceptVirtualGamepadInput = true;
+    cfg.mouseXSpeed = 12;
+    cfg.mouseYSpeed = 18;
+    cfg.mousePollingInterval = 5;
+    worker->updateGamepadRuntimeConfig(cfg);
+    {
+        const QKeyMapper_Worker::GamepadRuntimeConfig snap = worker->gamepadRuntimeConfigSnapshot();
+        CHECK(snap.acceptVirtualGamepadInput);
+        CHECK(snap.mouseXSpeed == 12);
+        CHECK(snap.mouseYSpeed == 18);
+        CHECK(snap.mousePollingInterval == 5);
+    }
+
+    QkmGamepadDevice virtDs4;
+    virtDs4.instanceId = 701U;
+    virtDs4.playerIndex = -1;
+    virtDs4.isGamepad = true;
+    virtDs4.blacklisted = true;
+    virtDs4.name = QStringLiteral("VirtualDS4");
+
+    QkmGamepadDevice physPad;
+    physPad.instanceId = 702U;
+    physPad.playerIndex = -1;
+    physPad.isGamepad = true;
+    physPad.blacklisted = false;
+    physPad.name = QStringLiteral("PhysicalPad");
+
+    worker->onJoystickAdded(virtDs4);
+    worker->onJoystickAdded(physPad);
+    worker->onJoystickButtonEvent(QkmGamepadButtonEvent{0, true, GameControllerEvent, virtDs4});
+    worker->onJoystickButtonEvent(QkmGamepadButtonEvent{1, true, GameControllerEvent, virtDs4});
+    worker->onJoystickButtonEvent(QkmGamepadButtonEvent{1, true, GameControllerEvent, physPad});
+    worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_LS_HORIZONTAL, -1.0, GameControllerEvent, virtDs4});
+    CHECK(QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key1(A/\u00D7)")));
+    CHECK(QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key2(B/\u25CB)")));
+    CHECK(QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-LS-Left")));
+
+    // Disable virtual gamepad acceptance while buttons & stick are held.
+    cfg.acceptVirtualGamepadInput = false;
+    worker->updateGamepadRuntimeConfig(cfg);
+    // virtDs4 exclusive keys & stick must be released immediately; shared key B held by physPad stays held!
+    CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key1(A/\u00D7)")));
+    CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-LS-Left")));
+    CHECK(QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key2(B/\u25CB)")));
+
+    // Release on virtDs4 while muted (ignored), then re-enable and press A again -> MUST be visible!
+    worker->onJoystickButtonEvent(QkmGamepadButtonEvent{0, false, GameControllerEvent, virtDs4});
+    cfg.acceptVirtualGamepadInput = true;
+    worker->updateGamepadRuntimeConfig(cfg);
+    worker->onJoystickButtonEvent(QkmGamepadButtonEvent{0, true, GameControllerEvent, virtDs4});
+    CHECK(QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key1(A/\u00D7)")));
+    worker->onJoystickButtonEvent(QkmGamepadButtonEvent{0, false, GameControllerEvent, virtDs4});
+    CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key1(A/\u00D7)")));
+
+    // Clean up both devices and restore default acceptVirtualGamepadInput = false.
+    worker->onJoystickRemoved(physPad);
+    CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key2(B/\u25CB)")));
+    worker->onJoystickRemoved(virtDs4);
+    cfg.acceptVirtualGamepadInput = false;
+    worker->updateGamepadRuntimeConfig(cfg);
 }
 
 void testSdl3VirtualGamepadAndBacklogAndAsan()
@@ -463,6 +606,73 @@ void testSdl3VirtualGamepadAndBacklogAndAsan()
         }
         CHECK(manager.currentPollIntervalMs() == (hadHostDevices ? 10 : 50));
 
+        // A3 regression: backlog + expired 500ms reconcile deadline + tail Down/Up/Removed.
+        // Reconcile MUST defer while backlog remains so tail Down, Up, Removed arrive in exact order once each.
+        {
+            const SDL_JoystickID bid = SDL_AttachVirtualJoystick(&desc);
+            const quint32 bidU32 = static_cast<quint32>(bid);
+            CHECK(bid != 0);
+            manager.pollNow();
+
+            // Wait past the 500ms reconcile interval so the next poll marks reconcile pending.
+            QThread::msleep(520);
+
+            QStringList orderedEvents;
+            const QMetaObject::Connection cBtn = QObject::connect(
+                &manager, &QkmGamepadManager::buttonEvent, &manager,
+                [&orderedEvents, bidU32](const QkmGamepadButtonEvent &e) {
+                    if (e.device.instanceId == bidU32 && e.button == 0) {
+                        orderedEvents.append(e.pressed ? QStringLiteral("DOWN") : QStringLiteral("UP"));
+                    }
+                },
+                Qt::DirectConnection);
+            const QMetaObject::Connection cRem = QObject::connect(
+                &manager, &QkmGamepadManager::deviceRemoved, &manager,
+                [&orderedEvents, bidU32](const QkmGamepadDevice &d) {
+                    if (d.instanceId == bidU32) {
+                        orderedEvents.append(QStringLiteral("REMOVED"));
+                    }
+                },
+                Qt::DirectConnection);
+
+            // Queue 520 filler axis events (> kMaxEventsPerPoll=512), then tail Down -> Up -> Detach.
+            for (int i = 0; i < 520; ++i) {
+                SDL_Event filler{};
+                filler.type = SDL_EVENT_GAMEPAD_AXIS_MOTION;
+                filler.gaxis.which = bid;
+                filler.gaxis.axis = static_cast<Uint8>(SDL_GAMEPAD_AXIS_LEFTX);
+                filler.gaxis.value = static_cast<Sint16>((i % 2 == 0) ? 1000 : 2000);
+                CHECK(SDL_PushEvent(&filler));
+            }
+            SDL_Event tailDown{};
+            tailDown.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+            tailDown.gbutton.which = bid;
+            tailDown.gbutton.button = SDL_GAMEPAD_BUTTON_SOUTH;
+            tailDown.gbutton.down = true;
+            SDL_Event tailUp = tailDown;
+            tailUp.type = SDL_EVENT_GAMEPAD_BUTTON_UP;
+            tailUp.gbutton.down = false;
+            CHECK(SDL_PushEvent(&tailDown));
+            CHECK(SDL_PushEvent(&tailUp));
+            CHECK(SDL_DetachVirtualJoystick(bid));
+
+            // Poll 1: hits 512 budget; reconcile must be deferred so bid stays open and orderedEvents is still empty.
+            manager.pollNow();
+            CHECK(orderedEvents.isEmpty());
+
+            // Poll 2: drains tail Down, Up, Removed in exact order, then executes deferred reconcile (no duplicate Removed).
+            manager.pollNow();
+            CHECK(orderedEvents.size() == 3);
+            if (orderedEvents.size() == 3) {
+                CHECK(orderedEvents.at(0) == QStringLiteral("DOWN"));
+                CHECK(orderedEvents.at(1) == QStringLiteral("UP"));
+                CHECK(orderedEvents.at(2) == QStringLiteral("REMOVED"));
+            }
+
+            QObject::disconnect(cBtn);
+            QObject::disconnect(cRem);
+        }
+
         // Rapid attach/detach stress loop (ASan lifetime & leak coverage).
         for (int cycle = 0; cycle < 30; ++cycle) {
             const SDL_JoystickID cid = SDL_AttachVirtualJoystick(&desc);
@@ -642,6 +852,13 @@ void testViGEmRealDriverE2E(const QString &feederExePath, const QString &rawInpu
     }, Qt::BlockingQueuedConnection);
     CHECK(managerPtr != nullptr);
 
+    auto syncAcceptVirtualGamepadInput = [worker, &runtimeCfg](bool acceptVirtual) {
+        runtimeCfg.acceptVirtualGamepadInput = acceptVirtual;
+        worker->updateGamepadRuntimeConfig(runtimeCfg);
+        // Barrier ensures the queued worker-thread transition has run before submitting the next ViGEm report.
+        QMetaObject::invokeMethod(worker, []() {}, Qt::BlockingQueuedConnection);
+    };
+
     // Record any pre-existing host controller instance IDs before attaching ViGEm devices.
     QSet<quint32> baselineIds;
     {
@@ -694,9 +911,7 @@ void testViGEmRealDriverE2E(const QString &feederExePath, const QString &rawInpu
 
     // Scenario 1: QKeyMapper-signature ViGEm X360 (0x045E / 0xABCD) anti-feedback & VID/PID propagation check.
     {
-        runtimeCfg.acceptVirtualGamepadInput = false;
-        worker->updateGamepadRuntimeConfig(runtimeCfg);
-        waitForCondition([&]() { return false; }, 50);
+        syncAcceptVirtualGamepadInput(false);
 
         const QString attachReply = feeder.sendCommand(QStringLiteral("ATTACH_X360 x_qkm 0x045E 0xABCD"));
         std::printf("[ViGEmE2E] X360(QKM-PID) attach: %s\n", qPrintable(attachReply));
@@ -728,9 +943,7 @@ void testViGEmRealDriverE2E(const QString &feederExePath, const QString &rawInpu
 
     // Scenario 2: Standard Xbox 360 (0x045E / 0x028E, non-blacklisted) full buttons, D-Pad, stick, triggers & hold-unplug.
     {
-        runtimeCfg.acceptVirtualGamepadInput = false;
-        worker->updateGamepadRuntimeConfig(runtimeCfg);
-        waitForCondition([&]() { return false; }, 50);
+        syncAcceptVirtualGamepadInput(false);
 
         const QString attachReply = feeder.sendCommand(QStringLiteral("ATTACH_X360 x1"));
         std::printf("[ViGEmE2E] X360(std) attach: %s\n", qPrintable(attachReply));
@@ -805,11 +1018,9 @@ void testViGEmRealDriverE2E(const QString &feederExePath, const QString &rawInpu
         }
     }
 
-    // Scenario 3: Default ViGEm DS4 (0x054C / 0x05C4) anti-feedback blacklist + buttons/D-Pad/stick/triggers + hold-unplug.
+    // Scenario 3: Default ViGEm DS4 (0x054C / 0x05C4) anti-feedback blacklist + runtime-disable release + hold-unplug.
     {
-        runtimeCfg.acceptVirtualGamepadInput = false;
-        worker->updateGamepadRuntimeConfig(runtimeCfg);
-        waitForCondition([&]() { return false; }, 50);
+        syncAcceptVirtualGamepadInput(false);
 
         const QString attachReply = feeder.sendCommand(QStringLiteral("ATTACH_DS4 d1"));
         std::printf("[ViGEmE2E] DS4(v1) attach: %s\n", qPrintable(attachReply));
@@ -844,9 +1055,7 @@ void testViGEmRealDriverE2E(const QString &feederExePath, const QString &rawInpu
             CHECK(feeder.sendCommand(QStringLiteral("DS4_REPORT d1 0x0000 0 8 0 0 128 128 128 128")) == QStringLiteral("OK"));
             waitForCondition([&]() { return false; }, 60);
 
-            runtimeCfg.acceptVirtualGamepadInput = true;
-            worker->updateGamepadRuntimeConfig(runtimeCfg);
-            waitForCondition([&]() { return false; }, 60);
+            syncAcceptVirtualGamepadInput(true);
 
             // DS4 Cross/Circle/Square/Triangle (0x00F0) + DPad South (4) + RT=255 + LX=255
             CHECK(feeder.sendCommand(QStringLiteral("DS4_REPORT d1 0x00F0 0 4 0 255 255 128 128 128")) == QStringLiteral("OK"));
@@ -857,7 +1066,20 @@ void testViGEmRealDriverE2E(const QString &feederExePath, const QString &rawInpu
                     && keys.contains(keyDown) && keys.contains(keyLsRight) && keys.contains(keyRT);
             }, 2000));
 
-            // Hold Cross + DPad-Down and unplug DS4 without releasing.
+            // A1 live E2E: disabling acceptVirtualGamepadInput while blacklisted DS4 holds keys/axes releases all immediately.
+            syncAcceptVirtualGamepadInput(false);
+            CHECK(waitForCondition([&]() {
+                const QStringList keys = QKeyMapper_Worker::getPressedRealKeysListSnapshot();
+                return !keys.contains(keyCross) && !keys.contains(keyCircle)
+                    && !keys.contains(keySquare) && !keys.contains(keyTriangle)
+                    && !keys.contains(keyDown) && !keys.contains(keyLsRight) && !keys.contains(keyRT);
+            }, 2000));
+
+            // Return DS4 to neutral while muted, re-enable, then hold Cross + DPad-Down and unplug without releasing.
+            CHECK(feeder.sendCommand(QStringLiteral("DS4_REPORT d1 0x0000 0 8 0 0 128 128 128 128")) == QStringLiteral("OK"));
+            waitForCondition([&]() { return false; }, 120);
+            syncAcceptVirtualGamepadInput(true);
+
             CHECK(feeder.sendCommand(QStringLiteral("DS4_REPORT d1 0x0020 0 4 0 0 128 128 128 128")) == QStringLiteral("OK"));
             CHECK(waitForCondition([&]() {
                 const QStringList keys = QKeyMapper_Worker::getPressedRealKeysListSnapshot();
@@ -877,9 +1099,7 @@ void testViGEmRealDriverE2E(const QString &feederExePath, const QString &rawInpu
 
     // Scenario 4: Non-blacklisted DS4 v2 PID (0x054C / 0x09CC) real HIDAPI Gyro/Accel + Touchpad probe.
     {
-        runtimeCfg.acceptVirtualGamepadInput = false;
-        worker->updateGamepadRuntimeConfig(runtimeCfg);
-        waitForCondition([&]() { return false; }, 50);
+        syncAcceptVirtualGamepadInput(false);
 
         const QString attachReply = feeder.sendCommand(QStringLiteral("ATTACH_DS4 d2 0x054C 0x09CC"));
         std::printf("[ViGEmE2E] DS4(v2) attach: %s\n", qPrintable(attachReply));
@@ -932,8 +1152,7 @@ void testViGEmRealDriverE2E(const QString &feederExePath, const QString &rawInpu
 
     // Scenario 5: Multi-device coexistence (X360 0x045E/0x028E + DS4 0x054C/0x05C4 simultaneously).
     {
-        runtimeCfg.acceptVirtualGamepadInput = true;
-        worker->updateGamepadRuntimeConfig(runtimeCfg);
+        syncAcceptVirtualGamepadInput(true);
         CHECK(feeder.sendCommand(QStringLiteral("ATTACH_X360 mx")) == QStringLiteral("OK ATTACHED mx x360 0x045E 0x028E"));
         CHECK(feeder.sendCommand(QStringLiteral("ATTACH_DS4 md")) == QStringLiteral("OK ATTACHED md ds4 0x054C 0x05C4"));
 
@@ -947,7 +1166,11 @@ void testViGEmRealDriverE2E(const QString &feederExePath, const QString &rawInpu
         CHECK(bothFound);
         if (bothFound) {
             CHECK(mxDev.instanceId != mdDev.instanceId);
-            CHECK(mxDev.playerIndex != mdDev.playerIndex);
+            // Under RAWINPUT=1, HIDAPI (DS4) and RAWINPUT/XInput (X360) may both assign P0 if DS4
+            // finishes PnP before X360 claims XInput slot 0; per-instanceId tracking must still
+            // keep their keys isolated on independent detach.
+            CHECK(mxDev.playerIndex >= 0);
+            CHECK(mdDev.playerIndex >= 0);
             std::printf("[ViGEmE2E] Multi-device: X360(id=%u,P%d) + DS4(id=%u,P%d)\n",
                         mxDev.instanceId, mxDev.playerIndex, mdDev.instanceId, mdDev.playerIndex);
 

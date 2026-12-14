@@ -6,20 +6,116 @@ param(
     [string]$ExpectedSha256,
     [string]$TargetDirectory,
     [switch]$AllowNewSystemImports,
-    [switch]$DryRun
+    [switch]$DryRun,
+    [switch]$SimulateStageFailure
 )
 
 $ErrorActionPreference = 'Stop'
 
-$repoRoot = Split-Path -Parent $PSScriptRoot
+function Assert-NoReparsePointOnChain {
+    param(
+        [string]$BasePath,
+        [string]$FullPath
+    )
+
+    $baseFull = [IO.Path]::GetFullPath($BasePath).TrimEnd('\')
+    $targetFull = [IO.Path]::GetFullPath($FullPath).TrimEnd('\')
+    if (-not ($targetFull.Equals($baseFull, [StringComparison]::OrdinalIgnoreCase) -or
+              $targetFull.StartsWith($baseFull + '\', [StringComparison]::OrdinalIgnoreCase))) {
+        throw "Path escapes allowed root ($baseFull): $targetFull"
+    }
+
+    $current = $baseFull
+    if (Test-Path -LiteralPath $current) {
+        $item = Get-Item -LiteralPath $current -Force
+        if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Refusing reparse point on root path: $current"
+        }
+    }
+
+    if ($targetFull.Length -gt $baseFull.Length) {
+        $rel = $targetFull.Substring($baseFull.Length + 1)
+        foreach ($segment in $rel.Split('\', [StringSplitOptions]::RemoveEmptyEntries)) {
+            $current = Join-Path $current $segment
+            if (Test-Path -LiteralPath $current) {
+                $item = Get-Item -LiteralPath $current -Force
+                if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                    throw "Refusing reparse point / junction / symlink on path: $current"
+                }
+            }
+        }
+    }
+}
+
+function Assert-ValidSdl3TargetContents {
+    param([string]$TargetPath)
+
+    if (-not (Test-Path -LiteralPath $TargetPath)) {
+        return
+    }
+    $targetItem = Get-Item -LiteralPath $TargetPath -Force
+    if (-not $targetItem.PSIsContainer) {
+        throw "Target path exists and is not a directory: $TargetPath"
+    }
+    if (($targetItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Refusing reparse point target directory: $TargetPath"
+    }
+
+    # Non-following BFS walk so nested reparse points/junctions at any depth are rejected safely.
+    $pendingDirs = [System.Collections.Generic.Queue[string]]::new()
+    $pendingDirs.Enqueue($TargetPath)
+    while ($pendingDirs.Count -gt 0) {
+        $dir = $pendingDirs.Dequeue()
+        foreach ($entry in @(Get-ChildItem -LiteralPath $dir -Force)) {
+            if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                throw "Refusing reparse point inside target directory: $($entry.FullName)"
+            }
+            if ($entry.PSIsContainer) {
+                $pendingDirs.Enqueue($entry.FullName)
+            }
+        }
+    }
+
+    $children = @(Get-ChildItem -LiteralPath $TargetPath -Force)
+    if ($children.Count -eq 0) {
+        return
+    }
+
+    $allowedTopLevel = @('include', 'lib', 'LICENSE.txt', 'VERSION.txt')
+    foreach ($child in $children) {
+        $isAllowed = $allowedTopLevel | Where-Object { $_.Equals($child.Name, [StringComparison]::OrdinalIgnoreCase) }
+        if (-not $isAllowed) {
+            throw "Refusing target containing unexpected entry '$($child.Name)': $TargetPath"
+        }
+    }
+
+    $hasSdlHeader = Test-Path -LiteralPath (Join-Path $TargetPath 'include\SDL3\SDL.h') -PathType Leaf
+    $hasVersionFile = Test-Path -LiteralPath (Join-Path $TargetPath 'VERSION.txt') -PathType Leaf
+    if (-not ($hasSdlHeader -or $hasVersionFile)) {
+        throw "Refusing non-empty directory that does not look like an SDL3 SDK folder: $TargetPath"
+    }
+}
+
+$repoRoot = [IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot)).TrimEnd('\')
+$canonicalSdkTarget = [IO.Path]::GetFullPath((Join-Path $repoRoot 'QKeyMapper\SDL3')).TrimEnd('\')
+$allowedOutRoot = [IO.Path]::GetFullPath((Join-Path $repoRoot 'out')).TrimEnd('\')
+
 if (-not $TargetDirectory) {
-    $TargetDirectory = Join-Path $repoRoot 'QKeyMapper\SDL3'
+    $TargetDirectory = $canonicalSdkTarget
 }
-$TargetDirectory = [IO.Path]::GetFullPath($TargetDirectory)
-$workspacePrefix = [IO.Path]::GetFullPath($repoRoot).TrimEnd('\') + '\'
-if (-not $TargetDirectory.StartsWith($workspacePrefix, [StringComparison]::OrdinalIgnoreCase)) {
-    throw "TargetDirectory must be inside the repository: $TargetDirectory"
+$TargetDirectory = [IO.Path]::GetFullPath($TargetDirectory).TrimEnd('\')
+
+$isCanonicalTarget = $TargetDirectory.Equals($canonicalSdkTarget, [StringComparison]::OrdinalIgnoreCase)
+$isIsolatedOutTarget = $TargetDirectory.StartsWith($allowedOutRoot + '\', [StringComparison]::OrdinalIgnoreCase)
+if (-not ($isCanonicalTarget -or $isIsolatedOutTarget)) {
+    throw "Refusing TargetDirectory '$TargetDirectory'. Only the fixed repository SDK directory ('$canonicalSdkTarget') or an isolated test directory under '$allowedOutRoot\' is permitted."
 }
+if ($SimulateStageFailure -and -not $isIsolatedOutTarget) {
+    throw '-SimulateStageFailure is only allowed for isolated test directories under out\.'
+}
+
+Assert-NoReparsePointOnChain -BasePath $repoRoot -FullPath $TargetDirectory
+Assert-ValidSdl3TargetContents -TargetPath $TargetDirectory
 
 if (-not (Test-Path -LiteralPath $ZipPath -PathType Leaf)) {
     throw "SDL3 VC archive not found: $ZipPath"
@@ -128,8 +224,12 @@ $baselineImports = @(
     'VERSION.dll', 'WINMM.dll', 'ole32.dll'
 )
 
-$stagingRoot = Join-Path $repoRoot ('out\sdl3_upgrade_staging\' + [Guid]::NewGuid().ToString('N'))
+$runToken = [Guid]::NewGuid().ToString('N')
+$stagingRoot = Join-Path $repoRoot ('out\sdl3_upgrade_staging\' + $runToken)
 New-Item -ItemType Directory -Force -Path $stagingRoot | Out-Null
+
+$preparedDir = $null
+$backupDir = $null
 
 try {
     Expand-Archive -LiteralPath $resolvedZip -DestinationPath $stagingRoot -Force
@@ -208,21 +308,29 @@ try {
         return
     }
 
-    # Replace trimmed SDK directories cleanly so removed headers or stale binaries never linger.
+    # Prepare the complete replacement SDK tree in a sibling directory on the same volume
+    # before touching TargetDirectory so mid-copy errors never corrupt the existing SDK.
+    $targetParent = Split-Path -Parent $TargetDirectory
+    if (-not (Test-Path -LiteralPath $targetParent)) {
+        New-Item -ItemType Directory -Force -Path $targetParent | Out-Null
+    }
+    Assert-NoReparsePointOnChain -BasePath $repoRoot -FullPath $targetParent
+
+    $preparedDir = Join-Path $targetParent ('.sdl3_prepared_' + $runToken)
+    $backupDir = Join-Path $targetParent ('.sdl3_backup_' + $runToken)
     foreach ($sub in @('include\SDL3', 'lib\x64', 'lib\x86')) {
-        $dest = Join-Path $TargetDirectory $sub
-        if (Test-Path -LiteralPath $dest) {
-            Remove-Item -LiteralPath $dest -Recurse -Force
-        }
-        New-Item -ItemType Directory -Force -Path $dest | Out-Null
+        New-Item -ItemType Directory -Force -Path (Join-Path $preparedDir $sub) | Out-Null
     }
 
-    Copy-Item -Path (Join-Path $sdkRoot.FullName 'include\SDL3\*') -Destination (Join-Path $TargetDirectory 'include\SDL3') -Recurse -Force
-    Copy-Item -LiteralPath (Join-Path $sdkRoot.FullName 'lib\x64\SDL3.dll') -Destination (Join-Path $TargetDirectory 'lib\x64\SDL3.dll') -Force
-    Copy-Item -LiteralPath (Join-Path $sdkRoot.FullName 'lib\x64\SDL3.lib') -Destination (Join-Path $TargetDirectory 'lib\x64\SDL3.lib') -Force
-    Copy-Item -LiteralPath (Join-Path $sdkRoot.FullName 'lib\x86\SDL3.dll') -Destination (Join-Path $TargetDirectory 'lib\x86\SDL3.dll') -Force
-    Copy-Item -LiteralPath (Join-Path $sdkRoot.FullName 'lib\x86\SDL3.lib') -Destination (Join-Path $TargetDirectory 'lib\x86\SDL3.lib') -Force
-    Copy-Item -LiteralPath (Join-Path $sdkRoot.FullName 'LICENSE.txt') -Destination (Join-Path $TargetDirectory 'LICENSE.txt') -Force
+    Copy-Item -Path (Join-Path $sdkRoot.FullName 'include\SDL3\*') -Destination (Join-Path $preparedDir 'include\SDL3') -Recurse -Force
+    Copy-Item -LiteralPath (Join-Path $sdkRoot.FullName 'lib\x64\SDL3.dll') -Destination (Join-Path $preparedDir 'lib\x64\SDL3.dll') -Force
+    Copy-Item -LiteralPath (Join-Path $sdkRoot.FullName 'lib\x64\SDL3.lib') -Destination (Join-Path $preparedDir 'lib\x64\SDL3.lib') -Force
+    if ($SimulateStageFailure) {
+        throw 'Simulated mid-copy staging failure (test fault injection).'
+    }
+    Copy-Item -LiteralPath (Join-Path $sdkRoot.FullName 'lib\x86\SDL3.dll') -Destination (Join-Path $preparedDir 'lib\x86\SDL3.dll') -Force
+    Copy-Item -LiteralPath (Join-Path $sdkRoot.FullName 'lib\x86\SDL3.lib') -Destination (Join-Path $preparedDir 'lib\x86\SDL3.lib') -Force
+    Copy-Item -LiteralPath (Join-Path $sdkRoot.FullName 'LICENSE.txt') -Destination (Join-Path $preparedDir 'LICENSE.txt') -Force
 
     $archiveName = [IO.Path]::GetFileName($resolvedZip)
     $versionLines = @(
@@ -234,12 +342,47 @@ try {
         ""
     )
     $versionContent = ($versionLines -join "`n")
-    [IO.File]::WriteAllText((Join-Path $TargetDirectory 'VERSION.txt'), $versionContent, (New-Object System.Text.UTF8Encoding($false)))
+    [IO.File]::WriteAllText((Join-Path $preparedDir 'VERSION.txt'), $versionContent, (New-Object System.Text.UTF8Encoding($false)))
 
-    Write-Host "[DONE] Updated $TargetDirectory to SDL3 $detectedVersion"
+    foreach ($rel in ($requiredFiles + @('VERSION.txt'))) {
+        if (-not (Test-Path -LiteralPath (Join-Path $preparedDir $rel) -PathType Leaf)) {
+            throw "Prepared SDK missing required file before swap: $rel"
+        }
+    }
+
+    # Transactional same-volume atomic directory rename via Win32 MoveFileW ([IO.Directory]::Move)
+    # with rollback on failure. Avoids PowerShell Move-Item's partial file-by-file fallback.
+    $hadOriginalTarget = Test-Path -LiteralPath $TargetDirectory
+    if ($hadOriginalTarget) {
+        [System.IO.Directory]::Move($TargetDirectory, $backupDir)
+    }
+    try {
+        [System.IO.Directory]::Move($preparedDir, $TargetDirectory)
+        $preparedDir = $null
+    }
+    catch {
+        if ($hadOriginalTarget -and (Test-Path -LiteralPath $backupDir) -and -not (Test-Path -LiteralPath $TargetDirectory)) {
+            try {
+                [System.IO.Directory]::Move($backupDir, $TargetDirectory)
+            }
+            catch {
+                Write-Warning "Failed to roll back $backupDir to $TargetDirectory : $_"
+            }
+        }
+        throw
+    }
+
+    if ($hadOriginalTarget -and (Test-Path -LiteralPath $backupDir)) {
+        Remove-Item -LiteralPath $backupDir -Recurse -Force
+        $backupDir = $null
+    }
+
+    Write-Host "[DONE] Atomically replaced $TargetDirectory with SDL3 $detectedVersion"
 }
 finally {
-    if (Test-Path -LiteralPath $stagingRoot) {
-        Remove-Item -LiteralPath $stagingRoot -Recurse -Force -ErrorAction SilentlyContinue
+    foreach ($tempDir in @($stagingRoot, $preparedDir)) {
+        if ($tempDir -and (Test-Path -LiteralPath $tempDir)) {
+            Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
 }

@@ -141,16 +141,16 @@ QMappingAdvancedDialog::QMappingAdvancedDialog(QWidget *parent)
                      });
     QObject::connect(ui->customNotificationSetupButton, &QPushButton::clicked,
                      this, &QMappingAdvancedDialog::customNotificationSetupRequested);
-    QObject::connect(ui->mouseXSpeedSpinBox, QOverload<int>::of(&QSpinBox::valueChanged),
-                     this, [notifyDirty](int) { notifyDirty(); });
-    QObject::connect(ui->mouseYSpeedSpinBox, QOverload<int>::of(&QSpinBox::valueChanged),
-                     this, [notifyDirty](int) { notifyDirty(); });
-    QObject::connect(ui->mousePollingIntervalSpinBox, QOverload<int>::of(&QSpinBox::valueChanged),
-                     this, [notifyDirty](int) { notifyDirty(); });
     auto notifyGamepadConfigChanged = [this, notifyDirty]() {
         emit gamepadRuntimeConfigChanged();
         notifyDirty();
     };
+    QObject::connect(ui->mouseXSpeedSpinBox, QOverload<int>::of(&QSpinBox::valueChanged),
+                     this, [notifyGamepadConfigChanged](int) { notifyGamepadConfigChanged(); });
+    QObject::connect(ui->mouseYSpeedSpinBox, QOverload<int>::of(&QSpinBox::valueChanged),
+                     this, [notifyGamepadConfigChanged](int) { notifyGamepadConfigChanged(); });
+    QObject::connect(ui->mousePollingIntervalSpinBox, QOverload<int>::of(&QSpinBox::valueChanged),
+                     this, [notifyGamepadConfigChanged](int) { notifyGamepadConfigChanged(); });
     QObject::connect(ui->gamepadTouchpadXSpeedSpinBox, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
                      this, [notifyGamepadConfigChanged](double) { notifyGamepadConfigChanged(); });
     QObject::connect(ui->gamepadTouchpadYSpeedSpinBox, QOverload<double>::of(&QDoubleSpinBox::valueChanged),

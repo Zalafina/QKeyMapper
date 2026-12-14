@@ -356,6 +356,8 @@ void QkmGamepadManager::stopPolling()
 {
     m_pollingActive = false;
     m_backlogScheduled = false;
+    m_reconcilePending = false;
+    m_consecutiveBacklogPolls = 0;
     if (m_pollTimer != Q_NULLPTR) {
         m_pollTimer->stop();
     }
@@ -558,6 +560,7 @@ void QkmGamepadManager::pollInternal(bool callUpdateJoysticks)
     SDL_Event batch[kEventBatchSize];
     int processedTotal = 0;
     bool hitBacklog = false;
+    bool peepFailed = false;
 
     while (processedTotal < kMaxEventsPerPoll) {
         const int fetched = SDL_PeepEvents(
@@ -572,6 +575,7 @@ void QkmGamepadManager::pollInternal(bool callUpdateJoysticks)
             ++m_diagStats.peepErrorCount;
             qWarning().noquote() << "[QkmGamepadManager] SDL_PeepEvents failed:" << utf8OrEmpty(SDL_GetError());
 #endif
+            peepFailed = true;
             reconcileNeeded = true;
             break;
         }
@@ -610,7 +614,23 @@ void QkmGamepadManager::pollInternal(bool callUpdateJoysticks)
     }
 #endif
 
+    // Defer destructive device reconciliation while queued SDL events remain unprocessed so tail
+    // button/remove events for an unplugged device are delivered in order before closing it.
+    // Retain a bounded consecutive-backlog cap and immediate recovery on SDL_PeepEvents failure.
+    constexpr int kMaxDeferredBacklogPolls = 8;
     if (reconcileNeeded || !m_reconcileTimer.isValid() || m_reconcileTimer.elapsed() >= kReconcileIntervalMs) {
+        m_reconcilePending = true;
+    }
+    if (hitBacklog) {
+        ++m_consecutiveBacklogPolls;
+    } else {
+        m_consecutiveBacklogPolls = 0;
+    }
+
+    if (m_reconcilePending
+        && (!hitBacklog || peepFailed || m_consecutiveBacklogPolls >= kMaxDeferredBacklogPolls)) {
+        m_reconcilePending = false;
+        m_consecutiveBacklogPolls = 0;
         m_reconcileTimer.restart();
         reconcileDevicesNow();
     }

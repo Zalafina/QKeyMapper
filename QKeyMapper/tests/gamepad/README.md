@@ -5,9 +5,9 @@
 1. **`gamepad_test.pro` → `QKeyMapperGamepadTest.exe`**
    - **默认无参数模式**（无需物理手柄或 ViGEmBus 驱动，适合 CI、Qt6 Release 与 Qt6 ASan）：
      - U1=B 物理方位映射、轴/HAT/电量档位（`10/40/70/100%`）、Touchpad `ns → ms`、自适应轮询 `50/10/2ms`。
-     - 阶段 A P1 #2：传感器纳秒增量与异常时间戳保护、双设备独立 `GamepadMotion`（含 2.6 秒多设备静止自校准 + 强制 `unordered_map` rehash 的 ASan 内存安全验证）。
-     - 阶段 A P1 #1：`playerIndex == -1` Raw Joystick POV 防卡键 4 项核心反例及非连续玩家编号 `P0/P2` 隔离释放。
-     - SDL3 `SDL_AttachVirtualJoystick` 确定性队列测试：同轮 Button `Down → Up`、轴/扳机 `0 → Max → 0`、Touchpad `ns → ms`、600 事件积压有界排空、按设备 `F2` 传感器开关、30 轮快速插拔及 `SDL_Quit` 洁净退出。
+     - 阶段 A P1 #2：传感器纳秒增量与异常时间戳保护、双设备独立 `GamepadMotion`（保持 64 台附加设备同时存活验证 `unordered_map::bucket_count()` 真实扩容并在扩容后继续驱动 2.6 秒多设备静止自校准的 ASan 内存安全验证）。
+     - 阶段 A P1 #1 与复审补强（A1/A2/A5）：`playerIndex == -1` Raw Joystick POV 防卡键 4 项核心反例、同设备多 HAT 共按与无主 `KEY_UP` 忽略、非连续玩家编号 `P0/P2` 隔离及无后缀聚合列表（`pressedRealKeysListRemoveMultiInput`）保持、双 raw 设备共享左摇杆/扳机轻重按状态隔离、关闭/重开 `acceptVirtualGamepadInput` 时的黑名单设备状态清理与 Joy2Mouse 配置快照同步。
+     - SDL3 `SDL_AttachVirtualJoystick` 确定性队列测试：同轮 Button `Down → Up`、轴/扳机 `0 → Max → 0`、Touchpad `ns → ms`、600 事件积压有界排空、**积压 + 500ms 核对到期交叉下队尾 `Down → Up → Removed` 有序不丢失（A3）**、按设备 `F2` 传感器开关、30 轮快速插拔及 `SDL_Quit` 洁净退出。
    - **`--vigem-e2e <vigem_feeder.exe> [--rawinput 0|1]` 模式**（需本机已安装运行 `Nefarius Virtual Gamepad Emulation Bus`）：
      - 按 `main.cpp` 生产线程拓扑运行（主线程 `SDL_Init(SDL_INIT_GAMEPAD)` + 消息泵；独立 `QThread` 运行 `QKeyMapper_Worker` + 实时 2ms `QTimer(Qt::PreciseTimer)` 轮询）。
      - 通过真实 Windows ViGEmBus 内核驱动 → 真实 `SDL3.dll`（XInput / HIDAPI / 可选 RAWINPUT）→ `QkmGamepadManager` → `QKeyMapper_Worker` 验证：

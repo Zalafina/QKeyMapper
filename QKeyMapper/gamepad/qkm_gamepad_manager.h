@@ -116,6 +116,8 @@ private:
     bool m_sensorsRequested = false;
     bool m_pollingActive = false;
     bool m_backlogScheduled = false;
+    bool m_reconcilePending = false;
+    int m_consecutiveBacklogPolls = 0;
     int m_currentPollIntervalMs = 50;
 
 #ifdef DEBUG_LOGOUT_ON
