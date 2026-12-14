@@ -21,7 +21,10 @@
 #include <QTimer>
 #endif
 #include <QMutex>
-#include <QJoysticks.h>
+#include <QSet>
+#include <memory>
+#include <unordered_map>
+#include "gamepad/qkm_gamepad_manager.h"
 #include <orderedmap.h>
 #include <GamepadMotion.hpp>
 #ifdef VIGEM_CLIENT_SUPPORT
@@ -698,8 +701,8 @@ struct GameControllerTouchpadGestureState
     bool tapEligible;
     bool twoFingerEligible;
     bool twoFingerTriggered;
-    quint32 primaryDownTimestamp;
-    quint32 secondFingerDownTimestamp;
+    quint64 primaryDownTimestamp;
+    quint64 secondFingerDownTimestamp;
     qreal primaryStartX;
     qreal primaryStartY;
     qreal primaryLastX;
@@ -740,7 +743,7 @@ struct GameControllerTouchpadTapHistory
     int touchpad;
     int finger;
     bool valid;
-    quint32 timestamp;
+    quint64 timestamp;
     qreal x;
     qreal y;
 
@@ -1312,8 +1315,8 @@ public:
     static void ViGEmClient_readObservationSnapshot(ViGEmClient_ConnectState &connectStateOut, QList<bool> &targetAttachedOut);
     static void ViGEmClient_setConnectState(ViGEmClient_ConnectState connectstate);
 
-    static void ViGEmClient_PressButton(const QString &joystickButton, int autoAdjust, int gamepad_index, int player_index, QJoystickEventType event_type = GameControllerEvent);
-    static void ViGEmClient_PressButton(const QString &joystickButton, int autoAdjust, int gamepad_index, int player_index, const QString &runtimeToken, QJoystickEventType event_type = GameControllerEvent);
+    static void ViGEmClient_PressButton(const QString &joystickButton, int autoAdjust, int gamepad_index, int player_index, QkmGamepadEventType event_type = GameControllerEvent);
+    static void ViGEmClient_PressButton(const QString &joystickButton, int autoAdjust, int gamepad_index, int player_index, const QString &runtimeToken, QkmGamepadEventType event_type = GameControllerEvent);
     static void ViGEmClient_ReleaseButton(const QString &joystickButton, int gamepad_index);
     static void ViGEmClient_ReleaseButton(const QString &joystickButton, int gamepad_index, const QString &runtimeToken);
     static void ViGEmClient_MoveStick(const QString &moveKey, int gamepad_index);
@@ -1378,7 +1381,7 @@ signals:
     void mappingKeyRecordStarted_Signal(void);
     void mappingKeyRecordFinished_Signal(const QString &recordText);
 
-    void gameControllerGyroEnabledSwitch_Signal(int gamepadinfo_index);
+    void gameControllerGyroEnabledSwitch_Signal(quint32 instance_id);
 
     // Signal emitted to show or hide the VButton panel on the main thread (Qt::QueuedConnection)
     void showVButtonPanel_Signal(bool visible);
@@ -1418,9 +1421,49 @@ signals:
 // protected:
 //     void timerEvent(QTimerEvent *event) override;
 
+public:
+    struct GamepadRuntimeConfig {
+        bool acceptVirtualGamepadInput = false;
+        int gyro2MouseXSource = QKeyMapperConstants::GYRO2MOUSE_MOUSE_X_INPUT_SOURCE_DEFAULT;
+        int gyro2MouseYSource = QKeyMapperConstants::GYRO2MOUSE_MOUSE_Y_INPUT_SOURCE_DEFAULT;
+        bool gyro2MouseXRevert = false;
+        bool gyro2MouseYRevert = false;
+        double gyro2MouseXSpeed = QKeyMapperConstants::GYRO2MOUSE_SPEED_DEFAULT;
+        double gyro2MouseYSpeed = QKeyMapperConstants::GYRO2MOUSE_SPEED_DEFAULT;
+        double gyro2MouseMinThreshold = QKeyMapperConstants::GYRO2MOUSE_MIN_GYRO_THRESHOLD_DEFAULT;
+        double gyro2MouseMaxThreshold = QKeyMapperConstants::GYRO2MOUSE_MAX_GYRO_THRESHOLD_DEFAULT;
+        double gyro2MouseMinXSensitivity = QKeyMapperConstants::GYRO2MOUSE_MIN_GYRO_SENS_DEFAULT;
+        double gyro2MouseMinYSensitivity = QKeyMapperConstants::GYRO2MOUSE_MIN_GYRO_SENS_DEFAULT;
+        double gyro2MouseMaxXSensitivity = QKeyMapperConstants::GYRO2MOUSE_MAX_GYRO_SENS_DEFAULT;
+        double gyro2MouseMaxYSensitivity = QKeyMapperConstants::GYRO2MOUSE_MAX_GYRO_SENS_DEFAULT;
+        double touchpadXSpeed = QKeyMapperConstants::GAMEPAD_TOUCHPAD_SPEED_DEFAULT;
+        double touchpadYSpeed = QKeyMapperConstants::GAMEPAD_TOUCHPAD_SPEED_DEFAULT;
+        bool touchpadInvertX = false;
+        bool touchpadInvertY = false;
+        int ltPressThreshold = QKeyMapperConstants::GAMEPAD_TRIGGER_PRESS_THRESHOLD_PERCENT_DEFAULT;
+        int ltLightPressThreshold = QKeyMapperConstants::GAMEPAD_TRIGGER_LIGHTPRESS_THRESHOLD_PERCENT_DEFAULT;
+        int ltReleaseThreshold = QKeyMapperConstants::GAMEPAD_TRIGGER_RELEASE_THRESHOLD_PERCENT_DEFAULT;
+        int rtPressThreshold = QKeyMapperConstants::GAMEPAD_TRIGGER_PRESS_THRESHOLD_PERCENT_DEFAULT;
+        int rtLightPressThreshold = QKeyMapperConstants::GAMEPAD_TRIGGER_LIGHTPRESS_THRESHOLD_PERCENT_DEFAULT;
+        int rtReleaseThreshold = QKeyMapperConstants::GAMEPAD_TRIGGER_RELEASE_THRESHOLD_PERCENT_DEFAULT;
+        int lsPushThreshold = QKeyMapperConstants::GAMEPAD_STICK_PUSH_THRESHOLD_PERCENT_DEFAULT;
+        int lsLightPushThreshold = QKeyMapperConstants::GAMEPAD_STICK_LIGHTPUSH_THRESHOLD_PERCENT_DEFAULT;
+        int lsReleaseThreshold = QKeyMapperConstants::GAMEPAD_STICK_RELEASE_THRESHOLD_PERCENT_DEFAULT;
+        int rsPushThreshold = QKeyMapperConstants::GAMEPAD_STICK_PUSH_THRESHOLD_PERCENT_DEFAULT;
+        int rsLightPushThreshold = QKeyMapperConstants::GAMEPAD_STICK_LIGHTPUSH_THRESHOLD_PERCENT_DEFAULT;
+        int rsReleaseThreshold = QKeyMapperConstants::GAMEPAD_STICK_RELEASE_THRESHOLD_PERCENT_DEFAULT;
+    };
+
+    void updateGamepadRuntimeConfig(const GamepadRuntimeConfig &config);
+    GamepadRuntimeConfig gamepadRuntimeConfigSnapshot() const;
+    static bool computeSafeSensorDeltaSeconds(quint64 currentTimestampNs, quint64 &lastTimestampNsInOut, float &deltaSecondsOut);
+
 public slots:
     void threadStarted(void);
     void threadFinished(void);
+    void onGuiFrontendReady(void);
+    void stopGamepadInputForShutdown(void);
+    void shutdownGamepadManager(void);
     void setWorkerKeyHook(quint64 generation = 0);
     void setWorkerKeyUnHook(quint64 generation = 0);
     void setKeyMappingRestart(quint64 generation);
@@ -1444,22 +1487,23 @@ public slots:
     // void startBurstTimer(const QString &burstKey, int mappingIndex);
     // void stopBurstTimer(const QString &burstKey, int mappingIndex);
     // void onJoystickcountChanged(void);
-    void onJoystickAdded(const QJoystickDevice joystick_added);
-    void onJoystickRemoved(const QJoystickDevice joystick_removed);
-    void onJoystickPOVEvent(const QJoystickPOVEvent &e);
-    void onJoystickAxisEvent(const QJoystickAxisEvent &e);
-    void onJoystickButtonEvent(const QJoystickButtonEvent &e);
-    void onJoystickSensorEvent(const QJoystickSensorEvent &e);
-    void onJoystickTouchpadEvent(const QJoystickTouchpadEvent &e);
-    void onJoystickBatteryEvent(const QJoystickBatteryEvent &e);
+    void onJoystickAdded(const QkmGamepadDevice &joystick_added);
+    void onJoystickRemoved(const QkmGamepadDevice &joystick_removed);
+    void onJoystickUpdated(const QkmGamepadDevice &joystick_updated);
+    void onJoystickPOVEvent(const QkmGamepadPOVEvent &e);
+    void onJoystickAxisEvent(const QkmGamepadAxisEvent &e);
+    void onJoystickButtonEvent(const QkmGamepadButtonEvent &e);
+    void onJoystickSensorEvent(const QkmGamepadSensorEvent &e);
+    void onJoystickTouchpadEvent(const QkmGamepadTouchpadEvent &e);
+    void onJoystickBatteryEvent(const QkmGamepadBatteryEvent &e);
 
-    void onGameControllerGyroEnabledSwitch(int gamepadinfo_index);
+    void onGameControllerGyroEnabledSwitch(quint32 instance_id);
 
-    void checkJoystickButtons(const QJoystickButtonEvent &e);
-    void checkJoystickPOV(const QJoystickPOVEvent &e);
-    void checkJoystickAxis(const QJoystickAxisEvent &e);
-    void checkJoystickSensor(const QJoystickSensorEvent &e);
-    void checkJoystickTouchpad(const QJoystickTouchpadEvent &e);
+    void checkJoystickButtons(const QkmGamepadButtonEvent &e);
+    void checkJoystickPOV(const QkmGamepadPOVEvent &e);
+    void checkJoystickAxis(const QkmGamepadAxisEvent &e);
+    void checkJoystickSensor(const QkmGamepadSensorEvent &e);
+    void checkJoystickTouchpad(const QkmGamepadTouchpadEvent &e);
 
     void startMouse2vJoyResetTimer(const QString &mouse2joy_keystr, int mouse_index_param);
     void stopMouse2vJoyResetTimer(const QString &mouse2joy_keystr, int mouse_index_param);
@@ -1475,19 +1519,25 @@ public slots:
     void doFunctionMappingProc(const QString &func_keystring);
 
 private:
-    void joystickLTRTButtonProc(const QJoystickAxisEvent &e);
-    void joystickLSHorizontalProc(const QJoystickAxisEvent &e);
-    void joystickLSVerticalProc(const QJoystickAxisEvent &e);
-    void joystickRSHorizontalProc(const QJoystickAxisEvent &e);
-    void joystickRSVerticalProc(const QJoystickAxisEvent &e);
+    void joystickLTRTButtonProc(const QkmGamepadAxisEvent &e);
+    void joystickLSHorizontalProc(const QkmGamepadAxisEvent &e);
+    void joystickLSVerticalProc(const QkmGamepadAxisEvent &e);
+    void joystickRSHorizontalProc(const QkmGamepadAxisEvent &e);
+    void joystickRSVerticalProc(const QkmGamepadAxisEvent &e);
     int  joystickCalculateDelta(qreal axis_value, int Speed_Factor, bool checkJoystick);
     void joystick2MouseMoveProc(int player_index, int sendmappingkeymethod);
     void key2MouseMoveProc(int sendmappingkeymethod);
-    void gyro2MouseMoveProc(const GameControllerSensorData &sensor_data, int sendmappingkeymethod);
-    void gamepadTouchpad2MouseMoveProc(const QJoystickTouchpadEvent &e, int sendmappingkeymethod, bool suppressMouseMove = false);
-    bool handleGamepadTouchpadGesture(const QJoystickTouchpadEvent &e);
-    bool dispatchTouchpadDerivedKey(const QString &keycodeString, int keyupdown, const QJoystickDevice *joystick);
+    void gyro2MouseMoveProc(quint32 instanceId, const GameControllerSensorData &sensor_data, int sendmappingkeymethod);
+    void gamepadTouchpad2MouseMoveProc(const QkmGamepadTouchpadEvent &e, int sendmappingkeymethod, bool suppressMouseMove = false);
+    bool handleGamepadTouchpadGesture(const QkmGamepadTouchpadEvent &e);
+    bool dispatchTouchpadDerivedKey(const QString &keycodeString, int keyupdown, const QkmGamepadDevice &joystick);
     void clearGamepadTouchpadRuntimeState(void);
+    void trackAndDispatchDeviceKey(const QkmGamepadDevice &device, const QString &baseKey, int keyupdown);
+    void releaseTrackedGamepadInputsForDevice(const QkmGamepadDevice &device);
+    void releaseAllTrackedGamepadInputs(void);
+    void clearAllTrackedGamepadInputBookkeeping(void);
+    void resetGamepadMotionState(quint32 instanceId);
+    void resetAllGamepadMotionStates(void);
 
 public:
     static ULONG_PTR generateUniqueRandomValue(QSet<ULONG_PTR>& existingValues);
@@ -1608,7 +1658,7 @@ private slots:
     void shutdownSendInputTasks();
 
 private:
-    bool JoyStickKeysProc(QString keycodeString, int keyupdown, const QJoystickDevice *joystick);
+    bool JoyStickKeysProc(QString keycodeString, int keyupdown, const QkmGamepadDevice &joystick);
     void pollSendInputDrain();
     void finishSendInputDrain(const QString &outcome);
 #ifdef DINPUT_TEST
@@ -1865,10 +1915,36 @@ private:
     QHash<JoystickLStickCode, QString> m_JoystickLStickMap;
     QHash<JoystickRStickCode, QString> m_JoystickRStickMap;
     QHash<int, JoystickDPadCode> m_JoystickPOVMap;
-    GamepadMotion m_GamdpadMotion;
-    QHash<int, GameControllerTouchpadState> m_GamepadTouchpadStateMap;
-    QHash<int, GameControllerTouchpadGestureState> m_GamepadTouchpadGestureStateMap;
-    QHash<int, GameControllerTouchpadTapHistory> m_GamepadTouchpadTapHistoryMap;
+    // GamepadMotion stores internal raw pointers (&GyroCalibration, &Settings) set in its constructor,
+    // so each instance must be heap-allocated and non-copyable/non-movable to keep those pointers valid.
+    struct GamepadMotionRuntimeState {
+        GamepadMotion motion;
+        quint64 lastTimestampNs = 0;
+        bool initialized = false;
+
+        GamepadMotionRuntimeState() = default;
+        GamepadMotionRuntimeState(const GamepadMotionRuntimeState &) = delete;
+        GamepadMotionRuntimeState &operator=(const GamepadMotionRuntimeState &) = delete;
+        GamepadMotionRuntimeState(GamepadMotionRuntimeState &&) = delete;
+        GamepadMotionRuntimeState &operator=(GamepadMotionRuntimeState &&) = delete;
+    };
+
+    QkmGamepadManager *m_gamepadManager = Q_NULLPTR;
+    bool m_guiFrontendReady = false;
+    mutable QMutex m_gamepadConfigMutex;
+    GamepadRuntimeConfig m_gamepadRuntimeConfig;
+    QHash<quint32, QkmGamepadDevice> m_activeGamepadDevices;
+    QHash<quint64, QStringList> m_devicePovPressedDirections;
+    QHash<quint32, QHash<QString, QString>> m_deviceHeldLogicalKeys;
+    QHash<QString, QSet<quint32>> m_logicalKeyHolders;
+    QHash<quint32, QSet<int>> m_deviceNonNeutralAxes;
+    std::unordered_map<quint32, std::unique_ptr<GamepadMotionRuntimeState>> m_gamepadMotionStateMap;
+    bool m_gamepadMotionAutoCalibrationEnabled = true;
+    float m_gamepadMotionGyroThreshold = 0.36f;
+    float m_gamepadMotionAccelThreshold = 0.015f;
+    QHash<quint32, GameControllerTouchpadState> m_GamepadTouchpadStateMap;
+    QHash<quint32, GameControllerTouchpadGestureState> m_GamepadTouchpadGestureStateMap;
+    QHash<quint32, GameControllerTouchpadTapHistory> m_GamepadTouchpadTapHistoryMap;
     bool m_ComInitialized = false;
     bool m_sendInputTasksStopping = false;
     QTimer *m_sendInputDrainTimer = nullptr;
@@ -1914,12 +1990,12 @@ public slots:
     void reachInputFence(quint64 generation);
 
 #ifdef JOYSTICK_EVENTS_TO_HOOKPROC
-    void onJoystickPOVEvent(const QJoystickPOVEvent &e);
-    void onJoystickAxisEvent(const QJoystickAxisEvent &e);
-    void onJoystickButtonEvent(const QJoystickButtonEvent &e);
-    void onJoystickSensorEvent(const QJoystickSensorEvent &e);
-    void onJoystickTouchpadEvent(const QJoystickTouchpadEvent &e);
-    void onJoystickBatteryEvent(const QJoystickBatteryEvent &e);
+    void onJoystickPOVEvent(const QkmGamepadPOVEvent &e);
+    void onJoystickAxisEvent(const QkmGamepadAxisEvent &e);
+    void onJoystickButtonEvent(const QkmGamepadButtonEvent &e);
+    void onJoystickSensorEvent(const QkmGamepadSensorEvent &e);
+    void onJoystickTouchpadEvent(const QkmGamepadTouchpadEvent &e);
+    void onJoystickBatteryEvent(const QkmGamepadBatteryEvent &e);
 #endif
 
 public:

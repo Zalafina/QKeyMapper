@@ -4734,7 +4734,7 @@ void McpControlTest::deviceObservationContract()
 
         GamepadDeviceSnapshot pad1;
         pad1.index = 1;
-        pad1.instanceId = 11;
+        pad1.instanceId = 3000000000U;
         pad1.playerIndex = 1;
         pad1.rawName = QStringLiteral("X360 Virtual");
         pad1.vendorId = 0x045E;
@@ -4812,6 +4812,8 @@ void McpControlTest::deviceObservationContract()
     QVERIFY(!gp.contains(QStringLiteral("physical_count")));
     QCOMPARE(gp.value(QStringLiteral("truncated")).toBool(), false);
     const auto gp0 = gp.value(QStringLiteral("items")).toArray().first().toObject();
+    const auto gp1 = gp.value(QStringLiteral("items")).toArray().at(1).toObject();
+    QCOMPARE(gp1.value(QStringLiteral("instance_id")).toVariant().toLongLong(), qint64(3000000000ULL));
     QCOMPARE(gp0.value(QStringLiteral("player_suffix")).toString(), QStringLiteral("@0"));
     QCOMPARE(gp0.value(QStringLiteral("gyro_state")).toString(), QStringLiteral("enabled"));
     QCOMPARE(gp0.value(QStringLiteral("has_name")).toBool(), true);

@@ -201,10 +201,15 @@ function Assert-Environment($Variants, [string]$PackageRoot, [string]$Jom) {
         if ($config -notmatch "(?m)^QT_ARCH\s*=\s*$([regex]::Escape($variant.Arch))\s*$") { throw "Qt 架构不符：$($variant.QtRoot)" }
         $baseline = Join-Path $PackageRoot "QKeyMapper_$($variant.Name)"
         Assert-SafeTree $baseline $PackageRoot
-        foreach ($name in @("Qt$($variant.QtVersion[0])Core.dll", 'platforms/qwindows.dll', 'SDL2.dll', 'FakerInputDll.dll', 'interception.dll', 'libusb-1.0.dll', 'ViGEmClient.dll', 'utils/ahk.exe', 'zipupdater/zipupdater.exe')) { Assert-File (Join-Path $baseline $name) }
-        foreach ($name in @("Qt$($variant.QtVersion[0])Core.dll", 'platforms/qwindows.dll', 'SDL2.dll', 'FakerInputDll.dll', 'interception.dll', 'libusb-1.0.dll', 'ViGEmClient.dll')) {
+        foreach ($name in @("Qt$($variant.QtVersion[0])Core.dll", 'platforms/qwindows.dll', 'FakerInputDll.dll', 'interception.dll', 'libusb-1.0.dll', 'ViGEmClient.dll', 'utils/ahk.exe', 'zipupdater/zipupdater.exe')) { Assert-File (Join-Path $baseline $name) }
+        foreach ($name in @("Qt$($variant.QtVersion[0])Core.dll", 'platforms/qwindows.dll', 'FakerInputDll.dll', 'interception.dll', 'libusb-1.0.dll', 'ViGEmClient.dll')) {
             if ((Get-PeIdentity (Join-Path $baseline $name)).Machine -ne $variant.Machine) { throw "配套 DLL 架构不符：$baseline/$name" }
         }
+        $sdlArch = if ($variant.Arch -eq 'x86_64') { 'x64' } else { 'x86' }
+        $sdlDll = Join-Path $variant.Repository "QKeyMapper/SDL3/lib/$sdlArch/SDL3.dll"
+        Assert-File $sdlDll
+        Assert-File (Join-Path $variant.Repository 'QKeyMapper/SDL3/LICENSE.txt')
+        if ((Get-PeIdentity $sdlDll).Machine -ne $variant.Machine) { throw "配套 SDL3.dll 架构不符：$sdlDll" }
         $core = (Get-Item -LiteralPath (Join-Path $baseline "Qt$($variant.QtVersion[0])Core.dll")).VersionInfo
         if ($core.ProductVersion -ne "$($variant.QtVersion).0") { throw "配套 Qt DLL 版本不符：$baseline" }
         Assert-SafeTree $variant.BuildDirectory $variant.Repository
@@ -305,8 +310,13 @@ function Prepare-Package([string]$Baseline, [string]$StagePath, [string]$Reposit
     Assert-File $manual
     $ibRoot = Join-Path $Repository 'QKeyMapper/IbInputSimulator'
     $ibDll = Join-Path $ibRoot "lib/$Architecture/IbInputSimulator.dll"
+    $sdlRoot = Join-Path $Repository 'QKeyMapper/SDL3'
+    $sdlDll = Join-Path $sdlRoot "lib/$Architecture/SDL3.dll"
+    $sdlLicense = Join-Path $sdlRoot 'LICENSE.txt'
     $razerSource = Join-Path $Repository 'QKeyMapper/RazerDriver'
     Assert-File $ibDll
+    Assert-File $sdlDll
+    Assert-File $sdlLicense
     foreach ($name in $script:IbInputLicenseFiles) { Assert-File (Join-Path $ibRoot "licenses/$name") }
     if ($Architecture -eq 'x64') {
         Assert-SafeTree $razerSource $Repository
@@ -319,7 +329,7 @@ function Prepare-Package([string]$Baseline, [string]$StagePath, [string]$Reposit
     Assert-SafeTree $Baseline (Split-Path -Parent $Baseline)
     Reset-WorkDirectory $StagePath $WorkRoot
     Get-ChildItem -LiteralPath $Baseline -Force | Copy-Item -Destination $StagePath -Recurse -Force
-    foreach ($name in @('mcp', $script:McpBinary, 'qkeymapper-mcp-rust.exe', "licenses/$script:McpLicense")) {
+    foreach ($name in @('mcp', $script:McpBinary, 'qkeymapper-mcp-rust.exe', "licenses/$script:McpLicense", 'SDL2.dll')) {
         $oldSidecar = Join-Path $StagePath $name
         if (Test-Path -LiteralPath $oldSidecar) {
             Assert-SafeTree $oldSidecar $WorkRoot
@@ -342,6 +352,9 @@ function Prepare-Package([string]$Baseline, [string]$StagePath, [string]$Reposit
     Copy-Item -LiteralPath (Join-Path $Repository 'QKeyMapper_Keyname.pdf') -Destination (Join-Path $StagePath 'QKeyMapper按键名称说明.pdf') -Force
     Copy-Item -LiteralPath $manual -Destination (Join-Path $StagePath 'QKeyMapper使用手册.html') -Force
     Copy-Item -LiteralPath $ibDll -Destination (Join-Path $StagePath 'IbInputSimulator.dll') -Force
+    Copy-Item -LiteralPath $sdlDll -Destination (Join-Path $StagePath 'SDL3.dll') -Force
+    New-Item -ItemType Directory -Path (Join-Path $StagePath 'licenses/SDL3') -Force | Out-Null
+    Copy-Item -LiteralPath $sdlLicense -Destination (Join-Path $StagePath 'licenses/SDL3/LICENSE.txt') -Force
     New-Item -ItemType Directory -Path (Join-Path $StagePath 'licenses/IbInputSimulator') -Force | Out-Null
     foreach ($name in $script:IbInputLicenseFiles) {
         Copy-Item -LiteralPath (Join-Path $ibRoot "licenses/$name") -Destination (Join-Path $StagePath "licenses/IbInputSimulator/$name") -Force

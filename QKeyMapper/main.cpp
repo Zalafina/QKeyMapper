@@ -8,6 +8,7 @@
 #include <memory>
 #include "qkeymapper.h"
 #include "diagnostics/crash_monitor.h"
+#include "gamepad/qkm_gamepad_manager.h"
 #include "qkeymapper_worker.h"
 #include "interception_worker.h"
 #ifdef SINGLE_APPLICATION
@@ -575,6 +576,10 @@ int main(int argc, char *argv[])
     hookprocThread->start();
     QkmDiagnostics::markProgress();
 
+    if (!QkmAutomation::configurationOnlyDemo()) {
+        QkmGamepadManager::initializeSdlOnMainThread();
+    }
+
     QKeyMapper_Worker * const keymapper_worker = QKeyMapper_Worker::getInstance();
     // Move Worker to a sub thread
     QThread * const workerThread = new QThread();
@@ -611,6 +616,10 @@ int main(int argc, char *argv[])
         QkmDiagnostics::markPhase(QkmDiagnostics::Running);
         crashMonitor.announce();
     });
+    w.syncGamepadRuntimeConfigToWorker();
+    if (!QkmAutomation::configurationOnlyDemo()) {
+        QMetaObject::invokeMethod(keymapper_worker, "onGuiFrontendReady", Qt::QueuedConnection);
+    }
     emit QKeyMapper::getInstance()->updateGamepadSelectComboBox_Signal(QKeyMapperConstants::JOYSTICK_INVALID_INSTANCE_ID);
     if (!QkmAutomation::configurationOnlyDemo()) emit QKeyMapper::getInstance()->checkOSVersionMatched_Signal();
 #ifndef ENABLE_SYSTEMFILTERKEYS_DEFAULT
@@ -653,9 +662,13 @@ int main(int argc, char *argv[])
         QMetaObject::invokeMethod(keymapper_hook_proc, [] {}, Qt::BlockingQueuedConnection);
     }
 
+    // Stop gamepad polling and release held gamepad states before draining worker input tasks.
+    QMetaObject::invokeMethod(keymapper_worker, "stopGamepadInputForShutdown", Qt::BlockingQueuedConnection);
+
     // Drain accepted KEY_UP tasks while the GUI, mapping data and worker loop are alive.
     QMetaObject::invokeMethod(keymapper_worker, "setWorkerKeyUnHook", Qt::BlockingQueuedConnection);
     QMetaObject::invokeMethod(keymapper_worker, "shutdownSendInputTasks", Qt::BlockingQueuedConnection);
+    QMetaObject::invokeMethod(keymapper_worker, "shutdownGamepadManager", Qt::BlockingQueuedConnection);
 
     hookprocThread->quit();
     hookprocThread->wait();
@@ -666,6 +679,10 @@ int main(int argc, char *argv[])
     workerThread->wait();
     delete workerThread;
     QkmDiagnostics::markProgress();
+
+    if (!QkmAutomation::configurationOnlyDemo()) {
+        QkmGamepadManager::shutdownSdlOnMainThread();
+    }
 
     return ret;
 }

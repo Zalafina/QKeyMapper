@@ -12,6 +12,7 @@
 #include "automation/qkm_device_observation.h"
 #include "automation/qkm_target_display.h"
 #include "diagnostics/crash_client.h"
+#include "gamepad/qkm_gamepad_manager.h"
 #include <QtMath>
 #include "qkeymapper.h"
 #include "qkm_ibinput_client.h"
@@ -3957,6 +3958,22 @@ QKeyMapper::QKeyMapper(QWidget *parent) :
                      this, &QKeyMapper::onCustomNotificationSetupRequested);
     QObject::connect(m_MappingAdvancedDialog, &QMappingAdvancedDialog::customNotificationEnabledChanged,
                      this, &QKeyMapper::onCustomNotificationEnabledChanged);
+    QObject::connect(m_MappingAdvancedDialog, &QMappingAdvancedDialog::gamepadRuntimeConfigChanged,
+                     this, &QKeyMapper::syncGamepadRuntimeConfigToWorker);
+    QObject::connect(m_Gyro2MouseOptionDialog, &QGyro2MouseOptionDialog::settingsChanged,
+                     this, &QKeyMapper::syncGamepadRuntimeConfigToWorker);
+    for (QDoubleSpinBox *gyroSpin : {
+             ui->Gyro2MouseXSpeedSpinBox,
+             ui->Gyro2MouseYSpeedSpinBox,
+             ui->Gyro2MouseMinThresholdSpinBox,
+             ui->Gyro2MouseMaxThresholdSpinBox,
+             ui->Gyro2MouseMinXSensSpinBox,
+             ui->Gyro2MouseMinYSensSpinBox,
+             ui->Gyro2MouseMaxXSensSpinBox,
+             ui->Gyro2MouseMaxYSensSpinBox }) {
+        QObject::connect(gyroSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
+                         this, [this](double) { syncGamepadRuntimeConfigToWorker(); });
+    }
     QObject::connect(m_MappingAdvancedDialog, &QMappingAdvancedDialog::commonMappingFeatureEnabledChanged,
                      this, [this](bool checked) {
                          CommonPriorityRepairSummary repairSummary;
@@ -5572,6 +5589,7 @@ void QKeyMapper::setKeyHook(HWND hWnd)
     else {
         s_CurrentMappingHWND = hWnd;
     }
+    syncGamepadRuntimeConfigToWorker();
     emit QKeyMapper_Hook_Proc::getInstance()->setKeyHook_Signal(lifecycleWork);
     emit QKeyMapper_Worker::getInstance()->setKeyHook_Signal(generation, lifecycleWork);
 }
@@ -5609,6 +5627,7 @@ void QKeyMapper::setKeyMappingRestart()
     // Reserve and carry this intent; queued work must not consume a later request.
     const auto generation=QkmIbInputClient::instance().requestRun();
 
+    syncGamepadRuntimeConfigToWorker();
     emit QKeyMapper_Hook_Proc::getInstance()->setKeyMappingRestart_Signal(lifecycleWork);
     emit QKeyMapper_Worker::getInstance()->setKeyMappingRestart_Signal(generation, lifecycleWork);
 }
@@ -13323,6 +13342,51 @@ bool QKeyMapper::getAcceptVirtualGamepadInputStatus()
     return getInstance()->m_MappingAdvancedDialog->getAcceptVirtualGamepadInput();
 }
 
+void QKeyMapper::syncGamepadRuntimeConfigToWorker(void)
+{
+    QKeyMapper_Worker *worker = QKeyMapper_Worker::getInstance();
+    if (worker == Q_NULLPTR || ui == Q_NULLPTR) {
+        return;
+    }
+
+    QKeyMapper_Worker::GamepadRuntimeConfig config;
+    if (m_MappingAdvancedDialog != Q_NULLPTR) {
+        config.acceptVirtualGamepadInput = m_MappingAdvancedDialog->getAcceptVirtualGamepadInput();
+        config.touchpadXSpeed = m_MappingAdvancedDialog->getGamepadTouchpadXSpeed();
+        config.touchpadYSpeed = m_MappingAdvancedDialog->getGamepadTouchpadYSpeed();
+        config.touchpadInvertX = m_MappingAdvancedDialog->getGamepadTouchpadInvertX();
+        config.touchpadInvertY = m_MappingAdvancedDialog->getGamepadTouchpadInvertY();
+        config.ltPressThreshold = m_MappingAdvancedDialog->getLeftTriggerPressThreshold();
+        config.ltLightPressThreshold = m_MappingAdvancedDialog->getLeftTriggerLightPressThreshold();
+        config.ltReleaseThreshold = m_MappingAdvancedDialog->getLeftTriggerReleaseThreshold();
+        config.rtPressThreshold = m_MappingAdvancedDialog->getRightTriggerPressThreshold();
+        config.rtLightPressThreshold = m_MappingAdvancedDialog->getRightTriggerLightPressThreshold();
+        config.rtReleaseThreshold = m_MappingAdvancedDialog->getRightTriggerReleaseThreshold();
+        config.lsPushThreshold = m_MappingAdvancedDialog->getLeftStickPushThreshold();
+        config.lsLightPushThreshold = m_MappingAdvancedDialog->getLeftStickLightPushThreshold();
+        config.lsReleaseThreshold = m_MappingAdvancedDialog->getLeftStickReleaseThreshold();
+        config.rsPushThreshold = m_MappingAdvancedDialog->getRightStickPushThreshold();
+        config.rsLightPushThreshold = m_MappingAdvancedDialog->getRightStickLightPushThreshold();
+        config.rsReleaseThreshold = m_MappingAdvancedDialog->getRightStickReleaseThreshold();
+    }
+    if (m_Gyro2MouseOptionDialog != Q_NULLPTR) {
+        config.gyro2MouseXSource = m_Gyro2MouseOptionDialog->getGyro2Mouse_MouseXSource();
+        config.gyro2MouseYSource = m_Gyro2MouseOptionDialog->getGyro2Mouse_MouseYSource();
+        config.gyro2MouseXRevert = m_Gyro2MouseOptionDialog->getGyro2Mouse_MouseXRevert();
+        config.gyro2MouseYRevert = m_Gyro2MouseOptionDialog->getGyro2Mouse_MouseYRevert();
+    }
+    config.gyro2MouseXSpeed = ui->Gyro2MouseXSpeedSpinBox->value();
+    config.gyro2MouseYSpeed = ui->Gyro2MouseYSpeedSpinBox->value();
+    config.gyro2MouseMinThreshold = ui->Gyro2MouseMinThresholdSpinBox->value();
+    config.gyro2MouseMaxThreshold = ui->Gyro2MouseMaxThresholdSpinBox->value();
+    config.gyro2MouseMinXSensitivity = ui->Gyro2MouseMinXSensSpinBox->value();
+    config.gyro2MouseMinYSensitivity = ui->Gyro2MouseMinYSensSpinBox->value();
+    config.gyro2MouseMaxXSensitivity = ui->Gyro2MouseMaxXSensSpinBox->value();
+    config.gyro2MouseMaxYSensitivity = ui->Gyro2MouseMaxYSensSpinBox->value();
+
+    worker->updateGamepadRuntimeConfig(config);
+}
+
 bool QKeyMapper::getProcessIconAsTrayIconStatus()
 {
     return getInstance()->m_MappingAdvancedDialog->getProcessIconAsTrayIcon();
@@ -17078,11 +17142,10 @@ bool QKeyMapper::eventFilter(QObject *object, QEvent *event)
                         highlightedRow = highlightedIndex.row();
 
                         if (highlightedRow >= 1) {
-// #ifdef DEBUG_LOGOUT_ON
-//                             QString debugmessage = QString("[GamepadSelectComboBox] F2 Key pressed on item(%1) selected.").arg(highlightedRow);
-//                             qDebug().noquote() << debugmessage;
-// #endif
-                            emit QKeyMapper_Worker::getInstance()->gameControllerGyroEnabledSwitch_Signal(highlightedRow-1);
+                            const quint32 targetInstanceId = ui->gamepadSelectComboBox->itemData(highlightedRow, Qt::UserRole).toUInt();
+                            if (targetInstanceId != JOYSTICK_INVALID_INSTANCE_ID) {
+                                emit QKeyMapper_Worker::getInstance()->gameControllerGyroEnabledSwitch_Signal(targetInstanceId);
+                            }
                         }
                     }
                 }
@@ -20182,6 +20245,7 @@ bool QKeyMapper::applyGyro2MouseParamsSettings(const Gyro2MouseParamsSettings &s
     }
 
     if (changed) {
+        syncGamepadRuntimeConfigToWorker();
         markSaveSettingDirty();
     }
     return changed;
@@ -34337,54 +34401,59 @@ void QKeyMapper::updateInputDeviceSelectComboBoxes()
     initInputDeviceSelectComboBoxes();
 }
 
-void QKeyMapper::updateGamepadSelectComboBox(int instance_id)
+void QKeyMapper::updateGamepadSelectComboBox(quint32 instance_id)
 {
     QMap<int, Gamepad_Info> GamepadInfoMap;
     QString changed_gamepad_string;
 
-    QList<QJoystickDevice *> joysticklist = QkmAutomation::configurationOnlyDemo() ? QList<QJoystickDevice *>() : QJoysticks::getInstance()->inputDevices();
+    const QList<QkmGamepadDevice> joysticklist = QkmAutomation::configurationOnlyDemo()
+        ? QList<QkmGamepadDevice>()
+        : QkmGamepadManager::deviceSnapshots();
 
-    for (const QJoystickDevice *joystick : std::as_const(joysticklist)) {
-        int player_index = joystick->playerindex;
+    for (const QkmGamepadDevice &joystick : joysticklist) {
+        int player_index = joystick.playerIndex;
         if (JOYSTICK_PLAYER_INDEX_MIN <= player_index && player_index <= JOYSTICK_PLAYER_INDEX_MAX) {
             Gamepad_Info gamepadinfo;
-            gamepadinfo.instance_id = joystick->instanceID;
-            gamepadinfo.name = joystick->name;
-            gamepadinfo.vendorid = joystick->vendorid;
-            gamepadinfo.productid = joystick->productid;
-            gamepadinfo.serial = joystick->serial;
-            gamepadinfo.powerlevel = joystick->powerlevel;
-            gamepadinfo.isvirtual = joystick->blacklisted;
+            gamepadinfo.instance_id = joystick.instanceId;
+            gamepadinfo.name = joystick.name;
+            gamepadinfo.vendorid = joystick.vendorId;
+            gamepadinfo.productid = joystick.productId;
+            gamepadinfo.serial = joystick.serial;
+            gamepadinfo.powerlevel = joystick.powerLevel;
+            gamepadinfo.isvirtual = joystick.blacklisted;
             gamepadinfo.gyro_enabled = GAMEPADINFO_GYRO_NONE;
             QString powerlevelStr;
-            if(gamepadinfo.powerlevel == SDL_JOYSTICK_POWER_WIRED) {
+            switch (gamepadinfo.powerlevel) {
+            case QkmGamepadPowerLevel::Wired:
                 powerlevelStr = tr("PowerWired");
-            }
-            else if(gamepadinfo.powerlevel == SDL_JOYSTICK_POWER_FULL) {
+                break;
+            case QkmGamepadPowerLevel::Full:
                 powerlevelStr = tr("PowerFull");
-            }
-            else if(gamepadinfo.powerlevel == SDL_JOYSTICK_POWER_MEDIUM) {
+                break;
+            case QkmGamepadPowerLevel::Medium:
                 powerlevelStr = tr("PowerMedium");
-            }
-            else if(gamepadinfo.powerlevel == SDL_JOYSTICK_POWER_LOW) {
+                break;
+            case QkmGamepadPowerLevel::Low:
                 powerlevelStr = tr("PowerLow");
-            }
-            else if(gamepadinfo.powerlevel == SDL_JOYSTICK_POWER_EMPTY) {
+                break;
+            case QkmGamepadPowerLevel::Empty:
                 powerlevelStr = tr("PowerEmpty");
-            }
-            else {
+                break;
+            case QkmGamepadPowerLevel::Unknown:
+            default:
                 powerlevelStr = tr("PowerUnknown");
+                break;
             }
             gamepadinfo.info_string = QString("[%1] %2 [%3][VID=0x%4][PID=0x%5]")
                 .arg(player_index)
-                .arg(joystick->name,
+                .arg(joystick.name,
                      powerlevelStr,
-                     QString::number(joystick->vendorid, 16).toUpper().rightJustified(4, '0'),
-                     QString::number(joystick->productid, 16).toUpper().rightJustified(4, '0'));
-            if (joystick->has_gyro && joystick->blacklisted != true) {
+                     QString::number(joystick.vendorId, 16).toUpper().rightJustified(4, '0'),
+                     QString::number(joystick.productId, 16).toUpper().rightJustified(4, '0'));
+            if (joystick.hasGyro && joystick.blacklisted != true) {
                 if (instance_id != JOYSTICK_INVALID_INSTANCE_ID) {
-                    if (joystick->instanceID == instance_id) {
-                        if (joystick->sensor_disabled) {
+                    if (joystick.instanceId == instance_id) {
+                        if (joystick.sensorDisabled) {
                             changed_gamepad_string = gamepadinfo.info_string + tr(" GyroDisabled");
                         }
                         else {
@@ -34392,7 +34461,7 @@ void QKeyMapper::updateGamepadSelectComboBox(int instance_id)
                         }
                     }
                 }
-                if (joystick->sensor_disabled) {
+                if (joystick.sensorDisabled) {
                     gamepadinfo.gyro_enabled = GAMEPADINFO_GYRO_DISABLED;
                     gamepadinfo.info_string.append("[GyroDisabled]");
                 }
@@ -34436,6 +34505,11 @@ void QKeyMapper::updateGamepadSelectComboBox(int instance_id)
     }
 
     ui->gamepadSelectComboBox->addItems(gamepadInfoList);
+    ui->gamepadSelectComboBox->setItemData(0, QVariant(JOYSTICK_INVALID_INSTANCE_ID), Qt::UserRole);
+    for (int i = 0; i < playerindexlist.size(); ++i) {
+        const Gamepad_Info& gamepadinfo = m_GamepadInfoMap.value(playerindexlist.at(i));
+        ui->gamepadSelectComboBox->setItemData(i + 1, QVariant(gamepadinfo.instance_id), Qt::UserRole);
+    }
 
 #if (QT_VERSION >= QT_VERSION_CHECK(6, 0, 0))
     QStandardItemModel *model = qobject_cast<QStandardItemModel*>(ui->gamepadSelectComboBox->model());
@@ -36276,7 +36350,7 @@ void QKeyMapper::rebuildCategoryFilterMenuForCurrentTab(void)
 
 #ifdef DEBUG_LOGOUT_ON
     qDebug().nospace() << "[CategoryFilter][Rebuild] candidates=" << m_CategoryFilterDisplayOrder.size()
-                       << ", hasBlank=" << hasBlankOption;
+                       << ", hasBlank=" << hasBlank;
 #endif
 
     // Remove old checkbox widgets
@@ -48477,35 +48551,28 @@ void QKeyMapper::handleAutomationDevicesQuery(const QkmAutomation::AutomationReq
 
     QkmAutomation::DeviceObservationCollectors collectors;
     collectors.collectGamepads = [&lookupUsbCatalogNames](QkmAutomation::DeviceObservationInput &out) {
-        QJoysticks *joysticks = QJoysticks::peekInstance();
-        out.gamepads.sdlInitialized = (joysticks != Q_NULLPTR);
-        if (!joysticks) return;
-        const QList<QJoystickDevice *> devices = joysticks->inputDevices();
+        out.gamepads.sdlInitialized = QkmGamepadManager::isSdlInitialized();
+        if (!out.gamepads.sdlInitialized) return;
+        const QList<QkmGamepadDevice> devices = QkmGamepadManager::deviceSnapshots();
         for (int i = 0; i < devices.size(); ++i) {
-            const QJoystickDevice *joystick = devices.at(i);
-            if (!joystick) continue;
+            const QkmGamepadDevice &joystick = devices.at(i);
             QkmAutomation::GamepadDeviceSnapshot gp;
             gp.index = i;
-            gp.instanceId = joystick->instanceID;
-            gp.playerIndex = joystick->playerindex;
-            gp.hasName = !joystick->name.trimmed().isEmpty();
-            gp.vendorId = joystick->vendorid;
-            gp.productId = joystick->productid;
+            gp.instanceId = joystick.instanceId;
+            gp.playerIndex = joystick.playerIndex;
+            gp.hasName = !joystick.name.trimmed().isEmpty();
+            gp.vendorId = joystick.vendorId;
+            gp.productId = joystick.productId;
             lookupUsbCatalogNames(gp.vendorId, gp.productId, gp.catalogVendorName, gp.catalogProductName);
-            gp.hasSerial = !joystick->serial.isEmpty();
-            gp.axesCount = int(joystick->axes.size());
-            gp.buttonsCount = joystick->numbuttons > 0 ? joystick->numbuttons : int(joystick->buttons.size());
-            gp.povsCount = int(joystick->povs.size());
-            if (joystick->powerlevel == SDL_JOYSTICK_POWER_WIRED) gp.powerLevel = QStringLiteral("wired");
-            else if (joystick->powerlevel == SDL_JOYSTICK_POWER_FULL) gp.powerLevel = QStringLiteral("full");
-            else if (joystick->powerlevel == SDL_JOYSTICK_POWER_MEDIUM) gp.powerLevel = QStringLiteral("medium");
-            else if (joystick->powerlevel == SDL_JOYSTICK_POWER_LOW) gp.powerLevel = QStringLiteral("low");
-            else if (joystick->powerlevel == SDL_JOYSTICK_POWER_EMPTY) gp.powerLevel = QStringLiteral("empty");
-            else gp.powerLevel = QStringLiteral("unknown");
-            gp.hasGyro = bool(joystick->has_gyro);
-            gp.hasAccel = bool(joystick->has_accel);
-            gp.sensorDisabled = bool(joystick->sensor_disabled);
-            gp.isVirtualBlacklisted = bool(joystick->blacklisted);
+            gp.hasSerial = !joystick.serial.isEmpty();
+            gp.axesCount = joystick.numAxes;
+            gp.buttonsCount = joystick.numButtons;
+            gp.povsCount = joystick.numPovs;
+            gp.powerLevel = qkmGamepadPowerLevelKey(joystick.powerLevel);
+            gp.hasGyro = joystick.hasGyro;
+            gp.hasAccel = joystick.hasAccel;
+            gp.sensorDisabled = joystick.sensorDisabled;
+            gp.isVirtualBlacklisted = joystick.blacklisted;
             out.gamepads.items.append(gp);
         }
     };

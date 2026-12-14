@@ -10,7 +10,6 @@
 #include "qkeymapper_qt_compat.h"
 #include "qkm_input_producer_work.h"
 #include "automation/qkm_demo_mode.h"
-#include <QJoysticks/SDL_Joysticks.h>
 #ifdef QKM_IBINPUT_OUTPUT_PROBE
 #include "tests/ibinput/native_output_probe.h"
 #endif
@@ -1467,7 +1466,6 @@ QKeyMapper_Worker::QKeyMapper_Worker(QObject *parent) :
     m_JoystickLStickMap(),
     m_JoystickRStickMap(),
     m_JoystickPOVMap(),
-    m_GamdpadMotion(),
     m_GamepadTouchpadStateMap()
 {
     // Construct storage before this singleton so it outlives the worker destructor.
@@ -1477,10 +1475,17 @@ QKeyMapper_Worker::QKeyMapper_Worker(QObject *parent) :
     qRegisterMetaType<QSharedPointer<SendInputWorkItem>>("QSharedPointer<SendInputWorkItem>");
     qRegisterMetaType<V_KEYCODE>("V_KEYCODE");
     qRegisterMetaType<V_MOUSECODE>("V_MOUSECODE");
-    qRegisterMetaType<QJoystickPOVEvent>("QJoystickPOVEvent");
-    qRegisterMetaType<QJoystickAxisEvent>("QJoystickAxisEvent");
-    qRegisterMetaType<QJoystickButtonEvent>("QJoystickButtonEvent");
-    qRegisterMetaType<QJoystickTouchpadEvent>("QJoystickTouchpadEvent");
+    qRegisterMetaType<QkmGamepadPowerLevel>("QkmGamepadPowerLevel");
+    qRegisterMetaType<QkmGamepadEventType>("QkmGamepadEventType");
+    qRegisterMetaType<QkmGamepadTouchpadEventType>("QkmGamepadTouchpadEventType");
+    qRegisterMetaType<QkmGamepadSensorType>("QkmGamepadSensorType");
+    qRegisterMetaType<QkmGamepadDevice>("QkmGamepadDevice");
+    qRegisterMetaType<QkmGamepadPOVEvent>("QkmGamepadPOVEvent");
+    qRegisterMetaType<QkmGamepadAxisEvent>("QkmGamepadAxisEvent");
+    qRegisterMetaType<QkmGamepadButtonEvent>("QkmGamepadButtonEvent");
+    qRegisterMetaType<QkmGamepadSensorEvent>("QkmGamepadSensorEvent");
+    qRegisterMetaType<QkmGamepadTouchpadEvent>("QkmGamepadTouchpadEvent");
+    qRegisterMetaType<QkmGamepadBatteryEvent>("QkmGamepadBatteryEvent");
     qRegisterMetaType<Qt::KeyboardModifiers>("Qt::KeyboardModifiers");
 
     Q_UNUSED(parent);
@@ -1547,42 +1552,6 @@ QKeyMapper_Worker::QKeyMapper_Worker(QObject *parent) :
 
     m_Key2MouseCycleTimer.setTimerType(Qt::PreciseTimer);
     QObject::connect(&m_Key2MouseCycleTimer, &QTimer::timeout, this, &QKeyMapper_Worker::onKey2MouseCycleTimeout);
-
-    if (!QkmAutomation::configurationOnlyDemo()) {
-        /* Connect QJoysticks Signals */
-        QJoysticks *instance = QJoysticks::getInstance();
-
-        /* Register virtual gamepad detector callback — called on main thread before joystickAdded is emitted */
-        instance->sdlJoysticks()->setVirtualGamepadDetector(
-            [](uint16_t vendorId, uint16_t productId, const QString& serial) -> bool {
-                return (vendorId == VIRTUALGAMPAD_VENDORID_X360
-                        && productId == VIRTUALGAMPAD_PRODUCTID_X360)
-                    || (serial.startsWith(VIRTUALGAMPAD_SERIAL_PREFIX_DS4)
-                        && vendorId == VIRTUALGAMPAD_VENDORID_DS4
-                        && productId == VIRTUALGAMPAD_PRODUCTID_DS4);
-            });
-
-        // QObject::connect(instance, &QJoysticks::countChanged, this, &QKeyMapper_Worker::onJoystickcountChanged, Qt::QueuedConnection);
-        QObject::connect(instance, &QJoysticks::joystickAdded, this, &QKeyMapper_Worker::onJoystickAdded, Qt::QueuedConnection);
-        QObject::connect(instance, &QJoysticks::joystickRemoved, this, &QKeyMapper_Worker::onJoystickRemoved, Qt::QueuedConnection);
-
-#ifdef JOYSTICK_EVENTS_TO_HOOKPROC
-        QObject::connect(instance, &QJoysticks::POVEvent, QKeyMapper_Hook_Proc::getInstance(), &QKeyMapper_Hook_Proc::onJoystickPOVEvent);
-        QObject::connect(instance, &QJoysticks::axisEvent, QKeyMapper_Hook_Proc::getInstance(), &QKeyMapper_Hook_Proc::onJoystickAxisEvent);
-        QObject::connect(instance, &QJoysticks::buttonEvent, QKeyMapper_Hook_Proc::getInstance(), &QKeyMapper_Hook_Proc::onJoystickButtonEvent);
-        QObject::connect(instance, &QJoysticks::sensorEvent, QKeyMapper_Hook_Proc::getInstance(), &QKeyMapper_Hook_Proc::onJoystickSensorEvent);
-        QObject::connect(instance, &QJoysticks::touchpadEvent, QKeyMapper_Hook_Proc::getInstance(), &QKeyMapper_Hook_Proc::onJoystickTouchpadEvent);
-        QObject::connect(instance, &QJoysticks::batteryEvent, QKeyMapper_Hook_Proc::getInstance(), &QKeyMapper_Hook_Proc::onJoystickBatteryEvent);
-#else
-        QObject::connect(instance, &QJoysticks::POVEvent, this, &QKeyMapper_Worker::onJoystickPOVEvent);
-        QObject::connect(instance, &QJoysticks::axisEvent, this, &QKeyMapper_Worker::onJoystickAxisEvent);
-        QObject::connect(instance, &QJoysticks::buttonEvent, this, &QKeyMapper_Worker::onJoystickButtonEvent);
-        QObject::connect(instance, &QJoysticks::sensorEvent, this, &QKeyMapper_Worker::onJoystickSensorEvent);
-        QObject::connect(instance, &QJoysticks::touchpadEvent, this, &QKeyMapper_Worker::onJoystickTouchpadEvent);
-        QObject::connect(instance, &QJoysticks::batteryEvent, this, &QKeyMapper_Worker::onJoystickBatteryEvent);
-#endif
-
-    }
 
     initGlobalSendInputTaskController();
 
@@ -6284,23 +6253,169 @@ void QKeyMapper_Worker::stopDataPortListener()
     m_UdpSocket->close();
 }
 
+namespace {
+
+#ifdef DEBUG_LOGOUT_ON
+struct ViGEmDiagStats {
+    quint64 submitCount = 0;
+    quint64 totalUs = 0;
+    quint64 maxUs = 0;
+};
+
+QMutex &vigemDiagMutex()
+{
+    static QMutex mutex;
+    return mutex;
+}
+
+ViGEmDiagStats &vigemDiagStats()
+{
+    static ViGEmDiagStats stats;
+    return stats;
+}
+
+void recordViGEmSubmitUs(quint64 elapsedUs)
+{
+    QMutexLocker locker(&vigemDiagMutex());
+    ViGEmDiagStats &stats = vigemDiagStats();
+    ++stats.submitCount;
+    stats.totalUs += elapsedUs;
+    if (elapsedUs > stats.maxUs) {
+        stats.maxUs = elapsedUs;
+    }
+}
+
+void logAndResetViGEmDiagStats(const char *reason)
+{
+    ViGEmDiagStats snapshot;
+    {
+        QMutexLocker locker(&vigemDiagMutex());
+        snapshot = vigemDiagStats();
+        vigemDiagStats() = ViGEmDiagStats{};
+    }
+    if (snapshot.submitCount == 0) {
+        return;
+    }
+    const double avgUs = static_cast<double>(snapshot.totalUs) / static_cast<double>(snapshot.submitCount);
+    qInfo().nospace().noquote()
+        << "[ViGEmClient][Diag:" << (reason ? reason : "summary") << "] "
+        << "submits=" << snapshot.submitCount
+        << ", submitUs(avg/max)=" << QString::number(avgUs, 'f', 1) << "/" << snapshot.maxUs;
+}
+#endif
+
+QString resolveGamepadLogicalKey(const QString &baseKey, int playerIndex)
+{
+    if (JOYSTICK_PLAYER_INDEX_MIN <= playerIndex && playerIndex <= JOYSTICK_PLAYER_INDEX_MAX) {
+        return QStringLiteral("%1@%2").arg(baseKey, QString::number(playerIndex));
+    }
+    return baseKey;
+}
+
+quint64 makeDevicePovKey(quint32 instanceId, int povIndex)
+{
+    return (static_cast<quint64>(instanceId) << 16) | static_cast<quint16>(povIndex & 0xFFFF);
+}
+
+void applyAutoCalibrationToMotion(GamepadMotion &motion, bool enabled, float gyroThreshold, float accelThreshold)
+{
+    if (enabled) {
+        motion.SetCalibrationMode(GamepadMotionHelpers::CalibrationMode::Stillness | GamepadMotionHelpers::CalibrationMode::SensorFusion);
+        motion.Settings.StillnessGyroDelta = gyroThreshold;
+        motion.Settings.StillnessAccelDelta = accelThreshold;
+    }
+    else {
+        motion.SetCalibrationMode(GamepadMotionHelpers::CalibrationMode::Manual);
+    }
+}
+
+} // namespace
+
+void QKeyMapper_Worker::updateGamepadRuntimeConfig(const GamepadRuntimeConfig &config)
+{
+    bool acceptChanged = false;
+    {
+        QMutexLocker locker(&m_gamepadConfigMutex);
+        acceptChanged = (m_gamepadRuntimeConfig.acceptVirtualGamepadInput != config.acceptVirtualGamepadInput);
+        m_gamepadRuntimeConfig = config;
+    }
+
+    if (acceptChanged) {
+        const bool acceptVirtual = config.acceptVirtualGamepadInput;
+        QMetaObject::invokeMethod(this, [this, acceptVirtual]() {
+            if (m_gamepadManager != Q_NULLPTR) {
+                m_gamepadManager->setAcceptVirtualGamepadInput(acceptVirtual);
+            }
+        }, Qt::QueuedConnection);
+    }
+}
+
+QKeyMapper_Worker::GamepadRuntimeConfig QKeyMapper_Worker::gamepadRuntimeConfigSnapshot() const
+{
+    QMutexLocker locker(&m_gamepadConfigMutex);
+    return m_gamepadRuntimeConfig;
+}
+
+bool QKeyMapper_Worker::computeSafeSensorDeltaSeconds(quint64 currentTimestampNs, quint64 &lastTimestampNsInOut, float &deltaSecondsOut)
+{
+    constexpr quint64 kMaxSensorDeltaNs = 500000000ULL; // 0.5s cap against sleep/re-enable spikes
+    deltaSecondsOut = 0.0f;
+
+    if (currentTimestampNs == 0) {
+        return false;
+    }
+
+    if (lastTimestampNsInOut == 0) {
+        lastTimestampNsInOut = currentTimestampNs;
+        deltaSecondsOut = 0.0f;
+        return true;
+    }
+
+    if (currentTimestampNs <= lastTimestampNsInOut) {
+        // Ignore duplicate or backwards hardware timestamps without unsigned underflow.
+        return false;
+    }
+
+    const quint64 deltaNs = currentTimestampNs - lastTimestampNsInOut;
+    lastTimestampNsInOut = currentTimestampNs;
+    if (deltaNs > kMaxSensorDeltaNs) {
+        deltaSecondsOut = 0.0f;
+        return true;
+    }
+
+    deltaSecondsOut = static_cast<float>(static_cast<double>(deltaNs) / 1000000000.0);
+    return true;
+}
+
+void QKeyMapper_Worker::resetGamepadMotionState(quint32 instanceId)
+{
+    if (instanceId == JOYSTICK_INVALID_INSTANCE_ID) {
+        return;
+    }
+    m_gamepadMotionStateMap.erase(instanceId);
+}
+
+void QKeyMapper_Worker::resetAllGamepadMotionStates(void)
+{
+    m_gamepadMotionStateMap.clear();
+}
+
 void QKeyMapper_Worker::initGamepadMotion()
 {
-    m_GamdpadMotion.Reset();
-
+    resetAllGamepadMotionStates();
     setGamepadMotionAutoCalibration(true, 0.36f, 0.015f);
-    // setGamepadMotionAutoCalibration(false, 0.f, 0.f);
 }
 
 void QKeyMapper_Worker::setGamepadMotionAutoCalibration(bool enabled, float gyroThreshold, float accelThreshold)
 {
-    if (enabled) {
-        m_GamdpadMotion.SetCalibrationMode(GamepadMotionHelpers::CalibrationMode::Stillness | GamepadMotionHelpers::CalibrationMode::SensorFusion);
-        m_GamdpadMotion.Settings.StillnessGyroDelta = gyroThreshold;
-        m_GamdpadMotion.Settings.StillnessAccelDelta = accelThreshold;
-    }
-    else {
-        m_GamdpadMotion.SetCalibrationMode(GamepadMotionHelpers::CalibrationMode::Manual);
+    m_gamepadMotionAutoCalibrationEnabled = enabled;
+    m_gamepadMotionGyroThreshold = gyroThreshold;
+    m_gamepadMotionAccelThreshold = accelThreshold;
+
+    for (auto &entry : m_gamepadMotionStateMap) {
+        if (entry.second) {
+            applyAutoCalibrationToMotion(entry.second->motion, enabled, gyroThreshold, accelThreshold);
+        }
     }
 }
 
@@ -8640,13 +8755,13 @@ void QKeyMapper_Worker::ViGEmClient_RefreshMaskedState(int gamepad_index)
     Q_UNUSED(error);
 }
 
-void QKeyMapper_Worker::ViGEmClient_PressButton(const QString &joystickButton, int autoAdjust, int gamepad_index, int player_index, QJoystickEventType event_type)
+void QKeyMapper_Worker::ViGEmClient_PressButton(const QString &joystickButton, int autoAdjust, int gamepad_index, int player_index, QkmGamepadEventType event_type)
 {
     QString runtimeToken;
     ViGEmClient_PressButton(joystickButton, autoAdjust, gamepad_index, player_index, runtimeToken, event_type);
 }
 
-void QKeyMapper_Worker::ViGEmClient_PressButton(const QString &joystickButton, int autoAdjust, int gamepad_index, int player_index, const QString &runtimeToken, QJoystickEventType event_type)
+void QKeyMapper_Worker::ViGEmClient_PressButton(const QString &joystickButton, int autoAdjust, int gamepad_index, int player_index, const QString &runtimeToken, QkmGamepadEventType event_type)
 {
     static QRegularExpression vjoy_pushlevel_keys_regex(QKeyMapperConstants::REGEX_PATTERN_VJOY_PUSHLEVEL_KEYS);
     static QRegularExpression vjoy_radius_keys_regex(QKeyMapperConstants::REGEX_PATTERN_VJOY_RADIUS_KEYS);
@@ -8948,6 +9063,10 @@ void QKeyMapper_Worker::ViGEmClient_PressButton(const QString &joystickButton, i
 
         if (updateFlag) {
             VIGEM_ERROR error;
+#ifdef DEBUG_LOGOUT_ON
+            QElapsedTimer vigemSubmitTimer;
+            vigemSubmitTimer.start();
+#endif
             if (DualShock4Wired == vigem_target_get_type(ViGEmTarget)) {
                 DS4_REPORT ds4_report;
                 DS4_REPORT_INIT(&ds4_report);
@@ -8963,6 +9082,9 @@ void QKeyMapper_Worker::ViGEmClient_PressButton(const QString &joystickButton, i
                 }
                 error = vigem_target_x360_update(s_ViGEmClient, ViGEmTarget, ViGEmTarget_Report);
             }
+#ifdef DEBUG_LOGOUT_ON
+            recordViGEmSubmitUs(static_cast<quint64>(qMax<qint64>(0, vigemSubmitTimer.nsecsElapsed() / 1000)));
+#endif
             Q_UNUSED(error);
 
             if (error == VIGEM_ERROR_NONE) {
@@ -10011,6 +10133,10 @@ void QKeyMapper_Worker::ViGEmClient_Joy2vJoystickUpdate(const Joy2vJoyState &joy
     VIGEM_ERROR error;
     {
     QMutexLocker locker(&s_ViGEmClient_Mutex);
+#ifdef DEBUG_LOGOUT_ON
+    QElapsedTimer vigemSubmitTimer;
+    vigemSubmitTimer.start();
+#endif
     if (DualShock4Wired == vigem_target_get_type(ViGEmTarget)) {
         DS4_REPORT ds4_report;
         DS4_REPORT_INIT(&ds4_report);
@@ -10020,6 +10146,9 @@ void QKeyMapper_Worker::ViGEmClient_Joy2vJoystickUpdate(const Joy2vJoyState &joy
     else {
         error = vigem_target_x360_update(s_ViGEmClient, ViGEmTarget, ViGEmTarget_Report);
     }
+#ifdef DEBUG_LOGOUT_ON
+    recordViGEmSubmitUs(static_cast<quint64>(qMax<qint64>(0, vigemSubmitTimer.nsecsElapsed() / 1000)));
+#endif
     }
     Q_UNUSED(error);
 #ifdef DEBUG_LOGOUT_ON
@@ -10206,6 +10335,10 @@ void QKeyMapper_Worker::ViGEmClient_JoysticksReset(int mouse_index, int gamepad_
     VIGEM_ERROR error;
     {
     QMutexLocker locker(&s_ViGEmClient_Mutex);
+#ifdef DEBUG_LOGOUT_ON
+    QElapsedTimer vigemSubmitTimer;
+    vigemSubmitTimer.start();
+#endif
     if (DualShock4Wired == vigem_target_get_type(ViGEmTarget)) {
         DS4_REPORT ds4_report;
         DS4_REPORT_INIT(&ds4_report);
@@ -10215,6 +10348,9 @@ void QKeyMapper_Worker::ViGEmClient_JoysticksReset(int mouse_index, int gamepad_
     else {
         error = vigem_target_x360_update(s_ViGEmClient, ViGEmTarget, ViGEmTarget_Report);
     }
+#ifdef DEBUG_LOGOUT_ON
+    recordViGEmSubmitUs(static_cast<quint64>(qMax<qint64>(0, vigemSubmitTimer.nsecsElapsed() / 1000)));
+#endif
     }
     Q_UNUSED(error);
 #ifdef DEBUG_LOGOUT_ON
@@ -10335,6 +10471,83 @@ void QKeyMapper_Worker::threadStarted()
     /* UDP Data Port Listener */
     m_UdpSocket = new QUdpSocket(this);
     QObject::connect(m_UdpSocket, &QUdpSocket::readyRead, this, &QKeyMapper_Worker::processUdpPendingDatagrams);
+
+    if (!QkmAutomation::configurationOnlyDemo() && m_gamepadManager == Q_NULLPTR) {
+        m_gamepadManager = new QkmGamepadManager(this);
+        m_gamepadManager->setVirtualGamepadDetector(
+            [](quint16 vendorId, quint16 productId, const QString &serial) -> bool {
+                return (vendorId == VIRTUALGAMPAD_VENDORID_X360
+                        && productId == VIRTUALGAMPAD_PRODUCTID_X360)
+                    || (serial.startsWith(VIRTUALGAMPAD_SERIAL_PREFIX_DS4)
+                        && vendorId == VIRTUALGAMPAD_VENDORID_DS4
+                        && productId == VIRTUALGAMPAD_PRODUCTID_DS4);
+            });
+
+        QObject::connect(m_gamepadManager, &QkmGamepadManager::deviceAdded, this, &QKeyMapper_Worker::onJoystickAdded, Qt::DirectConnection);
+        QObject::connect(m_gamepadManager, &QkmGamepadManager::deviceRemoved, this, &QKeyMapper_Worker::onJoystickRemoved, Qt::DirectConnection);
+        QObject::connect(m_gamepadManager, &QkmGamepadManager::deviceUpdated, this, &QKeyMapper_Worker::onJoystickUpdated, Qt::DirectConnection);
+
+#ifdef JOYSTICK_EVENTS_TO_HOOKPROC
+        QObject::connect(m_gamepadManager, &QkmGamepadManager::povEvent, QKeyMapper_Hook_Proc::getInstance(), &QKeyMapper_Hook_Proc::onJoystickPOVEvent, Qt::QueuedConnection);
+        QObject::connect(m_gamepadManager, &QkmGamepadManager::axisEvent, QKeyMapper_Hook_Proc::getInstance(), &QKeyMapper_Hook_Proc::onJoystickAxisEvent, Qt::QueuedConnection);
+        QObject::connect(m_gamepadManager, &QkmGamepadManager::buttonEvent, QKeyMapper_Hook_Proc::getInstance(), &QKeyMapper_Hook_Proc::onJoystickButtonEvent, Qt::QueuedConnection);
+        QObject::connect(m_gamepadManager, &QkmGamepadManager::sensorEvent, QKeyMapper_Hook_Proc::getInstance(), &QKeyMapper_Hook_Proc::onJoystickSensorEvent, Qt::QueuedConnection);
+        QObject::connect(m_gamepadManager, &QkmGamepadManager::touchpadEvent, QKeyMapper_Hook_Proc::getInstance(), &QKeyMapper_Hook_Proc::onJoystickTouchpadEvent, Qt::QueuedConnection);
+        QObject::connect(m_gamepadManager, &QkmGamepadManager::batteryEvent, QKeyMapper_Hook_Proc::getInstance(), &QKeyMapper_Hook_Proc::onJoystickBatteryEvent, Qt::QueuedConnection);
+#else
+        QObject::connect(m_gamepadManager, &QkmGamepadManager::povEvent, this, &QKeyMapper_Worker::onJoystickPOVEvent, Qt::DirectConnection);
+        QObject::connect(m_gamepadManager, &QkmGamepadManager::axisEvent, this, &QKeyMapper_Worker::onJoystickAxisEvent, Qt::DirectConnection);
+        QObject::connect(m_gamepadManager, &QkmGamepadManager::buttonEvent, this, &QKeyMapper_Worker::onJoystickButtonEvent, Qt::DirectConnection);
+        QObject::connect(m_gamepadManager, &QkmGamepadManager::sensorEvent, this, &QKeyMapper_Worker::onJoystickSensorEvent, Qt::DirectConnection);
+        QObject::connect(m_gamepadManager, &QkmGamepadManager::touchpadEvent, this, &QKeyMapper_Worker::onJoystickTouchpadEvent, Qt::DirectConnection);
+        QObject::connect(m_gamepadManager, &QkmGamepadManager::batteryEvent, this, &QKeyMapper_Worker::onJoystickBatteryEvent, Qt::DirectConnection);
+#endif
+
+        if (m_guiFrontendReady) {
+            m_gamepadManager->setAcceptVirtualGamepadInput(gamepadRuntimeConfigSnapshot().acceptVirtualGamepadInput);
+            m_gamepadManager->startPolling();
+        }
+    }
+}
+
+void QKeyMapper_Worker::onGuiFrontendReady()
+{
+    m_guiFrontendReady = true;
+    if (QkmAutomation::configurationOnlyDemo() || m_gamepadManager == Q_NULLPTR) {
+        return;
+    }
+
+    m_gamepadManager->setAcceptVirtualGamepadInput(gamepadRuntimeConfigSnapshot().acceptVirtualGamepadInput);
+    m_gamepadManager->startPolling();
+}
+
+void QKeyMapper_Worker::stopGamepadInputForShutdown()
+{
+    if (m_gamepadManager != Q_NULLPTR) {
+        m_gamepadManager->stopPolling();
+        m_gamepadManager->setMappingActive(false);
+        m_gamepadManager->setSensorsEnabled(false);
+    }
+
+    releaseAllTrackedGamepadInputs();
+    clearGamepadTouchpadRuntimeState();
+    resetAllGamepadMotionStates();
+    s_JoyAxisStateMap.clear();
+}
+
+void QKeyMapper_Worker::shutdownGamepadManager()
+{
+    if (m_gamepadManager != Q_NULLPTR) {
+        m_gamepadManager->stopAndCloseAll();
+        delete m_gamepadManager;
+        m_gamepadManager = Q_NULLPTR;
+    }
+    clearAllTrackedGamepadInputBookkeeping();
+    clearGamepadTouchpadRuntimeState();
+    resetAllGamepadMotionStates();
+#ifdef DEBUG_LOGOUT_ON
+    logAndResetViGEmDiagStats("shutdown");
+#endif
 }
 
 void QKeyMapper_Worker::threadFinished()
@@ -10342,6 +10555,10 @@ void QKeyMapper_Worker::threadFinished()
 #ifdef DEBUG_LOGOUT_ON
     qDebug("[QKeyMapper_Worker::threadFinished] Name:%s, ID:0x%08X", QThread::currentThread()->objectName().toLatin1().constData(), QThread::currentThreadId());
 #endif
+
+    if (QThread::currentThread() == this->thread()) {
+        shutdownGamepadManager();
+    }
 
     if (m_ComInitialized && QThread::currentThread() == this->thread()) {
         // Cleanup volume controller before COM is uninitialized
@@ -10759,7 +10976,9 @@ void QKeyMapper_Worker::setWorkerKeyHook(quint64 generation)
 
     initGamepadMotion();
     if (s_GameControllerSensor_EnableState) {
-        if (!QkmAutomation::configurationOnlyDemo()) emit QJoysticks::getInstance()->setGameControllersSensorEnabled_signal(true);
+        if (!QkmAutomation::configurationOnlyDemo() && m_gamepadManager != Q_NULLPTR) {
+            m_gamepadManager->setSensorsEnabled(true);
+        }
     }
 
     s_AtomicHookProcState = HOOKPROC_STATE_STARTED;
@@ -10897,7 +11116,12 @@ void QKeyMapper_Worker::setWorkerKeyUnHook(quint64 cancelGeneration)
     stopDataPortListener();
     //    setWorkerDInputKeyUnHook();
     initGamepadMotion();
-    if (!QkmAutomation::configurationOnlyDemo()) emit QJoysticks::getInstance()->setGameControllersSensorEnabled_signal(false);
+    if (!QkmAutomation::configurationOnlyDemo() && m_gamepadManager != Q_NULLPTR) {
+        m_gamepadManager->setSensorsEnabled(false);
+    }
+#ifdef DEBUG_LOGOUT_ON
+    logAndResetViGEmDiagStats("mapping_stopped");
+#endif
 
 #ifdef VIGEM_CLIENT_SUPPORT
     // if (s_Mouse2vJoy_EnableState != MOUSE2VJOY_NONE && isCursorAtBottomRight() && m_LastMouseCursorPoint.x >= 0) {
@@ -11142,7 +11366,9 @@ void QKeyMapper_Worker::setKeyMappingRestart(quint64 generation)
     s_JoyAxisStateMap.clear();
 
     stopDataPortListener();
-    if (!QkmAutomation::configurationOnlyDemo()) emit QJoysticks::getInstance()->setGameControllersSensorEnabled_signal(false);
+    if (!QkmAutomation::configurationOnlyDemo() && m_gamepadManager != Q_NULLPTR) {
+        m_gamepadManager->setSensorsEnabled(false);
+    }
 
     if ((!s_Mouse2vJoy_EnableStateMap.isEmpty()) && isCursorAtBottomRight() && m_LastMouseCursorPoint.x >= 0) {
         setMouseToPoint(m_LastMouseCursorPoint);
@@ -11315,7 +11541,9 @@ void QKeyMapper_Worker::setKeyMappingRestart(quint64 generation)
 
     initGamepadMotion();
     if (s_GameControllerSensor_EnableState) {
-        if (!QkmAutomation::configurationOnlyDemo()) emit QJoysticks::getInstance()->setGameControllersSensorEnabled_signal(true);
+        if (!QkmAutomation::configurationOnlyDemo() && m_gamepadManager != Q_NULLPTR) {
+            m_gamepadManager->setSensorsEnabled(true);
+        }
     }
 
     s_AtomicHookProcState = HOOKPROC_STATE_STARTED;
@@ -11378,8 +11606,10 @@ void QKeyMapper_Worker::reachInputFence(quint64 generation)
 
 void QKeyMapper_Worker::sessionLockStateChanged(bool locked)
 {
-    if (QKeyMapper::KEYMAP_MAPPING_GLOBAL == QKeyMapper::getInstance()->m_KeyMapStatus
-        || QKeyMapper::KEYMAP_MAPPING_MATCHED == QKeyMapper::getInstance()->m_KeyMapStatus) {
+    if (QKeyMapper *mainWindow = QKeyMapper::getInstance();
+        mainWindow != Q_NULLPTR
+        && (QKeyMapper::KEYMAP_MAPPING_GLOBAL == mainWindow->m_KeyMapStatus
+            || QKeyMapper::KEYMAP_MAPPING_MATCHED == mainWindow->m_KeyMapStatus)) {
         if (locked) {
             setWorkerKeyUnHook();
         }
@@ -11397,6 +11627,7 @@ void QKeyMapper_Worker::sessionLockStateChanged(bool locked)
     QMutexLocker locker(&s_PressedVButtonKeysListMutex);
     pressedVButtonKeysList.clear();
     }
+    clearAllTrackedGamepadInputBookkeeping();
 #ifdef DEBUG_LOGOUT_ON
     qDebug() << "[QKeyMapper_Worker::sessionLockStateChanged]" << "State:" << locked << ", pressedRealKeysList Cleared.";
 #endif
@@ -11405,11 +11636,17 @@ void QKeyMapper_Worker::sessionLockStateChanged(bool locked)
 void QKeyMapper_Worker::setWorkerJoystickCaptureStart(void)
 {
     m_JoystickCapture = true;
+    if (m_gamepadManager != Q_NULLPTR) {
+        m_gamepadManager->setMappingActive(true);
+    }
 }
 
 void QKeyMapper_Worker::setWorkerJoystickCaptureStop()
 {
     m_JoystickCapture = false;
+    if (m_gamepadManager != Q_NULLPTR) {
+        m_gamepadManager->setMappingActive(false);
+    }
 }
 
 #if 0
@@ -12170,259 +12407,357 @@ void QKeyMapper_Worker::stopBurstTimer(const QString &burstKey, int mappingIndex
 }
 #endif
 
-#if 0
-void QKeyMapper_Worker::onJoystickcountChanged()
+void QKeyMapper_Worker::trackAndDispatchDeviceKey(const QkmGamepadDevice &device, const QString &baseKey, int keyupdown)
 {
-    QList<QJoystickDevice *> joysticklist = QJoysticks::getInstance()->inputDevices();
-
-    if (joysticklist.size() != s_ViGEmTargetList.size()) {
-#ifdef DEBUG_LOGOUT_ON
-        qWarning() << "[onJoystickcountChanged]" << "Size error! QJoysticks size =" << joysticklist.size() << "ViGEmTargetList size =" << s_ViGEmTargetList.size();
-#endif
+    if (device.instanceId == JOYSTICK_INVALID_INSTANCE_ID || baseKey.isEmpty()) {
         return;
     }
-#ifdef DEBUG_LOGOUT_ON
-    qDebug() << "[onJoystickcountChanged]" << "JoystickList Start >>>" << joysticklist.size();
-#endif
-    int joystick_index = 0;
-    for (const QJoystickDevice *joystick : std::as_const(joysticklist)) {
-        bool virtualgamepad = false;
-        USHORT vendorid = joystick->vendorid;
-        USHORT productid = joystick->productid;
-        int numbuttons = joystick->numbuttons;
-        Q_UNUSED(numbuttons);
 
-        if (vendorid == VIRTUALGAMPAD_VENDORID_X360
-            && productid == VIRTUALGAMPAD_PRODUCTID_X360) {
-            virtualgamepad = true;
+    const QString logicalKey = resolveGamepadLogicalKey(baseKey, device.playerIndex);
+    if (KEY_DOWN == keyupdown) {
+        QHash<QString, QString> &heldForDevice = m_deviceHeldLogicalKeys[device.instanceId];
+        if (heldForDevice.contains(logicalKey)) {
+            return;
         }
-        else if (joystick->serial.startsWith(VIRTUALGAMPAD_SERIAL_PREFIX_DS4)
-            && vendorid == VIRTUALGAMPAD_VENDORID_DS4
-            && productid == VIRTUALGAMPAD_PRODUCTID_DS4) {
-            virtualgamepad = true;
+        heldForDevice.insert(logicalKey, baseKey);
+        QSet<quint32> &holders = m_logicalKeyHolders[logicalKey];
+        const bool wasEmpty = holders.isEmpty();
+        holders.insert(device.instanceId);
+        if (wasEmpty) {
+            const bool returnFlag = JoyStickKeysProc(baseKey, KEY_DOWN, device);
+            Q_UNUSED(returnFlag);
         }
-
-        if (virtualgamepad) {
-            QJoysticks::getInstance()->setBlacklisted(joystick_index, true);
-        }
-
-#ifdef DEBUG_LOGOUT_ON
-        QString vendorIdStr = QString("0x%1").arg(QString::number(vendorid, 16).toUpper(), 4, '0');
-        QString productIdStr = QString("0x%1").arg(QString::number(productid, 16).toUpper(), 4, '0');
-        qDebug().nospace() << "[onJoystickcountChanged] Joystick[" << joystick_index << "] -> " << "Name = " << joystick->name << ", VendorID = " << vendorIdStr << ", ProductID = " << productIdStr << ", ButtonNums = " << numbuttons << ", Serial = " << joystick->serial << ", Virtualgamepad = " << virtualgamepad;
-#endif
-
-        joystick_index += 1;
+        return;
     }
-#ifdef DEBUG_LOGOUT_ON
-    qDebug() << "[onJoystickcountChanged]" << "JoystickList End <<<";
-#endif
+
+    if (KEY_UP == keyupdown) {
+        auto deviceIt = m_deviceHeldLogicalKeys.find(device.instanceId);
+        if (deviceIt != m_deviceHeldLogicalKeys.end()) {
+            deviceIt.value().remove(logicalKey);
+            if (deviceIt.value().isEmpty()) {
+                m_deviceHeldLogicalKeys.erase(deviceIt);
+            }
+        }
+
+        auto holderIt = m_logicalKeyHolders.find(logicalKey);
+        if (holderIt != m_logicalKeyHolders.end()) {
+            holderIt.value().remove(device.instanceId);
+            if (!holderIt.value().isEmpty()) {
+                // Another device with the same logical key (e.g. playerIndex == -1) still holds it.
+                return;
+            }
+            m_logicalKeyHolders.erase(holderIt);
+        }
+
+        const bool returnFlag = JoyStickKeysProc(baseKey, KEY_UP, device);
+        Q_UNUSED(returnFlag);
+    }
 }
-#endif
 
-void QKeyMapper_Worker::onJoystickAdded(const QJoystickDevice joystick_added)
+void QKeyMapper_Worker::releaseTrackedGamepadInputsForDevice(const QkmGamepadDevice &device)
 {
-    Q_UNUSED(joystick_added);
+    const quint32 instanceId = device.instanceId;
+    if (instanceId == JOYSTICK_INVALID_INSTANCE_ID) {
+        return;
+    }
+
+    // Clear per-(instanceId, pov) tracking entries for this device.
+    for (auto it = m_devicePovPressedDirections.begin(); it != m_devicePovPressedDirections.end(); ) {
+        if ((it.key() >> 16) == static_cast<quint64>(instanceId)) {
+            it = m_devicePovPressedDirections.erase(it);
+        }
+        else {
+            ++it;
+        }
+    }
+
+    // Release all logical keys currently held by this device (respecting shared holders).
+    auto heldIt = m_deviceHeldLogicalKeys.find(instanceId);
+    if (heldIt != m_deviceHeldLogicalKeys.end()) {
+        const QHash<QString, QString> heldKeys = heldIt.value();
+        m_deviceHeldLogicalKeys.erase(heldIt);
+
+        for (auto keyIt = heldKeys.cbegin(); keyIt != heldKeys.cend(); ++keyIt) {
+            const QString &logicalKey = keyIt.key();
+            const QString &baseKey = keyIt.value();
+            auto holderIt = m_logicalKeyHolders.find(logicalKey);
+            if (holderIt != m_logicalKeyHolders.end()) {
+                holderIt.value().remove(instanceId);
+                if (!holderIt.value().isEmpty()) {
+                    continue;
+                }
+                m_logicalKeyHolders.erase(holderIt);
+            }
+            const bool returnFlag = JoyStickKeysProc(baseKey, KEY_UP, device);
+            Q_UNUSED(returnFlag);
+        }
+    }
+
+    // Neutralize any deflected stick/trigger axes on this device so axis-derived keys and Joy2vJoy recenter cleanly.
+    auto axisIt = m_deviceNonNeutralAxes.find(instanceId);
+    if (axisIt != m_deviceNonNeutralAxes.end()) {
+        const QSet<int> axesToNeutralize = axisIt.value();
+        m_deviceNonNeutralAxes.erase(axisIt);
+        const QkmGamepadEventType eventType = device.isGamepad ? GameControllerEvent : JoystickEvent;
+        for (int axis : axesToNeutralize) {
+            QkmGamepadAxisEvent neutralEvent;
+            neutralEvent.axis = axis;
+            neutralEvent.eventType = eventType;
+            neutralEvent.device = device;
+            if (!device.isGamepad && (axis == JOYSTICK_AXIS_LT_BUTTON || axis == JOYSTICK_AXIS_RT_BUTTON)) {
+                neutralEvent.value = -1.0;
+            }
+            else {
+                neutralEvent.value = 0.0;
+            }
+            checkJoystickAxis(neutralEvent);
+        }
+    }
+
+    m_GamepadTouchpadStateMap.remove(instanceId);
+    m_GamepadTouchpadGestureStateMap.remove(instanceId);
+    m_GamepadTouchpadTapHistoryMap.remove(instanceId);
+    resetGamepadMotionState(instanceId);
+    m_activeGamepadDevices.remove(instanceId);
+}
+
+void QKeyMapper_Worker::releaseAllTrackedGamepadInputs(void)
+{
+    QSet<quint32> allIds;
+    for (auto it = m_activeGamepadDevices.cbegin(); it != m_activeGamepadDevices.cend(); ++it) {
+        allIds.insert(it.key());
+    }
+    for (auto it = m_deviceHeldLogicalKeys.cbegin(); it != m_deviceHeldLogicalKeys.cend(); ++it) {
+        allIds.insert(it.key());
+    }
+    for (auto it = m_deviceNonNeutralAxes.cbegin(); it != m_deviceNonNeutralAxes.cend(); ++it) {
+        allIds.insert(it.key());
+    }
+
+    for (quint32 id : std::as_const(allIds)) {
+        QkmGamepadDevice dev = m_activeGamepadDevices.value(id);
+        dev.instanceId = id;
+        releaseTrackedGamepadInputsForDevice(dev);
+    }
+}
+
+void QKeyMapper_Worker::clearAllTrackedGamepadInputBookkeeping(void)
+{
+    m_devicePovPressedDirections.clear();
+    m_deviceHeldLogicalKeys.clear();
+    m_logicalKeyHolders.clear();
+    m_deviceNonNeutralAxes.clear();
+}
+
+void QKeyMapper_Worker::onJoystickAdded(const QkmGamepadDevice &joystick_added)
+{
+    if (joystick_added.instanceId != JOYSTICK_INVALID_INSTANCE_ID) {
+        m_activeGamepadDevices.insert(joystick_added.instanceId, joystick_added);
+        resetGamepadMotionState(joystick_added.instanceId);
+    }
 
 #ifdef DEBUG_LOGOUT_ON
-    QString vendorIdStr = QString("0x%1").arg(QString::number(joystick_added.vendorid, 16).toUpper(), 4, '0');
-    QString productIdStr = QString("0x%1").arg(QString::number(joystick_added.productid, 16).toUpper(), 4, '0');
-    QString powerLevelStr;
-    if (joystick_added.powerlevel == SDL_JOYSTICK_POWER_WIRED) {
-        powerLevelStr = "Wired";
-    }
-    else if (joystick_added.powerlevel == SDL_JOYSTICK_POWER_FULL) {
-        powerLevelStr = "Full";
-    }
-    else if (joystick_added.powerlevel == SDL_JOYSTICK_POWER_MEDIUM) {
-        powerLevelStr = "Medium";
-    }
-    else if (joystick_added.powerlevel == SDL_JOYSTICK_POWER_LOW) {
-        powerLevelStr = "Low";
-    }
-    else if (joystick_added.powerlevel == SDL_JOYSTICK_POWER_EMPTY) {
-        powerLevelStr = "Empty";
-    }
-    else {
-        powerLevelStr = "Unknown";
-    }
+    const QString vendorIdStr = QStringLiteral("0x") + QString::number(joystick_added.vendorId, 16).toUpper().rightJustified(4, QLatin1Char('0'));
+    const QString productIdStr = QStringLiteral("0x") + QString::number(joystick_added.productId, 16).toUpper().rightJustified(4, QLatin1Char('0'));
+    const QString powerLevelStr = qkmGamepadPowerLevelKey(joystick_added.powerLevel);
 
-    QString debugmessage = QString("[onJoystickAdded] Added a New Gamepad -> Name=\"%1\", PlayerIndex=%2, ID=%3, VendorID=%4, ProductID=%5, ButtonNumbers=%6, Serial=%7, HasGyro=%8, HasAccel=%9, PowerLevel=%10, Blacklisted=%11") // NOLINT(clazy-qstring-arg)
+    QString debugmessage = QString("[onJoystickAdded] Added a New Gamepad -> Name=\"%1\", PlayerIndex=%2, InstanceID=%3, IsGamepad=%4, VendorID=%5, ProductID=%6, ButtonNumbers=%7, Serial=%8, HasGyro=%9, HasAccel=%10, PowerLevel=%11, Blacklisted=%12") // NOLINT(clazy-qstring-arg)
         .arg(joystick_added.name)
-        .arg(joystick_added.playerindex)
-        .arg(joystick_added.id)
-        .arg(vendorIdStr)
-        .arg(productIdStr)
-        .arg(joystick_added.numbuttons)
+        .arg(joystick_added.playerIndex)
+        .arg(joystick_added.instanceId)
+        .arg(joystick_added.isGamepad ? QStringLiteral("true") : QStringLiteral("false"),
+             vendorIdStr,
+             productIdStr)
+        .arg(joystick_added.numButtons)
         .arg(joystick_added.serial,
-             joystick_added.has_gyro ? "true" : "false",
-             joystick_added.has_accel ? "true" : "false")
-        .arg(powerLevelStr)
-        .arg(joystick_added.blacklisted ? "true" : "false");
+             joystick_added.hasGyro ? QStringLiteral("true") : QStringLiteral("false"),
+             joystick_added.hasAccel ? QStringLiteral("true") : QStringLiteral("false"),
+             powerLevelStr,
+             joystick_added.blacklisted ? QStringLiteral("true") : QStringLiteral("false"));
     qDebug().nospace().noquote() << debugmessage;
 #endif
 
-    emit QKeyMapper::getInstance()->updateGamepadSelectComboBox_Signal(JOYSTICK_INVALID_INSTANCE_ID);
+    if (QKeyMapper *mainWindow = QKeyMapper::getInstance()) {
+        emit mainWindow->updateGamepadSelectComboBox_Signal(JOYSTICK_INVALID_INSTANCE_ID);
+    }
 }
 
-void QKeyMapper_Worker::onJoystickRemoved(const QJoystickDevice joystick_removed)
+void QKeyMapper_Worker::onJoystickRemoved(const QkmGamepadDevice &joystick_removed)
 {
-    m_GamepadTouchpadStateMap.remove(joystick_removed.instanceID);
-    m_GamepadTouchpadGestureStateMap.remove(joystick_removed.instanceID);
-    m_GamepadTouchpadTapHistoryMap.remove(joystick_removed.instanceID);
+    releaseTrackedGamepadInputsForDevice(joystick_removed);
 
-    Q_UNUSED(joystick_removed);
 #ifdef DEBUG_LOGOUT_ON
-    QString vendorIdStr = QStringLiteral("0x") + QString("%1").arg(joystick_removed.vendorid, 4, 16, QChar('0')).toUpper();
-    QString productIdStr = QStringLiteral("0x") + QString("%1").arg(joystick_removed.productid, 4, 16, QChar('0')).toUpper();
+    const QString vendorIdStr = QStringLiteral("0x") + QString::number(joystick_removed.vendorId, 16).toUpper().rightJustified(4, QLatin1Char('0'));
+    const QString productIdStr = QStringLiteral("0x") + QString::number(joystick_removed.productId, 16).toUpper().rightJustified(4, QLatin1Char('0'));
 
-    // Build message with strictly ordered single-arg replacements
     QString debugmessage =
-        QString("[onJoystickRemoved] Removed a Gamepad -> Name=\"%1\", PlayerIndex=%2, ID=%3, VendorID=%4, ProductID=%5, ButtonNumbers=%6, Serial=%7") // NOLINT(clazy-qstring-arg)
+        QString("[onJoystickRemoved] Removed a Gamepad -> Name=\"%1\", PlayerIndex=%2, InstanceID=%3, VendorID=%4, ProductID=%5, ButtonNumbers=%6, Serial=%7") // NOLINT(clazy-qstring-arg)
             .arg(joystick_removed.name)
-            .arg(joystick_removed.playerindex)
-            .arg(joystick_removed.id)
-            .arg(vendorIdStr)
-            .arg(productIdStr)
-            .arg(joystick_removed.numbuttons)
+            .arg(joystick_removed.playerIndex)
+            .arg(joystick_removed.instanceId)
+            .arg(vendorIdStr, productIdStr)
+            .arg(joystick_removed.numButtons)
             .arg(joystick_removed.serial);
 
     qDebug().nospace().noquote() << debugmessage;
 #endif
 
-    emit QKeyMapper::getInstance()->updateGamepadSelectComboBox_Signal(JOYSTICK_INVALID_INSTANCE_ID);
+    if (QKeyMapper *mainWindow = QKeyMapper::getInstance()) {
+        emit mainWindow->updateGamepadSelectComboBox_Signal(JOYSTICK_INVALID_INSTANCE_ID);
+    }
 }
 
-void QKeyMapper_Worker::onJoystickPOVEvent(const QJoystickPOVEvent &e)
+void QKeyMapper_Worker::onJoystickUpdated(const QkmGamepadDevice &joystick_updated)
 {
-#ifdef JOYSTICK_VERBOSE_LOG
-    qDebug().nospace() << "[onJoystickPOVEvent]" << "P[" << e.joystick->playerindex << "] POV ->" << e.pov << "," << "POV Angle ->" << e.angle;
-#endif
+    if (joystick_updated.instanceId != JOYSTICK_INVALID_INSTANCE_ID) {
+        auto existingIt = m_activeGamepadDevices.constFind(joystick_updated.instanceId);
+        if (existingIt != m_activeGamepadDevices.constEnd()
+            && existingIt.value().playerIndex != joystick_updated.playerIndex) {
+            // Release inputs tracked under the previous player index before switching.
+            releaseTrackedGamepadInputsForDevice(existingIt.value());
+        }
+        m_activeGamepadDevices.insert(joystick_updated.instanceId, joystick_updated);
+    }
 
-    if (e.joystick->blacklisted
-        && QKeyMapper::getAcceptVirtualGamepadInputStatus() == false) {
+    if (QKeyMapper *mainWindow = QKeyMapper::getInstance()) {
+        emit mainWindow->updateGamepadSelectComboBox_Signal(JOYSTICK_INVALID_INSTANCE_ID);
+    }
+}
+
+void QKeyMapper_Worker::onJoystickPOVEvent(const QkmGamepadPOVEvent &e)
+{
+    if (e.device.instanceId == JOYSTICK_INVALID_INSTANCE_ID) {
         return;
     }
 
+#ifdef JOYSTICK_VERBOSE_LOG
+    qDebug().nospace() << "[onJoystickPOVEvent]" << "P[" << e.device.playerIndex << "] POV ->" << e.pov << "," << "POV Angle ->" << e.angle;
+#endif
+
+    if (e.device.blacklisted
+        && !gamepadRuntimeConfigSnapshot().acceptVirtualGamepadInput) {
+        return;
+    }
+
+    m_activeGamepadDevices.insert(e.device.instanceId, e.device);
     checkJoystickPOV(e);
 }
 
-void QKeyMapper_Worker::onJoystickAxisEvent(const QJoystickAxisEvent &e)
+void QKeyMapper_Worker::onJoystickAxisEvent(const QkmGamepadAxisEvent &e)
 {
-#ifdef JOYSTICK_VERBOSE_LOG
-    qDebug().nospace() << "[onJoystickAxisEvent]" << "P[" << e.joystick->playerindex << "] axis ->" << e.axis << "," << "axis value ->" << e.value;
-#endif
-
-    if (e.joystick->blacklisted
-        && QKeyMapper::getAcceptVirtualGamepadInputStatus() == false) {
+    if (e.device.instanceId == JOYSTICK_INVALID_INSTANCE_ID) {
         return;
     }
 
-    QJoystickAxisEvent axisEvent = e;
+#ifdef JOYSTICK_VERBOSE_LOG
+    qDebug().nospace() << "[onJoystickAxisEvent]" << "P[" << e.device.playerIndex << "] axis ->" << e.axis << "," << "axis value ->" << e.value;
+#endif
+
+    if (e.device.blacklisted
+        && !gamepadRuntimeConfigSnapshot().acceptVirtualGamepadInput) {
+        return;
+    }
+
+    m_activeGamepadDevices.insert(e.device.instanceId, e.device);
+    QkmGamepadAxisEvent axisEvent = e;
     if (std::fabs(axisEvent.value) < JOYSTICK_AXIS_NEAR_ZERO_THRESHOLD) {
         axisEvent.value = 0;
     }
     checkJoystickAxis(axisEvent);
 }
 
-void QKeyMapper_Worker::onJoystickButtonEvent(const QJoystickButtonEvent &e)
+void QKeyMapper_Worker::onJoystickButtonEvent(const QkmGamepadButtonEvent &e)
 {
-#ifdef JOYSTICK_VERBOSE_LOG
-    qDebug().nospace() << "[onJoystickButtonEvent]" << "P[" << e.joystick->playerindex << "] Button ->" << e.button << "," << "Pressed ->" << e.pressed;
-#endif
-
-    if (e.joystick->blacklisted
-        && QKeyMapper::getAcceptVirtualGamepadInputStatus() == false) {
+    if (e.device.instanceId == JOYSTICK_INVALID_INSTANCE_ID) {
         return;
     }
 
+#ifdef JOYSTICK_VERBOSE_LOG
+    qDebug().nospace() << "[onJoystickButtonEvent]" << "P[" << e.device.playerIndex << "] Button ->" << e.button << "," << "Pressed ->" << e.pressed;
+#endif
+
+    if (e.device.blacklisted
+        && !gamepadRuntimeConfigSnapshot().acceptVirtualGamepadInput) {
+        return;
+    }
+
+    m_activeGamepadDevices.insert(e.device.instanceId, e.device);
     checkJoystickButtons(e);
 }
 
-void QKeyMapper_Worker::onJoystickSensorEvent(const QJoystickSensorEvent &e)
+void QKeyMapper_Worker::onJoystickSensorEvent(const QkmGamepadSensorEvent &e)
 {
-    /* Virtual gamecontroller do not set sensor enabled */
-    if (e.joystick->blacklisted
-        && QKeyMapper::getAcceptVirtualGamepadInputStatus() == false) {
+    if (e.device.instanceId == JOYSTICK_INVALID_INSTANCE_ID) {
         return;
     }
 
-// #ifdef GAMECONTROLLER_SENSOR_VERBOSE_LOG
-//     qDebug().nospace() << "[onJoystickSensorEvent] "
-//                        << "P[" << e.joystick->playerindex << "] "
-//                        << "GyroX ->" << e.gyroX  << ", "
-//                        << "GyroY ->" << e.gyroY  << ", "
-//                        << "GyroZ ->" << e.gyroZ  << ", "
-//                        << "AccelX ->" << e.accelX  << ", "
-//                        << "AccelY ->" << e.accelY  << ", "
-//                        << "AccelZ ->" << e.accelZ  << ", "
-//                        << "Timestamp ->" << e.timestamp;
-// #endif
+    /* Virtual gamecontroller do not set sensor enabled */
+    if (e.device.blacklisted
+        && !gamepadRuntimeConfigSnapshot().acceptVirtualGamepadInput) {
+        return;
+    }
 
     checkJoystickSensor(e);
 }
 
-void QKeyMapper_Worker::onJoystickTouchpadEvent(const QJoystickTouchpadEvent &e)
+void QKeyMapper_Worker::onJoystickTouchpadEvent(const QkmGamepadTouchpadEvent &e)
 {
-    if (e.joystick == Q_NULLPTR) {
+    if (e.device.instanceId == JOYSTICK_INVALID_INSTANCE_ID) {
         return;
     }
 
-    if (e.joystick->blacklisted
-        && QKeyMapper::getAcceptVirtualGamepadInputStatus() == false) {
+    if (e.device.blacklisted
+        && !gamepadRuntimeConfigSnapshot().acceptVirtualGamepadInput) {
         return;
     }
 
     checkJoystickTouchpad(e);
 }
 
-void QKeyMapper_Worker::onJoystickBatteryEvent(const QJoystickBatteryEvent &e)
+void QKeyMapper_Worker::onJoystickBatteryEvent(const QkmGamepadBatteryEvent &e)
 {
-    if (e.joystick == Q_NULLPTR)
+    if (e.device.instanceId == JOYSTICK_INVALID_INSTANCE_ID) {
         return;
+    }
 
-    emit QKeyMapper::getInstance()->updateGamepadSelectComboBox_Signal(JOYSTICK_INVALID_INSTANCE_ID);
+    m_activeGamepadDevices.insert(e.device.instanceId, e.device);
+    if (QKeyMapper *mainWindow = QKeyMapper::getInstance()) {
+        emit mainWindow->updateGamepadSelectComboBox_Signal(JOYSTICK_INVALID_INSTANCE_ID);
+    }
 }
 
-void QKeyMapper_Worker::onGameControllerGyroEnabledSwitch(int gamepadinfo_index)
+void QKeyMapper_Worker::onGameControllerGyroEnabledSwitch(quint32 instance_id)
 {
+    if (instance_id == JOYSTICK_INVALID_INSTANCE_ID || QkmAutomation::configurationOnlyDemo()) {
+        return;
+    }
+
 #ifdef DEBUG_LOGOUT_ON
-    QString debugmessage = QString("[onGameControllerGyroEnabledSwitch] Index(%1) game controller gyro enabled state switch").arg(gamepadinfo_index);
-    qDebug().noquote().nospace() << debugmessage;
+    qDebug().noquote().nospace() << "[onGameControllerGyroEnabledSwitch] InstanceID(" << instance_id
+                                 << ") game controller gyro enabled state switch";
 #endif
 
-    if (QKeyMapper::getInstance()->m_GamepadInfoMap.contains(gamepadinfo_index)) {
-        bool isvirtual = QKeyMapper::getInstance()->m_GamepadInfoMap.value(gamepadinfo_index).isvirtual;
-        if (isvirtual != true) {
-            int instance_id = QKeyMapper::getInstance()->m_GamepadInfoMap.value(gamepadinfo_index).instance_id;
-            if (!QkmAutomation::configurationOnlyDemo()) QJoysticks::getInstance()->switchSensorDisabled(instance_id);
-
-            emit QKeyMapper::getInstance()->updateGamepadSelectComboBox_Signal(instance_id);
+    if (m_gamepadManager != Q_NULLPTR && m_gamepadManager->toggleDeviceSensorDisabled(instance_id)) {
+        resetGamepadMotionState(instance_id);
+        if (QKeyMapper *mainWindow = QKeyMapper::getInstance()) {
+            emit mainWindow->updateGamepadSelectComboBox_Signal(instance_id);
         }
     }
 }
 
-void QKeyMapper_Worker::checkJoystickButtons(const QJoystickButtonEvent &e)
+void QKeyMapper_Worker::checkJoystickButtons(const QkmGamepadButtonEvent &e)
 {
-    if (e.joystick == Q_NULLPTR)
+    if (e.device.instanceId == JOYSTICK_INVALID_INSTANCE_ID) {
         return;
+    }
 
-    if (e.event_type == GameControllerEvent) {
-        GameControllerButtonCode buttonCode = (GameControllerButtonCode)e.button;
+    if (e.eventType == GameControllerEvent) {
+        GameControllerButtonCode buttonCode = static_cast<GameControllerButtonCode>(e.button);
 
         if (m_ControllerButtonMap.contains(buttonCode)) {
-            QString keycodeString = m_ControllerButtonMap.value(buttonCode);
-            int keyupdown;
-            if (e.pressed) {
-                keyupdown = KEY_DOWN;
-            }
-            else {
-                keyupdown = KEY_UP;
-            }
-
-            bool returnFlag;
-            returnFlag = JoyStickKeysProc(keycodeString, keyupdown, e.joystick);
-            Q_UNUSED(returnFlag);
+            const QString keycodeString = m_ControllerButtonMap.value(buttonCode);
+            const int keyupdown = e.pressed ? KEY_DOWN : KEY_UP;
+            trackAndDispatchDeviceKey(e.device, keycodeString, keyupdown);
         }
         else {
 #ifdef DEBUG_LOGOUT_ON
@@ -12431,21 +12766,12 @@ void QKeyMapper_Worker::checkJoystickButtons(const QJoystickButtonEvent &e)
         }
     }
     else {
-        JoystickButtonCode buttonCode = (JoystickButtonCode)e.button;
+        JoystickButtonCode buttonCode = static_cast<JoystickButtonCode>(e.button);
 
         if (m_JoystickButtonMap.contains(buttonCode)) {
-            QString keycodeString = m_JoystickButtonMap.value(buttonCode);
-            int keyupdown;
-            if (e.pressed) {
-                keyupdown = KEY_DOWN;
-            }
-            else {
-                keyupdown = KEY_UP;
-            }
-
-            bool returnFlag;
-            returnFlag = JoyStickKeysProc(keycodeString, keyupdown, e.joystick);
-            Q_UNUSED(returnFlag);
+            const QString keycodeString = m_JoystickButtonMap.value(buttonCode);
+            const int keyupdown = e.pressed ? KEY_DOWN : KEY_UP;
+            trackAndDispatchDeviceKey(e.device, keycodeString, keyupdown);
         }
         else {
 #ifdef DEBUG_LOGOUT_ON
@@ -12455,67 +12781,76 @@ void QKeyMapper_Worker::checkJoystickButtons(const QJoystickButtonEvent &e)
     }
 }
 
-void QKeyMapper_Worker::checkJoystickPOV(const QJoystickPOVEvent &e)
+void QKeyMapper_Worker::checkJoystickPOV(const QkmGamepadPOVEvent &e)
 {
-    if (e.joystick == Q_NULLPTR)
+    if (e.device.instanceId == JOYSTICK_INVALID_INSTANCE_ID) {
         return;
+    }
 
-    int playerIndex = e.joystick->playerindex;
+    if (!m_JoystickPOVMap.contains(e.angle)) {
+        return;
+    }
 
-    if (m_JoystickPOVMap.contains(e.angle)) {
-        JoystickDPadCode dpadCode = m_JoystickPOVMap.value(e.angle);
+    const JoystickDPadCode dpadCode = m_JoystickPOVMap.value(e.angle);
+    const quint64 povKey = makeDevicePovKey(e.device.instanceId, e.pov);
+    const QStringList prevDirections = m_devicePovPressedDirections.value(povKey);
 
-        int keyupdown = KEY_UP;
-        if (JOYSTICK_DPAD_RELEASE == dpadCode) {
-            keyupdown = KEY_UP;
+    QStringList nextDirections;
+    if (JOYSTICK_DPAD_RELEASE != dpadCode) {
+        const QString keycodeString = m_JoystickDPadMap.value(dpadCode);
+        if (!keycodeString.isEmpty()) {
+            nextDirections = keycodeString.split(QLatin1Char(','));
         }
-        else {
-            keyupdown = KEY_DOWN;
+    }
+
+    // Release directions that are no longer held on this (instanceId, pov).
+    for (const QString &prevDir : prevDirections) {
+        if (!nextDirections.contains(prevDir)) {
+            trackAndDispatchDeviceKey(e.device, prevDir, KEY_UP);
         }
+    }
 
-        QString pattern = QString("^Joy-DPad-(Up|Down|Left|Right)@%1$").arg(playerIndex);
-        QRegularExpression filterPattern(pattern);
-        static QRegularExpression joydpad_regex(R"(^(Joy-DPad-(Up|Down|Left|Right))@(\d)$)");
-        QRegularExpressionMatch joydpad_match;
-        QStringList joydpadpressedlist = getPressedRealKeysListSnapshot().filter(filterPattern);
-        QStringList joydpadNeedtoRelease = joydpadpressedlist;
-        bool returnFlag;
-        if (KEY_DOWN == keyupdown) {
-            QString keycodeString = m_JoystickDPadMap.value(dpadCode);
-            QStringList tempDpadCodeStringList = keycodeString.split(',');
-
-            for (const QString &dpadcodestr : std::as_const(tempDpadCodeStringList)) {
-                QString dpadcodestrWithIndex = QString("%1@%2").arg(dpadcodestr).arg(playerIndex);
-                joydpadNeedtoRelease.removeAll(dpadcodestrWithIndex);
-            }
-
-            for (const QString &dpadcodestr_withindex : std::as_const(joydpadNeedtoRelease)) {
-                joydpad_match = joydpad_regex.match(dpadcodestr_withindex);
-                QString dpadcodestr = joydpad_match.captured(1);
-                returnFlag = JoyStickKeysProc(dpadcodestr, KEY_UP, e.joystick);
-                Q_UNUSED(returnFlag);
-            }
-
-            for (const QString &dpadcodestr : std::as_const(tempDpadCodeStringList)) {
-                returnFlag = JoyStickKeysProc(dpadcodestr, keyupdown, e.joystick);
-                Q_UNUSED(returnFlag);
-            }
+    // Press newly active directions on this (instanceId, pov).
+    for (const QString &nextDir : std::as_const(nextDirections)) {
+        if (!prevDirections.contains(nextDir)) {
+            trackAndDispatchDeviceKey(e.device, nextDir, KEY_DOWN);
         }
-        else {
-            for (const QString &dpadcodestr_withindex : std::as_const(joydpadpressedlist)){
-                joydpad_match = joydpad_regex.match(dpadcodestr_withindex);
-                QString dpadcodestr = joydpad_match.captured(1);
-                returnFlag = JoyStickKeysProc(dpadcodestr, keyupdown, e.joystick);
-                Q_UNUSED(returnFlag);
-            }
-        }
+    }
+
+    if (nextDirections.isEmpty()) {
+        m_devicePovPressedDirections.remove(povKey);
+    }
+    else {
+        m_devicePovPressedDirections.insert(povKey, nextDirections);
     }
 }
 
-void QKeyMapper_Worker::checkJoystickAxis(const QJoystickAxisEvent &e)
+void QKeyMapper_Worker::checkJoystickAxis(const QkmGamepadAxisEvent &e)
 {
+    if (e.device.instanceId == JOYSTICK_INVALID_INSTANCE_ID) {
+        return;
+    }
+
+    const bool isRawTrigger = (e.eventType == JoystickEvent)
+        && (e.axis == JOYSTICK_AXIS_LT_BUTTON || e.axis == JOYSTICK_AXIS_RT_BUTTON);
+    const bool isNeutral = isRawTrigger
+        ? (e.value <= -0.999)
+        : (std::fabs(e.value) < JOYSTICK_AXIS_NEAR_ZERO_THRESHOLD);
+    if (isNeutral) {
+        auto it = m_deviceNonNeutralAxes.find(e.device.instanceId);
+        if (it != m_deviceNonNeutralAxes.end()) {
+            it.value().remove(e.axis);
+            if (it.value().isEmpty()) {
+                m_deviceNonNeutralAxes.erase(it);
+            }
+        }
+    }
+    else {
+        m_deviceNonNeutralAxes[e.device.instanceId].insert(e.axis);
+    }
+
     bool joy2vjoy_update = false;
-    int player_index = e.joystick->playerindex;
+    int player_index = e.device.playerIndex;
     if (player_index < JOYSTICK_PLAYER_INDEX_MIN || player_index > JOYSTICK_PLAYER_INDEX_MAX) {
         player_index = INITIAL_PLAYER_INDEX;
     }
@@ -12538,7 +12873,7 @@ void QKeyMapper_Worker::checkJoystickAxis(const QJoystickAxisEvent &e)
         Joy2vJoy_EnableState = Joy2vJoyState();
     }
 
-    if (e.joystick->blacklisted) {
+    if (e.device.blacklisted) {
         s_JoyAxisStateMap[INITIAL_PLAYER_INDEX].isvirtual = true;
         s_JoyAxisStateMap[player_index].isvirtual = true;
     }
@@ -12553,7 +12888,7 @@ void QKeyMapper_Worker::checkJoystickAxis(const QJoystickAxisEvent &e)
         s_JoyAxisStateMap[player_index].left_trigger = e.value;
         if (JOY2VJOY_TRIGGER_LT == Joy2vJoy_EnableState.trigger_state || JOY2VJOY_TRIGGER_LTRT_BOTH == Joy2vJoy_EnableState.trigger_state) {
             QString autoadjustEmptyStr;
-            ViGEmClient_PressButton(autoadjustEmptyStr, AUTO_ADJUST_LT, gamepad_index, player_index, e.event_type);
+            ViGEmClient_PressButton(autoadjustEmptyStr, AUTO_ADJUST_LT, gamepad_index, player_index, e.eventType);
         }
         else {
             joystickLTRTButtonProc(e);
@@ -12565,7 +12900,7 @@ void QKeyMapper_Worker::checkJoystickAxis(const QJoystickAxisEvent &e)
         s_JoyAxisStateMap[player_index].right_trigger = e.value;
         if (JOY2VJOY_TRIGGER_RT == Joy2vJoy_EnableState.trigger_state || JOY2VJOY_TRIGGER_LTRT_BOTH == Joy2vJoy_EnableState.trigger_state) {
             QString autoadjustEmptyStr;
-            ViGEmClient_PressButton(autoadjustEmptyStr, AUTO_ADJUST_RT, gamepad_index, player_index, e.event_type);
+            ViGEmClient_PressButton(autoadjustEmptyStr, AUTO_ADJUST_RT, gamepad_index, player_index, e.eventType);
         }
         else {
             joystickLTRTButtonProc(e);
@@ -12617,11 +12952,12 @@ void QKeyMapper_Worker::checkJoystickAxis(const QJoystickAxisEvent &e)
     }
 }
 
-void QKeyMapper_Worker::checkJoystickSensor(const QJoystickSensorEvent &e)
+void QKeyMapper_Worker::checkJoystickSensor(const QkmGamepadSensorEvent &e)
 {
     if (s_MappingInputClosed.loadAcquire()) { return; }
-    if (e.joystick == Q_NULLPTR)
+    if (e.device.instanceId == JOYSTICK_INVALID_INSTANCE_ID) {
         return;
+    }
 
     GameControllerSensorData sensor_data;
     sensor_data.gyroX = e.gyroX;
@@ -12630,15 +12966,15 @@ void QKeyMapper_Worker::checkJoystickSensor(const QJoystickSensorEvent &e)
     sensor_data.accelX = e.accelX;
     sensor_data.accelY = e.accelY;
     sensor_data.accelZ = e.accelZ;
-    sensor_data.timestamp = e.timestamp;
+    sensor_data.timestamp = e.timestampNs;
 
-    gyro2MouseMoveProc(sensor_data, s_Gyro2Mouse_SendMethod);
+    gyro2MouseMoveProc(e.device.instanceId, sensor_data, s_Gyro2Mouse_SendMethod);
 }
 
-void QKeyMapper_Worker::checkJoystickTouchpad(const QJoystickTouchpadEvent &e)
+void QKeyMapper_Worker::checkJoystickTouchpad(const QkmGamepadTouchpadEvent &e)
 {
     if (s_MappingInputClosed.loadAcquire()) { return; }
-    if (e.joystick == Q_NULLPTR) {
+    if (e.device.instanceId == JOYSTICK_INVALID_INSTANCE_ID) {
         return;
     }
 
@@ -12647,7 +12983,7 @@ void QKeyMapper_Worker::checkJoystickTouchpad(const QJoystickTouchpadEvent &e)
         return;
     }
 
-    const int playerIndex = e.joystick->playerindex;
+    const int playerIndex = e.device.playerIndex;
     const int playerMask = s_GamepadTouchpad_PlayerMask.loadAcquire();
     if (!isGamepadTouchpadPlayerEnabled(playerMask, playerIndex)) {
         return;
@@ -13108,9 +13444,10 @@ static inline qreal joystickCircularDistance(qreal x, qreal y)
     return qMin(1.0, qSqrt(x * x + y * y));
 }
 
-void QKeyMapper_Worker::joystickLTRTButtonProc(const QJoystickAxisEvent &e)
+void QKeyMapper_Worker::joystickLTRTButtonProc(const QkmGamepadAxisEvent &e)
 {
-    int player_index = e.joystick->playerindex;
+    const GamepadRuntimeConfig runtimeConfig = gamepadRuntimeConfigSnapshot();
+    int player_index = e.device.playerIndex;
     QString lightKey_withoutIndex;
     QString heavyKey_withoutIndex;
 
@@ -13135,22 +13472,22 @@ void QKeyMapper_Worker::joystickLTRTButtonProc(const QJoystickAxisEvent &e)
         heavyKey = heavyKey_withoutIndex;
     }
 
-    /* Get threshold percent values for the corresponding trigger */
+    /* Get threshold percent values from thread-safe runtime snapshot */
     int releaseThresholdPct, lightPressThresholdPct, pressThresholdPct;
     if (JOYSTICK_AXIS_LT_BUTTON == e.axis) {
-        releaseThresholdPct    = QKeyMapper::getGamepadLeftTriggerReleaseThreshold();
-        lightPressThresholdPct = QKeyMapper::getGamepadLeftTriggerLightPressThreshold();
-        pressThresholdPct      = QKeyMapper::getGamepadLeftTriggerPressThreshold();
+        releaseThresholdPct    = runtimeConfig.ltReleaseThreshold;
+        lightPressThresholdPct = runtimeConfig.ltLightPressThreshold;
+        pressThresholdPct      = runtimeConfig.ltPressThreshold;
     }
     else {
-        releaseThresholdPct    = QKeyMapper::getGamepadRightTriggerReleaseThreshold();
-        lightPressThresholdPct = QKeyMapper::getGamepadRightTriggerLightPressThreshold();
-        pressThresholdPct      = QKeyMapper::getGamepadRightTriggerPressThreshold();
+        releaseThresholdPct    = runtimeConfig.rtReleaseThreshold;
+        lightPressThresholdPct = runtimeConfig.rtLightPressThreshold;
+        pressThresholdPct      = runtimeConfig.rtPressThreshold;
     }
 
     /* Convert percent thresholds to axis range values */
     qreal releaseThresholdValue, lightPressThresholdValue, pressThresholdValue;
-    if (e.event_type == GameControllerEvent) {
+    if (e.eventType == GameControllerEvent) {
         // GameController: 0~1 range
         releaseThresholdValue    = releaseThresholdPct    / 100.0;
         lightPressThresholdValue = lightPressThresholdPct / 100.0;
@@ -13172,14 +13509,14 @@ void QKeyMapper_Worker::joystickLTRTButtonProc(const QJoystickAxisEvent &e)
         /* State: HEAVY — check if we need to transition down */
         if (e.value < releaseThresholdValue) {
             // HEAVY → RELEASED: axis dropped below release threshold
-            returnFlag = JoyStickKeysProc(heavyKey_withoutIndex, KEY_UP, e.joystick);
+            returnFlag = JoyStickKeysProc(heavyKey_withoutIndex, KEY_UP, e.device);
             Q_UNUSED(returnFlag);
         }
         else if (e.value < pressThresholdValue) {
             // HEAVY → LIGHT: axis dropped below press threshold but still above release
-            returnFlag = JoyStickKeysProc(heavyKey_withoutIndex, KEY_UP, e.joystick);
+            returnFlag = JoyStickKeysProc(heavyKey_withoutIndex, KEY_UP, e.device);
             Q_UNUSED(returnFlag);
-            returnFlag = JoyStickKeysProc(lightKey_withoutIndex, KEY_DOWN, e.joystick);
+            returnFlag = JoyStickKeysProc(lightKey_withoutIndex, KEY_DOWN, e.device);
             Q_UNUSED(returnFlag);
         }
         /* else: value >= pressThresholdValue → stay HEAVY, no change */
@@ -13188,14 +13525,14 @@ void QKeyMapper_Worker::joystickLTRTButtonProc(const QJoystickAxisEvent &e)
         /* State: LIGHT — check if we need to transition */
         if (e.value < releaseThresholdValue) {
             // LIGHT → RELEASED
-            returnFlag = JoyStickKeysProc(lightKey_withoutIndex, KEY_UP, e.joystick);
+            returnFlag = JoyStickKeysProc(lightKey_withoutIndex, KEY_UP, e.device);
             Q_UNUSED(returnFlag);
         }
         else if (e.value >= pressThresholdValue) {
             // LIGHT → HEAVY
-            returnFlag = JoyStickKeysProc(lightKey_withoutIndex, KEY_UP, e.joystick);
+            returnFlag = JoyStickKeysProc(lightKey_withoutIndex, KEY_UP, e.device);
             Q_UNUSED(returnFlag);
-            returnFlag = JoyStickKeysProc(heavyKey_withoutIndex, KEY_DOWN, e.joystick);
+            returnFlag = JoyStickKeysProc(heavyKey_withoutIndex, KEY_DOWN, e.device);
             Q_UNUSED(returnFlag);
         }
         /* else: releaseThreshold <= value < pressThreshold → stay LIGHT */
@@ -13204,24 +13541,24 @@ void QKeyMapper_Worker::joystickLTRTButtonProc(const QJoystickAxisEvent &e)
         /* State: RELEASED — check if a key should be pressed */
         if (e.value >= pressThresholdValue) {
             // RELEASED → HEAVY (skip light when pressing hard directly)
-            returnFlag = JoyStickKeysProc(heavyKey_withoutIndex, KEY_DOWN, e.joystick);
+            returnFlag = JoyStickKeysProc(heavyKey_withoutIndex, KEY_DOWN, e.device);
             Q_UNUSED(returnFlag);
         }
         else if (e.value >= lightPressThresholdValue) {
             // RELEASED → LIGHT
-            returnFlag = JoyStickKeysProc(lightKey_withoutIndex, KEY_DOWN, e.joystick);
+            returnFlag = JoyStickKeysProc(lightKey_withoutIndex, KEY_DOWN, e.device);
             Q_UNUSED(returnFlag);
         }
         /* else: value < lightPressThresholdValue → stay RELEASED */
     }
 }
 
-void QKeyMapper_Worker::joystickLSHorizontalProc(const QJoystickAxisEvent &e)
+void QKeyMapper_Worker::joystickLSHorizontalProc(const QkmGamepadAxisEvent &e)
 {
-    // Get Left-Stick thresholds dynamically
-    int releaseThresholdInt   = QKeyMapper::getGamepadLeftStickReleaseThreshold();
-    int lightPushThresholdInt = QKeyMapper::getGamepadLeftStickLightPushThreshold();
-    int pushThresholdInt      = QKeyMapper::getGamepadLeftStickPushThreshold();
+    const GamepadRuntimeConfig runtimeConfig = gamepadRuntimeConfigSnapshot();
+    int releaseThresholdInt   = runtimeConfig.lsReleaseThreshold;
+    int lightPushThresholdInt = runtimeConfig.lsLightPushThreshold;
+    int pushThresholdInt      = runtimeConfig.lsPushThreshold;
 
     // Convert percent thresholds to 0~1 range
     qreal releaseThreshold   = releaseThresholdInt   / 100.0;
@@ -13229,7 +13566,7 @@ void QKeyMapper_Worker::joystickLSHorizontalProc(const QJoystickAxisEvent &e)
     qreal pushThreshold      = pushThresholdInt      / 100.0;
 
     // Get current axis values from state map
-    int player_index = e.joystick->playerindex;
+    int player_index = e.device.playerIndex;
     int axis_index = (JOYSTICK_PLAYER_INDEX_MIN <= player_index && player_index <= JOYSTICK_PLAYER_INDEX_MAX)
                      ? player_index : INITIAL_PLAYER_INDEX;
     qreal curr_x = e.value;
@@ -13285,14 +13622,14 @@ void QKeyMapper_Worker::joystickLSHorizontalProc(const QJoystickAxisEvent &e)
         // State: LEFT HEAVY
         if (!dir_Left || dist < releaseThreshold || axisMagnitude < releaseThreshold) {
             // LEFT HEAVY → RELEASED
-            returnFlag = JoyStickKeysProc(keycodeString_LS_Left_withoutIndex, KEY_UP, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_LS_Left_withoutIndex, KEY_UP, e.device);
             Q_UNUSED(returnFlag);
         }
         else if (dist < pushThreshold || axisMagnitude < pushThreshold) {
             // LEFT HEAVY → LEFT LIGHT
-            returnFlag = JoyStickKeysProc(keycodeString_LS_Left_withoutIndex, KEY_UP, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_LS_Left_withoutIndex, KEY_UP, e.device);
             Q_UNUSED(returnFlag);
-            returnFlag = JoyStickKeysProc(keycodeString_LS_Left_Light_withoutIndex, KEY_DOWN, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_LS_Left_Light_withoutIndex, KEY_DOWN, e.device);
             Q_UNUSED(returnFlag);
         }
         // else: dir_Left && dist >= pushThreshold → stay LEFT HEAVY
@@ -13301,14 +13638,14 @@ void QKeyMapper_Worker::joystickLSHorizontalProc(const QJoystickAxisEvent &e)
         // State: LEFT LIGHT
         if (!dir_Left || dist < releaseThreshold || axisMagnitude < releaseThreshold) {
             // LEFT LIGHT → RELEASED
-            returnFlag = JoyStickKeysProc(keycodeString_LS_Left_Light_withoutIndex, KEY_UP, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_LS_Left_Light_withoutIndex, KEY_UP, e.device);
             Q_UNUSED(returnFlag);
         }
         else if (dist >= pushThreshold && axisMagnitude >= pushThreshold) {
             // LEFT LIGHT → LEFT HEAVY
-            returnFlag = JoyStickKeysProc(keycodeString_LS_Left_Light_withoutIndex, KEY_UP, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_LS_Left_Light_withoutIndex, KEY_UP, e.device);
             Q_UNUSED(returnFlag);
-            returnFlag = JoyStickKeysProc(keycodeString_LS_Left_withoutIndex, KEY_DOWN, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_LS_Left_withoutIndex, KEY_DOWN, e.device);
             Q_UNUSED(returnFlag);
         }
         // else: dir_Left && releaseThreshold <= dist < pushThreshold → stay LEFT LIGHT
@@ -13317,12 +13654,12 @@ void QKeyMapper_Worker::joystickLSHorizontalProc(const QJoystickAxisEvent &e)
         // State: LEFT RELEASED
         if (dir_Left && dist >= pushThreshold && axisMagnitude >= pushThreshold) {
             // LEFT RELEASED → LEFT HEAVY
-            returnFlag = JoyStickKeysProc(keycodeString_LS_Left_withoutIndex, KEY_DOWN, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_LS_Left_withoutIndex, KEY_DOWN, e.device);
             Q_UNUSED(returnFlag);
         }
         else if (dir_Left && dist >= lightPushThreshold && axisMagnitude >= lightPushThreshold) {
             // LEFT RELEASED → LEFT LIGHT
-            returnFlag = JoyStickKeysProc(keycodeString_LS_Left_Light_withoutIndex, KEY_DOWN, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_LS_Left_Light_withoutIndex, KEY_DOWN, e.device);
             Q_UNUSED(returnFlag);
         }
     }
@@ -13332,14 +13669,14 @@ void QKeyMapper_Worker::joystickLSHorizontalProc(const QJoystickAxisEvent &e)
         // State: RIGHT HEAVY
         if (!dir_Right || dist < releaseThreshold || axisMagnitude < releaseThreshold) {
             // RIGHT HEAVY → RELEASED
-            returnFlag = JoyStickKeysProc(keycodeString_LS_Right_withoutIndex, KEY_UP, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_LS_Right_withoutIndex, KEY_UP, e.device);
             Q_UNUSED(returnFlag);
         }
         else if (dist < pushThreshold || axisMagnitude < pushThreshold) {
             // RIGHT HEAVY → RIGHT LIGHT
-            returnFlag = JoyStickKeysProc(keycodeString_LS_Right_withoutIndex, KEY_UP, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_LS_Right_withoutIndex, KEY_UP, e.device);
             Q_UNUSED(returnFlag);
-            returnFlag = JoyStickKeysProc(keycodeString_LS_Right_Light_withoutIndex, KEY_DOWN, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_LS_Right_Light_withoutIndex, KEY_DOWN, e.device);
             Q_UNUSED(returnFlag);
         }
         // else: stay RIGHT HEAVY
@@ -13348,14 +13685,14 @@ void QKeyMapper_Worker::joystickLSHorizontalProc(const QJoystickAxisEvent &e)
         // State: RIGHT LIGHT
         if (!dir_Right || dist < releaseThreshold || axisMagnitude < releaseThreshold) {
             // RIGHT LIGHT → RELEASED
-            returnFlag = JoyStickKeysProc(keycodeString_LS_Right_Light_withoutIndex, KEY_UP, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_LS_Right_Light_withoutIndex, KEY_UP, e.device);
             Q_UNUSED(returnFlag);
         }
         else if (dist >= pushThreshold && axisMagnitude >= pushThreshold) {
             // RIGHT LIGHT → RIGHT HEAVY
-            returnFlag = JoyStickKeysProc(keycodeString_LS_Right_Light_withoutIndex, KEY_UP, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_LS_Right_Light_withoutIndex, KEY_UP, e.device);
             Q_UNUSED(returnFlag);
-            returnFlag = JoyStickKeysProc(keycodeString_LS_Right_withoutIndex, KEY_DOWN, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_LS_Right_withoutIndex, KEY_DOWN, e.device);
             Q_UNUSED(returnFlag);
         }
         // else: stay RIGHT LIGHT
@@ -13364,23 +13701,23 @@ void QKeyMapper_Worker::joystickLSHorizontalProc(const QJoystickAxisEvent &e)
         // State: RIGHT RELEASED
         if (dir_Right && dist >= pushThreshold && axisMagnitude >= pushThreshold) {
             // RIGHT RELEASED → RIGHT HEAVY
-            returnFlag = JoyStickKeysProc(keycodeString_LS_Right_withoutIndex, KEY_DOWN, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_LS_Right_withoutIndex, KEY_DOWN, e.device);
             Q_UNUSED(returnFlag);
         }
         else if (dir_Right && dist >= lightPushThreshold && axisMagnitude >= lightPushThreshold) {
             // RIGHT RELEASED → RIGHT LIGHT
-            returnFlag = JoyStickKeysProc(keycodeString_LS_Right_Light_withoutIndex, KEY_DOWN, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_LS_Right_Light_withoutIndex, KEY_DOWN, e.device);
             Q_UNUSED(returnFlag);
         }
     }
 }
 
-void QKeyMapper_Worker::joystickLSVerticalProc(const QJoystickAxisEvent &e)
+void QKeyMapper_Worker::joystickLSVerticalProc(const QkmGamepadAxisEvent &e)
 {
-    // Get Left-Stick thresholds dynamically
-    int releaseThresholdInt   = QKeyMapper::getGamepadLeftStickReleaseThreshold();
-    int lightPushThresholdInt = QKeyMapper::getGamepadLeftStickLightPushThreshold();
-    int pushThresholdInt      = QKeyMapper::getGamepadLeftStickPushThreshold();
+    const GamepadRuntimeConfig runtimeConfig = gamepadRuntimeConfigSnapshot();
+    int releaseThresholdInt   = runtimeConfig.lsReleaseThreshold;
+    int lightPushThresholdInt = runtimeConfig.lsLightPushThreshold;
+    int pushThresholdInt      = runtimeConfig.lsPushThreshold;
 
     // Convert percent thresholds to 0~1 range
     qreal releaseThreshold   = releaseThresholdInt   / 100.0;
@@ -13388,7 +13725,7 @@ void QKeyMapper_Worker::joystickLSVerticalProc(const QJoystickAxisEvent &e)
     qreal pushThreshold      = pushThresholdInt      / 100.0;
 
     // Get current axis values from state map
-    int player_index = e.joystick->playerindex;
+    int player_index = e.device.playerIndex;
     int axis_index = (JOYSTICK_PLAYER_INDEX_MIN <= player_index && player_index <= JOYSTICK_PLAYER_INDEX_MAX)
                      ? player_index : INITIAL_PLAYER_INDEX;
     qreal curr_x = s_JoyAxisStateMap[axis_index].left_x;  // use stored X for circular distance
@@ -13444,14 +13781,14 @@ void QKeyMapper_Worker::joystickLSVerticalProc(const QJoystickAxisEvent &e)
         // State: UP HEAVY
         if (!dir_Up || dist < releaseThreshold || axisMagnitude < releaseThreshold) {
             // UP HEAVY → RELEASED
-            returnFlag = JoyStickKeysProc(keycodeString_LS_Up_withoutIndex, KEY_UP, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_LS_Up_withoutIndex, KEY_UP, e.device);
             Q_UNUSED(returnFlag);
         }
         else if (dist < pushThreshold || axisMagnitude < pushThreshold) {
             // UP HEAVY → UP LIGHT
-            returnFlag = JoyStickKeysProc(keycodeString_LS_Up_withoutIndex, KEY_UP, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_LS_Up_withoutIndex, KEY_UP, e.device);
             Q_UNUSED(returnFlag);
-            returnFlag = JoyStickKeysProc(keycodeString_LS_Up_Light_withoutIndex, KEY_DOWN, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_LS_Up_Light_withoutIndex, KEY_DOWN, e.device);
             Q_UNUSED(returnFlag);
         }
         // else: stay UP HEAVY
@@ -13460,14 +13797,14 @@ void QKeyMapper_Worker::joystickLSVerticalProc(const QJoystickAxisEvent &e)
         // State: UP LIGHT
         if (!dir_Up || dist < releaseThreshold || axisMagnitude < releaseThreshold) {
             // UP LIGHT → RELEASED
-            returnFlag = JoyStickKeysProc(keycodeString_LS_Up_Light_withoutIndex, KEY_UP, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_LS_Up_Light_withoutIndex, KEY_UP, e.device);
             Q_UNUSED(returnFlag);
         }
         else if (dist >= pushThreshold && axisMagnitude >= pushThreshold) {
             // UP LIGHT → UP HEAVY
-            returnFlag = JoyStickKeysProc(keycodeString_LS_Up_Light_withoutIndex, KEY_UP, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_LS_Up_Light_withoutIndex, KEY_UP, e.device);
             Q_UNUSED(returnFlag);
-            returnFlag = JoyStickKeysProc(keycodeString_LS_Up_withoutIndex, KEY_DOWN, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_LS_Up_withoutIndex, KEY_DOWN, e.device);
             Q_UNUSED(returnFlag);
         }
         // else: stay UP LIGHT
@@ -13476,12 +13813,12 @@ void QKeyMapper_Worker::joystickLSVerticalProc(const QJoystickAxisEvent &e)
         // State: UP RELEASED
         if (dir_Up && dist >= pushThreshold && axisMagnitude >= pushThreshold) {
             // UP RELEASED → UP HEAVY
-            returnFlag = JoyStickKeysProc(keycodeString_LS_Up_withoutIndex, KEY_DOWN, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_LS_Up_withoutIndex, KEY_DOWN, e.device);
             Q_UNUSED(returnFlag);
         }
         else if (dir_Up && dist >= lightPushThreshold && axisMagnitude >= lightPushThreshold) {
             // UP RELEASED → UP LIGHT
-            returnFlag = JoyStickKeysProc(keycodeString_LS_Up_Light_withoutIndex, KEY_DOWN, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_LS_Up_Light_withoutIndex, KEY_DOWN, e.device);
             Q_UNUSED(returnFlag);
         }
     }
@@ -13491,14 +13828,14 @@ void QKeyMapper_Worker::joystickLSVerticalProc(const QJoystickAxisEvent &e)
         // State: DOWN HEAVY
         if (!dir_Down || dist < releaseThreshold || axisMagnitude < releaseThreshold) {
             // DOWN HEAVY → RELEASED
-            returnFlag = JoyStickKeysProc(keycodeString_LS_Down_withoutIndex, KEY_UP, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_LS_Down_withoutIndex, KEY_UP, e.device);
             Q_UNUSED(returnFlag);
         }
         else if (dist < pushThreshold || axisMagnitude < pushThreshold) {
             // DOWN HEAVY → DOWN LIGHT
-            returnFlag = JoyStickKeysProc(keycodeString_LS_Down_withoutIndex, KEY_UP, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_LS_Down_withoutIndex, KEY_UP, e.device);
             Q_UNUSED(returnFlag);
-            returnFlag = JoyStickKeysProc(keycodeString_LS_Down_Light_withoutIndex, KEY_DOWN, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_LS_Down_Light_withoutIndex, KEY_DOWN, e.device);
             Q_UNUSED(returnFlag);
         }
         // else: stay DOWN HEAVY
@@ -13507,14 +13844,14 @@ void QKeyMapper_Worker::joystickLSVerticalProc(const QJoystickAxisEvent &e)
         // State: DOWN LIGHT
         if (!dir_Down || dist < releaseThreshold || axisMagnitude < releaseThreshold) {
             // DOWN LIGHT → RELEASED
-            returnFlag = JoyStickKeysProc(keycodeString_LS_Down_Light_withoutIndex, KEY_UP, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_LS_Down_Light_withoutIndex, KEY_UP, e.device);
             Q_UNUSED(returnFlag);
         }
         else if (dist >= pushThreshold && axisMagnitude >= pushThreshold) {
             // DOWN LIGHT → DOWN HEAVY
-            returnFlag = JoyStickKeysProc(keycodeString_LS_Down_Light_withoutIndex, KEY_UP, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_LS_Down_Light_withoutIndex, KEY_UP, e.device);
             Q_UNUSED(returnFlag);
-            returnFlag = JoyStickKeysProc(keycodeString_LS_Down_withoutIndex, KEY_DOWN, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_LS_Down_withoutIndex, KEY_DOWN, e.device);
             Q_UNUSED(returnFlag);
         }
         // else: stay DOWN LIGHT
@@ -13523,23 +13860,23 @@ void QKeyMapper_Worker::joystickLSVerticalProc(const QJoystickAxisEvent &e)
         // State: DOWN RELEASED
         if (dir_Down && dist >= pushThreshold && axisMagnitude >= pushThreshold) {
             // DOWN RELEASED → DOWN HEAVY
-            returnFlag = JoyStickKeysProc(keycodeString_LS_Down_withoutIndex, KEY_DOWN, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_LS_Down_withoutIndex, KEY_DOWN, e.device);
             Q_UNUSED(returnFlag);
         }
         else if (dir_Down && dist >= lightPushThreshold && axisMagnitude >= lightPushThreshold) {
             // DOWN RELEASED → DOWN LIGHT
-            returnFlag = JoyStickKeysProc(keycodeString_LS_Down_Light_withoutIndex, KEY_DOWN, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_LS_Down_Light_withoutIndex, KEY_DOWN, e.device);
             Q_UNUSED(returnFlag);
         }
     }
 }
 
-void QKeyMapper_Worker::joystickRSHorizontalProc(const QJoystickAxisEvent &e)
+void QKeyMapper_Worker::joystickRSHorizontalProc(const QkmGamepadAxisEvent &e)
 {
-    // Get Right-Stick thresholds dynamically
-    int releaseThresholdInt   = QKeyMapper::getGamepadRightStickReleaseThreshold();
-    int lightPushThresholdInt = QKeyMapper::getGamepadRightStickLightPushThreshold();
-    int pushThresholdInt      = QKeyMapper::getGamepadRightStickPushThreshold();
+    const GamepadRuntimeConfig runtimeConfig = gamepadRuntimeConfigSnapshot();
+    int releaseThresholdInt   = runtimeConfig.rsReleaseThreshold;
+    int lightPushThresholdInt = runtimeConfig.rsLightPushThreshold;
+    int pushThresholdInt      = runtimeConfig.rsPushThreshold;
 
     // Convert percent thresholds to 0~1 range
     qreal releaseThreshold   = releaseThresholdInt   / 100.0;
@@ -13547,7 +13884,7 @@ void QKeyMapper_Worker::joystickRSHorizontalProc(const QJoystickAxisEvent &e)
     qreal pushThreshold      = pushThresholdInt      / 100.0;
 
     // Get current axis values from state map
-    int player_index = e.joystick->playerindex;
+    int player_index = e.device.playerIndex;
     int axis_index = (JOYSTICK_PLAYER_INDEX_MIN <= player_index && player_index <= JOYSTICK_PLAYER_INDEX_MAX)
                      ? player_index : INITIAL_PLAYER_INDEX;
     qreal curr_x = e.value;
@@ -13603,14 +13940,14 @@ void QKeyMapper_Worker::joystickRSHorizontalProc(const QJoystickAxisEvent &e)
         // State: LEFT HEAVY
         if (!dir_Left || dist < releaseThreshold || axisMagnitude < releaseThreshold) {
             // LEFT HEAVY → RELEASED
-            returnFlag = JoyStickKeysProc(keycodeString_RS_Left_withoutIndex, KEY_UP, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_RS_Left_withoutIndex, KEY_UP, e.device);
             Q_UNUSED(returnFlag);
         }
         else if (dist < pushThreshold || axisMagnitude < pushThreshold) {
             // LEFT HEAVY → LEFT LIGHT
-            returnFlag = JoyStickKeysProc(keycodeString_RS_Left_withoutIndex, KEY_UP, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_RS_Left_withoutIndex, KEY_UP, e.device);
             Q_UNUSED(returnFlag);
-            returnFlag = JoyStickKeysProc(keycodeString_RS_Left_Light_withoutIndex, KEY_DOWN, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_RS_Left_Light_withoutIndex, KEY_DOWN, e.device);
             Q_UNUSED(returnFlag);
         }
         // else: stay LEFT HEAVY
@@ -13619,14 +13956,14 @@ void QKeyMapper_Worker::joystickRSHorizontalProc(const QJoystickAxisEvent &e)
         // State: LEFT LIGHT
         if (!dir_Left || dist < releaseThreshold || axisMagnitude < releaseThreshold) {
             // LEFT LIGHT → RELEASED
-            returnFlag = JoyStickKeysProc(keycodeString_RS_Left_Light_withoutIndex, KEY_UP, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_RS_Left_Light_withoutIndex, KEY_UP, e.device);
             Q_UNUSED(returnFlag);
         }
         else if (dist >= pushThreshold && axisMagnitude >= pushThreshold) {
             // LEFT LIGHT → LEFT HEAVY
-            returnFlag = JoyStickKeysProc(keycodeString_RS_Left_Light_withoutIndex, KEY_UP, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_RS_Left_Light_withoutIndex, KEY_UP, e.device);
             Q_UNUSED(returnFlag);
-            returnFlag = JoyStickKeysProc(keycodeString_RS_Left_withoutIndex, KEY_DOWN, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_RS_Left_withoutIndex, KEY_DOWN, e.device);
             Q_UNUSED(returnFlag);
         }
         // else: stay LEFT LIGHT
@@ -13635,12 +13972,12 @@ void QKeyMapper_Worker::joystickRSHorizontalProc(const QJoystickAxisEvent &e)
         // State: LEFT RELEASED
         if (dir_Left && dist >= pushThreshold && axisMagnitude >= pushThreshold) {
             // LEFT RELEASED → LEFT HEAVY
-            returnFlag = JoyStickKeysProc(keycodeString_RS_Left_withoutIndex, KEY_DOWN, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_RS_Left_withoutIndex, KEY_DOWN, e.device);
             Q_UNUSED(returnFlag);
         }
         else if (dir_Left && dist >= lightPushThreshold && axisMagnitude >= lightPushThreshold) {
             // LEFT RELEASED → LEFT LIGHT
-            returnFlag = JoyStickKeysProc(keycodeString_RS_Left_Light_withoutIndex, KEY_DOWN, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_RS_Left_Light_withoutIndex, KEY_DOWN, e.device);
             Q_UNUSED(returnFlag);
         }
     }
@@ -13650,14 +13987,14 @@ void QKeyMapper_Worker::joystickRSHorizontalProc(const QJoystickAxisEvent &e)
         // State: RIGHT HEAVY
         if (!dir_Right || dist < releaseThreshold || axisMagnitude < releaseThreshold) {
             // RIGHT HEAVY → RELEASED
-            returnFlag = JoyStickKeysProc(keycodeString_RS_Right_withoutIndex, KEY_UP, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_RS_Right_withoutIndex, KEY_UP, e.device);
             Q_UNUSED(returnFlag);
         }
         else if (dist < pushThreshold || axisMagnitude < pushThreshold) {
             // RIGHT HEAVY → RIGHT LIGHT
-            returnFlag = JoyStickKeysProc(keycodeString_RS_Right_withoutIndex, KEY_UP, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_RS_Right_withoutIndex, KEY_UP, e.device);
             Q_UNUSED(returnFlag);
-            returnFlag = JoyStickKeysProc(keycodeString_RS_Right_Light_withoutIndex, KEY_DOWN, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_RS_Right_Light_withoutIndex, KEY_DOWN, e.device);
             Q_UNUSED(returnFlag);
         }
         // else: stay RIGHT HEAVY
@@ -13666,14 +14003,14 @@ void QKeyMapper_Worker::joystickRSHorizontalProc(const QJoystickAxisEvent &e)
         // State: RIGHT LIGHT
         if (!dir_Right || dist < releaseThreshold || axisMagnitude < releaseThreshold) {
             // RIGHT LIGHT → RELEASED
-            returnFlag = JoyStickKeysProc(keycodeString_RS_Right_Light_withoutIndex, KEY_UP, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_RS_Right_Light_withoutIndex, KEY_UP, e.device);
             Q_UNUSED(returnFlag);
         }
         else if (dist >= pushThreshold && axisMagnitude >= pushThreshold) {
             // RIGHT LIGHT → RIGHT HEAVY
-            returnFlag = JoyStickKeysProc(keycodeString_RS_Right_Light_withoutIndex, KEY_UP, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_RS_Right_Light_withoutIndex, KEY_UP, e.device);
             Q_UNUSED(returnFlag);
-            returnFlag = JoyStickKeysProc(keycodeString_RS_Right_withoutIndex, KEY_DOWN, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_RS_Right_withoutIndex, KEY_DOWN, e.device);
             Q_UNUSED(returnFlag);
         }
         // else: stay RIGHT LIGHT
@@ -13682,23 +14019,23 @@ void QKeyMapper_Worker::joystickRSHorizontalProc(const QJoystickAxisEvent &e)
         // State: RIGHT RELEASED
         if (dir_Right && dist >= pushThreshold && axisMagnitude >= pushThreshold) {
             // RIGHT RELEASED → RIGHT HEAVY
-            returnFlag = JoyStickKeysProc(keycodeString_RS_Right_withoutIndex, KEY_DOWN, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_RS_Right_withoutIndex, KEY_DOWN, e.device);
             Q_UNUSED(returnFlag);
         }
         else if (dir_Right && dist >= lightPushThreshold && axisMagnitude >= lightPushThreshold) {
             // RIGHT RELEASED → RIGHT LIGHT
-            returnFlag = JoyStickKeysProc(keycodeString_RS_Right_Light_withoutIndex, KEY_DOWN, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_RS_Right_Light_withoutIndex, KEY_DOWN, e.device);
             Q_UNUSED(returnFlag);
         }
     }
 }
 
-void QKeyMapper_Worker::joystickRSVerticalProc(const QJoystickAxisEvent &e)
+void QKeyMapper_Worker::joystickRSVerticalProc(const QkmGamepadAxisEvent &e)
 {
-    // Get Right-Stick thresholds dynamically
-    int releaseThresholdInt   = QKeyMapper::getGamepadRightStickReleaseThreshold();
-    int lightPushThresholdInt = QKeyMapper::getGamepadRightStickLightPushThreshold();
-    int pushThresholdInt      = QKeyMapper::getGamepadRightStickPushThreshold();
+    const GamepadRuntimeConfig runtimeConfig = gamepadRuntimeConfigSnapshot();
+    int releaseThresholdInt   = runtimeConfig.rsReleaseThreshold;
+    int lightPushThresholdInt = runtimeConfig.rsLightPushThreshold;
+    int pushThresholdInt      = runtimeConfig.rsPushThreshold;
 
     // Convert percent thresholds to 0~1 range
     qreal releaseThreshold   = releaseThresholdInt   / 100.0;
@@ -13706,7 +14043,7 @@ void QKeyMapper_Worker::joystickRSVerticalProc(const QJoystickAxisEvent &e)
     qreal pushThreshold      = pushThresholdInt      / 100.0;
 
     // Get current axis values from state map
-    int player_index = e.joystick->playerindex;
+    int player_index = e.device.playerIndex;
     int axis_index = (JOYSTICK_PLAYER_INDEX_MIN <= player_index && player_index <= JOYSTICK_PLAYER_INDEX_MAX)
                      ? player_index : INITIAL_PLAYER_INDEX;
     qreal curr_x = s_JoyAxisStateMap[axis_index].right_x;  // use stored X for circular distance
@@ -13762,14 +14099,14 @@ void QKeyMapper_Worker::joystickRSVerticalProc(const QJoystickAxisEvent &e)
         // State: UP HEAVY
         if (!dir_Up || dist < releaseThreshold || axisMagnitude < releaseThreshold) {
             // UP HEAVY → RELEASED
-            returnFlag = JoyStickKeysProc(keycodeString_RS_Up_withoutIndex, KEY_UP, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_RS_Up_withoutIndex, KEY_UP, e.device);
             Q_UNUSED(returnFlag);
         }
         else if (dist < pushThreshold || axisMagnitude < pushThreshold) {
             // UP HEAVY → UP LIGHT
-            returnFlag = JoyStickKeysProc(keycodeString_RS_Up_withoutIndex, KEY_UP, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_RS_Up_withoutIndex, KEY_UP, e.device);
             Q_UNUSED(returnFlag);
-            returnFlag = JoyStickKeysProc(keycodeString_RS_Up_Light_withoutIndex, KEY_DOWN, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_RS_Up_Light_withoutIndex, KEY_DOWN, e.device);
             Q_UNUSED(returnFlag);
         }
         // else: stay UP HEAVY
@@ -13778,14 +14115,14 @@ void QKeyMapper_Worker::joystickRSVerticalProc(const QJoystickAxisEvent &e)
         // State: UP LIGHT
         if (!dir_Up || dist < releaseThreshold || axisMagnitude < releaseThreshold) {
             // UP LIGHT → RELEASED
-            returnFlag = JoyStickKeysProc(keycodeString_RS_Up_Light_withoutIndex, KEY_UP, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_RS_Up_Light_withoutIndex, KEY_UP, e.device);
             Q_UNUSED(returnFlag);
         }
         else if (dist >= pushThreshold && axisMagnitude >= pushThreshold) {
             // UP LIGHT → UP HEAVY
-            returnFlag = JoyStickKeysProc(keycodeString_RS_Up_Light_withoutIndex, KEY_UP, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_RS_Up_Light_withoutIndex, KEY_UP, e.device);
             Q_UNUSED(returnFlag);
-            returnFlag = JoyStickKeysProc(keycodeString_RS_Up_withoutIndex, KEY_DOWN, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_RS_Up_withoutIndex, KEY_DOWN, e.device);
             Q_UNUSED(returnFlag);
         }
         // else: stay UP LIGHT
@@ -13794,12 +14131,12 @@ void QKeyMapper_Worker::joystickRSVerticalProc(const QJoystickAxisEvent &e)
         // State: UP RELEASED
         if (dir_Up && dist >= pushThreshold && axisMagnitude >= pushThreshold) {
             // UP RELEASED → UP HEAVY
-            returnFlag = JoyStickKeysProc(keycodeString_RS_Up_withoutIndex, KEY_DOWN, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_RS_Up_withoutIndex, KEY_DOWN, e.device);
             Q_UNUSED(returnFlag);
         }
         else if (dir_Up && dist >= lightPushThreshold && axisMagnitude >= lightPushThreshold) {
             // UP RELEASED → UP LIGHT
-            returnFlag = JoyStickKeysProc(keycodeString_RS_Up_Light_withoutIndex, KEY_DOWN, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_RS_Up_Light_withoutIndex, KEY_DOWN, e.device);
             Q_UNUSED(returnFlag);
         }
     }
@@ -13809,14 +14146,14 @@ void QKeyMapper_Worker::joystickRSVerticalProc(const QJoystickAxisEvent &e)
         // State: DOWN HEAVY
         if (!dir_Down || dist < releaseThreshold || axisMagnitude < releaseThreshold) {
             // DOWN HEAVY → RELEASED
-            returnFlag = JoyStickKeysProc(keycodeString_RS_Down_withoutIndex, KEY_UP, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_RS_Down_withoutIndex, KEY_UP, e.device);
             Q_UNUSED(returnFlag);
         }
         else if (dist < pushThreshold || axisMagnitude < pushThreshold) {
             // DOWN HEAVY → DOWN LIGHT
-            returnFlag = JoyStickKeysProc(keycodeString_RS_Down_withoutIndex, KEY_UP, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_RS_Down_withoutIndex, KEY_UP, e.device);
             Q_UNUSED(returnFlag);
-            returnFlag = JoyStickKeysProc(keycodeString_RS_Down_Light_withoutIndex, KEY_DOWN, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_RS_Down_Light_withoutIndex, KEY_DOWN, e.device);
             Q_UNUSED(returnFlag);
         }
         // else: stay DOWN HEAVY
@@ -13825,14 +14162,14 @@ void QKeyMapper_Worker::joystickRSVerticalProc(const QJoystickAxisEvent &e)
         // State: DOWN LIGHT
         if (!dir_Down || dist < releaseThreshold || axisMagnitude < releaseThreshold) {
             // DOWN LIGHT → RELEASED
-            returnFlag = JoyStickKeysProc(keycodeString_RS_Down_Light_withoutIndex, KEY_UP, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_RS_Down_Light_withoutIndex, KEY_UP, e.device);
             Q_UNUSED(returnFlag);
         }
         else if (dist >= pushThreshold && axisMagnitude >= pushThreshold) {
             // DOWN LIGHT → DOWN HEAVY
-            returnFlag = JoyStickKeysProc(keycodeString_RS_Down_Light_withoutIndex, KEY_UP, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_RS_Down_Light_withoutIndex, KEY_UP, e.device);
             Q_UNUSED(returnFlag);
-            returnFlag = JoyStickKeysProc(keycodeString_RS_Down_withoutIndex, KEY_DOWN, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_RS_Down_withoutIndex, KEY_DOWN, e.device);
             Q_UNUSED(returnFlag);
         }
         // else: stay DOWN LIGHT
@@ -13841,12 +14178,12 @@ void QKeyMapper_Worker::joystickRSVerticalProc(const QJoystickAxisEvent &e)
         // State: DOWN RELEASED
         if (dir_Down && dist >= pushThreshold && axisMagnitude >= pushThreshold) {
             // DOWN RELEASED → DOWN HEAVY
-            returnFlag = JoyStickKeysProc(keycodeString_RS_Down_withoutIndex, KEY_DOWN, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_RS_Down_withoutIndex, KEY_DOWN, e.device);
             Q_UNUSED(returnFlag);
         }
         else if (dir_Down && dist >= lightPushThreshold && axisMagnitude >= lightPushThreshold) {
             // DOWN RELEASED → DOWN LIGHT
-            returnFlag = JoyStickKeysProc(keycodeString_RS_Down_Light_withoutIndex, KEY_DOWN, e.joystick);
+            returnFlag = JoyStickKeysProc(keycodeString_RS_Down_Light_withoutIndex, KEY_DOWN, e.device);
             Q_UNUSED(returnFlag);
         }
     }
@@ -14008,43 +14345,51 @@ void QKeyMapper_Worker::key2MouseMoveProc(int sendmappingkeymethod)
     }
 }
 
-void QKeyMapper_Worker::gyro2MouseMoveProc(const GameControllerSensorData &sensor_data, int sendmappingkeymethod)
+void QKeyMapper_Worker::gyro2MouseMoveProc(quint32 instanceId, const GameControllerSensorData &sensor_data, int sendmappingkeymethod)
 {
-    static uint64_t lastTimestamp = 0;
-    uint64_t currentTimestamp = sensor_data.timestamp;
-
-    /* Skip invalid timestamp sensor data */
-    if (currentTimestamp == 0) {
+    if (instanceId == JOYSTICK_INVALID_INSTANCE_ID) {
         return;
     }
 
+    auto &statePtr = m_gamepadMotionStateMap[instanceId];
+    if (!statePtr) {
+        statePtr = std::make_unique<GamepadMotionRuntimeState>();
+    }
+    GamepadMotionRuntimeState &motionState = *statePtr;
+    if (!motionState.initialized) {
+        motionState.motion.Reset();
+        applyAutoCalibrationToMotion(
+            motionState.motion,
+            m_gamepadMotionAutoCalibrationEnabled,
+            m_gamepadMotionGyroThreshold,
+            m_gamepadMotionAccelThreshold);
+        motionState.lastTimestampNs = 0;
+        motionState.initialized = true;
+    }
+
     float deltaTime = 0.0f;
-    if (lastTimestamp != 0) {
-        // Convert microseconds to seconds
-        deltaTime = (currentTimestamp - lastTimestamp) / 1000000.0f;
+    if (!computeSafeSensorDeltaSeconds(sensor_data.timestamp, motionState.lastTimestampNs, deltaTime)) {
+        return;
     }
 
-    if (currentTimestamp != lastTimestamp) {
-        lastTimestamp = currentTimestamp;
-    }
-
-    m_GamdpadMotion.ProcessMotion(
+    motionState.motion.ProcessMotion(
         sensor_data.gyroX, sensor_data.gyroY, sensor_data.gyroZ,
         sensor_data.accelX, sensor_data.accelY, sensor_data.accelZ,
         deltaTime
     );
 
     float inGyroX, inGyroY, inGyroZ;
-    m_GamdpadMotion.GetCalibratedGyro(inGyroX, inGyroY, inGyroZ);
+    motionState.motion.GetCalibratedGyro(inGyroX, inGyroY, inGyroZ);
 
     if (false == s_Gyro2Mouse_MoveActive) {
         return;
     }
 
-    int mouse_x_source = QGyro2MouseOptionDialog::getGyro2Mouse_MouseXSource();
-    int mouse_y_source = QGyro2MouseOptionDialog::getGyro2Mouse_MouseYSource();
-    bool mouse_x_revert = QGyro2MouseOptionDialog::getGyro2Mouse_MouseXRevert();
-    bool mouse_y_revert = QGyro2MouseOptionDialog::getGyro2Mouse_MouseYRevert();
+    const GamepadRuntimeConfig runtimeConfig = gamepadRuntimeConfigSnapshot();
+    const int mouse_x_source = runtimeConfig.gyro2MouseXSource;
+    const int mouse_y_source = runtimeConfig.gyro2MouseYSource;
+    const bool mouse_x_revert = runtimeConfig.gyro2MouseXRevert;
+    const bool mouse_y_revert = runtimeConfig.gyro2MouseYRevert;
 
     float gyroX = 0.0f, gyroY = 0.0f;
 
@@ -14070,21 +14415,14 @@ void QKeyMapper_Worker::gyro2MouseMoveProc(const GameControllerSensorData &senso
         gyroY += mouse_y_revert ? inGyroX : -inGyroX;
     }
 
-    // gyroX += inGyroX;   //GyroAxisMask::X for GYRO-X
-    // gyroX -= inGyroY;   //GyroAxisMask::Y for GYRO-X
-    // gyroX -= inGyroZ;   //GyroAxisMask::Z for GYRO-X
-    // gyroY -= inGyroX;   //GyroAxisMask::X for GYRO-Y
-    // gyroY += inGyroY;   //GyroAxisMask::Y for GYRO-Y
-    // gyroY += inGyroZ;   //GyroAxisMask::Z for GYRO-Y
-
-    float min_x_sensitivity = static_cast<float>(QKeyMapper::getGyro2MouseMinXSensitivity());
-    float min_y_sensitivity = static_cast<float>(QKeyMapper::getGyro2MouseMinYSensitivity());
-    float max_x_sensitivity = static_cast<float>(QKeyMapper::getGyro2MouseMaxXSensitivity());
-    float max_y_sensitivity = static_cast<float>(QKeyMapper::getGyro2MouseMaxYSensitivity());
+    const float min_x_sensitivity = static_cast<float>(runtimeConfig.gyro2MouseMinXSensitivity);
+    const float min_y_sensitivity = static_cast<float>(runtimeConfig.gyro2MouseMinYSensitivity);
+    const float max_x_sensitivity = static_cast<float>(runtimeConfig.gyro2MouseMaxXSensitivity);
+    const float max_y_sensitivity = static_cast<float>(runtimeConfig.gyro2MouseMaxYSensitivity);
     std::pair<float, float> lowSensXY = { min_x_sensitivity, min_y_sensitivity };
     std::pair<float, float> hiSensXY = { max_x_sensitivity, max_y_sensitivity };
-    float minThreshold = static_cast<float>(QKeyMapper::getGyro2MouseMinThreshold());
-    float maxThreshold = static_cast<float>(QKeyMapper::getGyro2MouseMaxThreshold());
+    const float minThreshold = static_cast<float>(runtimeConfig.gyro2MouseMinThreshold);
+    const float maxThreshold = static_cast<float>(runtimeConfig.gyro2MouseMaxThreshold);
     float magnitude = sqrt(gyroX * gyroX + gyroY * gyroY);
     magnitude -= minThreshold;
     if (magnitude < 0.0f) magnitude = 0.0f;
@@ -14097,8 +14435,8 @@ void QKeyMapper_Worker::gyro2MouseMoveProc(const GameControllerSensorData &senso
     float mouseX = gyroX * sensX;
     float mouseY = gyroY * sensY;
 
-    float gyro2mouse_x_speed = static_cast<float>(QKeyMapper::getGyro2MouseXSpeed());
-    float gyro2mouse_y_speed = static_cast<float>(QKeyMapper::getGyro2MouseYSpeed());
+    const float gyro2mouse_x_speed = static_cast<float>(runtimeConfig.gyro2MouseXSpeed);
+    const float gyro2mouse_y_speed = static_cast<float>(runtimeConfig.gyro2MouseYSpeed);
     float moveX = mouseX * gyro2mouse_x_speed * deltaTime;
     float moveY = mouseY * gyro2mouse_y_speed * deltaTime;
     int delta_x = static_cast<int>(moveX);
@@ -14131,13 +14469,13 @@ void QKeyMapper_Worker::gyro2MouseMoveProc(const GameControllerSensorData &senso
     }
 }
 
-void QKeyMapper_Worker::gamepadTouchpad2MouseMoveProc(const QJoystickTouchpadEvent &e, int sendmappingkeymethod, bool suppressMouseMove)
+void QKeyMapper_Worker::gamepadTouchpad2MouseMoveProc(const QkmGamepadTouchpadEvent &e, int sendmappingkeymethod, bool suppressMouseMove)
 {
-    if (e.joystick == Q_NULLPTR) {
+    if (e.device.instanceId == JOYSTICK_INVALID_INSTANCE_ID) {
         return;
     }
 
-    const int instanceId = e.joystick->instanceID;
+    const quint32 instanceId = e.device.instanceId;
     GameControllerTouchpadState &touchpadState = m_GamepadTouchpadStateMap[instanceId];
 
     if (e.eventType == TouchpadEventDown) {
@@ -14179,10 +14517,11 @@ void QKeyMapper_Worker::gamepadTouchpad2MouseMoveProc(const QJoystickTouchpadEve
         return;
     }
 
-    const double touchpadXSpeed = QKeyMapper::getGamepadTouchpadXSpeed();
-    const double touchpadYSpeed = QKeyMapper::getGamepadTouchpadYSpeed();
-    const bool invertX = QKeyMapper::getGamepadTouchpadInvertXStatus();
-    const bool invertY = QKeyMapper::getGamepadTouchpadInvertYStatus();
+    const GamepadRuntimeConfig runtimeConfig = gamepadRuntimeConfigSnapshot();
+    const double touchpadXSpeed = runtimeConfig.touchpadXSpeed;
+    const double touchpadYSpeed = runtimeConfig.touchpadYSpeed;
+    const bool invertX = runtimeConfig.touchpadInvertX;
+    const bool invertY = runtimeConfig.touchpadInvertY;
 
     const double screenWidth = qMax(1, GetSystemMetrics(SM_CXSCREEN));
     const double screenHeight = qMax(1, GetSystemMetrics(SM_CYSCREEN));
@@ -14214,7 +14553,7 @@ void QKeyMapper_Worker::gamepadTouchpad2MouseMoveProc(const QJoystickTouchpadEve
 
 #ifdef JOYSTICK_VERBOSE_LOG
     qDebug().nospace() << "[gamepadTouchpad2MouseMoveProc]"
-                       << "P[" << e.joystick->playerindex << "] Delta X ->" << delta_x << ", Delta Y ->" << delta_y;
+                       << "P[" << e.device.playerIndex << "] Delta X ->" << delta_x << ", Delta Y ->" << delta_y;
 #endif
 
     if (sendmappingkeymethod == SENDMAPPINGKEY_METHOD_FAKERINPUT) {
@@ -14237,9 +14576,9 @@ void QKeyMapper_Worker::gamepadTouchpad2MouseMoveProc(const QJoystickTouchpadEve
     }
 }
 
-bool QKeyMapper_Worker::dispatchTouchpadDerivedKey(const QString &keycodeString, int keyupdown, const QJoystickDevice *joystick)
+bool QKeyMapper_Worker::dispatchTouchpadDerivedKey(const QString &keycodeString, int keyupdown, const QkmGamepadDevice &joystick)
 {
-    if (joystick == Q_NULLPTR) {
+    if (joystick.instanceId == JOYSTICK_INVALID_INSTANCE_ID) {
         return false;
     }
 
@@ -14253,19 +14592,19 @@ void QKeyMapper_Worker::clearGamepadTouchpadRuntimeState()
     m_GamepadTouchpadTapHistoryMap.clear();
 }
 
-bool QKeyMapper_Worker::handleGamepadTouchpadGesture(const QJoystickTouchpadEvent &e)
+bool QKeyMapper_Worker::handleGamepadTouchpadGesture(const QkmGamepadTouchpadEvent &e)
 {
     if ((false == s_GamepadTouchpadTap_EnableState && false == s_GamepadTouchpad2F_EnableState)
-        || e.joystick == Q_NULLPTR) {
+        || e.device.instanceId == JOYSTICK_INVALID_INSTANCE_ID) {
         return false;
     }
 
-    const int instanceId = e.joystick->instanceID;
+    const quint32 instanceId = e.device.instanceId;
     GameControllerTouchpadGestureState &gestureState = m_GamepadTouchpadGestureStateMap[instanceId];
     GameControllerTouchpadTapHistory &tapHistory = m_GamepadTouchpadTapHistoryMap[instanceId];
 
 #if defined(DEBUG_LOGOUT_ON) && defined(GAMECONTROLLER_TOUCHPAD_VERBOSE_LOG)
-    auto touchpadEventTypeToString = [](QJoystickTouchpadEventType eventType) -> const char * {
+    auto touchpadEventTypeToString = [](QkmGamepadTouchpadEventType eventType) -> const char * {
         switch (eventType) {
         case TouchpadEventDown:
             return "Down";
@@ -14284,10 +14623,10 @@ bool QKeyMapper_Worker::handleGamepadTouchpadGesture(const QJoystickTouchpadEven
             << stage
             << " Event=" << touchpadEventTypeToString(e.eventType)
             << ", InstanceID=" << instanceId
-            << ", PlayerIndex=" << e.joystick->playerindex
+            << ", PlayerIndex=" << e.device.playerIndex
             << ", Touchpad=" << e.touchpad
             << ", Finger=" << e.finger
-            << ", Timestamp=" << e.timestamp
+            << ", TimestampMs=" << e.timestampMs
             << ", X=" << e.x
             << ", Y=" << e.y
             << ", Pressure=" << e.pressure
@@ -14324,7 +14663,7 @@ bool QKeyMapper_Worker::handleGamepadTouchpadGesture(const QJoystickTouchpadEven
             gestureState.touchpad = e.touchpad;
             gestureState.primaryFinger = e.finger;
             gestureState.primaryDown = true;
-            gestureState.primaryDownTimestamp = e.timestamp;
+            gestureState.primaryDownTimestamp = e.timestampMs;
             gestureState.primaryStartX = e.x;
             gestureState.primaryStartY = e.y;
             gestureState.primaryLastX = e.x;
@@ -14350,7 +14689,7 @@ bool QKeyMapper_Worker::handleGamepadTouchpadGesture(const QJoystickTouchpadEven
             gestureState.secondaryFinger = e.finger;
             gestureState.secondaryLastX = e.x;
             gestureState.secondaryLastY = e.y;
-            gestureState.secondFingerDownTimestamp = e.timestamp;
+            gestureState.secondFingerDownTimestamp = e.timestampMs;
             gestureState.tapEligible = false;
             gestureState.twoFingerEligible = s_GamepadTouchpad2F_EnableState;
             gestureState.twoFingerTriggered = false;
@@ -14387,12 +14726,14 @@ bool QKeyMapper_Worker::handleGamepadTouchpadGesture(const QJoystickTouchpadEven
             gestureState.primaryLastY = e.y;
 
             if (gestureState.tapEligible) {
-                const quint32 tapElapsed = e.timestamp - gestureState.primaryDownTimestamp;
+                const quint64 tapElapsed = (e.timestampMs >= gestureState.primaryDownTimestamp)
+                    ? (e.timestampMs - gestureState.primaryDownTimestamp)
+                    : 0ULL;
                 const qreal tapDisplacement = touchpadDistance(gestureState.primaryStartX,
                                                                gestureState.primaryStartY,
                                                                e.x,
                                                                e.y);
-                if (tapElapsed > GAMEPAD_TOUCHPAD_TAP_MAX_DURATION_MS
+                if (tapElapsed > static_cast<quint64>(GAMEPAD_TOUCHPAD_TAP_MAX_DURATION_MS)
                     || tapDisplacement > GAMEPAD_TOUCHPAD_TAP_MAX_DISPLACEMENT
                     || gestureState.tapPathLength > GAMEPAD_TOUCHPAD_TAP_MAX_PATH_LENGTH) {
                     gestureState.tapEligible = false;
@@ -14418,8 +14759,10 @@ bool QKeyMapper_Worker::handleGamepadTouchpadGesture(const QJoystickTouchpadEven
         }
 
         if (gestureState.secondaryDown && gestureState.twoFingerEligible && !gestureState.twoFingerTriggered) {
-            const quint32 settleElapsed = e.timestamp - gestureState.secondFingerDownTimestamp;
-            if (settleElapsed < GAMEPAD_TOUCHPAD_2F_SETTLE_TIME_MS) {
+            const quint64 settleElapsed = (e.timestampMs >= gestureState.secondFingerDownTimestamp)
+                ? (e.timestampMs - gestureState.secondFingerDownTimestamp)
+                : 0ULL;
+            if (settleElapsed < static_cast<quint64>(GAMEPAD_TOUCHPAD_2F_SETTLE_TIME_MS)) {
                 refreshTwoFingerBaseline();
 #if defined(DEBUG_LOGOUT_ON) && defined(GAMECONTROLLER_TOUCHPAD_VERBOSE_LOG)
                 logTouchpadGesture("TwoFingerSettling",
@@ -14445,8 +14788,8 @@ bool QKeyMapper_Worker::handleGamepadTouchpadGesture(const QJoystickTouchpadEven
                 && axisDominance >= GAMEPAD_TOUCHPAD_2F_AXIS_DOMINANCE_RATIO
                 && spanDelta <= GAMEPAD_TOUCHPAD_2F_MAX_SPAN_DELTA) {
                 const QString directionKey = touchpad2FDirectionKey(travelX, travelY);
-                dispatchTouchpadDerivedKey(directionKey, KEY_DOWN, e.joystick);
-                dispatchTouchpadDerivedKey(directionKey, KEY_UP, e.joystick);
+                dispatchTouchpadDerivedKey(directionKey, KEY_DOWN, e.device);
+                dispatchTouchpadDerivedKey(directionKey, KEY_UP, e.device);
                 gestureState.twoFingerTriggered = true;
 #if defined(DEBUG_LOGOUT_ON) && defined(GAMECONTROLLER_TOUCHPAD_VERBOSE_LOG)
                 logTouchpadGesture("TwoFingerDirectionTriggered",
@@ -14475,22 +14818,24 @@ bool QKeyMapper_Worker::handleGamepadTouchpadGesture(const QJoystickTouchpadEven
                                                              gestureState.primaryStartY,
                                                              e.x,
                                                              e.y);
-            const quint32 tapElapsed = e.timestamp - gestureState.primaryDownTimestamp;
+            const quint64 tapElapsed = (e.timestampMs >= gestureState.primaryDownTimestamp)
+                ? (e.timestampMs - gestureState.primaryDownTimestamp)
+                : 0ULL;
             const qreal duplicateDistance = tapHistory.valid
                 ? touchpadDistance(tapHistory.x, tapHistory.y, e.x, e.y)
                 : 0.0;
-            const quint32 duplicateElapsed = tapHistory.valid
-                ? (e.timestamp - tapHistory.timestamp)
-                : 0U;
+            const quint64 duplicateElapsed = (tapHistory.valid && e.timestampMs >= tapHistory.timestamp)
+                ? (e.timestampMs - tapHistory.timestamp)
+                : 0ULL;
             const bool duplicateTap = tapHistory.valid
                 && tapHistory.touchpad == e.touchpad
                 && tapHistory.finger == e.finger
-                && duplicateElapsed <= GAMEPAD_TOUCHPAD_TAP_DUPLICATE_INTERVAL_MS
+                && duplicateElapsed <= static_cast<quint64>(GAMEPAD_TOUCHPAD_TAP_DUPLICATE_INTERVAL_MS)
                 && duplicateDistance <= GAMEPAD_TOUCHPAD_TAP_DUPLICATE_MAX_DISTANCE;
 
             if (gestureState.tapEligible
                 && !gestureState.secondaryDown
-                && tapElapsed <= GAMEPAD_TOUCHPAD_TAP_MAX_DURATION_MS
+                && tapElapsed <= static_cast<quint64>(GAMEPAD_TOUCHPAD_TAP_MAX_DURATION_MS)
                 && finalDisplacement <= GAMEPAD_TOUCHPAD_TAP_MAX_DISPLACEMENT
                 && finalPathLength <= GAMEPAD_TOUCHPAD_TAP_MAX_PATH_LENGTH
                 && !duplicateTap) {
@@ -14504,11 +14849,11 @@ bool QKeyMapper_Worker::handleGamepadTouchpadGesture(const QJoystickTouchpadEven
                 tapHistory.touchpad = e.touchpad;
                 tapHistory.finger = e.finger;
                 tapHistory.valid = true;
-                tapHistory.timestamp = e.timestamp;
+                tapHistory.timestamp = e.timestampMs;
                 tapHistory.x = e.x;
                 tapHistory.y = e.y;
-                dispatchTouchpadDerivedKey(QString(JOY_TOUCHPAD_TAP_STR), KEY_DOWN, e.joystick);
-                dispatchTouchpadDerivedKey(QString(JOY_TOUCHPAD_TAP_STR), KEY_UP, e.joystick);
+                dispatchTouchpadDerivedKey(QString(JOY_TOUCHPAD_TAP_STR), KEY_DOWN, e.device);
+                dispatchTouchpadDerivedKey(QString(JOY_TOUCHPAD_TAP_STR), KEY_UP, e.device);
             }
             else if (duplicateTap) {
 #if defined(DEBUG_LOGOUT_ON) && defined(GAMECONTROLLER_TOUCHPAD_VERBOSE_LOG)
@@ -20171,30 +20516,30 @@ void QKeyMapper_Worker::triggerVButtonKey(const QString &keyName, bool isKeyDown
     }
 }
 
-bool QKeyMapper_Worker::JoyStickKeysProc(QString keycodeString, int keyupdown, const QJoystickDevice *joystick)
+bool QKeyMapper_Worker::JoyStickKeysProc(QString keycodeString, int keyupdown, const QkmGamepadDevice &joystick)
 {
-    Q_UNUSED(joystick);
-
 #ifdef DEBUG_LOGOUT_ON
     qDebug("[JoyStickKeysProc] currentThread -> Name:%s, ID:0x%08X", QThread::currentThread()->objectName().toLatin1().constData(), QThread::currentThreadId());
 
     if (KEY_DOWN == keyupdown){
-        qDebug("[JoyStickKeysProc] RealKey: \"%s\" KeyDown -> [P%d][%s]", keycodeString.toStdString().c_str(), joystick->playerindex, joystick->name.toStdString().c_str());
+        qDebug("[JoyStickKeysProc] RealKey: \"%s\" KeyDown -> [P%d][%s]", keycodeString.toStdString().c_str(), joystick.playerIndex, joystick.name.toStdString().c_str());
     }
     else if (KEY_UP == keyupdown){
-        qDebug("[JoyStickKeysProc] RealKey: \"%s\" KeyUp -> [P%d][%s]", keycodeString.toStdString().c_str(), joystick->playerindex, joystick->name.toStdString().c_str());
+        qDebug("[JoyStickKeysProc] RealKey: \"%s\" KeyUp -> [P%d][%s]", keycodeString.toStdString().c_str(), joystick.playerIndex, joystick.name.toStdString().c_str());
     }
     else {
         /* Do Nothing */
     }
 #endif
 
-    if (QKeyMapper::KEYMAP_IDLE == QKeyMapper::getInstance()->m_KeyMapStatus && KEY_DOWN == keyupdown) {
-        emit QKeyMapper::getInstance()->updateKeyComboBoxWithJoystickKey_Signal(keycodeString);
+    if (QKeyMapper *mainWindow = QKeyMapper::getInstance(); mainWindow != Q_NULLPTR && QKeyMapper::isInitialized()) {
+        if (QKeyMapper::KEYMAP_IDLE == mainWindow->m_KeyMapStatus && KEY_DOWN == keyupdown) {
+            emit mainWindow->updateKeyComboBoxWithJoystickKey_Signal(keycodeString);
+        }
     }
 
     QString keycodeString_nochanged = keycodeString;
-    int player_index = joystick->playerindex;
+    int player_index = joystick.playerIndex;
     if (JOYSTICK_PLAYER_INDEX_MIN <= player_index && player_index <= JOYSTICK_PLAYER_INDEX_MAX) {
         keycodeString = QString("%1@%2").arg(keycodeString, QString::number(player_index));
     }
@@ -22278,32 +22623,32 @@ void QKeyMapper_Hook_Proc::onSetHookProcKeyMappingRestart()
 }
 
 #ifdef JOYSTICK_EVENTS_TO_HOOKPROC
-void QKeyMapper_Hook_Proc::onJoystickPOVEvent(const QJoystickPOVEvent &e)
+void QKeyMapper_Hook_Proc::onJoystickPOVEvent(const QkmGamepadPOVEvent &e)
 {
     QKeyMapper_Worker::getInstance()->onJoystickPOVEvent(e);
 }
 
-void QKeyMapper_Hook_Proc::onJoystickAxisEvent(const QJoystickAxisEvent &e)
+void QKeyMapper_Hook_Proc::onJoystickAxisEvent(const QkmGamepadAxisEvent &e)
 {
     QKeyMapper_Worker::getInstance()->onJoystickAxisEvent(e);
 }
 
-void QKeyMapper_Hook_Proc::onJoystickButtonEvent(const QJoystickButtonEvent &e)
+void QKeyMapper_Hook_Proc::onJoystickButtonEvent(const QkmGamepadButtonEvent &e)
 {
     QKeyMapper_Worker::getInstance()->onJoystickButtonEvent(e);
 }
 
-void QKeyMapper_Hook_Proc::onJoystickSensorEvent(const QJoystickSensorEvent &e)
+void QKeyMapper_Hook_Proc::onJoystickSensorEvent(const QkmGamepadSensorEvent &e)
 {
     QKeyMapper_Worker::getInstance()->onJoystickSensorEvent(e);
 }
 
-void QKeyMapper_Hook_Proc::onJoystickTouchpadEvent(const QJoystickTouchpadEvent &e)
+void QKeyMapper_Hook_Proc::onJoystickTouchpadEvent(const QkmGamepadTouchpadEvent &e)
 {
     QKeyMapper_Worker::getInstance()->onJoystickTouchpadEvent(e);
 }
 
-void QKeyMapper_Hook_Proc::onJoystickBatteryEvent(const QJoystickBatteryEvent &e)
+void QKeyMapper_Hook_Proc::onJoystickBatteryEvent(const QkmGamepadBatteryEvent &e)
 {
     QKeyMapper_Worker::getInstance()->onJoystickBatteryEvent(e);
 }

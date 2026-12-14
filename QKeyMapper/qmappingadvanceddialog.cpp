@@ -147,18 +147,22 @@ QMappingAdvancedDialog::QMappingAdvancedDialog(QWidget *parent)
                      this, [notifyDirty](int) { notifyDirty(); });
     QObject::connect(ui->mousePollingIntervalSpinBox, QOverload<int>::of(&QSpinBox::valueChanged),
                      this, [notifyDirty](int) { notifyDirty(); });
+    auto notifyGamepadConfigChanged = [this, notifyDirty]() {
+        emit gamepadRuntimeConfigChanged();
+        notifyDirty();
+    };
     QObject::connect(ui->gamepadTouchpadXSpeedSpinBox, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
-                     this, [notifyDirty](double) { notifyDirty(); });
+                     this, [notifyGamepadConfigChanged](double) { notifyGamepadConfigChanged(); });
     QObject::connect(ui->gamepadTouchpadYSpeedSpinBox, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
-                     this, [notifyDirty](double) { notifyDirty(); });
+                     this, [notifyGamepadConfigChanged](double) { notifyGamepadConfigChanged(); });
     QObject::connect(ui->gamepadTouchpadInvertXCheckBox, &QCheckBox::toggled,
-                     this, [notifyDirty](bool) { notifyDirty(); });
+                     this, [notifyGamepadConfigChanged](bool) { notifyGamepadConfigChanged(); });
     QObject::connect(ui->gamepadTouchpadInvertYCheckBox, &QCheckBox::toggled,
-                     this, [notifyDirty](bool) { notifyDirty(); });
+                     this, [notifyGamepadConfigChanged](bool) { notifyGamepadConfigChanged(); });
     QObject::connect(ui->ProcessIconAsTrayIconCheckBox, &QCheckBox::toggled,
                      this, [notifyDirty](bool) { notifyDirty(); });
     QObject::connect(ui->acceptVirtualGamepadInputCheckBox, &QCheckBox::toggled,
-                     this, [notifyDirty](bool) { notifyDirty(); });
+                     this, [notifyGamepadConfigChanged](bool) { notifyGamepadConfigChanged(); });
     QObject::connect(ui->enableCommonMappingTableCheckBox, &QCheckBox::toggled,
                      this, [this, notifyDirty](bool checked) {
                          emit commonMappingFeatureEnabledChanged(checked);
@@ -262,7 +266,8 @@ void QMappingAdvancedDialog::initGamepadThresholdSpinBoxes()
     QObject::connect(ui->LT_Threshold_ReleaseSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int releaseValue){
         ui->LT_Threshold_LightPressSpinBox->setMinimum(releaseValue);
     });
-    QObject::connect(ui->LT_Threshold_ReleaseSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this, [](int){
+    QObject::connect(ui->LT_Threshold_ReleaseSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int){
+        emit gamepadRuntimeConfigChanged();
         if (QKeyMapper *keyMapper = QKeyMapper::getInstance()) {
             keyMapper->requestSaveSettingDirty();
         }
@@ -271,7 +276,8 @@ void QMappingAdvancedDialog::initGamepadThresholdSpinBoxes()
         ui->LT_Threshold_ReleaseSpinBox->setMaximum(lightPressValue);
         ui->LT_Threshold_PressSpinBox->setMinimum(lightPressValue);
     });
-    QObject::connect(ui->LT_Threshold_LightPressSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this, [](int){
+    QObject::connect(ui->LT_Threshold_LightPressSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int){
+        emit gamepadRuntimeConfigChanged();
         if (QKeyMapper *keyMapper = QKeyMapper::getInstance()) {
             keyMapper->requestSaveSettingDirty();
         }
@@ -279,7 +285,8 @@ void QMappingAdvancedDialog::initGamepadThresholdSpinBoxes()
     QObject::connect(ui->LT_Threshold_PressSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int pressValue){
         ui->LT_Threshold_LightPressSpinBox->setMaximum(pressValue);
     });
-    QObject::connect(ui->LT_Threshold_PressSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this, [](int){
+    QObject::connect(ui->LT_Threshold_PressSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int){
+        emit gamepadRuntimeConfigChanged();
         if (QKeyMapper *keyMapper = QKeyMapper::getInstance()) {
             keyMapper->requestSaveSettingDirty();
         }
@@ -289,7 +296,8 @@ void QMappingAdvancedDialog::initGamepadThresholdSpinBoxes()
     QObject::connect(ui->RT_Threshold_ReleaseSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int releaseValue){
         ui->RT_Threshold_LightPressSpinBox->setMinimum(releaseValue);
     });
-    QObject::connect(ui->RT_Threshold_ReleaseSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this, [](int){
+    QObject::connect(ui->RT_Threshold_ReleaseSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int){
+        emit gamepadRuntimeConfigChanged();
         if (QKeyMapper *keyMapper = QKeyMapper::getInstance()) {
             keyMapper->requestSaveSettingDirty();
         }
@@ -298,7 +306,8 @@ void QMappingAdvancedDialog::initGamepadThresholdSpinBoxes()
         ui->RT_Threshold_ReleaseSpinBox->setMaximum(lightPressValue);
         ui->RT_Threshold_PressSpinBox->setMinimum(lightPressValue);
     });
-    QObject::connect(ui->RT_Threshold_LightPressSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this, [](int){
+    QObject::connect(ui->RT_Threshold_LightPressSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int){
+        emit gamepadRuntimeConfigChanged();
         if (QKeyMapper *keyMapper = QKeyMapper::getInstance()) {
             keyMapper->requestSaveSettingDirty();
         }
@@ -306,7 +315,8 @@ void QMappingAdvancedDialog::initGamepadThresholdSpinBoxes()
     QObject::connect(ui->RT_Threshold_PressSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int pressValue){
         ui->RT_Threshold_LightPressSpinBox->setMaximum(pressValue);
     });
-    QObject::connect(ui->RT_Threshold_PressSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this, [](int){
+    QObject::connect(ui->RT_Threshold_PressSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int){
+        emit gamepadRuntimeConfigChanged();
         if (QKeyMapper *keyMapper = QKeyMapper::getInstance()) {
             keyMapper->requestSaveSettingDirty();
         }
@@ -316,7 +326,8 @@ void QMappingAdvancedDialog::initGamepadThresholdSpinBoxes()
     QObject::connect(ui->LS_Threshold_ReleaseSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int releaseValue){
         ui->LS_Threshold_LightPushSpinBox->setMinimum(releaseValue);
     });
-    QObject::connect(ui->LS_Threshold_ReleaseSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this, [](int){
+    QObject::connect(ui->LS_Threshold_ReleaseSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int){
+        emit gamepadRuntimeConfigChanged();
         if (QKeyMapper *keyMapper = QKeyMapper::getInstance()) {
             keyMapper->requestSaveSettingDirty();
         }
@@ -325,7 +336,8 @@ void QMappingAdvancedDialog::initGamepadThresholdSpinBoxes()
         ui->LS_Threshold_ReleaseSpinBox->setMaximum(lightPushValue);
         ui->LS_Threshold_PushSpinBox->setMinimum(lightPushValue);
     });
-    QObject::connect(ui->LS_Threshold_LightPushSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this, [](int){
+    QObject::connect(ui->LS_Threshold_LightPushSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int){
+        emit gamepadRuntimeConfigChanged();
         if (QKeyMapper *keyMapper = QKeyMapper::getInstance()) {
             keyMapper->requestSaveSettingDirty();
         }
@@ -333,7 +345,8 @@ void QMappingAdvancedDialog::initGamepadThresholdSpinBoxes()
     QObject::connect(ui->LS_Threshold_PushSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int pushValue){
         ui->LS_Threshold_LightPushSpinBox->setMaximum(pushValue);
     });
-    QObject::connect(ui->LS_Threshold_PushSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this, [](int){
+    QObject::connect(ui->LS_Threshold_PushSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int){
+        emit gamepadRuntimeConfigChanged();
         if (QKeyMapper *keyMapper = QKeyMapper::getInstance()) {
             keyMapper->requestSaveSettingDirty();
         }
@@ -343,7 +356,8 @@ void QMappingAdvancedDialog::initGamepadThresholdSpinBoxes()
     QObject::connect(ui->RS_Threshold_ReleaseSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int releaseValue){
         ui->RS_Threshold_LightPushSpinBox->setMinimum(releaseValue);
     });
-    QObject::connect(ui->RS_Threshold_ReleaseSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this, [](int){
+    QObject::connect(ui->RS_Threshold_ReleaseSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int){
+        emit gamepadRuntimeConfigChanged();
         if (QKeyMapper *keyMapper = QKeyMapper::getInstance()) {
             keyMapper->requestSaveSettingDirty();
         }
@@ -352,7 +366,8 @@ void QMappingAdvancedDialog::initGamepadThresholdSpinBoxes()
         ui->RS_Threshold_ReleaseSpinBox->setMaximum(lightPushValue);
         ui->RS_Threshold_PushSpinBox->setMinimum(lightPushValue);
     });
-    QObject::connect(ui->RS_Threshold_LightPushSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this, [](int){
+    QObject::connect(ui->RS_Threshold_LightPushSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int){
+        emit gamepadRuntimeConfigChanged();
         if (QKeyMapper *keyMapper = QKeyMapper::getInstance()) {
             keyMapper->requestSaveSettingDirty();
         }
@@ -360,7 +375,8 @@ void QMappingAdvancedDialog::initGamepadThresholdSpinBoxes()
     QObject::connect(ui->RS_Threshold_PushSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int pushValue){
         ui->RS_Threshold_LightPushSpinBox->setMaximum(pushValue);
     });
-    QObject::connect(ui->RS_Threshold_PushSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this, [](int){
+    QObject::connect(ui->RS_Threshold_PushSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int){
+        emit gamepadRuntimeConfigChanged();
         if (QKeyMapper *keyMapper = QKeyMapper::getInstance()) {
             keyMapper->requestSaveSettingDirty();
         }
@@ -430,6 +446,7 @@ void QMappingAdvancedDialog::setGamepadThresholds(const GamepadThresholdSettings
     }
 
     if (changed) {
+        emit gamepadRuntimeConfigChanged();
         if (QKeyMapper *keyMapper = QKeyMapper::getInstance()) {
             keyMapper->requestSaveSettingDirty();
         }

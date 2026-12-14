@@ -1,0 +1,1329 @@
+#include "qkm_gamepad_manager.h"
+#include "../qkeymapper_constants.h"
+
+#include <QAtomicInteger>
+#include <QDebug>
+#include <QMetaObject>
+#include <QMutex>
+#include <QMutexLocker>
+#include <QSet>
+#include <QTimer>
+
+#include <SDL3/SDL.h>
+
+#include <algorithm>
+#include <cmath>
+#include <utility>
+
+namespace {
+
+constexpr int kEventBatchSize = 64;
+constexpr int kMaxEventsPerPoll = 512;
+constexpr qint64 kMaxPollBudgetUs = 4000;
+constexpr qint64 kReconcileIntervalMs = 500;
+constexpr qint64 kWallJumpReconcileThresholdMs = 2000;
+constexpr float kRadToDeg = 57.29577951308232f;
+constexpr float kAccelToGs = 1.0f / SDL_STANDARD_GRAVITY;
+
+#ifdef DEBUG_LOGOUT_ON
+constexpr size_t kPollIntervalSampleCapacity = 1024;
+constexpr qint64 kDiagSummaryIntervalMs = 10000;
+#endif
+
+QAtomicInteger<int> &sdlInitFlag()
+{
+    static QAtomicInteger<int> initialized(0);
+    return initialized;
+}
+
+QMutex &snapshotMutex()
+{
+    static QMutex mutex;
+    return mutex;
+}
+
+QList<QkmGamepadDevice> &snapshotStorage()
+{
+    static QList<QkmGamepadDevice> storage;
+    return storage;
+}
+
+qreal normalizeAxisValue(Sint16 rawValue)
+{
+    return qBound<qreal>(-1.0, static_cast<qreal>(rawValue) / 32767.0, 1.0);
+}
+
+QString utf8OrEmpty(const char *str)
+{
+    return (str != nullptr) ? QString::fromUtf8(str) : QString();
+}
+
+} // namespace
+
+QkmGamepadManager::QkmGamepadManager(QObject *parent)
+    : QObject(parent)
+{
+    m_currentPollIntervalMs = QKeyMapperConstants::GAMEPAD_POLL_INTERVAL_NO_DEVICE_MS;
+#ifdef DEBUG_LOGOUT_ON
+    m_pollIntervalSamplesUs.reserve(kPollIntervalSampleCapacity);
+#endif
+}
+
+QkmGamepadManager::~QkmGamepadManager()
+{
+    stopAndCloseAll();
+}
+
+bool QkmGamepadManager::initializeSdlOnMainThread()
+{
+    if (sdlInitFlag().loadAcquire() != 0) {
+        return true;
+    }
+
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+    SDL_SetHint(SDL_HINT_JOYSTICK_THREAD, "1");
+    SDL_SetHint(SDL_HINT_AUTO_UPDATE_JOYSTICKS, "0");
+    SDL_SetHint(SDL_HINT_JOYSTICK_ENHANCED_REPORTS, "auto");
+
+    const bool ok = SDL_Init(SDL_INIT_GAMEPAD);
+    if (!ok) {
+#ifdef DEBUG_LOGOUT_ON
+        qWarning().noquote() << "[QkmGamepadManager] SDL_Init(SDL_INIT_GAMEPAD) failed:" << utf8OrEmpty(SDL_GetError());
+#endif
+        return false;
+    }
+
+    sdlInitFlag().storeRelease(1);
+#ifdef DEBUG_LOGOUT_ON
+    qDebug().noquote() << "[QkmGamepadManager] SDL3 initialized (version"
+                       << SDL_VERSIONNUM_MAJOR(SDL_GetVersion()) << "."
+                       << SDL_VERSIONNUM_MINOR(SDL_GetVersion()) << "."
+                       << SDL_VERSIONNUM_MICRO(SDL_GetVersion()) << ")";
+#endif
+    return true;
+}
+
+void QkmGamepadManager::shutdownSdlOnMainThread()
+{
+    {
+        QMutexLocker locker(&snapshotMutex());
+        snapshotStorage().clear();
+    }
+
+    if (sdlInitFlag().testAndSetOrdered(1, 0)) {
+        SDL_Quit();
+#ifdef DEBUG_LOGOUT_ON
+        qDebug() << "[QkmGamepadManager] SDL3 shut down cleanly.";
+#endif
+    }
+}
+
+bool QkmGamepadManager::isSdlInitialized()
+{
+    return sdlInitFlag().loadAcquire() != 0;
+}
+
+QList<QkmGamepadDevice> QkmGamepadManager::deviceSnapshots()
+{
+    QMutexLocker locker(&snapshotMutex());
+    return snapshotStorage();
+}
+
+int QkmGamepadManager::mapSdlGamepadButton(int sdlGamepadButton)
+{
+    // U1 = B: unified SDL3 physical diamond face-button semantics.
+    switch (sdlGamepadButton) {
+    case SDL_GAMEPAD_BUTTON_SOUTH:
+        return 0;   // CONTROLLER_BUTTON_A
+    case SDL_GAMEPAD_BUTTON_EAST:
+        return 1;   // CONTROLLER_BUTTON_B
+    case SDL_GAMEPAD_BUTTON_WEST:
+        return 2;   // CONTROLLER_BUTTON_X
+    case SDL_GAMEPAD_BUTTON_NORTH:
+        return 3;   // CONTROLLER_BUTTON_Y
+    case SDL_GAMEPAD_BUTTON_BACK:
+        return 4;   // CONTROLLER_BUTTON_BACK
+    case SDL_GAMEPAD_BUTTON_GUIDE:
+        return 5;   // CONTROLLER_BUTTON_GUIDE
+    case SDL_GAMEPAD_BUTTON_START:
+        return 6;   // CONTROLLER_BUTTON_START
+    case SDL_GAMEPAD_BUTTON_LEFT_STICK:
+        return 7;   // CONTROLLER_BUTTON_LEFTSTICK
+    case SDL_GAMEPAD_BUTTON_RIGHT_STICK:
+        return 8;   // CONTROLLER_BUTTON_RIGHTSTICK
+    case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:
+        return 9;   // CONTROLLER_BUTTON_LEFTSHOULDER
+    case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER:
+        return 10;  // CONTROLLER_BUTTON_RIGHTSHOULDER
+    case SDL_GAMEPAD_BUTTON_DPAD_UP:
+        return 11;  // CONTROLLER_BUTTON_DPAD_UP
+    case SDL_GAMEPAD_BUTTON_DPAD_DOWN:
+        return 12;  // CONTROLLER_BUTTON_DPAD_DOWN
+    case SDL_GAMEPAD_BUTTON_DPAD_LEFT:
+        return 13;  // CONTROLLER_BUTTON_DPAD_LEFT
+    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:
+        return 14;  // CONTROLLER_BUTTON_DPAD_RIGHT
+    case SDL_GAMEPAD_BUTTON_MISC1:
+        return 15;  // CONTROLLER_BUTTON_MISC1
+    case SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1:
+        return 16;  // CONTROLLER_BUTTON_PADDLE1
+    case SDL_GAMEPAD_BUTTON_LEFT_PADDLE1:
+        return 17;  // CONTROLLER_BUTTON_PADDLE2
+    case SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2:
+        return 18;  // CONTROLLER_BUTTON_PADDLE3
+    case SDL_GAMEPAD_BUTTON_LEFT_PADDLE2:
+        return 19;  // CONTROLLER_BUTTON_PADDLE4
+    case SDL_GAMEPAD_BUTTON_TOUCHPAD:
+        return 20;  // CONTROLLER_BUTTON_TOUCHPAD
+    default:
+        return -1;
+    }
+}
+
+int QkmGamepadManager::mapSdlGamepadAxis(int sdlGamepadAxis)
+{
+    switch (sdlGamepadAxis) {
+    case SDL_GAMEPAD_AXIS_LEFTX:
+        return QKeyMapperConstants::JOYSTICK_AXIS_LS_HORIZONTAL;
+    case SDL_GAMEPAD_AXIS_LEFTY:
+        return QKeyMapperConstants::JOYSTICK_AXIS_LS_VERTICAL;
+    case SDL_GAMEPAD_AXIS_RIGHTX:
+        return QKeyMapperConstants::JOYSTICK_AXIS_RS_HORIZONTAL;
+    case SDL_GAMEPAD_AXIS_RIGHTY:
+        return QKeyMapperConstants::JOYSTICK_AXIS_RS_VERTICAL;
+    case SDL_GAMEPAD_AXIS_LEFT_TRIGGER:
+        return QKeyMapperConstants::JOYSTICK_AXIS_LT_BUTTON;
+    case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER:
+        return QKeyMapperConstants::JOYSTICK_AXIS_RT_BUTTON;
+    default:
+        return -1;
+    }
+}
+
+int QkmGamepadManager::mapSdlJoystickHatAngle(quint8 sdlHatValue)
+{
+    switch (sdlHatValue) {
+    case SDL_HAT_UP:
+        return QKeyMapperConstants::JOYSTICK_POV_ANGLE_UP;
+    case SDL_HAT_RIGHTUP:
+        return QKeyMapperConstants::JOYSTICK_POV_ANGLE_R_UP;
+    case SDL_HAT_RIGHT:
+        return QKeyMapperConstants::JOYSTICK_POV_ANGLE_RIGHT;
+    case SDL_HAT_RIGHTDOWN:
+        return QKeyMapperConstants::JOYSTICK_POV_ANGLE_R_DOWN;
+    case SDL_HAT_DOWN:
+        return QKeyMapperConstants::JOYSTICK_POV_ANGLE_DOWN;
+    case SDL_HAT_LEFTDOWN:
+        return QKeyMapperConstants::JOYSTICK_POV_ANGLE_L_DOWN;
+    case SDL_HAT_LEFT:
+        return QKeyMapperConstants::JOYSTICK_POV_ANGLE_LEFT;
+    case SDL_HAT_LEFTUP:
+        return QKeyMapperConstants::JOYSTICK_POV_ANGLE_L_UP;
+    default:
+        return QKeyMapperConstants::JOYSTICK_POV_ANGLE_RELEASE;
+    }
+}
+
+QkmGamepadPowerLevel QkmGamepadManager::mapPowerLevel(int connectionState, int powerState, int percent)
+{
+    if (connectionState == static_cast<int>(SDL_JOYSTICK_CONNECTION_WIRED)
+        || powerState == static_cast<int>(SDL_POWERSTATE_NO_BATTERY)) {
+        return QkmGamepadPowerLevel::Wired;
+    }
+    if (powerState == static_cast<int>(SDL_POWERSTATE_CHARGED)) {
+        return QkmGamepadPowerLevel::Full;
+    }
+    if (percent >= 0) {
+        // SDL 3.4.22 maps XInput/RAWINPUT 4-level battery states to 10/40/70/100%.
+        if (percent <= 10) {
+            return QkmGamepadPowerLevel::Empty;
+        }
+        if (percent <= 40) {
+            return QkmGamepadPowerLevel::Low;
+        }
+        if (percent <= 70) {
+            return QkmGamepadPowerLevel::Medium;
+        }
+        return QkmGamepadPowerLevel::Full;
+    }
+    if (powerState == static_cast<int>(SDL_POWERSTATE_CHARGING)) {
+        return QkmGamepadPowerLevel::Medium;
+    }
+    return QkmGamepadPowerLevel::Unknown;
+}
+
+quint64 QkmGamepadManager::nanosecondsToMilliseconds(quint64 timestampNs)
+{
+    return timestampNs / 1000000ULL;
+}
+
+int QkmGamepadManager::computePollIntervalMs(bool hasEffectiveDevice, bool mappingActive)
+{
+    if (!hasEffectiveDevice) {
+        return QKeyMapperConstants::GAMEPAD_POLL_INTERVAL_NO_DEVICE_MS;
+    }
+    return mappingActive
+        ? QKeyMapperConstants::GAMEPAD_POLL_INTERVAL_ACTIVE_MS
+        : QKeyMapperConstants::GAMEPAD_POLL_INTERVAL_IDLE_MS;
+}
+
+void QkmGamepadManager::setVirtualGamepadDetector(VirtualGamepadDetector detector)
+{
+    m_virtualGamepadDetector = std::move(detector);
+}
+
+void QkmGamepadManager::setAcceptVirtualGamepadInput(bool accept)
+{
+    if (m_acceptVirtualGamepadInput == accept) {
+        return;
+    }
+    m_acceptVirtualGamepadInput = accept;
+    refreshAdaptivePollInterval();
+}
+
+void QkmGamepadManager::setMappingActive(bool active)
+{
+    if (m_mappingActive == active) {
+        return;
+    }
+    m_mappingActive = active;
+    refreshAdaptivePollInterval();
+#ifdef DEBUG_LOGOUT_ON
+    if (!active && m_diagStats.pollCount > 0) {
+        logDiagnosticsSummary("mapping_stopped");
+    }
+#endif
+}
+
+void QkmGamepadManager::setSensorsEnabled(bool enabled)
+{
+    m_sensorsRequested = enabled;
+    for (auto it = m_devices.begin(); it != m_devices.end(); ++it) {
+        applySensorState(it.value());
+    }
+}
+
+bool QkmGamepadManager::toggleDeviceSensorDisabled(quint32 instanceId)
+{
+    auto it = m_devices.find(instanceId);
+    if (it == m_devices.end()) {
+        return false;
+    }
+
+    InternalDevice &dev = it.value();
+    if (dev.info.blacklisted || !dev.info.hasGyro || dev.gamepad == Q_NULLPTR) {
+        return false;
+    }
+
+    dev.info.sensorDisabled = !dev.info.sensorDisabled;
+    applySensorState(dev);
+    publishSnapshots(m_devices);
+    emit deviceUpdated(dev.info);
+    return true;
+}
+
+void QkmGamepadManager::startPolling()
+{
+    if (m_pollingActive) {
+        return;
+    }
+    if (!isSdlInitialized()) {
+        return;
+    }
+
+    if (m_pollTimer == Q_NULLPTR) {
+        m_pollTimer = new QTimer(this);
+        m_pollTimer->setTimerType(Qt::PreciseTimer);
+        QObject::connect(m_pollTimer, &QTimer::timeout, this, &QkmGamepadManager::onPollTimeout);
+    }
+
+    m_pollingActive = true;
+    m_reconcileTimer.start();
+    m_wallJumpTimer.start();
+#ifdef DEBUG_LOGOUT_ON
+    m_hasLastPollTime = false;
+    m_diagSummaryTimer.start();
+#endif
+
+    // Initial reconciliation picks up devices connected before the worker loop started.
+    reconcileDevicesNow();
+    refreshAdaptivePollInterval();
+    m_pollTimer->setInterval(m_currentPollIntervalMs);
+    m_pollTimer->start();
+}
+
+void QkmGamepadManager::stopPolling()
+{
+    m_pollingActive = false;
+    m_backlogScheduled = false;
+    if (m_pollTimer != Q_NULLPTR) {
+        m_pollTimer->stop();
+    }
+}
+
+void QkmGamepadManager::stopAndCloseAll()
+{
+    stopPolling();
+    m_sensorsRequested = false;
+
+#ifdef DEBUG_LOGOUT_ON
+    if (m_diagStats.pollCount > 0) {
+        logDiagnosticsSummary("shutdown");
+    }
+#endif
+
+    const QList<quint32> openIds = m_devices.keys();
+    for (quint32 instanceId : openIds) {
+        closeDevice(instanceId, /*emitRemoved=*/false);
+    }
+    m_devices.clear();
+    publishSnapshots(m_devices);
+}
+
+void QkmGamepadManager::pollNow()
+{
+    if (!isSdlInitialized()) {
+        return;
+    }
+    pollInternal(/*callUpdateJoysticks=*/true);
+}
+
+void QkmGamepadManager::reconcileDevicesNow()
+{
+    if (!isSdlInitialized()) {
+        return;
+    }
+
+#ifdef DEBUG_LOGOUT_ON
+    ++m_diagStats.reconcileCount;
+#endif
+
+    int count = 0;
+    SDL_JoystickID *ids = SDL_GetJoysticks(&count);
+    if (ids == nullptr) {
+        // Never misinterpret an SDL_GetJoysticks failure as all devices removed.
+#ifdef DEBUG_LOGOUT_ON
+        ++m_diagStats.reconcileFailureCount;
+        qWarning().noquote() << "[QkmGamepadManager] SDL_GetJoysticks failed during reconcile:" << utf8OrEmpty(SDL_GetError());
+#endif
+        return;
+    }
+
+    QSet<quint32> presentIds;
+    presentIds.reserve(count);
+    for (int i = 0; i < count; ++i) {
+        if (ids[i] != 0) {
+            presentIds.insert(static_cast<quint32>(ids[i]));
+        }
+    }
+    SDL_free(ids);
+
+    bool snapshotChanged = false;
+
+    // Remove devices that disappeared without a delivered REMOVED event.
+    const QList<quint32> existingIds = m_devices.keys();
+    for (quint32 existingId : existingIds) {
+        if (!presentIds.contains(existingId)) {
+            closeDevice(existingId, /*emitRemoved=*/true);
+            snapshotChanged = true;
+        }
+    }
+
+    // Open newly present devices and refresh dynamic properties on existing devices.
+    for (quint32 presentId : std::as_const(presentIds)) {
+        auto it = m_devices.find(presentId);
+        if (it == m_devices.end()) {
+            if (openDevice(presentId, /*emitBaseline=*/true)) {
+                snapshotChanged = true;
+            }
+        } else {
+            InternalDevice &dev = it.value();
+            const int oldPlayerIndex = dev.info.playerIndex;
+            const QkmGamepadPowerLevel oldPower = dev.info.powerLevel;
+            const int oldPercent = dev.info.powerPercent;
+
+            SDL_Joystick *js = activeJoystickHandle(dev);
+            if (js != nullptr) {
+                dev.info.playerIndex = (dev.gamepad != nullptr)
+                    ? SDL_GetGamepadPlayerIndex(dev.gamepad)
+                    : SDL_GetJoystickPlayerIndex(js);
+                int percent = -1;
+                const SDL_PowerState powerState = SDL_GetJoystickPowerInfo(js, &percent);
+                const SDL_JoystickConnectionState connState = SDL_GetJoystickConnectionState(js);
+                dev.info.powerPercent = percent;
+                dev.info.powerLevel = mapPowerLevel(static_cast<int>(connState), static_cast<int>(powerState), percent);
+            }
+
+            if (dev.info.playerIndex != oldPlayerIndex
+                || dev.info.powerLevel != oldPower
+                || dev.info.powerPercent != oldPercent) {
+                snapshotChanged = true;
+                emit deviceUpdated(dev.info);
+            }
+        }
+    }
+
+    if (snapshotChanged) {
+        publishSnapshots(m_devices);
+        refreshAdaptivePollInterval();
+    }
+}
+
+void QkmGamepadManager::onPollTimeout()
+{
+    if (!m_pollingActive || !isSdlInitialized()) {
+        return;
+    }
+
+#ifdef DEBUG_LOGOUT_ON
+    if (m_hasLastPollTime) {
+        const qint64 elapsedUs = m_lastPollTimer.nsecsElapsed() / 1000;
+        if (elapsedUs >= 0) {
+            recordPollIntervalUs(static_cast<quint64>(elapsedUs));
+        }
+    }
+    m_lastPollTimer.restart();
+    m_hasLastPollTime = true;
+#endif
+
+    pollInternal(/*callUpdateJoysticks=*/true);
+}
+
+void QkmGamepadManager::drainBacklog()
+{
+    m_backlogScheduled = false;
+    if (!m_pollingActive || !isSdlInitialized()) {
+        return;
+    }
+    pollInternal(/*callUpdateJoysticks=*/false);
+}
+
+SDL_Joystick *QkmGamepadManager::activeJoystickHandle(const InternalDevice &dev)
+{
+    return (dev.gamepad != nullptr) ? SDL_GetGamepadJoystick(dev.gamepad) : dev.rawJoystick;
+}
+
+void QkmGamepadManager::publishSnapshots(const QHash<quint32, InternalDevice> &devices)
+{
+    QList<QkmGamepadDevice> list;
+    list.reserve(devices.size());
+    for (auto it = devices.cbegin(); it != devices.cend(); ++it) {
+        list.append(it.value().info);
+    }
+    std::sort(list.begin(), list.end(), [](const QkmGamepadDevice &a, const QkmGamepadDevice &b) {
+        const bool aValidPlayer = (a.playerIndex >= QKeyMapperConstants::JOYSTICK_PLAYER_INDEX_MIN
+            && a.playerIndex <= QKeyMapperConstants::JOYSTICK_PLAYER_INDEX_MAX);
+        const bool bValidPlayer = (b.playerIndex >= QKeyMapperConstants::JOYSTICK_PLAYER_INDEX_MIN
+            && b.playerIndex <= QKeyMapperConstants::JOYSTICK_PLAYER_INDEX_MAX);
+        if (aValidPlayer != bValidPlayer) {
+            return aValidPlayer;
+        }
+        if (aValidPlayer && a.playerIndex != b.playerIndex) {
+            return a.playerIndex < b.playerIndex;
+        }
+        return a.instanceId < b.instanceId;
+    });
+
+    QMutexLocker locker(&snapshotMutex());
+    snapshotStorage() = std::move(list);
+}
+
+void QkmGamepadManager::pollInternal(bool callUpdateJoysticks)
+{
+    bool reconcileNeeded = false;
+
+    if (callUpdateJoysticks) {
+        if (m_wallJumpTimer.isValid() && m_wallJumpTimer.restart() >= kWallJumpReconcileThresholdMs) {
+            reconcileNeeded = true;
+        }
+
+#ifdef DEBUG_LOGOUT_ON
+        QElapsedTimer updateTimer;
+        updateTimer.start();
+#endif
+        SDL_UpdateJoysticks();
+#ifdef DEBUG_LOGOUT_ON
+        const quint64 updateUs = static_cast<quint64>(qMax<qint64>(0, updateTimer.nsecsElapsed() / 1000));
+        ++m_diagStats.pollCount;
+        m_diagStats.updateTotalUs += updateUs;
+        if (updateUs > m_diagStats.updateMaxUs) {
+            m_diagStats.updateMaxUs = updateUs;
+        }
+#endif
+    }
+
+    QElapsedTimer processTimer;
+    processTimer.start();
+
+    SDL_Event batch[kEventBatchSize];
+    int processedTotal = 0;
+    bool hitBacklog = false;
+
+    while (processedTotal < kMaxEventsPerPoll) {
+        const int fetched = SDL_PeepEvents(
+            batch,
+            kEventBatchSize,
+            SDL_GETEVENT,
+            SDL_EVENT_JOYSTICK_AXIS_MOTION,
+            SDL_EVENT_GAMEPAD_STEAM_HANDLE_UPDATED);
+
+        if (fetched < 0) {
+#ifdef DEBUG_LOGOUT_ON
+            ++m_diagStats.peepErrorCount;
+            qWarning().noquote() << "[QkmGamepadManager] SDL_PeepEvents failed:" << utf8OrEmpty(SDL_GetError());
+#endif
+            reconcileNeeded = true;
+            break;
+        }
+
+        if (fetched == 0) {
+            break;
+        }
+
+        for (int i = 0; i < fetched; ++i) {
+            handleSdlEvent(batch[i], reconcileNeeded);
+            ++processedTotal;
+        }
+
+        if (fetched < kEventBatchSize) {
+            break;
+        }
+
+        if (processedTotal >= kMaxEventsPerPoll || (processTimer.nsecsElapsed() / 1000) >= kMaxPollBudgetUs) {
+            hitBacklog = true;
+            break;
+        }
+    }
+
+#ifdef DEBUG_LOGOUT_ON
+    const quint64 processUs = static_cast<quint64>(qMax<qint64>(0, processTimer.nsecsElapsed() / 1000));
+    m_diagStats.processTotalUs += processUs;
+    if (processUs > m_diagStats.processMaxUs) {
+        m_diagStats.processMaxUs = processUs;
+    }
+    m_diagStats.totalEventsProcessed += static_cast<quint64>(processedTotal);
+    if (static_cast<quint64>(processedTotal) > m_diagStats.maxBatchEvents) {
+        m_diagStats.maxBatchEvents = static_cast<quint64>(processedTotal);
+    }
+    if (hitBacklog) {
+        ++m_diagStats.backlogHitCount;
+    }
+#endif
+
+    if (reconcileNeeded || !m_reconcileTimer.isValid() || m_reconcileTimer.elapsed() >= kReconcileIntervalMs) {
+        m_reconcileTimer.restart();
+        reconcileDevicesNow();
+    }
+
+    if (hitBacklog && m_pollingActive && !m_backlogScheduled) {
+        m_backlogScheduled = true;
+        QMetaObject::invokeMethod(this, &QkmGamepadManager::drainBacklog, Qt::QueuedConnection);
+    }
+
+#ifdef DEBUG_LOGOUT_ON
+    if (m_diagSummaryTimer.isValid() && m_diagSummaryTimer.elapsed() >= kDiagSummaryIntervalMs) {
+        m_diagSummaryTimer.restart();
+        if (m_diagStats.pollCount > 0) {
+            logDiagnosticsSummary("periodic");
+        }
+    }
+#endif
+}
+
+bool QkmGamepadManager::handleSdlEvent(const SDL_Event &event, bool &reconcileNeeded)
+{
+    switch (event.type) {
+    case SDL_EVENT_JOYSTICK_ADDED:
+    {
+        const quint32 instanceId = static_cast<quint32>(event.jdevice.which);
+        if (instanceId == 0) {
+            return false;
+        }
+        if (!m_devices.contains(instanceId)) {
+            if (!openDevice(instanceId, /*emitBaseline=*/true)) {
+                reconcileNeeded = true;
+            }
+        }
+        return true;
+    }
+
+    case SDL_EVENT_JOYSTICK_REMOVED:
+    {
+        const quint32 instanceId = static_cast<quint32>(event.jdevice.which);
+        closeDevice(instanceId, /*emitRemoved=*/true);
+        return true;
+    }
+
+    case SDL_EVENT_GAMEPAD_ADDED:
+    {
+        handleGamepadAddedEvent(static_cast<quint32>(event.gdevice.which));
+        return true;
+    }
+
+    case SDL_EVENT_GAMEPAD_REMOVED:
+    {
+        handleGamepadRemovedEvent(static_cast<quint32>(event.gdevice.which));
+        return true;
+    }
+
+    case SDL_EVENT_GAMEPAD_REMAPPED:
+    {
+        handleGamepadRemappedEvent(static_cast<quint32>(event.gdevice.which));
+        reconcileNeeded = true;
+        return true;
+    }
+
+    case SDL_EVENT_JOYSTICK_BATTERY_UPDATED:
+    {
+        const quint32 instanceId = static_cast<quint32>(event.jbattery.which);
+        auto it = m_devices.find(instanceId);
+        if (it == m_devices.end()) {
+            reconcileNeeded = true;
+            return false;
+        }
+
+        InternalDevice &dev = it.value();
+        SDL_Joystick *js = activeJoystickHandle(dev);
+        const SDL_JoystickConnectionState connState = (js != nullptr)
+            ? SDL_GetJoystickConnectionState(js)
+            : SDL_JOYSTICK_CONNECTION_UNKNOWN;
+        dev.info.powerPercent = event.jbattery.percent;
+        dev.info.powerLevel = mapPowerLevel(
+            static_cast<int>(connState),
+            static_cast<int>(event.jbattery.state),
+            event.jbattery.percent);
+        publishSnapshots(m_devices);
+
+        QkmGamepadBatteryEvent out;
+        out.powerLevel = dev.info.powerLevel;
+        out.powerPercent = dev.info.powerPercent;
+        out.device = dev.info;
+        emit batteryEvent(out);
+        return true;
+    }
+
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+    case SDL_EVENT_GAMEPAD_BUTTON_UP:
+    {
+        const quint32 instanceId = static_cast<quint32>(event.gbutton.which);
+        auto it = m_devices.constFind(instanceId);
+        if (it == m_devices.constEnd()) {
+            reconcileNeeded = true;
+            return false;
+        }
+        const int mappedButton = mapSdlGamepadButton(static_cast<int>(event.gbutton.button));
+        if (mappedButton < 0) {
+            return false;
+        }
+
+        QkmGamepadButtonEvent out;
+        out.button = mappedButton;
+        out.pressed = event.gbutton.down;
+        out.eventType = GameControllerEvent;
+        out.device = it.value().info;
+#ifdef DEBUG_LOGOUT_ON
+        ++m_diagStats.buttonEdgeCount;
+#endif
+        emit buttonEvent(out);
+        return true;
+    }
+
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+    {
+        const quint32 instanceId = static_cast<quint32>(event.gaxis.which);
+        auto it = m_devices.constFind(instanceId);
+        if (it == m_devices.constEnd()) {
+            reconcileNeeded = true;
+            return false;
+        }
+        const int mappedAxis = mapSdlGamepadAxis(static_cast<int>(event.gaxis.axis));
+        if (mappedAxis < 0) {
+            return false;
+        }
+
+        QkmGamepadAxisEvent out;
+        out.axis = mappedAxis;
+        out.value = normalizeAxisValue(event.gaxis.value);
+        out.eventType = GameControllerEvent;
+        out.device = it.value().info;
+        emit axisEvent(out);
+        return true;
+    }
+
+    case SDL_EVENT_GAMEPAD_SENSOR_UPDATE:
+    {
+        const quint32 instanceId = static_cast<quint32>(event.gsensor.which);
+        auto it = m_devices.find(instanceId);
+        if (it == m_devices.end()) {
+            reconcileNeeded = true;
+            return false;
+        }
+
+        InternalDevice &dev = it.value();
+        if (!dev.info.isGamepad || dev.info.sensorDisabled || !m_sensorsRequested) {
+            return false;
+        }
+
+        if (event.gsensor.sensor == SDL_SENSOR_ACCEL) {
+            dev.lastAccel[0] = event.gsensor.data[0] * kAccelToGs;
+            dev.lastAccel[1] = event.gsensor.data[1] * kAccelToGs;
+            dev.lastAccel[2] = event.gsensor.data[2] * kAccelToGs;
+            dev.hasLastAccel = true;
+            return true;
+        }
+
+        if (event.gsensor.sensor == SDL_SENSOR_GYRO) {
+            if (!dev.hasLastAccel && dev.info.hasAccel && dev.gamepad != nullptr) {
+                float accelData[3] = {0.0f, 0.0f, 0.0f};
+                if (SDL_GetGamepadSensorData(dev.gamepad, SDL_SENSOR_ACCEL, accelData, 3)) {
+                    dev.lastAccel[0] = accelData[0] * kAccelToGs;
+                    dev.lastAccel[1] = accelData[1] * kAccelToGs;
+                    dev.lastAccel[2] = accelData[2] * kAccelToGs;
+                    dev.hasLastAccel = true;
+                }
+            }
+
+            QkmGamepadSensorEvent out;
+            out.gyroX = event.gsensor.data[0] * kRadToDeg;
+            out.gyroY = event.gsensor.data[1] * kRadToDeg;
+            out.gyroZ = event.gsensor.data[2] * kRadToDeg;
+            out.accelX = dev.lastAccel[0];
+            out.accelY = dev.lastAccel[1];
+            out.accelZ = dev.lastAccel[2];
+            out.timestampNs = static_cast<quint64>(event.gsensor.sensor_timestamp);
+            out.sensorType = QkmGamepadSensorType::Gyro;
+            out.device = dev.info;
+#ifdef DEBUG_LOGOUT_ON
+            ++m_diagStats.sensorSampleCount;
+#endif
+            emit sensorEvent(out);
+            return true;
+        }
+        return false;
+    }
+
+    case SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN:
+    case SDL_EVENT_GAMEPAD_TOUCHPAD_MOTION:
+    case SDL_EVENT_GAMEPAD_TOUCHPAD_UP:
+    {
+        const quint32 instanceId = static_cast<quint32>(event.gtouchpad.which);
+        auto it = m_devices.constFind(instanceId);
+        if (it == m_devices.constEnd()) {
+            reconcileNeeded = true;
+            return false;
+        }
+
+        QkmGamepadTouchpadEvent out;
+        out.touchpad = static_cast<int>(event.gtouchpad.touchpad);
+        out.finger = static_cast<int>(event.gtouchpad.finger);
+        out.x = static_cast<qreal>(event.gtouchpad.x);
+        out.y = static_cast<qreal>(event.gtouchpad.y);
+        out.pressure = static_cast<qreal>(event.gtouchpad.pressure);
+        out.timestampMs = nanosecondsToMilliseconds(static_cast<quint64>(event.gtouchpad.timestamp));
+        if (event.type == SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN) {
+            out.eventType = TouchpadEventDown;
+        } else if (event.type == SDL_EVENT_GAMEPAD_TOUCHPAD_MOTION) {
+            out.eventType = TouchpadEventMotion;
+        } else {
+            out.eventType = TouchpadEventUp;
+        }
+        out.device = it.value().info;
+        emit touchpadEvent(out);
+        return true;
+    }
+
+    case SDL_EVENT_JOYSTICK_BUTTON_DOWN:
+    case SDL_EVENT_JOYSTICK_BUTTON_UP:
+    {
+        const quint32 instanceId = static_cast<quint32>(event.jbutton.which);
+        auto it = m_devices.constFind(instanceId);
+        if (it == m_devices.constEnd()) {
+            reconcileNeeded = true;
+            return false;
+        }
+        // Filter raw joystick events when the device is handled via the SDL_Gamepad path.
+        if (it.value().info.isGamepad) {
+            return false;
+        }
+
+        QkmGamepadButtonEvent out;
+        out.button = static_cast<int>(event.jbutton.button);
+        out.pressed = event.jbutton.down;
+        out.eventType = JoystickEvent;
+        out.device = it.value().info;
+#ifdef DEBUG_LOGOUT_ON
+        ++m_diagStats.buttonEdgeCount;
+#endif
+        emit buttonEvent(out);
+        return true;
+    }
+
+    case SDL_EVENT_JOYSTICK_AXIS_MOTION:
+    {
+        const quint32 instanceId = static_cast<quint32>(event.jaxis.which);
+        auto it = m_devices.constFind(instanceId);
+        if (it == m_devices.constEnd()) {
+            reconcileNeeded = true;
+            return false;
+        }
+        if (it.value().info.isGamepad) {
+            return false;
+        }
+
+        QkmGamepadAxisEvent out;
+        out.axis = static_cast<int>(event.jaxis.axis);
+        out.value = normalizeAxisValue(event.jaxis.value);
+        out.eventType = JoystickEvent;
+        out.device = it.value().info;
+        emit axisEvent(out);
+        return true;
+    }
+
+    case SDL_EVENT_JOYSTICK_HAT_MOTION:
+    {
+        const quint32 instanceId = static_cast<quint32>(event.jhat.which);
+        auto it = m_devices.constFind(instanceId);
+        if (it == m_devices.constEnd()) {
+            reconcileNeeded = true;
+            return false;
+        }
+        if (it.value().info.isGamepad) {
+            return false;
+        }
+
+        QkmGamepadPOVEvent out;
+        out.pov = static_cast<int>(event.jhat.hat);
+        out.angle = mapSdlJoystickHatAngle(event.jhat.value);
+        out.device = it.value().info;
+        emit povEvent(out);
+        return true;
+    }
+
+    case SDL_EVENT_JOYSTICK_UPDATE_COMPLETE:
+    case SDL_EVENT_GAMEPAD_UPDATE_COMPLETE:
+    case SDL_EVENT_JOYSTICK_BALL_MOTION:
+    case SDL_EVENT_GAMEPAD_STEAM_HANDLE_UPDATED:
+        return true;
+
+    default:
+        return false;
+    }
+}
+
+bool QkmGamepadManager::openDevice(quint32 instanceId, bool emitBaseline)
+{
+    if (instanceId == 0 || m_devices.contains(instanceId)) {
+        return false;
+    }
+
+#ifdef DEBUG_LOGOUT_ON
+    QElapsedTimer openTimer;
+    openTimer.start();
+#endif
+
+    InternalDevice dev;
+    const SDL_JoystickID sdlId = static_cast<SDL_JoystickID>(instanceId);
+    if (SDL_IsGamepad(sdlId)) {
+        dev.gamepad = SDL_OpenGamepad(sdlId);
+    }
+    if (dev.gamepad == nullptr) {
+        dev.rawJoystick = SDL_OpenJoystick(sdlId);
+    }
+
+#ifdef DEBUG_LOGOUT_ON
+    const quint64 openUs = static_cast<quint64>(qMax<qint64>(0, openTimer.nsecsElapsed() / 1000));
+    ++m_diagStats.deviceOpenCount;
+    if (openUs > m_diagStats.deviceOpenMaxUs) {
+        m_diagStats.deviceOpenMaxUs = openUs;
+    }
+#endif
+
+    if (dev.gamepad == nullptr && dev.rawJoystick == nullptr) {
+#ifdef DEBUG_LOGOUT_ON
+        qWarning().noquote() << "[QkmGamepadManager] Failed to open joystick instanceId=" << instanceId
+                             << "error:" << utf8OrEmpty(SDL_GetError());
+#endif
+        return false;
+    }
+
+    populateDeviceMetadata(dev, instanceId);
+    applySensorState(dev);
+
+    auto insertedIt = m_devices.insert(instanceId, dev);
+    publishSnapshots(m_devices);
+    refreshAdaptivePollInterval();
+
+    emit deviceAdded(insertedIt.value().info);
+
+    if (emitBaseline) {
+        emitInitialBaseline(insertedIt.value());
+    }
+    return true;
+}
+
+void QkmGamepadManager::closeDevice(quint32 instanceId, bool emitRemoved)
+{
+    auto it = m_devices.find(instanceId);
+    if (it == m_devices.end()) {
+        return;
+    }
+
+    InternalDevice dev = it.value();
+    m_devices.erase(it);
+
+#ifdef DEBUG_LOGOUT_ON
+    QElapsedTimer closeTimer;
+    closeTimer.start();
+#endif
+
+    if (dev.gamepad != nullptr) {
+        if (dev.sensorsActive) {
+            if (dev.info.hasGyro) {
+                SDL_SetGamepadSensorEnabled(dev.gamepad, SDL_SENSOR_GYRO, false);
+            }
+            if (dev.info.hasAccel) {
+                SDL_SetGamepadSensorEnabled(dev.gamepad, SDL_SENSOR_ACCEL, false);
+            }
+        }
+        // Borrowed SDL_Joystick* from SDL_GetGamepadJoystick() is closed by SDL_CloseGamepad().
+        SDL_CloseGamepad(dev.gamepad);
+        dev.gamepad = nullptr;
+    } else if (dev.rawJoystick != nullptr) {
+        SDL_CloseJoystick(dev.rawJoystick);
+        dev.rawJoystick = nullptr;
+    }
+
+#ifdef DEBUG_LOGOUT_ON
+    const quint64 closeUs = static_cast<quint64>(qMax<qint64>(0, closeTimer.nsecsElapsed() / 1000));
+    ++m_diagStats.deviceCloseCount;
+    if (closeUs > m_diagStats.deviceCloseMaxUs) {
+        m_diagStats.deviceCloseMaxUs = closeUs;
+    }
+#endif
+
+    publishSnapshots(m_devices);
+    refreshAdaptivePollInterval();
+
+    if (emitRemoved) {
+        emit deviceRemoved(dev.info);
+    }
+}
+
+void QkmGamepadManager::handleGamepadAddedEvent(quint32 instanceId)
+{
+    if (instanceId == 0) {
+        return;
+    }
+
+    auto it = m_devices.find(instanceId);
+    if (it == m_devices.end()) {
+        openDevice(instanceId, /*emitBaseline=*/true);
+        return;
+    }
+
+    if (it.value().info.isGamepad) {
+        return;
+    }
+
+    // Upgrade raw joystick -> mapped SDL_Gamepad cleanly so worker releases prior raw state.
+    const bool prevSensorDisabled = it.value().info.sensorDisabled;
+    closeDevice(instanceId, /*emitRemoved=*/true);
+    if (openDevice(instanceId, /*emitBaseline=*/true)) {
+        auto upgradedIt = m_devices.find(instanceId);
+        if (upgradedIt != m_devices.end() && prevSensorDisabled) {
+            upgradedIt.value().info.sensorDisabled = true;
+            applySensorState(upgradedIt.value());
+            publishSnapshots(m_devices);
+            emit deviceUpdated(upgradedIt.value().info);
+        }
+    }
+}
+
+void QkmGamepadManager::handleGamepadRemovedEvent(quint32 instanceId)
+{
+    auto it = m_devices.find(instanceId);
+    if (it == m_devices.end() || !it.value().info.isGamepad) {
+        return;
+    }
+
+    // Close the SDL_Gamepad handle first, then check if the underlying joystick is still attached
+    // (mapping removal vs physical unplug).
+    closeDevice(instanceId, /*emitRemoved=*/true);
+
+    const SDL_JoystickID sdlId = static_cast<SDL_JoystickID>(instanceId);
+    if (!SDL_IsGamepad(sdlId)) {
+        SDL_Joystick *raw = SDL_OpenJoystick(sdlId);
+        if (raw != nullptr) {
+            InternalDevice dev;
+            dev.rawJoystick = raw;
+            populateDeviceMetadata(dev, instanceId);
+            auto insertedIt = m_devices.insert(instanceId, dev);
+            publishSnapshots(m_devices);
+            refreshAdaptivePollInterval();
+            emit deviceAdded(insertedIt.value().info);
+            emitInitialBaseline(insertedIt.value());
+        }
+    }
+}
+
+void QkmGamepadManager::handleGamepadRemappedEvent(quint32 instanceId)
+{
+    auto it = m_devices.find(instanceId);
+    if (it == m_devices.end()) {
+        openDevice(instanceId, /*emitBaseline=*/true);
+        return;
+    }
+
+    InternalDevice &dev = it.value();
+    const bool prevSensorDisabled = dev.info.sensorDisabled;
+    populateDeviceMetadata(dev, instanceId);
+    dev.info.sensorDisabled = prevSensorDisabled;
+    applySensorState(dev);
+    publishSnapshots(m_devices);
+    emit deviceUpdated(dev.info);
+}
+
+void QkmGamepadManager::populateDeviceMetadata(InternalDevice &dev, quint32 instanceId)
+{
+    SDL_Joystick *js = activeJoystickHandle(dev);
+
+    dev.info.instanceId = instanceId;
+    dev.info.isGamepad = (dev.gamepad != nullptr);
+    dev.info.playerIndex = (dev.gamepad != nullptr)
+        ? SDL_GetGamepadPlayerIndex(dev.gamepad)
+        : (js != nullptr ? SDL_GetJoystickPlayerIndex(js) : -1);
+
+    QString name = (dev.gamepad != nullptr)
+        ? utf8OrEmpty(SDL_GetGamepadName(dev.gamepad))
+        : QString();
+    if (name.isEmpty() && js != nullptr) {
+        name = utf8OrEmpty(SDL_GetJoystickName(js));
+    }
+    dev.info.name = name;
+
+    QString serial = (dev.gamepad != nullptr)
+        ? utf8OrEmpty(SDL_GetGamepadSerial(dev.gamepad))
+        : QString();
+    if (serial.isEmpty() && js != nullptr) {
+        serial = utf8OrEmpty(SDL_GetJoystickSerial(js));
+    }
+    dev.info.serial = serial;
+
+    dev.info.vendorId = (dev.gamepad != nullptr)
+        ? static_cast<quint16>(SDL_GetGamepadVendor(dev.gamepad))
+        : (js != nullptr ? static_cast<quint16>(SDL_GetJoystickVendor(js)) : 0);
+    dev.info.productId = (dev.gamepad != nullptr)
+        ? static_cast<quint16>(SDL_GetGamepadProduct(dev.gamepad))
+        : (js != nullptr ? static_cast<quint16>(SDL_GetJoystickProduct(js)) : 0);
+
+    if (js != nullptr) {
+        dev.info.numAxes = qMax(0, SDL_GetNumJoystickAxes(js));
+        dev.info.numButtons = qMax(0, SDL_GetNumJoystickButtons(js));
+        dev.info.numPovs = qMax(0, SDL_GetNumJoystickHats(js));
+
+        int percent = -1;
+        const SDL_PowerState powerState = SDL_GetJoystickPowerInfo(js, &percent);
+        const SDL_JoystickConnectionState connState = SDL_GetJoystickConnectionState(js);
+        dev.info.powerPercent = percent;
+        dev.info.powerLevel = mapPowerLevel(static_cast<int>(connState), static_cast<int>(powerState), percent);
+    } else {
+        dev.info.numAxes = 0;
+        dev.info.numButtons = 0;
+        dev.info.numPovs = 0;
+        dev.info.powerPercent = -1;
+        dev.info.powerLevel = QkmGamepadPowerLevel::Unknown;
+    }
+
+    if (dev.gamepad != nullptr) {
+        dev.info.hasGyro = SDL_GamepadHasSensor(dev.gamepad, SDL_SENSOR_GYRO);
+        dev.info.hasAccel = SDL_GamepadHasSensor(dev.gamepad, SDL_SENSOR_ACCEL);
+    } else {
+        dev.info.hasGyro = false;
+        dev.info.hasAccel = false;
+    }
+
+    bool isVirtual = false;
+    if (m_virtualGamepadDetector) {
+        isVirtual = m_virtualGamepadDetector(dev.info.vendorId, dev.info.productId, dev.info.serial);
+    }
+#ifdef SDL_VIRTUALGAMEPAD_IGNORE
+    if (SDL_IsJoystickVirtual(static_cast<SDL_JoystickID>(instanceId))) {
+        isVirtual = true;
+    }
+#endif
+    dev.info.blacklisted = isVirtual;
+}
+
+void QkmGamepadManager::applySensorState(InternalDevice &dev)
+{
+    if (dev.gamepad == nullptr) {
+        dev.sensorsActive = false;
+        dev.hasLastAccel = false;
+        return;
+    }
+
+    const bool shouldEnable = m_sensorsRequested && !dev.info.blacklisted && !dev.info.sensorDisabled;
+    if (dev.info.hasGyro) {
+        SDL_SetGamepadSensorEnabled(dev.gamepad, SDL_SENSOR_GYRO, shouldEnable);
+    }
+    if (dev.info.hasAccel) {
+        SDL_SetGamepadSensorEnabled(dev.gamepad, SDL_SENSOR_ACCEL, shouldEnable);
+    }
+
+    dev.sensorsActive = shouldEnable;
+    if (!shouldEnable) {
+        dev.hasLastAccel = false;
+    }
+}
+
+void QkmGamepadManager::emitInitialBaseline(const InternalDevice &dev)
+{
+    if (dev.gamepad != nullptr) {
+        for (int btn = SDL_GAMEPAD_BUTTON_SOUTH; btn <= SDL_GAMEPAD_BUTTON_TOUCHPAD; ++btn) {
+            if (SDL_GetGamepadButton(dev.gamepad, static_cast<SDL_GamepadButton>(btn))) {
+                const int mapped = mapSdlGamepadButton(btn);
+                if (mapped >= 0) {
+                    QkmGamepadButtonEvent out;
+                    out.button = mapped;
+                    out.pressed = true;
+                    out.eventType = GameControllerEvent;
+                    out.device = dev.info;
+                    emit buttonEvent(out);
+                }
+            }
+        }
+        for (int axis = SDL_GAMEPAD_AXIS_LEFTX; axis < SDL_GAMEPAD_AXIS_COUNT; ++axis) {
+            const qreal val = normalizeAxisValue(SDL_GetGamepadAxis(dev.gamepad, static_cast<SDL_GamepadAxis>(axis)));
+            if (std::fabs(val) >= QKeyMapperConstants::JOYSTICK_AXIS_NEAR_ZERO_THRESHOLD) {
+                const int mapped = mapSdlGamepadAxis(axis);
+                if (mapped >= 0) {
+                    QkmGamepadAxisEvent out;
+                    out.axis = mapped;
+                    out.value = val;
+                    out.eventType = GameControllerEvent;
+                    out.device = dev.info;
+                    emit axisEvent(out);
+                }
+            }
+        }
+    } else if (dev.rawJoystick != nullptr) {
+        for (int btn = 0; btn < dev.info.numButtons; ++btn) {
+            if (SDL_GetJoystickButton(dev.rawJoystick, btn)) {
+                QkmGamepadButtonEvent out;
+                out.button = btn;
+                out.pressed = true;
+                out.eventType = JoystickEvent;
+                out.device = dev.info;
+                emit buttonEvent(out);
+            }
+        }
+        for (int hat = 0; hat < dev.info.numPovs; ++hat) {
+            const Uint8 hatVal = SDL_GetJoystickHat(dev.rawJoystick, hat);
+            if (hatVal != SDL_HAT_CENTERED) {
+                QkmGamepadPOVEvent out;
+                out.pov = hat;
+                out.angle = mapSdlJoystickHatAngle(hatVal);
+                out.device = dev.info;
+                emit povEvent(out);
+            }
+        }
+    }
+}
+
+void QkmGamepadManager::refreshAdaptivePollInterval()
+{
+    const int targetInterval = computePollIntervalMs(hasEffectiveDevice(), m_mappingActive);
+    if (targetInterval == m_currentPollIntervalMs) {
+        return;
+    }
+
+    m_currentPollIntervalMs = targetInterval;
+    if (m_pollTimer != Q_NULLPTR && m_pollingActive) {
+        m_pollTimer->setInterval(m_currentPollIntervalMs);
+    }
+
+#ifdef DEBUG_LOGOUT_ON
+    qDebug().nospace() << "[QkmGamepadManager] Adaptive poll interval switched to "
+                       << m_currentPollIntervalMs << "ms (devices=" << m_devices.size()
+                       << ", mappingActive=" << m_mappingActive << ")";
+#endif
+}
+
+bool QkmGamepadManager::hasEffectiveDevice() const
+{
+    if (m_devices.isEmpty()) {
+        return false;
+    }
+    if (m_acceptVirtualGamepadInput) {
+        return true;
+    }
+    for (auto it = m_devices.cbegin(); it != m_devices.cend(); ++it) {
+        if (!it.value().info.blacklisted) {
+            return true;
+        }
+    }
+    return false;
+}
+
+#ifdef DEBUG_LOGOUT_ON
+void QkmGamepadManager::recordPollIntervalUs(quint64 intervalUs)
+{
+    if (intervalUs > m_diagStats.pollIntervalMaxUs) {
+        m_diagStats.pollIntervalMaxUs = intervalUs;
+    }
+    if (m_pollIntervalSamplesUs.size() < kPollIntervalSampleCapacity) {
+        m_pollIntervalSamplesUs.push_back(intervalUs);
+    } else {
+        m_pollIntervalSamplesUs[m_pollIntervalWriteIndex] = intervalUs;
+        m_pollIntervalWriteIndex = (m_pollIntervalWriteIndex + 1) % kPollIntervalSampleCapacity;
+    }
+}
+
+QkmGamepadDiagnosticsStats QkmGamepadManager::diagnosticsStats() const
+{
+    QkmGamepadDiagnosticsStats stats = m_diagStats;
+    if (!m_pollIntervalSamplesUs.empty()) {
+        std::vector<quint64> sorted = m_pollIntervalSamplesUs;
+        std::sort(sorted.begin(), sorted.end());
+        const auto percentile = [&sorted](double ratio) -> quint64 {
+            const size_t idx = static_cast<size_t>(std::floor(ratio * static_cast<double>(sorted.size() - 1)));
+            return sorted[qMin(idx, sorted.size() - 1)];
+        };
+        stats.pollIntervalP50Us = percentile(0.50);
+        stats.pollIntervalP95Us = percentile(0.95);
+        stats.pollIntervalP99Us = percentile(0.99);
+    }
+    return stats;
+}
+
+void QkmGamepadManager::logDiagnosticsSummary(const char *reason)
+{
+    const QkmGamepadDiagnosticsStats stats = diagnosticsStats();
+    const double avgUpdateUs = (stats.pollCount > 0)
+        ? (static_cast<double>(stats.updateTotalUs) / static_cast<double>(stats.pollCount))
+        : 0.0;
+    const double avgProcessUs = (stats.pollCount > 0)
+        ? (static_cast<double>(stats.processTotalUs) / static_cast<double>(stats.pollCount))
+        : 0.0;
+
+    qInfo().nospace().noquote()
+        << "[QkmGamepadManager][Diag:" << (reason ? reason : "summary") << "] "
+        << "intervalMs=" << m_currentPollIntervalMs
+        << ", devices=" << m_devices.size()
+        << ", polls=" << stats.pollCount
+        << ", pollGapUs(P50/P95/P99/Max)="
+        << stats.pollIntervalP50Us << "/" << stats.pollIntervalP95Us << "/"
+        << stats.pollIntervalP99Us << "/" << stats.pollIntervalMaxUs
+        << ", updateUs(avg/max)=" << QString::number(avgUpdateUs, 'f', 1) << "/" << stats.updateMaxUs
+        << ", procUs(avg/max)=" << QString::number(avgProcessUs, 'f', 1) << "/" << stats.processMaxUs
+        << ", events=" << stats.totalEventsProcessed
+        << ", maxBatch=" << stats.maxBatchEvents
+        << ", backlog=" << stats.backlogHitCount
+        << ", peepErr=" << stats.peepErrorCount
+        << ", open(cnt/maxUs)=" << stats.deviceOpenCount << "/" << stats.deviceOpenMaxUs
+        << ", close(cnt/maxUs)=" << stats.deviceCloseCount << "/" << stats.deviceCloseMaxUs
+        << ", btnEdges=" << stats.buttonEdgeCount
+        << ", sensorSamples=" << stats.sensorSampleCount
+        << ", reconcile(cnt/fail)=" << stats.reconcileCount << "/" << stats.reconcileFailureCount;
+}
+#endif

@@ -1,8 +1,0 @@
-<RCC>
-    <qresource prefix="/QJoysticks">
-        <file>SDL/gamecontrollerdb.txt</file>
-        <file>SDL/GenericMappings/Linux.txt</file>
-        <file>SDL/GenericMappings/OSX.txt</file>
-        <file>SDL/GenericMappings/Windows.txt</file>
-    </qresource>
-</RCC>

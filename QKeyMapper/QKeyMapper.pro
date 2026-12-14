@@ -12,7 +12,7 @@ greaterThan(QT_MAJOR_VERSION, 4): QT += widgets
 TEMPLATE = app
 
 # include(qhotkey.pri)
-include(QJoysticks/QJoysticks.pri)
+include(gamepad/gamepad.pri)
 include(QSimpleUpdater/QSimpleUpdater.pri)
 
 DEFINES += SINGLE_APPLICATION
@@ -143,7 +143,6 @@ LIBS        += Gdi32.Lib
 LIBS        += WinMM.Lib
 LIBS        += dwmapi.lib
 LIBS        += Version.Lib
-LIBS        += SDL2.lib
 LIBS        += AdvAPI32.Lib
 LIBS        += powrprof.lib
 LIBS        += SetupAPI.Lib

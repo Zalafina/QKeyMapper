@@ -47,7 +47,7 @@ finally { Pop-Location }
 ```powershell
 . ./scripts/test_process.ps1
 $nativeDirectories = @(
-    'QKeyMapper/QJoysticks/lib/SDL/lib/x64', 'QKeyMapper/ViGEm/lib/x64',
+    'QKeyMapper/SDL3/lib/x64', 'QKeyMapper/ViGEm/lib/x64',
     'QKeyMapper/Interception/lib/x64', 'QKeyMapper/libusb/lib/x64', 'QKeyMapper/FakerInput/lib/x64'
 ) | ForEach-Object { Join-Path $repoRoot $_ }
 $logPath = Join-Path $buildDirectory 'run.log'

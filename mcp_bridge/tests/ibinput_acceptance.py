@@ -52,7 +52,7 @@ async def run(args):
             return hashlib.file_digest(stream, "sha256").hexdigest()
     assert sha(executable) == sha(source / "out/build_qt6/release/QKeyMapper.exe")
     assert sha(args.gui_probe) == sha(source / "out/ibinput_mcp_integration/gui-qt6/release/QKeyMapperIbInputProductGui.exe")
-    for dependency in ("QJoysticks/lib/SDL/lib/x64/SDL2.dll", "ViGEm/lib/x64/ViGEmClient.dll",
+    for dependency in ("SDL3/lib/x64/SDL3.dll", "ViGEm/lib/x64/ViGEmClient.dll",
                        "Interception/lib/x64/interception.dll", "libusb/lib/x64/libusb-1.0.dll",
                        "FakerInput/lib/x64/FakerInputDll.dll", "IbInputSimulator/lib/x64/IbInputSimulator.dll"):
         path = source / "QKeyMapper" / dependency

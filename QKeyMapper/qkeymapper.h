@@ -31,6 +31,7 @@
 #include <functional>
 #include "automation/qkm_safe_image_asset.h"
 #include "automation/qkm_window_image.h"
+#include "gamepad/qkm_gamepad_types.h"
 
 class QkmUiScale;
 class InputOwnerFence;
@@ -210,7 +211,7 @@ struct FloatingWindowOptions {
 
 struct Gamepad_Info
 {
-    int instance_id;
+    quint32 instance_id;
     QString name;
     ushort vendorid;
     ushort productid;
@@ -218,9 +219,19 @@ struct Gamepad_Info
     bool isvirtual;
     int gyro_enabled;
     QString info_string;
-    int powerlevel;
+    QkmGamepadPowerLevel powerlevel;
 
-    Gamepad_Info() : instance_id(-1), name(), vendorid(0), productid(0), serial(), isvirtual(false) {}
+    Gamepad_Info()
+        : instance_id(QKeyMapperConstants::JOYSTICK_INVALID_INSTANCE_ID)
+        , name()
+        , vendorid(0)
+        , productid(0)
+        , serial()
+        , isvirtual(false)
+        , gyro_enabled(QKeyMapperConstants::GAMEPADINFO_GYRO_NONE)
+        , info_string()
+        , powerlevel(QkmGamepadPowerLevel::Unknown)
+    {}
 
 #ifdef DEBUG_LOGOUT_ON
     friend QDebug operator<<(QDebug debug, const Gamepad_Info& info)
@@ -1731,6 +1742,7 @@ public:
     static double getAccelThreshold(void);
     static bool getSendToSameTitleWindowsStatus(void);
     static bool getAcceptVirtualGamepadInputStatus(void);
+    void syncGamepadRuntimeConfigToWorker(void);
     static bool getProcessIconAsTrayIconStatus(void);
     static QString getShowWindowPointKey(void);
     static QString getShowScreenPointKey(void);
@@ -1813,7 +1825,7 @@ signals:
 #endif
     void updateMultiInputStatus_Signal(void);
     void updateInputDeviceSelectComboBoxes_Signal(void);
-    void updateGamepadSelectComboBox_Signal(int instance_id);
+    void updateGamepadSelectComboBox_Signal(quint32 instance_id);
     void showSetVolumeNotification_Signal(float volume, bool muted, int volume_type);
     void showBlockInputDeviceNotification_Signal(int devicetype, bool blocked, int deviceIndex = -1);
     void showGamepadTouchpadNotification_Signal(int playerindex, bool active);
@@ -2828,7 +2840,7 @@ public slots:
     Q_INVOKABLE void reconnectFakerInputClient(void);
     void updateMultiInputStatus(void);
     void updateInputDeviceSelectComboBoxes(void);
-    void updateGamepadSelectComboBox(int instance_id);
+    void updateGamepadSelectComboBox(quint32 instance_id);
     void showSetVolumeNotification(float volume, bool muted, int volume_type);
     void showBlockInputDeviceNotification(int devicetype, bool blocked, int deviceIndex = -1);
     void showGamepadTouchpadNotification(int playerindex, bool active);

@@ -800,7 +800,11 @@ namespace QKeyMapperConstants {
 
     inline constexpr WORD XBUTTON_NONE = 0x0000;
 
-    inline constexpr int JOYSTICK_INVALID_INSTANCE_ID = -1;
+    inline constexpr quint32 JOYSTICK_INVALID_INSTANCE_ID = 0U;
+
+    inline constexpr int GAMEPAD_POLL_INTERVAL_NO_DEVICE_MS = 50;
+    inline constexpr int GAMEPAD_POLL_INTERVAL_IDLE_MS = 10;
+    inline constexpr int GAMEPAD_POLL_INTERVAL_ACTIVE_MS = 2;
 
     inline constexpr int JOYSTICK_PLAYER_INDEX_MIN = 0;
     inline constexpr int JOYSTICK_PLAYER_INDEX_MAX = 9;

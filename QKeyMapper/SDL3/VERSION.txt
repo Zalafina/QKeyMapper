@@ -1,0 +1,6 @@
+SDL3 Official Visual C++ Development Library
+Version: 3.4.22
+Release Date: 2026-12-01
+Release Tag: https://github.com/libsdl-org/SDL/releases/tag/release-3.4.22
+Archive: SDL3-devel-3.4.22-VC.zip
+Archive SHA-256: 8e2abf2c6a0d91593b1cc9af6da5368f916da7fc8defae1bb1921247ba30954b

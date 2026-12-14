@@ -107,6 +107,7 @@ signals:
     void customNotificationSetupRequested(void);
     void customNotificationEnabledChanged(bool enabled);
     void commonMappingFeatureEnabledChanged(bool enabled);
+    void gamepadRuntimeConfigChanged(void);
 
 protected:
     bool event(QEvent *event) override;

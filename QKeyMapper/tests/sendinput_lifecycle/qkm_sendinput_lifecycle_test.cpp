@@ -29,6 +29,7 @@
 #include <QMenu>
 #include <QTranslator>
 #include <qt_windows.h>
+#include <SDL3/SDL_init.h>
 #include <cstring>
 #include <thread>
 #include <atomic>
@@ -48,7 +49,6 @@
 
 extern void qkmSetLifecycleTestForegroundHwnd(HWND hwnd);
 extern void qkmSetDirectSwitchCleanupBarrierHook(void (*hook)());
-#include <SDL.h>
 #include "../../qgeneraladvanceddialog.h"
 #include "../../qfloatingbuttonsetupdialog.h"
 #include "../../qmappingadvanceddialog.h"
@@ -6822,7 +6822,7 @@ void QkmMappingAdditionTestAccess::startSaveContext(QKeyMapper *mapper)
             auto devicesAbsent = [] {
                 bool absent = !Interception_Worker::getInterceptionContext() && !Interception_Worker::s_libusb_available
                     && !QKeyMapper_Hook_Proc::s_KeyHook && !QKeyMapper_Hook_Proc::s_MouseHook
-                    && SDL_WasInit(SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER) == 0;
+                    && SDL_WasInit(SDL_INIT_JOYSTICK | SDL_INIT_GAMEPAD) == 0;
 #ifdef FAKERINPUT_SUPPORT
                 absent = absent && !QKeyMapper_Worker::s_FakerInputClient;
 #endif

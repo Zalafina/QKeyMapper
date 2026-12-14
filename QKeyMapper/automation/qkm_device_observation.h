@@ -16,7 +16,7 @@ inline constexpr int MaxDeviceTextCodeUnits = 128;
 
 struct GamepadDeviceSnapshot {
     int index = -1;
-    int instanceId = -1;
+    quint32 instanceId = 0;
     int playerIndex = -1;
     // Raw SDL device name is never emitted; only its presence is reported as has_name.
     QString rawName;

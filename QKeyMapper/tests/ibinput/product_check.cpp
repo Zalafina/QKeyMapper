@@ -283,9 +283,9 @@ int absoluteSwitches=0;
 bool absoluteSwitchPending=false;
 struct MotionProbe { std::atomic_bool done{false}; bool valid=false; };
 QSharedPointer<MotionProbe> motionProbe;
-QSharedPointer<QJoystickDevice> motionDevice;
+QSharedPointer<QkmGamepadDevice> motionDevice;
 int motionStep=0;
-quint64 motionTimestamp=1000000;
+quint64 motionTimestamp=1000000000ULL;
 quint64 inputGeneration=0;
 HWND inputReceiver=nullptr;
 void inputRecord(const QString &name,const QJsonObject &value) {
@@ -326,25 +326,25 @@ void verifyMotionStep(const QString &prefix,int phase) {
             const int direction=(step<6 && step%2) ? -1 : 1;
             const auto dispatch=[&](int kind) {
                 if (kind==0) {
-                    QJoystickAxisEvent event{JOYSTICK_AXIS_LS_HORIZONTAL,qreal(direction),GameControllerEvent,device.data()};
+                    QkmGamepadAxisEvent event{JOYSTICK_AXIS_LS_HORIZONTAL,qreal(direction),GameControllerEvent,*device};
                     worker->onJoystickAxisEvent(event);
                     worker->onKey2MouseCycleTimeout();
                     event.value=0; worker->onJoystickAxisEvent(event);
                 } else if (kind==1) {
-                    QJoystickSensorEvent event{};
-                    event.joystick=device.data(); event.accelZ=1.0f;
-                    event.timestamp=motionTimestamp; motionTimestamp+=20000;
+                    QkmGamepadSensorEvent event{};
+                    event.device=*device; event.sensorType=QkmGamepadSensorType::Gyro; event.accelZ=1.0f;
+                    event.timestampNs=motionTimestamp; motionTimestamp+=20000000ULL;
                     worker->onJoystickSensorEvent(event);
-                    event.gyroY=-15.0f*direction; event.timestamp=motionTimestamp; motionTimestamp+=20000;
+                    event.gyroY=-15.0f*direction; event.timestampNs=motionTimestamp; motionTimestamp+=20000000ULL;
                     worker->onJoystickSensorEvent(event);
-                    event.gyroY=0; event.timestamp=motionTimestamp; motionTimestamp+=20000;
+                    event.gyroY=0; event.timestampNs=motionTimestamp; motionTimestamp+=20000000ULL;
                     worker->onJoystickSensorEvent(event);
                 } else {
-                    QJoystickTouchpadEvent event{0,0,0.5,0.5,1.0,100,TouchpadEventDown,device.data()};
+                    QkmGamepadTouchpadEvent event{0,0,0.5,0.5,1.0,100ULL,TouchpadEventDown,*device};
                     worker->onJoystickTouchpadEvent(event);
-                    event.x+=0.01*direction; event.eventType=TouchpadEventMotion; event.timestamp=120;
+                    event.x+=0.01*direction; event.eventType=TouchpadEventMotion; event.timestampMs=120ULL;
                     worker->onJoystickTouchpadEvent(event);
-                    event.eventType=TouchpadEventUp; event.timestamp=140;
+                    event.eventType=TouchpadEventUp; event.timestampMs=140ULL;
                     worker->onJoystickTouchpadEvent(event);
                 }
             };
@@ -511,11 +511,11 @@ void verifyInputProduct(QKeyMapper *window) {
         }
         if (motion) {
             check(client.preferences().backend==expectedBackend,"Motion fixture must use its explicit backend");
-            motionDevice=QSharedPointer<QJoystickDevice>::create();
-            motionDevice->id=-10001; motionDevice->instanceID=-10001; motionDevice->playerindex=0;
+            motionDevice=QSharedPointer<QkmGamepadDevice>::create();
+            motionDevice->instanceId=10001U; motionDevice->playerIndex=0; motionDevice->isGamepad=true;
             motionDevice->name=QStringLiteral("IbInput owned synthetic device");
-            motionDevice->blacklisted=false; motionDevice->has_gyro=true; motionDevice->has_accel=true;
-            motionDevice->sensor_disabled=false;
+            motionDevice->blacklisted=false; motionDevice->hasGyro=true; motionDevice->hasAccel=true;
+            motionDevice->sensorDisabled=false;
             check(QKeyMapper::getJoystick2MouseSpeedX()==4 && QKeyMapper::getJoystick2MouseSpeedY()==4
                 && QKeyMapper::getGyro2MouseXSpeed()==2 && QKeyMapper::getGyro2MouseYSpeed()==2
                 && qAbs(QKeyMapper::getGamepadTouchpadXSpeed()-0.2)<0.001

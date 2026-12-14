@@ -315,7 +315,7 @@ DeviceObservationResult buildDevicesSnapshot(
         // Raw SDL device name and raw serial are never emitted.
         gamepadItems.append(QJsonObject{
             {QStringLiteral("index"), gp.index},
-            {QStringLiteral("instance_id"), gp.instanceId},
+            {QStringLiteral("instance_id"), static_cast<qint64>(gp.instanceId)},
             {QStringLiteral("player_index"), validPlayer ? QJsonValue(gp.playerIndex) : QJsonValue(QJsonValue::Null)},
             {QStringLiteral("player_suffix"), validPlayer
                 ? QJsonValue(QStringLiteral("@") + QString::number(gp.playerIndex))
