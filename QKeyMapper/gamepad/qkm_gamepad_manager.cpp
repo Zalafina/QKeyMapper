@@ -2,7 +2,11 @@
 #include "../qkeymapper_constants.h"
 
 #include <QAtomicInteger>
+#include <QCoreApplication>
 #include <QDebug>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QMetaObject>
 #include <QMutex>
 #include <QMutexLocker>
@@ -22,6 +26,7 @@ constexpr int kMaxEventsPerPoll = 512;
 constexpr qint64 kMaxPollBudgetUs = 4000;
 constexpr qint64 kReconcileIntervalMs = 500;
 constexpr qint64 kWallJumpReconcileThresholdMs = 2000;
+constexpr qint64 kMaxExternalMappingFileBytes = 4 * 1024 * 1024;
 constexpr float kRadToDeg = 57.29577951308232f;
 constexpr float kAccelToGs = 1.0f / SDL_STANDARD_GRAVITY;
 
@@ -46,6 +51,109 @@ QList<QkmGamepadDevice> &snapshotStorage()
 {
     static QList<QkmGamepadDevice> storage;
     return storage;
+}
+
+QkmGamepadManager::MappingLoadStats &bundledDbStatsStorage()
+{
+    static QkmGamepadManager::MappingLoadStats stats;
+    return stats;
+}
+
+QkmGamepadManager::MappingLoadStats &externalDbStatsStorage()
+{
+    static QkmGamepadManager::MappingLoadStats stats;
+    return stats;
+}
+
+bool isValid32HexGuid(const QByteArray &token)
+{
+    if (token.size() != 32) {
+        return false;
+    }
+    for (int i = 0; i < 32; ++i) {
+        const unsigned char ch = static_cast<unsigned char>(token.at(i));
+        const bool isHex = (ch >= '0' && ch <= '9')
+            || (ch >= 'a' && ch <= 'f')
+            || (ch >= 'A' && ch <= 'F');
+        if (!isHex) {
+            return false;
+        }
+    }
+    return true;
+}
+
+QString toZeroCrcGuidKey(const QString &guidLower)
+{
+    if (guidLower.size() != 32) {
+        return guidLower;
+    }
+    QString zeroed = guidLower;
+    zeroed[4] = QLatin1Char('0');
+    zeroed[5] = QLatin1Char('0');
+    zeroed[6] = QLatin1Char('0');
+    zeroed[7] = QLatin1Char('0');
+    return zeroed;
+}
+
+bool hasZeroCrc(const QString &guidLower)
+{
+    return guidLower.size() == 32
+        && guidLower.at(4) == QLatin1Char('0')
+        && guidLower.at(5) == QLatin1Char('0')
+        && guidLower.at(6) == QLatin1Char('0')
+        && guidLower.at(7) == QLatin1Char('0');
+}
+
+bool isMappingLineApplicableToWindows(const QByteArray &line)
+{
+    // If a "platform:<name>" field is present, accept only Windows (case-insensitive).
+    // Lines omitting "platform:" are accepted as platform-agnostic local user entries.
+    int pos = 0;
+    const int len = line.size();
+    while (pos < len) {
+        int nextComma = line.indexOf(',', pos);
+        if (nextComma < 0) {
+            nextComma = len;
+        }
+        const QByteArray field = line.mid(pos, nextComma - pos).trimmed();
+        if (field.size() > 9
+            && qstrnicmp(field.constData(), "platform:", 9) == 0) {
+            const QByteArray plat = field.mid(9).trimmed();
+            return (plat.size() == 7 && qstrnicmp(plat.constData(), "Windows", 7) == 0);
+        }
+        pos = nextComma + 1;
+    }
+    return true;
+}
+
+void collectCurrentSdlMappingGuids(QSet<QString> &exactGuids, QSet<QString> &zeroCrcGuids)
+{
+    exactGuids.clear();
+    zeroCrcGuids.clear();
+    int mappingCount = 0;
+    char **mappings = SDL_GetGamepadMappings(&mappingCount);
+    if (mappings == nullptr) {
+        return;
+    }
+    for (int i = 0; i < mappingCount; ++i) {
+        const char *entry = mappings[i];
+        if (entry == nullptr) {
+            continue;
+        }
+        const QByteArray raw(entry);
+        const int comma = raw.indexOf(',');
+        if (comma != 32) {
+            continue;
+        }
+        const QByteArray guidBytes = raw.left(32);
+        if (!isValid32HexGuid(guidBytes)) {
+            continue;
+        }
+        const QString guidLower = QString::fromLatin1(guidBytes).toLower();
+        exactGuids.insert(guidLower);
+        zeroCrcGuids.insert(toZeroCrcGuidKey(guidLower));
+    }
+    SDL_free(mappings);
 }
 
 qreal normalizeAxisValue(Sint16 rawValue)
@@ -100,6 +208,42 @@ bool QkmGamepadManager::initializeSdlOnMainThread()
                        << SDL_VERSIONNUM_MINOR(SDL_GetVersion()) << "."
                        << SDL_VERSIONNUM_MICRO(SDL_GetVersion()) << ")";
 #endif
+
+    // Layer 2: Bundled mdqinc/SDL_GameControllerDB Windows supplemental mappings.
+    // Supplement-only: never overrides any GUID already in SDL3's built-in database.
+    const MappingLoadStats bundledStats = loadGamepadMappingsFromPath(
+        bundledCommunityDatabaseResourcePath(), /*supplementOnly=*/true);
+
+    // Layer 3: Optional external user database (<AppDir>/gamepad/gamecontrollerdb.txt).
+    // Highest precedence: can add new mappings and override built-in/bundled mappings.
+    MappingLoadStats externalStats;
+    const QString externalPath = externalUserDatabaseFilePath();
+    if (!externalPath.isEmpty()) {
+        externalStats = loadGamepadMappingsFromPath(externalPath, /*supplementOnly=*/false);
+    }
+
+    {
+        QMutexLocker locker(&snapshotMutex());
+        bundledDbStatsStorage() = bundledStats;
+        externalDbStatsStorage() = externalStats;
+    }
+
+#ifdef DEBUG_LOGOUT_ON
+    qInfo().nospace().noquote()
+        << "[QkmGamepadManager] Bundled community DB: found=" << (bundledStats.fileFound ? 1 : 0)
+        << ", added=" << bundledStats.addedCount
+        << ", updated=" << bundledStats.updatedCount
+        << ", skippedExisting=" << bundledStats.skippedExistingCount
+        << ", skippedOtherPlatform=" << bundledStats.skippedOtherPlatformCount
+        << ", skippedInvalid=" << bundledStats.skippedInvalidCount;
+    qInfo().nospace().noquote()
+        << "[QkmGamepadManager] External user DB (" << externalPath << "): found="
+        << (externalStats.fileFound ? 1 : 0)
+        << ", added=" << externalStats.addedCount
+        << ", updated=" << externalStats.updatedCount
+        << ", skippedOtherPlatform=" << externalStats.skippedOtherPlatformCount
+        << ", skippedInvalid=" << externalStats.skippedInvalidCount;
+#endif
     return true;
 }
 
@@ -108,6 +252,8 @@ void QkmGamepadManager::shutdownSdlOnMainThread()
     {
         QMutexLocker locker(&snapshotMutex());
         snapshotStorage().clear();
+        bundledDbStatsStorage() = MappingLoadStats();
+        externalDbStatsStorage() = MappingLoadStats();
     }
 
     if (sdlInitFlag().testAndSetOrdered(1, 0)) {
@@ -121,6 +267,144 @@ void QkmGamepadManager::shutdownSdlOnMainThread()
 bool QkmGamepadManager::isSdlInitialized()
 {
     return sdlInitFlag().loadAcquire() != 0;
+}
+
+QString QkmGamepadManager::bundledCommunityDatabaseResourcePath()
+{
+    return QStringLiteral(":/gamepad/gamecontrollerdb_windows.txt");
+}
+
+QString QkmGamepadManager::externalUserDatabaseFilePath()
+{
+    if (QCoreApplication::instance() == Q_NULLPTR) {
+        return QString();
+    }
+    return QDir(QCoreApplication::applicationDirPath())
+        .filePath(QStringLiteral("gamepad/gamecontrollerdb.txt"));
+}
+
+QkmGamepadManager::MappingLoadStats QkmGamepadManager::loadGamepadMappingsFromPath(
+    const QString &path, bool supplementOnly)
+{
+    MappingLoadStats stats;
+    if (!isSdlInitialized() || path.isEmpty()) {
+        return stats;
+    }
+
+    const bool isQtResource = path.startsWith(QLatin1Char(':'));
+    if (!isQtResource) {
+        const QFileInfo fi(path);
+        if (!fi.exists() || !fi.isFile()) {
+            return stats;
+        }
+        stats.fileFound = true;
+        if (fi.size() > kMaxExternalMappingFileBytes) {
+#ifdef DEBUG_LOGOUT_ON
+            qWarning().noquote() << "[QkmGamepadManager] Ignoring oversized external gamepad DB ("
+                                 << fi.size() << "bytes):" << path;
+#endif
+            stats.skippedInvalidCount = 1;
+            return stats;
+        }
+    }
+
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        return stats;
+    }
+    stats.fileFound = true;
+    const QByteArray content = file.readAll();
+    file.close();
+
+    QSet<QString> existingExactGuids;
+    QSet<QString> existingZeroCrcGuids;
+    if (supplementOnly) {
+        collectCurrentSdlMappingGuids(existingExactGuids, existingZeroCrcGuids);
+    }
+
+    int pos = 0;
+    const int totalLen = content.size();
+    // Strip optional UTF-8 BOM (common when users edit with Windows Notepad).
+    if (totalLen >= 3
+        && static_cast<unsigned char>(content.at(0)) == 0xEF
+        && static_cast<unsigned char>(content.at(1)) == 0xBB
+        && static_cast<unsigned char>(content.at(2)) == 0xBF) {
+        pos = 3;
+    }
+
+    while (pos < totalLen) {
+        int lineEnd = content.indexOf('\n', pos);
+        if (lineEnd < 0) {
+            lineEnd = totalLen;
+        }
+        const QByteArray line = content.mid(pos, lineEnd - pos).trimmed();
+        pos = lineEnd + 1;
+
+        if (line.isEmpty() || line.startsWith('#')) {
+            continue;
+        }
+
+        const int firstComma = line.indexOf(',');
+        const int secondComma = (firstComma > 0) ? line.indexOf(',', firstComma + 1) : -1;
+        if (firstComma <= 0 || secondComma <= firstComma + 1 || secondComma >= line.size() - 1) {
+            ++stats.skippedInvalidCount;
+            continue;
+        }
+
+        if (!isMappingLineApplicableToWindows(line)) {
+            ++stats.skippedOtherPlatformCount;
+            continue;
+        }
+
+        if (supplementOnly) {
+            const QByteArray guidBytes = line.left(firstComma).trimmed();
+            if (!isValid32HexGuid(guidBytes)) {
+                ++stats.skippedInvalidCount;
+                continue;
+            }
+            const QString guidLower = QString::fromLatin1(guidBytes).toLower();
+            if (existingExactGuids.contains(guidLower)
+                || (hasZeroCrc(guidLower) && existingZeroCrcGuids.contains(guidLower))) {
+                ++stats.skippedExistingCount;
+                continue;
+            }
+
+            const int addResult = SDL_AddGamepadMapping(line.constData());
+            if (addResult > 0) {
+                ++stats.addedCount;
+                existingExactGuids.insert(guidLower);
+                existingZeroCrcGuids.insert(toZeroCrcGuidKey(guidLower));
+            } else if (addResult == 0) {
+                // Defensive: SDL matched an existing entry despite our GUID pre-check.
+                ++stats.updatedCount;
+            } else {
+                ++stats.skippedInvalidCount;
+            }
+        } else {
+            const int addResult = SDL_AddGamepadMapping(line.constData());
+            if (addResult > 0) {
+                ++stats.addedCount;
+            } else if (addResult == 0) {
+                ++stats.updatedCount;
+            } else {
+                ++stats.skippedInvalidCount;
+            }
+        }
+    }
+
+    return stats;
+}
+
+QkmGamepadManager::MappingLoadStats QkmGamepadManager::lastBundledDatabaseStats()
+{
+    QMutexLocker locker(&snapshotMutex());
+    return bundledDbStatsStorage();
+}
+
+QkmGamepadManager::MappingLoadStats QkmGamepadManager::lastExternalDatabaseStats()
+{
+    QMutexLocker locker(&snapshotMutex());
+    return externalDbStatsStorage();
 }
 
 QList<QkmGamepadDevice> QkmGamepadManager::deviceSnapshots()

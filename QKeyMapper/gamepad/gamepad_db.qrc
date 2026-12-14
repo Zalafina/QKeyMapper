@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/gamepad">
+        <file alias="gamecontrollerdb_windows.txt">gamecontrollerdb_windows.txt</file>
+    </qresource>
+</RCC>

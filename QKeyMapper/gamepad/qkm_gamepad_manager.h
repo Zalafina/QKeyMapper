@@ -23,6 +23,16 @@ class QkmGamepadManager : public QObject
 public:
     using VirtualGamepadDetector = std::function<bool(quint16 vendorId, quint16 productId, const QString &serial)>;
 
+    struct MappingLoadStats
+    {
+        bool fileFound = false;
+        int addedCount = 0;
+        int updatedCount = 0;
+        int skippedExistingCount = 0;
+        int skippedOtherPlatformCount = 0;
+        int skippedInvalidCount = 0;
+    };
+
     explicit QkmGamepadManager(QObject *parent = Q_NULLPTR);
     ~QkmGamepadManager() override;
 
@@ -30,6 +40,13 @@ public:
     static bool initializeSdlOnMainThread();
     static void shutdownSdlOnMainThread();
     static bool isSdlInitialized();
+
+    // Gamepad mapping database paths & loader helpers (main-thread / SDL-initialized).
+    static QString bundledCommunityDatabaseResourcePath();
+    static QString externalUserDatabaseFilePath();
+    static MappingLoadStats loadGamepadMappingsFromPath(const QString &path, bool supplementOnly);
+    static MappingLoadStats lastBundledDatabaseStats();
+    static MappingLoadStats lastExternalDatabaseStats();
 
     // Thread-safe read-only device snapshot for GUI and MCP observation.
     // Never lazy-initializes SDL or touches worker-owned handles.

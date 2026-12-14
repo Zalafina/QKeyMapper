@@ -1,10 +1,14 @@
 #include <QApplication>
+#include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
+#include <QFileInfo>
 #include <QList>
 #include <QProcess>
 #include <QSet>
 #include <QString>
 #include <QStringList>
+#include <QTemporaryDir>
 #include <QThread>
 
 #include <SDL3/SDL.h>
@@ -694,6 +698,193 @@ void testSdl3VirtualGamepadAndBacklogAndAsan()
     CHECK(SDL_WasInit(SDL_INIT_JOYSTICK | SDL_INIT_GAMEPAD) == 0);
 }
 
+QString querySdlMappingForGuidString(const char *guidHex)
+{
+    const SDL_GUID guid = SDL_StringToGUID(guidHex);
+    char *raw = SDL_GetGamepadMappingForGUID(guid);
+    if (raw == nullptr) {
+        return QString();
+    }
+    const QString result = QString::fromUtf8(raw);
+    SDL_free(raw);
+    return result;
+}
+
+void testGamepadMappingDatabases()
+{
+    CHECK(!QkmGamepadManager::isSdlInitialized());
+    CHECK(QkmGamepadManager::bundledCommunityDatabaseResourcePath()
+          == QStringLiteral(":/gamepad/gamecontrollerdb_windows.txt"));
+
+    const QString expectedExternalPath = QDir(QCoreApplication::applicationDirPath())
+        .filePath(QStringLiteral("gamepad/gamecontrollerdb.txt"));
+    CHECK(QkmGamepadManager::externalUserDatabaseFilePath() == expectedExternalPath);
+
+    CHECK(QkmGamepadManager::initializeSdlOnMainThread());
+
+    // 1. Verify bundled mdqinc/SDL_GameControllerDB Windows supplemental DB loaded cleanly
+    //    without overwriting any SDL3 built-in GUID.
+    const QkmGamepadManager::MappingLoadStats bundled = QkmGamepadManager::lastBundledDatabaseStats();
+    std::printf("[GamepadDB] Bundled: found=%d added=%d updated=%d skippedExisting=%d skippedOtherPlat=%d skippedInvalid=%d\n",
+                bundled.fileFound ? 1 : 0, bundled.addedCount, bundled.updatedCount,
+                bundled.skippedExistingCount, bundled.skippedOtherPlatformCount, bundled.skippedInvalidCount);
+    CHECK(bundled.fileFound);
+    CHECK(bundled.addedCount >= 500);
+    CHECK(bundled.updatedCount == 0);
+    CHECK(bundled.skippedExistingCount == 0);
+    CHECK(bundled.skippedOtherPlatformCount == 0);
+    CHECK(bundled.skippedInvalidCount == 0);
+
+    // Known community-only Windows GUID (Flydigi Apex, not in SDL 3.4.22 built-in DB).
+    const QString apexMapping = querySdlMappingForGuidString("03000000b40400001024000000000000");
+    CHECK(apexMapping.contains(QStringLiteral("Flydigi Apex")));
+    CHECK(apexMapping.contains(QStringLiteral("a:b0")));
+
+    // Known SDL 3.4.22 built-in Windows GUID (Flydigi Vader 5S Pro).
+    const QString vader5sBefore = querySdlMappingForGuidString("03000000d73700001628000000000000");
+    CHECK(!vader5sBefore.isEmpty());
+    CHECK(!vader5sBefore.contains(QStringLiteral("a:b99")));
+
+    QTemporaryDir tempDir;
+    CHECK(tempDir.isValid());
+
+    // 2. Verify supplementOnly=true refuses built-in override, generic xinput, and non-Windows entries.
+    {
+        const QString suppPath = tempDir.filePath(QStringLiteral("supplement_guard.txt"));
+        QFile f(suppPath);
+        CHECK(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        const QByteArray payload =
+            "# comment\n"
+            "03000000d73700001628000000000000,Poison Builtin,a:b99,b:b98,platform:Windows,\n"
+            "xinput,Poison XInput,a:b99,platform:Windows,\n"
+            "03000000f1f20000a1a3000000000000,Linux Only Pad,a:b0,platform:Linux,\n"
+            "03000000f1f20000a1a2000000000000,Synthetic Supplemental Pad,a:b0,b:b1,platform:Windows,\n";
+        CHECK(f.write(payload) == payload.size());
+        f.close();
+
+        const QkmGamepadManager::MappingLoadStats stats =
+            QkmGamepadManager::loadGamepadMappingsFromPath(suppPath, /*supplementOnly=*/true);
+        CHECK(stats.fileFound);
+        CHECK(stats.addedCount == 1);
+        CHECK(stats.updatedCount == 0);
+        CHECK(stats.skippedExistingCount == 1);
+        CHECK(stats.skippedOtherPlatformCount == 1);
+        CHECK(stats.skippedInvalidCount == 1);
+
+        CHECK(querySdlMappingForGuidString("03000000d73700001628000000000000") == vader5sBefore);
+        CHECK(querySdlMappingForGuidString("03000000f1f20000a1a3000000000000").isEmpty());
+        CHECK(querySdlMappingForGuidString("03000000f1f20000a1a2000000000000")
+                  .contains(QStringLiteral("Synthetic Supplemental Pad")));
+    }
+
+    // 3. Verify external user DB (supplementOnly=false): UTF-8 BOM + CRLF + comments +
+    //    Linux skip + invalid line skip + Direwolf 2 D-Input GUIDs added + existing GUID override.
+    {
+        const QString extPath = tempDir.filePath(QStringLiteral("user_gamecontrollerdb.txt"));
+        QFile f(extPath);
+        CHECK(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        QByteArray payload;
+        payload.append("\xEF\xBB\xBF", 3); // Windows Notepad UTF-8 BOM
+        payload.append("# Comment-only header line\r\n");
+        payload.append("\r\n");
+        payload.append("malformed_line_without_commas\r\n");
+        payload.append("03000000e1e20000b1b2000000000000,Mac Only Pad,a:b0,platform:Mac OS X,\r\n");
+        payload.append("0300fcb0b50400001324000000000000,Flydigi Direwolf2 (Wired D-Input Test),a:b0,b:b1,x:b3,y:b4,dpup:h0.1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,platform:Windows,\r\n");
+        payload.append("03008dbdb50400001324000000000000,Flydigi Direwolf (2.4G D-Input Test),a:b0,b:b1,x:b3,y:b4,platform:Windows,\r\n");
+        // Highest-precedence override of the bundled Flydigi Apex mapping (swap a/b).
+        payload.append("03000000b40400001024000000000000,Flydigi Apex Override,a:b1,b:b0,platform:Windows,\r\n");
+        CHECK(f.write(payload) == payload.size());
+        f.close();
+
+        const QkmGamepadManager::MappingLoadStats stats =
+            QkmGamepadManager::loadGamepadMappingsFromPath(extPath, /*supplementOnly=*/false);
+        std::printf("[GamepadDB] External custom: found=%d added=%d updated=%d skippedOtherPlat=%d skippedInvalid=%d\n",
+                    stats.fileFound ? 1 : 0, stats.addedCount, stats.updatedCount,
+                    stats.skippedOtherPlatformCount, stats.skippedInvalidCount);
+        CHECK(stats.fileFound);
+        CHECK(stats.addedCount == 2);
+        CHECK(stats.updatedCount == 1);
+        CHECK(stats.skippedOtherPlatformCount == 1);
+        CHECK(stats.skippedInvalidCount == 1);
+
+        CHECK(querySdlMappingForGuidString("03000000e1e20000b1b2000000000000").isEmpty());
+        CHECK(querySdlMappingForGuidString("0300fcb0b50400001324000000000000")
+                  .contains(QStringLiteral("Flydigi Direwolf2 (Wired D-Input Test)")));
+        CHECK(querySdlMappingForGuidString("03008dbdb50400001324000000000000")
+                  .contains(QStringLiteral("Flydigi Direwolf (2.4G D-Input Test)")));
+        const QString overriddenApex = querySdlMappingForGuidString("03000000b40400001024000000000000");
+        CHECK(overriddenApex.contains(QStringLiteral("Flydigi Apex Override")));
+        CHECK(overriddenApex.contains(QStringLiteral("a:b1")));
+        CHECK(overriddenApex.contains(QStringLiteral("b:b0")));
+    }
+
+    // 4. Verify pure-commented template, non-existent file, and directory paths are handled safely.
+    {
+        const QString commentOnlyPath = tempDir.filePath(QStringLiteral("comment_template.txt"));
+        QFile f(commentOnlyPath);
+        CHECK(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        const QByteArray payload =
+            "# Header comment\r\n"
+            "# 0300fcb0b50400001324000000000000,Flydigi Direwolf2,a:b0,platform:Windows,\r\n";
+        CHECK(f.write(payload) == payload.size());
+        f.close();
+
+        const QkmGamepadManager::MappingLoadStats tmplStats =
+            QkmGamepadManager::loadGamepadMappingsFromPath(commentOnlyPath, /*supplementOnly=*/false);
+        CHECK(tmplStats.fileFound);
+        CHECK(tmplStats.addedCount == 0);
+        CHECK(tmplStats.updatedCount == 0);
+        CHECK(tmplStats.skippedInvalidCount == 0);
+
+        const QkmGamepadManager::MappingLoadStats missingStats =
+            QkmGamepadManager::loadGamepadMappingsFromPath(
+                tempDir.filePath(QStringLiteral("does_not_exist.txt")), /*supplementOnly=*/false);
+        CHECK(!missingStats.fileFound);
+
+        const QkmGamepadManager::MappingLoadStats dirStats =
+            QkmGamepadManager::loadGamepadMappingsFromPath(tempDir.path(), /*supplementOnly=*/false);
+        CHECK(!dirStats.fileFound);
+    }
+
+    // 5. Verify startup auto-loading of <AppDir>/gamepad/gamecontrollerdb.txt end-to-end.
+    {
+        const QFileInfo extInfo(expectedExternalPath);
+        const bool existedBefore = extInfo.exists();
+        const bool dirExistedBefore = extInfo.dir().exists();
+        if (!existedBefore) {
+            CHECK(extInfo.dir().mkpath(QStringLiteral(".")));
+            QFile f(expectedExternalPath);
+            CHECK(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            const QByteArray payload =
+                "# Auto-load test\r\n"
+                "0300fcb0b50400001324000000000000,Direwolf2 Startup AutoLoad,a:b0,b:b1,platform:Windows,\r\n";
+            CHECK(f.write(payload) == payload.size());
+            f.close();
+
+            QkmGamepadManager::shutdownSdlOnMainThread();
+            CHECK(QkmGamepadManager::initializeSdlOnMainThread());
+
+            const QkmGamepadManager::MappingLoadStats extAuto = QkmGamepadManager::lastExternalDatabaseStats();
+            CHECK(extAuto.fileFound);
+            CHECK(extAuto.addedCount == 1);
+            CHECK(extAuto.skippedInvalidCount == 0);
+            CHECK(querySdlMappingForGuidString("0300fcb0b50400001324000000000000")
+                      .contains(QStringLiteral("Direwolf2 Startup AutoLoad")));
+
+            QFile::remove(expectedExternalPath);
+            if (!dirExistedBefore) {
+                extInfo.dir().rmdir(QStringLiteral("."));
+            }
+        }
+    }
+
+    QkmGamepadManager::shutdownSdlOnMainThread();
+    CHECK(!QkmGamepadManager::isSdlInitialized());
+    CHECK(!QkmGamepadManager::lastBundledDatabaseStats().fileFound);
+    CHECK(!QkmGamepadManager::lastExternalDatabaseStats().fileFound);
+    CHECK(SDL_WasInit(SDL_INIT_JOYSTICK | SDL_INIT_GAMEPAD) == 0);
+}
+
 bool waitForCondition(const std::function<bool()> &predicate, int timeoutMs)
 {
     QElapsedTimer timer;
@@ -1252,6 +1443,7 @@ int main(int argc, char *argv[])
     testSensorTimestampSafetyAndIsolation();
     testRawJoystickPovAntiStuckAndMultiDevice();
     testSdl3VirtualGamepadAndBacklogAndAsan();
+    testGamepadMappingDatabases();
 
     // Shut down worker input tasks while QApplication is still alive (mirrors main.cpp).
     QKeyMapper_Worker *worker = QKeyMapper_Worker::getInstance();

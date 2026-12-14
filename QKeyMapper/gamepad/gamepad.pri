@@ -21,3 +21,6 @@ HEADERS += \
 
 SOURCES += \
     $$PWD/qkm_gamepad_manager.cpp
+
+RESOURCES += \
+    $$PWD/gamepad_db.qrc

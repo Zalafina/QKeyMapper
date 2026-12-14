@@ -1,0 +1,51 @@
+# ==============================================================================
+# QKeyMapper External User Gamepad Mapping Database (SDL3)
+# QKeyMapper 外部自定义手柄映射扩展文件（SDL3）
+# ==============================================================================
+#
+# [中文说明]
+# 1. QKeyMapper 已内置 SDL3 官方映射库，并补充集成了社区维护的
+#    mdqinc/SDL_GameControllerDB（Windows 段，只补缺不覆盖 SDL3 内置表）。
+#    绝大多数主流及常见 DirectInput 手柄无需配置本文件即可即插即用。
+# 2. 若遇到未被识别为标准 Gamepad 的新款/小众 DirectInput 手柄，或需要覆盖
+#    已有手柄的默认按键映射，可在下方取消示例注释或追加新的 SDL 映射行，
+#    使用 UTF-8 编码保存并重启 QKeyMapper 即可生效。
+# 3. 优先级：本文件为最高优先级（可新增映射，也可覆盖 SDL3 及内置补缺映射）。
+#    以 "#" 开头的行为注释行，默认全部示例均已注释，开箱零副作用。
+# 4. 如何获取映射行：
+#    - 从 https://github.com/mdqinc/SDL_GameControllerDB 查询最新 Windows 条目；
+#    - 或使用 SDL Gamepad Tool 生成对应设备的映射字符串并粘贴到下方。
+# 5. 版本升级提醒：覆盖解压新版 QKeyMapper 发布包时，请注意备份您修改过的
+#    gamepad/gamecontrollerdb.txt，避免被新版模板覆盖。
+#
+# [English Guide]
+# 1. QKeyMapper already ships with SDL3's built-in gamepad database plus a
+#    supplemental Windows subset of mdqinc/SDL_GameControllerDB (supplement-only,
+#    never overriding SDL3 built-in entries). Most controllers work out of the box.
+# 2. To add an unrecognized DirectInput controller or override an existing mapping,
+#    add/uncomment valid SDL mapping lines below, save as UTF-8, and restart
+#    QKeyMapper. Lines starting with "#" are comments and are ignored.
+# 3. Precedence: this file has the highest priority (loaded after SDL3 built-in
+#    and bundled supplemental mappings). Back up this file before overwriting
+#    a QKeyMapper installation with a newer release ZIP.
+#
+# Format / 格式:
+#   <32-hex-GUID>,<Controller Name>,<mapping fields...>,platform:Windows,
+#
+# ------------------------------------------------------------------------------
+# Example 1 / 示例 1：通用 DirectInput 格式参考（取消行首 "#" 并替换为实际 GUID 与键值）
+# ------------------------------------------------------------------------------
+# 03000000112200003344000000000000,Example DirectInput Gamepad,a:b0,b:b1,x:b2,y:b3,back:b8,start:b9,guide:b12,leftshoulder:b4,rightshoulder:b5,leftstick:b10,rightstick:b11,lefttrigger:b6,righttrigger:b7,leftx:a0,lefty:a1,rightx:a2,righty:a3,dpup:h0.1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,platform:Windows,
+#
+# ------------------------------------------------------------------------------
+# Example 2 / 示例 2：飞智冰原狼 2（Flydigi Direwolf 2）D-Input 模式占位模板
+# 注：冰原狼 2 在 XInput 模式（有线/2.4G/蓝牙）下已由 SDL3 原生识别，无需本文件；
+# 仅在 D-Input 模式（VID 0x04B5 / PID 0x2413）下目前不在上游 SDL_GameControllerDB 中。
+# 下列为实机测得的 SDL3 GUID（取消注释前请先按实机固件核对各按钮/摇杆轴编号；
+# 该设备 D-Input 下会暴露多个同 VID/PID 的 HID 接口，请结合实测确认后再启用）：
+#   - 有线 D-Input GUID  : 0300fcb0b50400001324000000000000  (Flydigi Direwolf2)
+#   - 2.4G D-Input GUID  : 03008dbdb50400001324000000000000  (Flydigi Direwolf)
+#   - 通用无 CRC 匹配 GUID: 03000000b50400001324000000000000
+# ------------------------------------------------------------------------------
+# 0300fcb0b50400001324000000000000,Flydigi Direwolf2 (Wired D-Input Template),a:b0,b:b1,x:b3,y:b4,back:b10,start:b11,leftshoulder:b6,rightshoulder:b7,lefttrigger:b8,righttrigger:b9,leftstick:b12,rightstick:b13,leftx:a0,lefty:a1,rightx:a3,righty:a4,dpup:h0.1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,platform:Windows,
+# 03008dbdb50400001324000000000000,Flydigi Direwolf (2.4G D-Input Template),a:b0,b:b1,x:b3,y:b4,back:b10,start:b11,leftshoulder:b6,rightshoulder:b7,lefttrigger:b8,righttrigger:b9,leftstick:b12,rightstick:b13,leftx:a0,lefty:a1,rightx:a3,righty:a4,dpup:h0.1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,platform:Windows,

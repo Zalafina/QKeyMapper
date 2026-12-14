@@ -1,4 +1,4 @@
-#requires -Version 7.2
+﻿#requires -Version 7.2
 [CmdletBinding()]
 param([switch]$CheckOnly, [ValidateRange(1, 64)][int]$Jobs = 4)
 
@@ -313,10 +313,15 @@ function Prepare-Package([string]$Baseline, [string]$StagePath, [string]$Reposit
     $sdlRoot = Join-Path $Repository 'QKeyMapper/SDL3'
     $sdlDll = Join-Path $sdlRoot "lib/$Architecture/SDL3.dll"
     $sdlLicense = Join-Path $sdlRoot 'LICENSE.txt'
+    $gamepadRoot = Join-Path $Repository 'QKeyMapper/gamepad'
+    $gamepadUserDbTemplate = Join-Path $gamepadRoot 'user_gamecontrollerdb_template.txt'
+    $gamepadDbLicense = Join-Path $gamepadRoot 'SDL_GameControllerDB-LICENSE.txt'
     $razerSource = Join-Path $Repository 'QKeyMapper/RazerDriver'
     Assert-File $ibDll
     Assert-File $sdlDll
     Assert-File $sdlLicense
+    Assert-File $gamepadUserDbTemplate
+    Assert-File $gamepadDbLicense
     foreach ($name in $script:IbInputLicenseFiles) { Assert-File (Join-Path $ibRoot "licenses/$name") }
     if ($Architecture -eq 'x64') {
         Assert-SafeTree $razerSource $Repository
@@ -355,6 +360,11 @@ function Prepare-Package([string]$Baseline, [string]$StagePath, [string]$Reposit
     Copy-Item -LiteralPath $sdlDll -Destination (Join-Path $StagePath 'SDL3.dll') -Force
     New-Item -ItemType Directory -Path (Join-Path $StagePath 'licenses/SDL3') -Force | Out-Null
     Copy-Item -LiteralPath $sdlLicense -Destination (Join-Path $StagePath 'licenses/SDL3/LICENSE.txt') -Force
+    New-Item -ItemType Directory -Path (Join-Path $StagePath 'licenses/SDL_GameControllerDB') -Force | Out-Null
+    Copy-Item -LiteralPath $gamepadDbLicense -Destination (Join-Path $StagePath 'licenses/SDL_GameControllerDB/LICENSE.txt') -Force
+    $gamepadStage = Join-Path $StagePath 'gamepad'
+    Reset-WorkDirectory $gamepadStage $WorkRoot
+    Copy-Item -LiteralPath $gamepadUserDbTemplate -Destination (Join-Path $gamepadStage 'gamecontrollerdb.txt') -Force
     New-Item -ItemType Directory -Path (Join-Path $StagePath 'licenses/IbInputSimulator') -Force | Out-Null
     foreach ($name in $script:IbInputLicenseFiles) {
         Copy-Item -LiteralPath (Join-Path $ibRoot "licenses/$name") -Destination (Join-Path $StagePath "licenses/IbInputSimulator/$name") -Force
@@ -382,6 +392,10 @@ function Assert-PackageZip([string]$ZipPath, [string]$StagePath) {
     $asset = [regex]::Match([IO.Path]::GetFileName($ZipPath), $script:AssetPattern)
     if (-not $asset.Success) { throw "文件名不符合更新器规则：$ZipPath" }
     Assert-File (Join-Path $StagePath 'QKeyMapper使用手册.html')
+    Assert-File (Join-Path $StagePath 'SDL3.dll')
+    Assert-File (Join-Path $StagePath 'licenses/SDL3/LICENSE.txt')
+    Assert-File (Join-Path $StagePath 'licenses/SDL_GameControllerDB/LICENSE.txt')
+    Assert-File (Join-Path $StagePath 'gamepad/gamecontrollerdb.txt')
     $mcpPaths = @($script:McpBinary, "licenses/$script:McpLicense")
     $excludedMcpPaths = @('mcp', 'qkeymapper-mcp-rust.exe')
     if ($asset.Groups[2].Value.EndsWith('_x64', [StringComparison]::Ordinal)) {
@@ -406,7 +420,7 @@ function Assert-PackageZip([string]$ZipPath, [string]$StagePath) {
             $relative = [IO.Path]::GetRelativePath($StagePath, $file.FullName).Replace('\', '/')
             $entry = $zip.GetEntry("$rootName/$relative")
             if ($null -eq $entry -or $entry.Length -ne $file.Length) { throw "ZIP 文件缺失或长度不符：$relative" }
-            if ($relative -in @('QKeyMapper.exe', 'QKeyMapperCrashReporter.exe', 'QKeyMapper使用手册.html', 'IbInputSimulator.dll') -or $relative.StartsWith('RazerDriver/') -or $relative -in $mcpPaths -or $relative -in @($script:IbInputLicenseFiles | ForEach-Object { "licenses/IbInputSimulator/$_" })) {
+            if ($relative -in @('QKeyMapper.exe', 'QKeyMapperCrashReporter.exe', 'QKeyMapper使用手册.html', 'IbInputSimulator.dll', 'SDL3.dll', 'licenses/SDL3/LICENSE.txt', 'licenses/SDL_GameControllerDB/LICENSE.txt', 'gamepad/gamecontrollerdb.txt') -or $relative.StartsWith('RazerDriver/') -or $relative -in $mcpPaths -or $relative -in @($script:IbInputLicenseFiles | ForEach-Object { "licenses/IbInputSimulator/$_" })) {
                 $stream = $entry.Open()
                 try { $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)) } finally { $stream.Dispose() }
                 if ($hash -ne (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash) { throw "ZIP 内文件与本次产物不一致：$relative" }
