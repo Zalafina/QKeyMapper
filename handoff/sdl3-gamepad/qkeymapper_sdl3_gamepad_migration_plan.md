@@ -1,6 +1,6 @@
 # QKeyMapper SDL3 手柄输入子系统迁移与性能优化计划
 
-文档修订：R2，2026-12-14（Asia/Shanghai）。
+文档修订：R3，2026-12-14（Asia/Shanghai）。
 本文是 QKeyMapper v1 手柄输入子系统从 `QJoysticks + SDL2 (2.32.10)` 迁移至官方最新稳定版 `SDL 3.4.22 + 第一方 QKeyMapper/gamepad/` 模块的**唯一规范主计划、决策记录、验证证据与双 PC 交接来源**，随 `feat/sdl3-gamepad` 分支同步；目录规则见 [handoff/README.md](../README.md)。历史方案草稿仅保留于本机忽略目录 `plan/sdl_controller_update/`，不维护第二份进度。
 
 ---
@@ -11,15 +11,15 @@
 |---|---|
 | 任务与分支 | `feat/sdl3-gamepad`（基于 `master @ 5903ebfcd7d9c3140c59cd3de4dc6b5705479372` 切出） |
 | 当前阶段与切片 | **阶段 A（基础迁移 + 两项 P1 安全修复 + 可复用 ViGEm E2E + SDL3 升级工具/技能）** |
-| 状态 | **待复审／待实机验证**（Codex R1 `5903ebfc..05b7c14d` 结论 `CHANGES_REQUESTED` 的全部阻断项 A1–A6 已在 PC-W11 修复并完成比例补验，A7–A9 按评审口径显式延后；待 Codex R2 复审通过，以及 PC-W10 实体手柄实机验收与阶段 B 实施） |
+| 状态 | **待实机验证（PC-W11 复审已收口）**（Codex 复审已对 `5903ebfc..7c9813f6` 输出 **`PASS_WITH_P2_P3`**，A1–A6 全部闭环、**Core 零阻断**；延后非阻断项 A7/A8 归入阶段 B 顺手处理，A9 暂留观察；待用户推送至 PC-W10 执行阶段 A 实体手柄实机验收与阶段 B 实施） |
 | 执行机器 | PC-W11（Windows 11 x64，无物理手柄，已安装 `Nefarius Virtual Gamepad Emulation Bus`） |
-| 已提交范围 | 首轮送审 `5903ebfc..05b7c14d`（代码终点 `6cb9a4ac`：`475294e4` 阶段 A 核心迁移、`9c35051d` 单测与可复用 ViGEm 端到端夹具、`6cb9a4ac` `scripts/update_sdl3.ps1` 与 `qkeymapper-sdl3-upgrade` 技能；文档终点 `05b7c14d` 初始交接卡）；本轮 R1 修复新增 `68e2f254`（A1–A6 代码/测试/脚本修复，新 `code_head`）及本交接文档校准提交（待 R2 复审） |
+| 已提交范围 | 首轮送审 `5903ebfc..05b7c14d`（代码终点 `6cb9a4ac`：`475294e4` 阶段 A 核心迁移、`9c35051d` 单测与可复用 ViGEm 端到端夹具、`6cb9a4ac` `scripts/update_sdl3.ps1` 与 `qkeymapper-sdl3-upgrade` 技能；文档终点 `05b7c14d` 初始交接卡）；R1 修复与复审收口 `05b7c14d..7c9813f6`（代码终点 `68e2f254` A1–A6 修复，文档终点 `7c9813f6` 证据校准，Codex `04_codex_recheck_r1.md` 结论 `PASS_WITH_P2_P3`）；随后补充本收口状态与 A7–A9 归属的纯文档交接提交 |
 | 已完成内容 | ① 锁定官方 SDL `3.4.22` VC SDK 至 `QKeyMapper/SDL3/` 并移除 `QJoysticks/`；② 第一方 `QKeyMapper/gamepad/`（主线程 SDL 生命周期、Worker 常驻 `PreciseTimer` `50/10/2ms` 轮询、`SDL_UpdateJoysticks` + `SDL_PeepEvents`、积压延后破坏性核对、双向状态机与低频设备核对、诊断统计）；③ 阶段 A 安全与稳定性修复（按 `(instanceId, sourceKind, subIndex)` 源粒度追踪按住与共享持有者、多设备独立轴状态、`pressedRealKeysListRemoveMultiInput` 剩余持有检查、禁用 `acceptVirtualGamepadInput` 时在 Worker 线程序即时释放黑名单虚拟设备输入、传感器纳秒转秒/异常时间戳保护与按 `instanceId` 隔离的 `std::unique_ptr<GamepadMotionRuntimeState>`）；④ 消除 Worker 跨线程读 GUI（含 Joy2Mouse/Key2Mouse 速度与轮询间隔纳入 `GamepadRuntimeConfig` 快照）、`F2` 按 `instanceId` 精确切换、MCP `quint32` 实例 ID 与 Demo 隔离；⑤ 可复用 `vigem_feeder.exe` + `--vigem-e2e` 真实驱动套件；⑥ `scripts/update_sdl3.ps1`（锁定目标白名单 + 防重解析点/junction + 同卷暂存 `[IO.Directory]::Move` 原子切换与回滚）与 `qkeymapper-sdl3-upgrade` 技能 |
 | 当前验证（PC-W11） | 全部非提权执行并绿灯（R1 修复后已按最终二进制重新绑定日志于 `out/logs_sdl3/r1_fix/`）：Qt6 普通 Release（0 警告，`edc86ea9`）、Qt6 诊断 Release（0 警告，`36847383`）、Qt 5.15.2 x64 Release（仅既定 `qtmain.lib LNK4099`，`776ade18`）、`QKeyMapperGamepadTest` Qt6 Release（`cec75521`）与 Qt6 ASan（`a53515ed`，PE 确认导入 `clang_rt.asan_dynamic-x86_64.dll`）无驱动单测（含 A1/A2/A3/A5 回归与 A6 实测桶扩容 `8 -> 512` + 2.6s 自校准）、真实 ViGEmBus 端到端（`RAWINPUT=0`、`RAWINPUT=1`、ASan `RAWINPUT=0` 全过，含 DS4 v1 运行中禁用即时释放与 DS4 v2 `sensorEvents=11~19` & `touchpadEvents=3`）、`scripts/update_sdl3.ps1` 9 项隔离安全/锁文件/事务回滚测试、受影响文件 Clang-Tidy + Clazy（本次改动 0 诊断）、第一方 Diff 空白/UTF-8 无 BOM/LF 卫生检查；复用未改动子系统的 `mcp_control`（4/4）与 `ibinput` / `sendinput_lifecycle` 检查 |
-| 未验证项（待 PC-W10） | ① 正式 `QKeyMapper.exe` GUI 启动、下拉列表刷新、映射启停与正常退出；② **飞智冰原狼 2**（Xbox 布局，同步核查历史 `gamecontrollerdb.txt` GUID `03000000b50400001324000000000000` 兼容表现与 DirectInput/XInput 识别）；③ **DS4 实体手柄**（有线 + 蓝牙、蓝牙冷连关闭陀螺仪/震动仅开 Touchpad2Mouse、Gyro2Mouse 基本响应、F2 按设备禁用/启用、电池电量档位、与其他 DirectInput 游戏共存）；④ 拖动主窗口阻塞 GUI 期间已连接手柄采样与热插拔表现、系统休眠恢复；⑤ **阶段 B**（GYRO/ACCEL 同 `sensor_timestamp` 配对、小数像素余量 `remX/remY` 与 DS4 实机手感对照）；⑥ 正式发版前 **Qt5 x86 构建** 与发布包核验；⑦ Codex R1 延后非阻断项 A7（`build_release.ps1` 仅在启用 `SDL_SUPPORTED` 时要求 `SDL3.dll` 及发布自检）、A8（设备元数据快照发布先于 `deviceUpdated` 信号与 `REMAPPED` 按住结算）、A9（`update_sdl3.ps1` OS/Subsystem 版本门禁自动/人工口径区分） |
+| 未验证项（待 PC-W10） | ① 正式 `QKeyMapper.exe` GUI 启动、下拉列表刷新、映射启停与正常退出；② **飞智冰原狼 2**（Xbox 布局，同步核查历史 `gamecontrollerdb.txt` GUID `03000000b50400001324000000000000` 兼容表现与 DirectInput/XInput 识别）；③ **DS4 实体手柄**（有线 + 蓝牙、蓝牙冷连关闭陀螺仪/震动仅开 Touchpad2Mouse、Gyro2Mouse 基本响应、F2 按设备禁用/启用、电池电量档位、与其他 DirectInput 游戏共存）；④ 拖动主窗口阻塞 GUI 期间已连接手柄采样与热插拔表现、系统休眠恢复；⑤ **阶段 B**（GYRO/ACCEL 同 `sensor_timestamp` 配对、小数像素余量 `remX/remY` 与 DS4 实机手感对照）；⑥ 正式发版前 **Qt5 x86 构建** 与发布包核验；⑦ Codex 首审延后非阻断项处置：已校正 **A7** 原义为 `QKeyMapper/tests/gamepad/test_gamepad.cpp` 场景 1 的 X360 防回灌测试以 `if (qkmX360.blacklisted)` 包裹关键检查（黑名单失效时可能跳过断言），与 **A8**（低频核对先发布完整设备快照再发 `deviceUpdated` 信号，以及 `REMAPPED`/玩家编号变化时按旧设备信息结算残留按住键）一并**归入阶段 B 顺手处理**；**A9**（`scripts/update_sdl3.ps1` OS/Subsystem 版本上调自动/人工门禁口径区分，P3）**暂留观察**，留待后续 SDL3 升级或维护技能文档时顺带理清 |
 | 明确豁免项 | ① **Nintendo Switch Pro / Joy-Con 真机验收**：用户 2026-12-14 明确授权批准跳过（无实体设备；发布说明仍须提示 `U1=B` 物理方位变化）；② **Windows 7 真机验收**：用户 2026-12-14 明确授权放弃（仅保留 PC-W11 已核实的 x64/x86 PE `OS/Subsystem 6.0` 及 11 项基础系统 DLL 静态理论核查） |
 | 权限与同步边界 | PC-W11 全程普通非提权（未动用 gsudo 启动正式 `QKeyMapper.exe`）；尚未 `git push`（由用户手工推送 `feat/sdl3-gamepad`）；本机日志仅留存在 PC-W11 忽略目录 `out/logs_sdl3/` 与 `out/static-analysis-sdl3-*/`，不随 Git 同步（原批日志、旧失败转储及临时夹具如需原件，应向 PC-W11 索取并确认留存情况） |
-| 下一步与完成标准 | 当前按 `post_review_action=pause_for_user` 暂停：在 PC-W11 完成 `68e2f254` 及本交接文档校准提交后，向 Codex 发起 R2 复审（修复起点 `05b7c14d`，代码终点 `68e2f254`）；待 R2 复审通过并由用户手工推送 `feat/sdl3-gamepad` 后，由 **PC-W10** 拉取分支、在本机重新构建 Qt6 普通/诊断 Release、先用 **飞智冰原狼 2 + DS4** 完成阶段 A 实机基线验收，再实施并验收 **阶段 B**，随后依据诊断统计决定是否开展阶段 C/D |
+| 下一步与完成标准 | Codex 复审（`5903ebfc..7c9813f6`）已以 **`PASS_WITH_P2_P3`** 收口且 Core 零阻断；当前暂停等待用户手动推送 `feat/sdl3-gamepad`。随后由 **PC-W10** 拉取分支、在本机重新构建 Qt6 普通/诊断 Release 并先复跑 `--vigem-e2e`，使用 **飞智冰原狼 2 + DS4** 完成阶段 A 实机基线验收，再推进并验收 **阶段 B**（含顺手闭环 A7/A8），最后依据诊断统计决定是否开展阶段 C/D |
 
 ---
 
@@ -125,7 +125,10 @@ PC-W10 同步 `feat/sdl3-gamepad` 分支后，按以下顺序推进（不要复�
 1. 在 `QkmGamepadManager` 中为每台设备维护待配对的 GYRO / ACCEL 缓存，优先按相同 `sensor_timestamp` 配对（兼容 SDL3 HIDAPI 先 GYRO 后 ACCEL 的发包顺序，保留有界兜底防无 ACCEL 卡死）。
 2. 在 `QKeyMapper_Worker::gyro2MouseMoveProc` 中按设备维护小数像素位移余量 `remX / remY`（启停/重启/断连/F2 时清零），避免高频采样下低速移动被 `int` 截断。
 3. 补齐阶段 B 自动化反例测试（先 GYRO 后 ACCEL 同时间戳配对、重复/倒退时间戳、微速累计位移不丢像素），并在 PC-W10 上用实体 DS4 对照慢速微调与高频移动手感。
-4. 正式合并/发布前，在具备 Qt5 x86 环境的机器上补齐 **Qt5 x86 构建**与 `scripts/release/build_release.ps1` 打包核验。
+4. **顺手闭环 Codex 首审延后非阻断项 A7 与 A8**（A9 暂留观察，待后续维护升级技能或下一次 SDL3 升级时处理）：
+   - **A7**：在 PC-W10 实跑 `--vigem-e2e`（`RAWINPUT=0/1`）确认 Win10 下 X360 QKM-PID 同样稳定识别 `blacklisted=1` 后，将 [test_gamepad.cpp](../../QKeyMapper/tests/gamepad/test_gamepad.cpp) 场景 1 的 `if (qkmX360.blacklisted)` 收紧为强制 `CHECK(qkmX360.blacklisted)` 断言。
+   - **A8**：在 [qkm_gamepad_manager.cpp](../../QKeyMapper/gamepad/qkm_gamepad_manager.cpp) 低频核对中改为先发布完整设备快照再发 `deviceUpdated` 信号（补直连观察者单测），并补齐 `REMAPPED`／玩家编号变化时按旧设备信息结算残留按住键的逻辑与虚拟手柄单测。
+5. 正式合并/发布前，在具备 Qt5 x86 环境的机器上补齐 **Qt5 x86 构建**与 `scripts/release/build_release.ps1` 打包核验。
 
 ---
 
