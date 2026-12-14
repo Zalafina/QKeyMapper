@@ -9,6 +9,7 @@
 | QKeyMapper MCP 控制与开发验证 | [开发计划](qkeymapper_mcp_control/qkeymapper_mcp_automation_plan_codex.md) |
 | QKeyMapper MCP Sidecar Rust 迁移 | [已结项的迁移记录](qkeymapper_mcp_control/qkeymapper_mcp_rust_migration_plan.md) |
 | QKeyMapper IbInputSimulator 输入方式 | [开发计划](ibinput-simulator/qkeymapper_ibinputsimulator_integration_plan.md) |
+| QKeyMapper SDL3 手柄子系统迁移与优化 | [开发计划](sdl3-gamepad/qkeymapper_sdl3_gamepad_migration_plan.md) |
 
 本表只提供导航；具体状态和下一步只在各任务主计划中维护。
 
