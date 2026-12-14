@@ -33,6 +33,31 @@ public:
         int skippedInvalidCount = 0;
     };
 
+    // Per-device GYRO/ACCEL same-sensor_timestamp pairer (handles SDL3 HIDAPI GYRO-before-ACCEL
+    // delivery while providing bounded fallback when ACCEL is absent or delayed).
+    struct SensorFramePairer
+    {
+        bool hasPendingGyro = false;
+        float pendingGyro[3] = {0.0f, 0.0f, 0.0f};
+        quint64 pendingGyroTimestampNs = 0;
+        int pendingGyroPollAge = 0;
+
+        bool hasLastAccel = false;
+        float lastAccel[3] = {0.0f, 0.0f, 0.0f};
+        quint64 lastAccelTimestampNs = 0;
+
+        quint64 lastEmittedTimestampNs = 0;
+
+        void reset();
+        int feedAccel(float ax, float ay, float az, quint64 timestampNs,
+                      QkmGamepadSensorEvent &outFrame);
+        int feedGyro(float gx, float gy, float gz, quint64 timestampNs,
+                     bool deviceHasAccel, const float fallbackAccel[3], bool hasFallbackAccel,
+                     QkmGamepadSensorEvent outFrames[2]);
+        bool flushIfAged(int maxPollAge, const float fallbackAccel[3], bool hasFallbackAccel,
+                         QkmGamepadSensorEvent &outFrame);
+    };
+
     explicit QkmGamepadManager(QObject *parent = Q_NULLPTR);
     ~QkmGamepadManager() override;
 
@@ -85,6 +110,7 @@ signals:
     void deviceAdded(const QkmGamepadDevice &device);
     void deviceRemoved(const QkmGamepadDevice &device);
     void deviceUpdated(const QkmGamepadDevice &device);
+    void deviceRemapped(const QkmGamepadDevice &device);
     void povEvent(const QkmGamepadPOVEvent &event);
     void axisEvent(const QkmGamepadAxisEvent &event);
     void buttonEvent(const QkmGamepadButtonEvent &event);
@@ -102,13 +128,18 @@ private:
         SDL_Gamepad *gamepad = Q_NULLPTR;       // Owned when non-null
         SDL_Joystick *rawJoystick = Q_NULLPTR;  // Owned ONLY when gamepad == nullptr
         QkmGamepadDevice info;
-        float lastAccel[3] = {0.0f, 0.0f, 0.0f};
-        bool hasLastAccel = false;
+        SensorFramePairer sensorPairer;
         bool sensorsActive = false;
+        bool rawLtInitProbed = false;
+        bool rawRtInitProbed = false;
     };
 
     static SDL_Joystick *activeJoystickHandle(const InternalDevice &dev);
     static void publishSnapshots(const QHash<quint32, InternalDevice> &devices);
+    static bool queryFallbackAccel(const InternalDevice &dev, float outAccel[3]);
+    static bool probeRawTriggerRestState(InternalDevice &dev);
+    void emitPairedSensorFrame(const InternalDevice &dev, QkmGamepadSensorEvent &frame);
+    void flushAgedPendingSensors();
 
     void pollInternal(bool callUpdateJoysticks);
     bool handleSdlEvent(const SDL_Event &event, bool &reconcileNeeded);

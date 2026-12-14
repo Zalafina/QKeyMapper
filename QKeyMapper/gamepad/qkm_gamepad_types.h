@@ -76,6 +76,8 @@ struct QkmGamepadDevice
     bool hasAccel = false;
     bool sensorDisabled = false;    // Per-device user toggle (F2)
     bool blacklisted = false;       // Known ViGEm virtual gamepad blacklist match
+    bool rawLtRestNearZero = false; // Raw SDL_Joystick axis 4 rests near 0.0 (not -1.0)
+    bool rawRtRestNearZero = false; // Raw SDL_Joystick axis 5 rests near 0.0 (not -1.0)
 };
 
 struct QkmGamepadPOVEvent

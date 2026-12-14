@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <limits>
 #include <memory>
 
 #include "gamepad/qkm_gamepad_manager.h"
@@ -885,6 +886,499 @@ void testGamepadMappingDatabases()
     CHECK(SDL_WasInit(SDL_INIT_JOYSTICK | SDL_INIT_GAMEPAD) == 0);
 }
 
+void testStageBSensorPairingAndSubpixel()
+{
+    // 1. Pure SensorFramePairer state machine checks.
+    {
+        QkmGamepadManager::SensorFramePairer pairer;
+        QkmGamepadSensorEvent out[2];
+        QkmGamepadSensorEvent single;
+        const float zeroFallback[3] = {0.0f, 0.0f, 0.0f};
+        const float customFallback[3] = {0.1f, -0.98f, 0.2f};
+
+        // 1a. SDL3 HIDAPI default order: GYRO arrives before ACCEL with identical sensor_timestamp.
+        CHECK(pairer.feedGyro(10.0f, -20.0f, 30.0f, 1000000ULL, true, zeroFallback, false, out) == 0);
+        CHECK(pairer.hasPendingGyro);
+        CHECK(pairer.feedAccel(0.0f, -1.0f, 0.05f, 1000000ULL, single) == 1);
+        CHECK(!pairer.hasPendingGyro);
+        CHECK(single.timestampNs == 1000000ULL);
+        CHECK(std::fabs(single.gyroX - 10.0f) < 1e-5f);
+        CHECK(std::fabs(single.gyroY - (-20.0f)) < 1e-5f);
+        CHECK(std::fabs(single.gyroZ - 30.0f) < 1e-5f);
+        CHECK(std::fabs(single.accelX - 0.0f) < 1e-5f);
+        CHECK(std::fabs(single.accelY - (-1.0f)) < 1e-5f);
+        CHECK(std::fabs(single.accelZ - 0.05f) < 1e-5f);
+
+        // 1b. Reverse order: ACCEL arrives before GYRO with identical sensor_timestamp.
+        CHECK(pairer.feedAccel(0.25f, -0.95f, 0.1f, 2000000ULL, single) == 0);
+        CHECK(pairer.feedGyro(15.0f, 5.0f, -8.0f, 2000000ULL, true, zeroFallback, false, out) == 1);
+        CHECK(!pairer.hasPendingGyro);
+        CHECK(out[0].timestampNs == 2000000ULL);
+        CHECK(std::fabs(out[0].gyroX - 15.0f) < 1e-5f);
+        CHECK(std::fabs(out[0].accelX - 0.25f) < 1e-5f);
+        CHECK(std::fabs(out[0].accelY - (-0.95f)) < 1e-5f);
+
+        // 1c. ACCEL already ahead of GYRO timestamp: emit immediately without stalling.
+        CHECK(pairer.feedAccel(0.3f, -0.9f, 0.0f, 3005000ULL, single) == 0);
+        CHECK(pairer.feedGyro(1.0f, 2.0f, 3.0f, 3000000ULL, true, zeroFallback, false, out) == 1);
+        CHECK(!pairer.hasPendingGyro);
+        CHECK(out[0].timestampNs == 3000000ULL);
+        CHECK(std::fabs(out[0].accelX - 0.3f) < 1e-5f);
+
+        // 1d. Missing ACCEL bounded fallback: newer GYRO flushes older pending GYRO,
+        //     and flushIfAged(1) holds across 1 poll boundary then flushes on poll 2.
+        CHECK(pairer.feedGyro(4.0f, 5.0f, 6.0f, 4000000ULL, true, zeroFallback, false, out) == 0);
+        CHECK(pairer.hasPendingGyro);
+        CHECK(pairer.feedGyro(7.0f, 8.0f, 9.0f, 4004000ULL, true, zeroFallback, false, out) == 1);
+        CHECK(out[0].timestampNs == 4000000ULL);
+        CHECK(std::fabs(out[0].gyroX - 4.0f) < 1e-5f);
+        CHECK(std::fabs(out[0].accelX - 0.3f) < 1e-5f); // Last known ACCEL
+        CHECK(pairer.hasPendingGyro);
+        CHECK(pairer.pendingGyroTimestampNs == 4004000ULL);
+
+        CHECK(!pairer.flushIfAged(1, zeroFallback, false, single)); // Age 0 -> 1 (survives batch split)
+        CHECK(pairer.hasPendingGyro);
+        CHECK(pairer.flushIfAged(1, zeroFallback, false, single));  // Age 1 >= 1 -> flushed
+        CHECK(!pairer.hasPendingGyro);
+        CHECK(single.timestampNs == 4004000ULL);
+        CHECK(std::fabs(single.gyroX - 7.0f) < 1e-5f);
+        CHECK(std::fabs(single.accelX - 0.3f) < 1e-5f);
+
+        // 1e. ACCEL skipping timestamp: flushes older pending GYRO with PREVIOUS ACCEL before updating lastAccel.
+        CHECK(pairer.feedGyro(11.0f, 12.0f, 13.0f, 5000000ULL, true, zeroFallback, false, out) == 0);
+        CHECK(pairer.feedAccel(-0.4f, -0.8f, 0.2f, 5004000ULL, single) == 1);
+        CHECK(single.timestampNs == 5000000ULL);
+        CHECK(std::fabs(single.accelX - 0.3f) < 1e-5f); // Old accel, not future -0.4
+        CHECK(pairer.feedGyro(14.0f, 15.0f, 16.0f, 5004000ULL, true, zeroFallback, false, out) == 1);
+        CHECK(out[0].timestampNs == 5004000ULL);
+        CHECK(std::fabs(out[0].accelX - (-0.4f)) < 1e-5f);
+
+        // 1f. Zero, duplicate, and backward timestamps ignored safely.
+        CHECK(pairer.feedGyro(1.0f, 1.0f, 1.0f, 0ULL, true, zeroFallback, false, out) == 0);
+        CHECK(pairer.feedGyro(1.0f, 1.0f, 1.0f, 5004000ULL, true, zeroFallback, false, out) == 0);
+        CHECK(pairer.feedGyro(1.0f, 1.0f, 1.0f, 5003000ULL, true, zeroFallback, false, out) == 0);
+        CHECK(pairer.feedAccel(9.0f, 9.0f, 9.0f, 0ULL, single) == 0);
+        CHECK(pairer.feedAccel(9.0f, 9.0f, 9.0f, 4000000ULL, single) == 0);
+        CHECK(std::fabs(pairer.lastAccel[0] - (-0.4f)) < 1e-5f);
+
+        // 1g. Reset clears state; fallback accel is used when no ACCEL event has arrived yet.
+        pairer.reset();
+        CHECK(!pairer.hasPendingGyro && !pairer.hasLastAccel && pairer.lastEmittedTimestampNs == 0);
+        CHECK(pairer.feedGyro(2.0f, 3.0f, 4.0f, 100000ULL, true, customFallback, true, out) == 0);
+        CHECK(!pairer.flushIfAged(1, customFallback, true, single));
+        CHECK(pairer.flushIfAged(1, customFallback, true, single));
+        CHECK(single.timestampNs == 100000ULL);
+        CHECK(std::fabs(single.accelX - 0.1f) < 1e-5f);
+        CHECK(std::fabs(single.accelY - (-0.98f)) < 1e-5f);
+
+        // 1h. Gyro-only device (deviceHasAccel == false) emits immediately with zero accel.
+        pairer.reset();
+        CHECK(pairer.feedGyro(20.0f, -10.0f, 5.0f, 200000ULL, false, customFallback, true, out) == 1);
+        CHECK(!pairer.hasPendingGyro);
+        CHECK(out[0].timestampNs == 200000ULL);
+        CHECK(std::fabs(out[0].accelX) < 1e-6f && std::fabs(out[0].accelY) < 1e-6f && std::fabs(out[0].accelZ) < 1e-6f);
+    }
+
+    // 2. Live QkmGamepadManager sensor pairing via SDL3 virtual gamepad with GYRO + ACCEL.
+    {
+        CHECK(QkmGamepadManager::initializeSdlOnMainThread());
+        {
+            QkmGamepadManager manager;
+            QList<QkmGamepadSensorEvent> sensorEvents;
+            QObject::connect(&manager, &QkmGamepadManager::sensorEvent, &manager,
+                             [&](const QkmGamepadSensorEvent &e) { sensorEvents.append(e); },
+                             Qt::DirectConnection);
+
+            SDL_VirtualJoystickSensorDesc sensorDescs[2]{};
+            sensorDescs[0].type = SDL_SENSOR_GYRO;
+            sensorDescs[0].rate = 250.0f;
+            sensorDescs[1].type = SDL_SENSOR_ACCEL;
+            sensorDescs[1].rate = 250.0f;
+
+            SDL_VirtualJoystickDesc desc{};
+            SDL_INIT_INTERFACE(&desc);
+            desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+            desc.vendor_id = 0x1234;
+            desc.product_id = 0x5679;
+            desc.naxes = 6;
+            desc.nbuttons = 11;
+            desc.nsensors = 2;
+            desc.sensors = sensorDescs;
+            desc.name = "QkmTestStageBSensorGamepad";
+
+            const SDL_JoystickID vid = SDL_AttachVirtualJoystick(&desc);
+            CHECK(vid != 0);
+            manager.pollNow();
+            manager.setSensorsEnabled(true);
+            sensorEvents.clear();
+
+            auto pushSensor = [&](SDL_SensorType type, Uint64 tsNs, float x, float y, float z) {
+                SDL_Event ev{};
+                ev.type = SDL_EVENT_GAMEPAD_SENSOR_UPDATE;
+                ev.gsensor.which = vid;
+                ev.gsensor.sensor = type;
+                ev.gsensor.sensor_timestamp = tsNs;
+                ev.gsensor.data[0] = x;
+                ev.gsensor.data[1] = y;
+                ev.gsensor.data[2] = z;
+                CHECK(SDL_PushEvent(&ev));
+            };
+
+            // Same-timestamp GYRO first then ACCEL -> single paired frame in the same poll.
+            pushSensor(SDL_SENSOR_GYRO, 100000000ULL, 1.0f, -0.5f, 0.25f);
+            pushSensor(SDL_SENSOR_ACCEL, 100000000ULL, 0.0f, -SDL_STANDARD_GRAVITY, 0.0f);
+            manager.pollNow();
+            CHECK(sensorEvents.size() == 1);
+            if (sensorEvents.size() == 1) {
+                CHECK(sensorEvents.at(0).timestampNs == 100000000ULL);
+                CHECK(std::fabs(sensorEvents.at(0).gyroX - 57.29578f) < 0.01f);
+                CHECK(std::fabs(sensorEvents.at(0).accelY - (-1.0f)) < 0.001f);
+            }
+
+            // Missing ACCEL -> held on poll 1, flushed with previous ACCEL on poll 2.
+            sensorEvents.clear();
+            pushSensor(SDL_SENSOR_GYRO, 104000000ULL, 0.5f, 0.0f, 0.0f);
+            manager.pollNow();
+            CHECK(sensorEvents.isEmpty());
+            manager.pollNow();
+            CHECK(sensorEvents.size() == 1);
+            if (sensorEvents.size() == 1) {
+                CHECK(sensorEvents.at(0).timestampNs == 104000000ULL);
+                CHECK(std::fabs(sensorEvents.at(0).accelY - (-1.0f)) < 0.001f);
+            }
+
+            CHECK(SDL_DetachVirtualJoystick(vid));
+            manager.pollNow();
+            manager.stopAndCloseAll();
+        }
+        QkmGamepadManager::shutdownSdlOnMainThread();
+        CHECK(!QkmGamepadManager::isSdlInitialized());
+    }
+
+    // 3. Subpixel remainder accumulator (slow micro-aiming & reversal & NaN/Inf safety).
+    {
+        float remX = 0.0f;
+        float remY = 0.0f;
+        int sumX = 0;
+        int sumY = 0;
+        int maxStepX = 0;
+        int maxStepY = 0;
+        for (int i = 0; i < 100; ++i) {
+            int dx = 0;
+            int dy = 0;
+            QKeyMapper_Worker::accumulateSubpixelDelta(0.25f, -0.30f, remX, remY, dx, dy);
+            sumX += dx;
+            sumY += dy;
+            maxStepX = qMax(maxStepX, std::abs(dx));
+            maxStepY = qMax(maxStepY, std::abs(dy));
+        }
+        CHECK(sumX == 25);
+        CHECK(sumY == -30);
+        CHECK(maxStepX == 1);
+        CHECK(maxStepY == 1);
+        CHECK(std::fabs(remX) < 1e-4f);
+        CHECK(std::fabs(remY) < 1e-4f);
+
+        // Direction reversal conserves fractional movement without overshooting.
+        remX = 0.0f;
+        remY = 0.0f;
+        int dx = 0;
+        int dy = 0;
+        QKeyMapper_Worker::accumulateSubpixelDelta(0.4f, 0.0f, remX, remY, dx, dy);
+        CHECK(dx == 0 && std::fabs(remX - 0.4f) < 1e-5f);
+        QKeyMapper_Worker::accumulateSubpixelDelta(0.4f, 0.0f, remX, remY, dx, dy);
+        CHECK(dx == 0 && std::fabs(remX - 0.8f) < 1e-5f);
+        QKeyMapper_Worker::accumulateSubpixelDelta(-0.5f, 0.0f, remX, remY, dx, dy);
+        CHECK(dx == 0 && std::fabs(remX - 0.3f) < 1e-5f);
+        QKeyMapper_Worker::accumulateSubpixelDelta(-0.5f, 0.0f, remX, remY, dx, dy);
+        CHECK(dx == 0 && std::fabs(remX - (-0.2f)) < 1e-5f);
+        QKeyMapper_Worker::accumulateSubpixelDelta(-0.9f, 0.0f, remX, remY, dx, dy);
+        CHECK(dx == -1 && std::fabs(remX - (-0.1f)) < 1e-5f);
+
+        // NaN / Inf inputs must safely zero delta & remainder without poisoning future calls.
+        const float nanVal = std::numeric_limits<float>::quiet_NaN();
+        const float infVal = std::numeric_limits<float>::infinity();
+        remX = 0.6f;
+        remY = -0.6f;
+        QKeyMapper_Worker::accumulateSubpixelDelta(nanVal, infVal, remX, remY, dx, dy);
+        CHECK(dx == 0 && dy == 0 && remX == 0.0f && remY == 0.0f);
+        QKeyMapper_Worker::accumulateSubpixelDelta(1.25f, -1.75f, remX, remY, dx, dy);
+        CHECK(dx == 1 && dy == -1 && std::fabs(remX - 0.25f) < 1e-5f && std::fabs(remY - (-0.75f)) < 1e-5f);
+    }
+}
+
+void testA8ReconcileSnapshotAndRemapAndRawTriggerBF2()
+{
+    QKeyMapper_Worker *worker = QKeyMapper_Worker::getInstance();
+    QKeyMapper_Worker::GamepadRuntimeConfig cfg;
+    cfg.ltReleaseThreshold = 20;
+    cfg.ltLightPressThreshold = 30;
+    cfg.ltPressThreshold = 80;
+    cfg.rtReleaseThreshold = 20;
+    cfg.rtLightPressThreshold = 30;
+    cfg.rtPressThreshold = 80;
+    worker->updateGamepadRuntimeConfig(cfg);
+
+    // 1. A8 worker checks: onJoystickRemapped & onJoystickUpdated(playerIndex change) settle held keys cleanly.
+    {
+        QkmGamepadDevice devP0;
+        devP0.instanceId = 4101;
+        devP0.playerIndex = 0;
+        devP0.name = QStringLiteral("A8 Test Controller");
+        devP0.isGamepad = true;
+        devP0.numAxes = 6;
+        devP0.numButtons = 11;
+        worker->onJoystickAdded(devP0);
+
+        QkmGamepadButtonEvent downA;
+        downA.device = devP0;
+        downA.eventType = GameControllerEvent;
+        downA.button = 0;
+        downA.pressed = true;
+        worker->onJoystickButtonEvent(downA);
+        CHECK(QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key1(A/\u00D7)@0")));
+
+        // Remap settles held button before adopting the updated metadata.
+        worker->onJoystickRemapped(devP0);
+        CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key1(A/\u00D7)@0")));
+
+        // Press again under P0, then switch playerIndex 0 -> 1 via onJoystickUpdated:
+        // old P0 key must release cleanly without dangling-reference UB.
+        worker->onJoystickButtonEvent(downA);
+        CHECK(QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key1(A/\u00D7)@0")));
+
+        QkmGamepadDevice devP1 = devP0;
+        devP1.playerIndex = 1;
+        worker->onJoystickUpdated(devP1);
+        CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key1(A/\u00D7)@0")));
+
+        downA.device = devP1;
+        worker->onJoystickButtonEvent(downA);
+        CHECK(QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key1(A/\u00D7)@1")));
+
+        worker->onJoystickRemoved(devP1);
+        CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key1(A/\u00D7)@1")));
+    }
+
+    // 2. A8 manager check: reconcileDevicesNow publishes updated snapshot BEFORE emitting deviceUpdated().
+    {
+        CHECK(QkmGamepadManager::initializeSdlOnMainThread());
+        {
+            QkmGamepadManager manager;
+            SDL_VirtualJoystickDesc desc{};
+            SDL_INIT_INTERFACE(&desc);
+            desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+            desc.vendor_id = 0x1234;
+            desc.product_id = 0x567A;
+            desc.naxes = 6;
+            desc.nbuttons = 11;
+            desc.name = "QkmTestA8ReconcileGamepad";
+
+            const SDL_JoystickID vid = SDL_AttachVirtualJoystick(&desc);
+            const quint32 vidU32 = static_cast<quint32>(vid);
+            CHECK(vid != 0);
+            manager.pollNow();
+
+            int observedUpdates = 0;
+            int snapshotPlayerInSlot = -999;
+            const QMetaObject::Connection cUpd = QObject::connect(
+                &manager, &QkmGamepadManager::deviceUpdated, &manager,
+                [&](const QkmGamepadDevice &updated) {
+                    if (updated.instanceId == vidU32) {
+                        ++observedUpdates;
+                        const QList<QkmGamepadDevice> snaps = QkmGamepadManager::deviceSnapshots();
+                        for (const QkmGamepadDevice &s : snaps) {
+                            if (s.instanceId == vidU32) {
+                                snapshotPlayerInSlot = s.playerIndex;
+                                break;
+                            }
+                        }
+                    }
+                },
+                Qt::DirectConnection);
+
+            SDL_Gamepad *gp = SDL_GetGamepadFromID(vid);
+            CHECK(gp != nullptr);
+            if (gp != nullptr) {
+                const int origPlayer = SDL_GetGamepadPlayerIndex(gp);
+                const int newPlayer = (origPlayer == 3) ? 4 : 3;
+                CHECK(SDL_SetGamepadPlayerIndex(gp, newPlayer));
+                manager.reconcileDevicesNow();
+                CHECK(observedUpdates == 1);
+                CHECK(snapshotPlayerInSlot == newPlayer);
+            }
+
+            // Also verify SDL_EVENT_GAMEPAD_REMAPPED emits deviceRemapped after publishing snapshot.
+            int observedRemaps = 0;
+            const QMetaObject::Connection cRemap = QObject::connect(
+                &manager, &QkmGamepadManager::deviceRemapped, &manager,
+                [&](const QkmGamepadDevice &remapped) {
+                    if (remapped.instanceId == vidU32) {
+                        ++observedRemaps;
+                    }
+                },
+                Qt::DirectConnection);
+            SDL_Event remapEv{};
+            remapEv.type = SDL_EVENT_GAMEPAD_REMAPPED;
+            remapEv.gdevice.which = vid;
+            CHECK(SDL_PushEvent(&remapEv));
+            manager.pollNow();
+            CHECK(observedRemaps == 1);
+
+            QObject::disconnect(cRemap);
+            QObject::disconnect(cUpd);
+            CHECK(SDL_DetachVirtualJoystick(vid));
+            manager.pollNow();
+            manager.stopAndCloseAll();
+        }
+        QkmGamepadManager::shutdownSdlOnMainThread();
+        CHECK(!QkmGamepadManager::isSdlInitialized());
+    }
+
+    // 3. B-F2 worker checks: raw SDL_Joystick centered axes 4/5 do NOT stick LT_Light/RT_Light at rest,
+    //    while traditional -1..+1 raw triggers keep legacy behavior.
+    {
+        QkmGamepadDevice centeredRaw;
+        centeredRaw.instanceId = 4201;
+        centeredRaw.playerIndex = -1;
+        centeredRaw.name = QStringLiteral("Flydigi Direwolf2 RawSim");
+        centeredRaw.isGamepad = false;
+        centeredRaw.numAxes = 6;
+        centeredRaw.numButtons = 20;
+        centeredRaw.rawLtRestNearZero = true;
+        centeredRaw.rawRtRestNearZero = true;
+        worker->onJoystickAdded(centeredRaw);
+
+        auto sendRawAxis = [&](const QkmGamepadDevice &dev, int axis, qreal value) {
+            QkmGamepadAxisEvent ev;
+            ev.device = dev;
+            ev.eventType = JoystickEvent;
+            ev.axis = axis;
+            ev.value = value;
+            worker->onJoystickAxisEvent(ev);
+        };
+
+        // Resting near 0.0 (-512 / 32768 = -0.015625) must NOT press LT_Light or RT_Light.
+        sendRawAxis(centeredRaw, JOYSTICK_AXIS_LT_BUTTON, -0.015625);
+        sendRawAxis(centeredRaw, JOYSTICK_AXIS_RT_BUTTON, -0.015625);
+        sendRawAxis(centeredRaw, JOYSTICK_AXIS_LT_BUTTON, 0.0);
+        sendRawAxis(centeredRaw, JOYSTICK_AXIS_RT_BUTTON, 0.0);
+        {
+            const QStringList keys = QKeyMapper_Worker::getPressedRealKeysListSnapshot();
+            CHECK(!keys.contains(QStringLiteral("Joy-Key11(LT)_Light")));
+            CHECK(!keys.contains(QStringLiteral("Joy-Key11(LT)")));
+            CHECK(!keys.contains(QStringLiteral("Joy-Key12(RT)_Light")));
+            CHECK(!keys.contains(QStringLiteral("Joy-Key12(RT)")));
+        }
+
+        // Pulling toward +1.0 triggers Light then Heavy, then returning to 0.0 releases cleanly.
+        sendRawAxis(centeredRaw, JOYSTICK_AXIS_LT_BUTTON, 0.45);
+        CHECK(QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key11(LT)_Light")));
+        sendRawAxis(centeredRaw, JOYSTICK_AXIS_LT_BUTTON, 0.90);
+        {
+            const QStringList keys = QKeyMapper_Worker::getPressedRealKeysListSnapshot();
+            CHECK(!keys.contains(QStringLiteral("Joy-Key11(LT)_Light")));
+            CHECK(keys.contains(QStringLiteral("Joy-Key11(LT)")));
+        }
+        sendRawAxis(centeredRaw, JOYSTICK_AXIS_LT_BUTTON, 0.0);
+        {
+            const QStringList keys = QKeyMapper_Worker::getPressedRealKeysListSnapshot();
+            CHECK(!keys.contains(QStringLiteral("Joy-Key11(LT)_Light")));
+            CHECK(!keys.contains(QStringLiteral("Joy-Key11(LT)")));
+        }
+
+        // Unplug while holding centered raw RT heavy releases cleanly via 0.0 neutralization.
+        sendRawAxis(centeredRaw, JOYSTICK_AXIS_RT_BUTTON, 0.90);
+        CHECK(QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key12(RT)")));
+        worker->onJoystickRemoved(centeredRaw);
+        CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key12(RT)")));
+        CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key12(RT)_Light")));
+
+        // Counter-example: traditional -1.0-resting raw joystick keeps -1..+1 range.
+        QkmGamepadDevice legacyRaw;
+        legacyRaw.instanceId = 4202;
+        legacyRaw.playerIndex = -1;
+        legacyRaw.name = QStringLiteral("Legacy Raw Trigger Sim");
+        legacyRaw.isGamepad = false;
+        legacyRaw.numAxes = 6;
+        legacyRaw.numButtons = 12;
+        legacyRaw.rawLtRestNearZero = false;
+        legacyRaw.rawRtRestNearZero = false;
+        worker->onJoystickAdded(legacyRaw);
+
+        sendRawAxis(legacyRaw, JOYSTICK_AXIS_LT_BUTTON, -1.0);
+        CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key11(LT)_Light")));
+        sendRawAxis(legacyRaw, JOYSTICK_AXIS_LT_BUTTON, 0.0); // 50% of [-1, +1] -> Light
+        CHECK(QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key11(LT)_Light")));
+        worker->onJoystickRemoved(legacyRaw);
+        CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key11(LT)_Light")));
+    }
+
+    // 4. B-F2 SDL3 manager-level lazy initial-state probe on raw SDL_Joystick (DirectInput timing).
+    {
+        CHECK(QkmGamepadManager::initializeSdlOnMainThread());
+        {
+            QkmGamepadManager manager;
+            QList<QkmGamepadAxisEvent> axisEvents;
+            QObject::connect(&manager, &QkmGamepadManager::axisEvent, &manager,
+                             [&](const QkmGamepadAxisEvent &e) { axisEvents.append(e); },
+                             Qt::DirectConnection);
+
+            SDL_VirtualJoystickDesc rawCenteredDesc{};
+            SDL_INIT_INTERFACE(&rawCenteredDesc);
+            rawCenteredDesc.type = SDL_JOYSTICK_TYPE_FLIGHT_STICK;
+            rawCenteredDesc.vendor_id = 0x1234;
+            rawCenteredDesc.product_id = 0x567B;
+            rawCenteredDesc.naxes = 6;
+            rawCenteredDesc.nbuttons = 10;
+            rawCenteredDesc.name = "QkmTestRawCenteredAxis";
+
+            const SDL_JoystickID rawId = SDL_AttachVirtualJoystick(&rawCenteredDesc);
+            CHECK(rawId != 0);
+            manager.pollNow();
+
+            SDL_Joystick *rawJs = SDL_GetJoystickFromID(rawId);
+            CHECK(rawJs != nullptr);
+            CHECK(!SDL_IsGamepad(rawId));
+            if (rawJs != nullptr) {
+                // First update establishes SDL3 initial axis state = -512 (~ -0.0156), matching Direwolf 2 D-Input.
+                CHECK(SDL_SetJoystickVirtualAxis(rawJs, JOYSTICK_AXIS_LT_BUTTON, -512));
+                CHECK(SDL_SetJoystickVirtualAxis(rawJs, JOYSTICK_AXIS_RT_BUTTON, -32768));
+                manager.pollNow();
+
+                // Second update jitters axis 4 and axis 5 slightly -> lazy probe must mark LT centered, RT legacy.
+                axisEvents.clear();
+                CHECK(SDL_SetJoystickVirtualAxis(rawJs, JOYSTICK_AXIS_LT_BUTTON, -256));
+                CHECK(SDL_SetJoystickVirtualAxis(rawJs, JOYSTICK_AXIS_RT_BUTTON, -32000));
+                manager.pollNow();
+
+                bool sawLt = false;
+                bool sawRt = false;
+                for (const QkmGamepadAxisEvent &ev : std::as_const(axisEvents)) {
+                    if (ev.device.instanceId == static_cast<quint32>(rawId)) {
+                        if (ev.axis == JOYSTICK_AXIS_LT_BUTTON) {
+                            sawLt = true;
+                            CHECK(ev.device.rawLtRestNearZero);
+                            CHECK(!ev.device.rawRtRestNearZero);
+                        } else if (ev.axis == JOYSTICK_AXIS_RT_BUTTON) {
+                            sawRt = true;
+                            CHECK(!ev.device.rawRtRestNearZero);
+                        }
+                    }
+                }
+                CHECK(sawLt);
+                CHECK(sawRt);
+            }
+
+            CHECK(SDL_DetachVirtualJoystick(rawId));
+            manager.pollNow();
+            manager.stopAndCloseAll();
+        }
+        QkmGamepadManager::shutdownSdlOnMainThread();
+        CHECK(!QkmGamepadManager::isSdlInitialized());
+    }
+}
+
 bool waitForCondition(const std::function<bool()> &predicate, int timeoutMs)
 {
     QElapsedTimer timer;
@@ -1117,6 +1611,9 @@ void testViGEmRealDriverE2E(const QString &feederExePath, const QString &rawInpu
                         qkmX360.vendorId, qkmX360.productId, qPrintable(qkmX360.serial),
                         qkmX360.isGamepad ? 1 : 0, qkmX360.blacklisted ? 1 : 0);
             CHECK(qkmX360.isGamepad);
+            // A7: Both Win11 and Win10 verified SDL3 propagates ViGEm X360 QKM-PID (0x045E/0xABCD)
+            // under both RAWINPUT=0 and RAWINPUT=1, so blacklist recognition is mandatory.
+            CHECK(qkmX360.blacklisted);
             if (qkmX360.blacklisted) {
                 const QString keyA = formatLogicalGamepadKey(QStringLiteral("Joy-Key1(A/\u00D7)"), qkmX360.playerIndex);
                 CHECK(feeder.sendCommand(QStringLiteral("X360_REPORT x_qkm 0x1000 0 0 0 0 0 0")) == QStringLiteral("OK"));
@@ -1444,6 +1941,8 @@ int main(int argc, char *argv[])
     testRawJoystickPovAntiStuckAndMultiDevice();
     testSdl3VirtualGamepadAndBacklogAndAsan();
     testGamepadMappingDatabases();
+    testStageBSensorPairingAndSubpixel();
+    testA8ReconcileSnapshotAndRemapAndRawTriggerBF2();
 
     // Shut down worker input tasks while QApplication is still alive (mirrors main.cpp).
     QKeyMapper_Worker *worker = QKeyMapper_Worker::getInstance();

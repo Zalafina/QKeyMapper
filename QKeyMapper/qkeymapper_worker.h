@@ -1461,6 +1461,7 @@ public:
     GamepadRuntimeConfig gamepadRuntimeConfigSnapshot() const;
     size_t gamepadMotionStateBucketCount() const { return m_gamepadMotionStateMap.bucket_count(); }
     static bool computeSafeSensorDeltaSeconds(quint64 currentTimestampNs, quint64 &lastTimestampNsInOut, float &deltaSecondsOut);
+    static void accumulateSubpixelDelta(float moveX, float moveY, float &remX, float &remY, int &deltaX, int &deltaY);
 
 public slots:
     void threadStarted(void);
@@ -1494,6 +1495,7 @@ public slots:
     void onJoystickAdded(const QkmGamepadDevice &joystick_added);
     void onJoystickRemoved(const QkmGamepadDevice &joystick_removed);
     void onJoystickUpdated(const QkmGamepadDevice &joystick_updated);
+    void onJoystickRemapped(const QkmGamepadDevice &joystick_remapped);
     void onJoystickPOVEvent(const QkmGamepadPOVEvent &e);
     void onJoystickAxisEvent(const QkmGamepadAxisEvent &e);
     void onJoystickButtonEvent(const QkmGamepadButtonEvent &e);
@@ -1926,6 +1928,8 @@ private:
     struct GamepadMotionRuntimeState {
         GamepadMotion motion;
         quint64 lastTimestampNs = 0;
+        float remX = 0.0f;
+        float remY = 0.0f;
         bool initialized = false;
 
         GamepadMotionRuntimeState() = default;

@@ -27,8 +27,10 @@ constexpr qint64 kMaxPollBudgetUs = 4000;
 constexpr qint64 kReconcileIntervalMs = 500;
 constexpr qint64 kWallJumpReconcileThresholdMs = 2000;
 constexpr qint64 kMaxExternalMappingFileBytes = 4 * 1024 * 1024;
+constexpr int kMaxPendingGyroPollAge = 1;
 constexpr float kRadToDeg = 57.29577951308232f;
 constexpr float kAccelToGs = 1.0f / SDL_STANDARD_GRAVITY;
+constexpr qreal kRawCenteredTriggerMaxInitAbs = 0.5;
 
 #ifdef DEBUG_LOGOUT_ON
 constexpr size_t kPollIntervalSampleCapacity = 1024;
@@ -551,6 +553,211 @@ int QkmGamepadManager::computePollIntervalMs(bool hasEffectiveDevice, bool mappi
         : QKeyMapperConstants::GAMEPAD_POLL_INTERVAL_IDLE_MS;
 }
 
+void QkmGamepadManager::SensorFramePairer::reset()
+{
+    hasPendingGyro = false;
+    pendingGyro[0] = 0.0f;
+    pendingGyro[1] = 0.0f;
+    pendingGyro[2] = 0.0f;
+    pendingGyroTimestampNs = 0;
+    pendingGyroPollAge = 0;
+
+    hasLastAccel = false;
+    lastAccel[0] = 0.0f;
+    lastAccel[1] = 0.0f;
+    lastAccel[2] = 0.0f;
+    lastAccelTimestampNs = 0;
+
+    lastEmittedTimestampNs = 0;
+}
+
+int QkmGamepadManager::SensorFramePairer::feedAccel(
+    float ax, float ay, float az, quint64 timestampNs,
+    QkmGamepadSensorEvent &outFrame)
+{
+    if (timestampNs == 0) {
+        return 0;
+    }
+    if (hasLastAccel && timestampNs < lastAccelTimestampNs) {
+        // Ignore out-of-order / backward ACCEL sample so newer gravity reference is preserved.
+        return 0;
+    }
+
+    int emitted = 0;
+    if (hasPendingGyro) {
+        if (timestampNs == pendingGyroTimestampNs) {
+            // Exact same-timestamp match (SDL3 HIDAPI GYRO-first then ACCEL order).
+            outFrame.gyroX = pendingGyro[0];
+            outFrame.gyroY = pendingGyro[1];
+            outFrame.gyroZ = pendingGyro[2];
+            outFrame.accelX = ax;
+            outFrame.accelY = ay;
+            outFrame.accelZ = az;
+            outFrame.timestampNs = timestampNs;
+            outFrame.sensorType = QkmGamepadSensorType::Gyro;
+            lastEmittedTimestampNs = timestampNs;
+            hasPendingGyro = false;
+            pendingGyroTimestampNs = 0;
+            pendingGyroPollAge = 0;
+            emitted = 1;
+        } else if (timestampNs > pendingGyroTimestampNs) {
+            // A newer ACCEL arrived before any ACCEL matched the older pending GYRO:
+            // flush the older GYRO with the previous ACCEL before updating lastAccel.
+            outFrame.gyroX = pendingGyro[0];
+            outFrame.gyroY = pendingGyro[1];
+            outFrame.gyroZ = pendingGyro[2];
+            outFrame.accelX = hasLastAccel ? lastAccel[0] : 0.0f;
+            outFrame.accelY = hasLastAccel ? lastAccel[1] : 0.0f;
+            outFrame.accelZ = hasLastAccel ? lastAccel[2] : 0.0f;
+            outFrame.timestampNs = pendingGyroTimestampNs;
+            outFrame.sensorType = QkmGamepadSensorType::Gyro;
+            lastEmittedTimestampNs = pendingGyroTimestampNs;
+            hasPendingGyro = false;
+            pendingGyroTimestampNs = 0;
+            pendingGyroPollAge = 0;
+            emitted = 1;
+        }
+    }
+
+    lastAccel[0] = ax;
+    lastAccel[1] = ay;
+    lastAccel[2] = az;
+    lastAccelTimestampNs = timestampNs;
+    hasLastAccel = true;
+    return emitted;
+}
+
+int QkmGamepadManager::SensorFramePairer::feedGyro(
+    float gx, float gy, float gz, quint64 timestampNs,
+    bool deviceHasAccel, const float fallbackAccel[3], bool hasFallbackAccel,
+    QkmGamepadSensorEvent outFrames[2])
+{
+    if (timestampNs == 0) {
+        return 0;
+    }
+    if (lastEmittedTimestampNs != 0 && timestampNs <= lastEmittedTimestampNs) {
+        // Ignore duplicate or backward GYRO timestamps.
+        return 0;
+    }
+    if (hasPendingGyro && timestampNs <= pendingGyroTimestampNs) {
+        // Ignore duplicate or backward GYRO relative to pending sample.
+        return 0;
+    }
+
+    int emitted = 0;
+    const auto resolveFallbackAccel = [this, fallbackAccel, hasFallbackAccel](float out[3]) {
+        if (hasLastAccel) {
+            out[0] = lastAccel[0];
+            out[1] = lastAccel[1];
+            out[2] = lastAccel[2];
+        } else if (hasFallbackAccel && fallbackAccel != nullptr) {
+            out[0] = fallbackAccel[0];
+            out[1] = fallbackAccel[1];
+            out[2] = fallbackAccel[2];
+        } else {
+            out[0] = 0.0f;
+            out[1] = 0.0f;
+            out[2] = 0.0f;
+        }
+    };
+
+    // If an older GYRO was waiting for its ACCEL and a newer GYRO arrived, flush the older GYRO first.
+    if (hasPendingGyro) {
+        float acc[3] = {0.0f, 0.0f, 0.0f};
+        resolveFallbackAccel(acc);
+        outFrames[emitted].gyroX = pendingGyro[0];
+        outFrames[emitted].gyroY = pendingGyro[1];
+        outFrames[emitted].gyroZ = pendingGyro[2];
+        outFrames[emitted].accelX = acc[0];
+        outFrames[emitted].accelY = acc[1];
+        outFrames[emitted].accelZ = acc[2];
+        outFrames[emitted].timestampNs = pendingGyroTimestampNs;
+        outFrames[emitted].sensorType = QkmGamepadSensorType::Gyro;
+        lastEmittedTimestampNs = pendingGyroTimestampNs;
+        hasPendingGyro = false;
+        pendingGyroTimestampNs = 0;
+        pendingGyroPollAge = 0;
+        ++emitted;
+    }
+
+    if (!deviceHasAccel) {
+        outFrames[emitted].gyroX = gx;
+        outFrames[emitted].gyroY = gy;
+        outFrames[emitted].gyroZ = gz;
+        outFrames[emitted].accelX = 0.0f;
+        outFrames[emitted].accelY = 0.0f;
+        outFrames[emitted].accelZ = 0.0f;
+        outFrames[emitted].timestampNs = timestampNs;
+        outFrames[emitted].sensorType = QkmGamepadSensorType::Gyro;
+        lastEmittedTimestampNs = timestampNs;
+        ++emitted;
+        return emitted;
+    }
+
+    if (hasLastAccel && lastAccelTimestampNs >= timestampNs) {
+        // Exact same-timestamp match (ACCEL arrived before GYRO) or ACCEL already ahead:
+        // emit immediately with the latest ACCEL without stalling for an older ACCEL that cannot arrive.
+        outFrames[emitted].gyroX = gx;
+        outFrames[emitted].gyroY = gy;
+        outFrames[emitted].gyroZ = gz;
+        outFrames[emitted].accelX = lastAccel[0];
+        outFrames[emitted].accelY = lastAccel[1];
+        outFrames[emitted].accelZ = lastAccel[2];
+        outFrames[emitted].timestampNs = timestampNs;
+        outFrames[emitted].sensorType = QkmGamepadSensorType::Gyro;
+        lastEmittedTimestampNs = timestampNs;
+        ++emitted;
+        return emitted;
+    }
+
+    // Wait briefly for the matching ACCEL with identical sensor_timestamp (SDL3 HIDAPI order).
+    hasPendingGyro = true;
+    pendingGyro[0] = gx;
+    pendingGyro[1] = gy;
+    pendingGyro[2] = gz;
+    pendingGyroTimestampNs = timestampNs;
+    pendingGyroPollAge = 0;
+    return emitted;
+}
+
+bool QkmGamepadManager::SensorFramePairer::flushIfAged(
+    int maxPollAge, const float fallbackAccel[3], bool hasFallbackAccel,
+    QkmGamepadSensorEvent &outFrame)
+{
+    if (!hasPendingGyro) {
+        return false;
+    }
+    if (pendingGyroPollAge < maxPollAge) {
+        ++pendingGyroPollAge;
+        return false;
+    }
+
+    float acc[3] = {0.0f, 0.0f, 0.0f};
+    if (hasLastAccel) {
+        acc[0] = lastAccel[0];
+        acc[1] = lastAccel[1];
+        acc[2] = lastAccel[2];
+    } else if (hasFallbackAccel && fallbackAccel != nullptr) {
+        acc[0] = fallbackAccel[0];
+        acc[1] = fallbackAccel[1];
+        acc[2] = fallbackAccel[2];
+    }
+
+    outFrame.gyroX = pendingGyro[0];
+    outFrame.gyroY = pendingGyro[1];
+    outFrame.gyroZ = pendingGyro[2];
+    outFrame.accelX = acc[0];
+    outFrame.accelY = acc[1];
+    outFrame.accelZ = acc[2];
+    outFrame.timestampNs = pendingGyroTimestampNs;
+    outFrame.sensorType = QkmGamepadSensorType::Gyro;
+    lastEmittedTimestampNs = pendingGyroTimestampNs;
+    hasPendingGyro = false;
+    pendingGyroTimestampNs = 0;
+    pendingGyroPollAge = 0;
+    return true;
+}
+
 void QkmGamepadManager::setVirtualGamepadDetector(VirtualGamepadDetector detector)
 {
     m_virtualGamepadDetector = std::move(detector);
@@ -705,6 +912,7 @@ void QkmGamepadManager::reconcileDevicesNow()
     SDL_free(ids);
 
     bool snapshotChanged = false;
+    QList<QkmGamepadDevice> updatedDevices;
 
     // Remove devices that disappeared without a delivered REMOVED event.
     const QList<quint32> existingIds = m_devices.keys();
@@ -740,18 +948,28 @@ void QkmGamepadManager::reconcileDevicesNow()
                 dev.info.powerLevel = mapPowerLevel(static_cast<int>(connState), static_cast<int>(powerState), percent);
             }
 
+            const bool rawTriggerChanged = (!dev.info.isGamepad && (!dev.rawLtInitProbed || !dev.rawRtInitProbed))
+                ? probeRawTriggerRestState(dev)
+                : false;
+
             if (dev.info.playerIndex != oldPlayerIndex
                 || dev.info.powerLevel != oldPower
-                || dev.info.powerPercent != oldPercent) {
+                || dev.info.powerPercent != oldPercent
+                || rawTriggerChanged) {
                 snapshotChanged = true;
-                emit deviceUpdated(dev.info);
+                updatedDevices.append(dev.info);
             }
         }
     }
 
+    // A8: publish the complete updated snapshot before notifying direct observers via deviceUpdated().
     if (snapshotChanged) {
         publishSnapshots(m_devices);
         refreshAdaptivePollInterval();
+    }
+
+    for (const QkmGamepadDevice &updated : std::as_const(updatedDevices)) {
+        emit deviceUpdated(updated);
     }
 }
 
@@ -812,6 +1030,83 @@ void QkmGamepadManager::publishSnapshots(const QHash<quint32, InternalDevice> &d
 
     QMutexLocker locker(&snapshotMutex());
     snapshotStorage() = std::move(list);
+}
+
+bool QkmGamepadManager::queryFallbackAccel(const InternalDevice &dev, float outAccel[3])
+{
+    if (!dev.info.hasAccel || dev.gamepad == nullptr || outAccel == nullptr) {
+        return false;
+    }
+    float rawAccel[3] = {0.0f, 0.0f, 0.0f};
+    if (!SDL_GetGamepadSensorData(dev.gamepad, SDL_SENSOR_ACCEL, rawAccel, 3)) {
+        return false;
+    }
+    outAccel[0] = rawAccel[0] * kAccelToGs;
+    outAccel[1] = rawAccel[1] * kAccelToGs;
+    outAccel[2] = rawAccel[2] * kAccelToGs;
+    return true;
+}
+
+bool QkmGamepadManager::probeRawTriggerRestState(InternalDevice &dev)
+{
+    if (dev.gamepad != nullptr || dev.rawJoystick == nullptr) {
+        return false;
+    }
+
+    bool changed = false;
+    Sint16 initVal = 0;
+    if (!dev.rawLtInitProbed
+        && dev.info.numAxes > QKeyMapperConstants::JOYSTICK_AXIS_LT_BUTTON
+        && SDL_GetJoystickAxisInitialState(
+            dev.rawJoystick, QKeyMapperConstants::JOYSTICK_AXIS_LT_BUTTON, &initVal)) {
+        dev.rawLtInitProbed = true;
+        const bool centered = (std::fabs(normalizeAxisValue(initVal)) < kRawCenteredTriggerMaxInitAbs);
+        if (dev.info.rawLtRestNearZero != centered) {
+            dev.info.rawLtRestNearZero = centered;
+            changed = true;
+        }
+    }
+    if (!dev.rawRtInitProbed
+        && dev.info.numAxes > QKeyMapperConstants::JOYSTICK_AXIS_RT_BUTTON
+        && SDL_GetJoystickAxisInitialState(
+            dev.rawJoystick, QKeyMapperConstants::JOYSTICK_AXIS_RT_BUTTON, &initVal)) {
+        dev.rawRtInitProbed = true;
+        const bool centered = (std::fabs(normalizeAxisValue(initVal)) < kRawCenteredTriggerMaxInitAbs);
+        if (dev.info.rawRtRestNearZero != centered) {
+            dev.info.rawRtRestNearZero = centered;
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+void QkmGamepadManager::emitPairedSensorFrame(const InternalDevice &dev, QkmGamepadSensorEvent &frame)
+{
+    frame.device = dev.info;
+#ifdef DEBUG_LOGOUT_ON
+    ++m_diagStats.sensorSampleCount;
+#endif
+    emit sensorEvent(frame);
+}
+
+void QkmGamepadManager::flushAgedPendingSensors()
+{
+    if (!m_sensorsRequested) {
+        return;
+    }
+    for (auto it = m_devices.begin(); it != m_devices.end(); ++it) {
+        InternalDevice &dev = it.value();
+        if (!dev.info.isGamepad || dev.info.sensorDisabled || !dev.sensorPairer.hasPendingGyro) {
+            continue;
+        }
+        float fallbackAccel[3] = {0.0f, 0.0f, 0.0f};
+        const bool hasFallback = (!dev.sensorPairer.hasLastAccel)
+            && queryFallbackAccel(dev, fallbackAccel);
+        QkmGamepadSensorEvent flushed;
+        if (dev.sensorPairer.flushIfAged(kMaxPendingGyroPollAge, fallbackAccel, hasFallback, flushed)) {
+            emitPairedSensorFrame(dev, flushed);
+        }
+    }
 }
 
 void QkmGamepadManager::pollInternal(bool callUpdateJoysticks)
@@ -882,6 +1177,9 @@ void QkmGamepadManager::pollInternal(bool callUpdateJoysticks)
             break;
         }
     }
+
+    // Bounded fallback flush for any pending GYRO that did not receive a matching ACCEL.
+    flushAgedPendingSensors();
 
 #ifdef DEBUG_LOGOUT_ON
     const quint64 processUs = static_cast<quint64>(qMax<qint64>(0, processTimer.nsecsElapsed() / 1000));
@@ -1069,38 +1367,36 @@ bool QkmGamepadManager::handleSdlEvent(const SDL_Event &event, bool &reconcileNe
         }
 
         if (event.gsensor.sensor == SDL_SENSOR_ACCEL) {
-            dev.lastAccel[0] = event.gsensor.data[0] * kAccelToGs;
-            dev.lastAccel[1] = event.gsensor.data[1] * kAccelToGs;
-            dev.lastAccel[2] = event.gsensor.data[2] * kAccelToGs;
-            dev.hasLastAccel = true;
+            QkmGamepadSensorEvent paired;
+            const int emitted = dev.sensorPairer.feedAccel(
+                event.gsensor.data[0] * kAccelToGs,
+                event.gsensor.data[1] * kAccelToGs,
+                event.gsensor.data[2] * kAccelToGs,
+                static_cast<quint64>(event.gsensor.sensor_timestamp),
+                paired);
+            if (emitted > 0) {
+                emitPairedSensorFrame(dev, paired);
+            }
             return true;
         }
 
         if (event.gsensor.sensor == SDL_SENSOR_GYRO) {
-            if (!dev.hasLastAccel && dev.info.hasAccel && dev.gamepad != nullptr) {
-                float accelData[3] = {0.0f, 0.0f, 0.0f};
-                if (SDL_GetGamepadSensorData(dev.gamepad, SDL_SENSOR_ACCEL, accelData, 3)) {
-                    dev.lastAccel[0] = accelData[0] * kAccelToGs;
-                    dev.lastAccel[1] = accelData[1] * kAccelToGs;
-                    dev.lastAccel[2] = accelData[2] * kAccelToGs;
-                    dev.hasLastAccel = true;
-                }
+            float fallbackAccel[3] = {0.0f, 0.0f, 0.0f};
+            const bool hasFallback = (!dev.sensorPairer.hasLastAccel)
+                && queryFallbackAccel(dev, fallbackAccel);
+            QkmGamepadSensorEvent outFrames[2];
+            const int emitted = dev.sensorPairer.feedGyro(
+                event.gsensor.data[0] * kRadToDeg,
+                event.gsensor.data[1] * kRadToDeg,
+                event.gsensor.data[2] * kRadToDeg,
+                static_cast<quint64>(event.gsensor.sensor_timestamp),
+                dev.info.hasAccel,
+                fallbackAccel,
+                hasFallback,
+                outFrames);
+            for (int i = 0; i < emitted; ++i) {
+                emitPairedSensorFrame(dev, outFrames[i]);
             }
-
-            QkmGamepadSensorEvent out;
-            out.gyroX = event.gsensor.data[0] * kRadToDeg;
-            out.gyroY = event.gsensor.data[1] * kRadToDeg;
-            out.gyroZ = event.gsensor.data[2] * kRadToDeg;
-            out.accelX = dev.lastAccel[0];
-            out.accelY = dev.lastAccel[1];
-            out.accelZ = dev.lastAccel[2];
-            out.timestampNs = static_cast<quint64>(event.gsensor.sensor_timestamp);
-            out.sensorType = QkmGamepadSensorType::Gyro;
-            out.device = dev.info;
-#ifdef DEBUG_LOGOUT_ON
-            ++m_diagStats.sensorSampleCount;
-#endif
-            emit sensorEvent(out);
             return true;
         }
         return false;
@@ -1165,20 +1461,29 @@ bool QkmGamepadManager::handleSdlEvent(const SDL_Event &event, bool &reconcileNe
     case SDL_EVENT_JOYSTICK_AXIS_MOTION:
     {
         const quint32 instanceId = static_cast<quint32>(event.jaxis.which);
-        auto it = m_devices.constFind(instanceId);
-        if (it == m_devices.constEnd()) {
+        auto it = m_devices.find(instanceId);
+        if (it == m_devices.end()) {
             reconcileNeeded = true;
             return false;
         }
-        if (it.value().info.isGamepad) {
+        InternalDevice &dev = it.value();
+        if (dev.info.isGamepad) {
             return false;
         }
 
+        const int axis = static_cast<int>(event.jaxis.axis);
+        if ((axis == QKeyMapperConstants::JOYSTICK_AXIS_LT_BUTTON && !dev.rawLtInitProbed)
+            || (axis == QKeyMapperConstants::JOYSTICK_AXIS_RT_BUTTON && !dev.rawRtInitProbed)) {
+            if (probeRawTriggerRestState(dev)) {
+                publishSnapshots(m_devices);
+            }
+        }
+
         QkmGamepadAxisEvent out;
-        out.axis = static_cast<int>(event.jaxis.axis);
+        out.axis = axis;
         out.value = normalizeAxisValue(event.jaxis.value);
         out.eventType = JoystickEvent;
-        out.device = it.value().info;
+        out.device = dev.info;
         emit axisEvent(out);
         return true;
     }
@@ -1380,10 +1685,12 @@ void QkmGamepadManager::handleGamepadRemappedEvent(quint32 instanceId)
 
     InternalDevice &dev = it.value();
     const bool prevSensorDisabled = dev.info.sensorDisabled;
+    dev.sensorPairer.reset();
     populateDeviceMetadata(dev, instanceId);
     dev.info.sensorDisabled = prevSensorDisabled;
     applySensorState(dev);
     publishSnapshots(m_devices);
+    emit deviceRemapped(dev.info);
     emit deviceUpdated(dev.info);
 }
 
@@ -1441,9 +1748,18 @@ void QkmGamepadManager::populateDeviceMetadata(InternalDevice &dev, quint32 inst
     if (dev.gamepad != nullptr) {
         dev.info.hasGyro = SDL_GamepadHasSensor(dev.gamepad, SDL_SENSOR_GYRO);
         dev.info.hasAccel = SDL_GamepadHasSensor(dev.gamepad, SDL_SENSOR_ACCEL);
+        dev.info.rawLtRestNearZero = false;
+        dev.info.rawRtRestNearZero = false;
+        dev.rawLtInitProbed = false;
+        dev.rawRtInitProbed = false;
     } else {
         dev.info.hasGyro = false;
         dev.info.hasAccel = false;
+        dev.info.rawLtRestNearZero = false;
+        dev.info.rawRtRestNearZero = false;
+        dev.rawLtInitProbed = false;
+        dev.rawRtInitProbed = false;
+        probeRawTriggerRestState(dev);
     }
 
     bool isVirtual = false;
@@ -1462,7 +1778,7 @@ void QkmGamepadManager::applySensorState(InternalDevice &dev)
 {
     if (dev.gamepad == nullptr) {
         dev.sensorsActive = false;
-        dev.hasLastAccel = false;
+        dev.sensorPairer.reset();
         return;
     }
 
@@ -1476,7 +1792,7 @@ void QkmGamepadManager::applySensorState(InternalDevice &dev)
 
     dev.sensorsActive = shouldEnable;
     if (!shouldEnable) {
-        dev.hasLastAccel = false;
+        dev.sensorPairer.reset();
     }
 }
 

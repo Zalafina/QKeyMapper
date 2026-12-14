@@ -3243,7 +3243,6 @@ QKeyMapper::QKeyMapper(QWidget *parent) :
         qApp->installEventFilter(this);
     }
     ui->originalKeyRecordLineEdit->installEventFilter(this);
-    ui->gamepadSelectComboBox->view()->installEventFilter(this);
 
 #ifdef QT_DEBUG
     ui->pointDisplayLabel->setText("X:1100, Y:1200");
@@ -17133,17 +17132,15 @@ bool QKeyMapper::eventFilter(QObject *object, QEvent *event)
         }
     }
 
-    if (m_KeyMapStatus == KEYMAP_IDLE) {
-        if (event->type() == QEvent::KeyPress) {
+    if (m_KeyMapStatus == KEYMAP_IDLE && event->type() == QEvent::KeyPress) {
+        QAbstractItemView *view = ui->gamepadSelectComboBox->view();
+        if (view != Q_NULLPTR && view->isVisible() && object == view) {
             QKeyEvent *keyEvent = static_cast<QKeyEvent*>(event);
             if (keyEvent->key() == Qt::Key_F2) {
-                int highlightedRow = -1;
-                QAbstractItemView *view = ui->gamepadSelectComboBox->view();
-                if (view->isVisible()) {
-                    QModelIndex highlightedIndex = view->currentIndex();
+                if (!keyEvent->isAutoRepeat()) {
+                    const QModelIndex highlightedIndex = view->currentIndex();
                     if (highlightedIndex.isValid()) {
-                        highlightedRow = highlightedIndex.row();
-
+                        const int highlightedRow = highlightedIndex.row();
                         if (highlightedRow >= 1) {
                             const quint32 targetInstanceId = ui->gamepadSelectComboBox->itemData(highlightedRow, Qt::UserRole).toUInt();
                             if (targetInstanceId != JOYSTICK_INVALID_INSTANCE_ID) {
@@ -17152,6 +17149,7 @@ bool QKeyMapper::eventFilter(QObject *object, QEvent *event)
                         }
                     }
                 }
+                return true;
             }
         }
     }
