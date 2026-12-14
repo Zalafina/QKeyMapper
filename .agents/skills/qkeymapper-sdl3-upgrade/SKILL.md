@@ -94,7 +94,8 @@ description: 为 QKeyMapper 检查、评估并安全升级仓库锁定的 SDL3 V
 
 ---
 
-## 阶段 5：交付汇报与本地提交边界
+## 阶段 5：交付汇报、补缺映射库联动与本地提交边界
 
 1. 汇总升级前后版本、官方包 SHA-256、PE 导入变化、源码适配点、自动化验证证据与建议的实体手柄抽测项（如飞智冰原狼 2 / DS4）。
-2. 明确标明当前是否形成**独立提交切点**，**未经用户明确授权不执行 `git commit` 或 `git push`**；提交时建议使用独立聚焦 commit（如 `build(sdl3): upgrade SDL3 VC SDK from X.Y.Z to A.B.C`）。
+2. **补缺映射库同步提示（必做）**：新版 SDL3 内置映射表通常会新增部分手柄支持，可能导致 `QKeyMapper/gamepad/gamecontrollerdb_windows.txt` 中若干条目变为冗余，同时社区库也可能新增设备；完成本次 SDL3 升级汇报时，**必须明确提示用户是否需要立即运行 [qkeymapper-sdl3-dbupdate](../qkeymapper-sdl3-dbupdate/SKILL.md) 技能同步并重新去重 `SDL_GameControllerDB` Windows 补缺库**（未经确认不自动执行）。
+3. 明确标明当前是否形成**独立提交切点**，**未经用户明确授权不执行 `git commit` 或 `git push`**；提交时建议使用独立聚焦 commit（如 `build(sdl3): upgrade SDL3 VC SDK from X.Y.Z to A.B.C`）。

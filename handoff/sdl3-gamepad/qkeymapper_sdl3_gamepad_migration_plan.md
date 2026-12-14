@@ -33,7 +33,7 @@
 | **D2 事件模型与热插拔** | 主线程 `SDL_Init(SDL_INIT_GAMEPAD)` / `SDL_Quit()`（跳过 `configurationOnlyDemo()`）；Worker 线程仅执行 `SDL_UpdateJoysticks()` + `SDL_PeepEvents(64)`（严禁 `SDL_PumpEvents`/`SDL_PollEvent`/`SDL_WaitEvent`，显式设置 `SDL_HINT_AUTO_UPDATE_JOYSTICKS=0`），并保留 500ms + 异常/休眠跳变的 `SDL_GetJoysticks()` 低频设备核对（`NULL` 不误清空、`SDL_free` 释放） |
 | **D3 自适应轮询** | Worker 线程常驻 `QTimer(Qt::PreciseTimer)`：`50ms`（无有效设备）/ `10ms`（有设备未映射）/ `2ms`（映射已激活），仅目标周期变化时 `setInterval`；单轮处理上限 `512` 事件 / `4000us`，积压时异步续排空 |
 | **D4 传感器与 ViGEm** | 阶段 A 保持现有 ViGEm 逐事件提交并记录诊断基线；阶段 A 提前落地传感器纳秒转秒、异常时间戳保护与按 `instanceId` 隔离 `GamepadMotion`（堆分配禁止拷贝/移动）；Touchpad 统一 `ns → ms` |
-| **D5 映射库策略** | 默认使用 SDL3 内置映射，取消 `GenericMappings/Windows.txt` 伪 Gamepad 拼接，未知设备直接走原生 SDL3 raw joystick；确有实机验证需要的设备（如飞智冰原狼 2 若有需要）再定向补充映射 |
+| **D5 映射库策略** | 采用三层加载策略：① **SDL3 官方内置表**（最高可信基线）；② **内置社区补缺库**（同步 `mdqinc/SDL_GameControllerDB` Windows 段至 `QKeyMapper/gamepad/gamecontrollerdb_windows.txt` 并编入 `gamepad_db.qrc`，同步期与运行期双重差集去重、**只补缺不覆盖 SDL3 内置 GUID**，跳过 `xinput` 等驱动级通配条目）；③ **外部用户扩展文件**（`<程序目录>/gamepad/gamecontrollerdb.txt`，最高优先级，可新增也可覆盖，Release 包默认附带 `#` 注释示例模板并写明于中文离线使用手册）；仍取消 `GenericMappings/Windows.txt` 伪 Gamepad 拼接，未知设备走原生 SDL3 raw joystick；后续通过 [scripts/update_sdl3_gamecontrollerdb.ps1](../../scripts/update_sdl3_gamecontrollerdb.ps1) 与 [qkeymapper-sdl3-dbupdate](../../.agents/skills/qkeymapper-sdl3-dbupdate/SKILL.md) 独立同步，且 [qkeymapper-sdl3-upgrade](../../.agents/skills/qkeymapper-sdl3-upgrade/SKILL.md) 升级完成后强制提示是否联动同步 |
 | **D6 ID、电量与升级** | `SDL_JoystickID` 统一 `quint32`（`0` 无效），`playerIndex` 保留有符号 `int`（`-1` 无效）；电量适配 SDL3 XInput/RAWINPUT `10/40/70/100%` 档位；后续 SDL3 升级通过 [scripts/update_sdl3.ps1](../../scripts/update_sdl3.ps1) 与 [qkeymapper-sdl3-upgrade](../../.agents/skills/qkeymapper-sdl3-upgrade/SKILL.md) 标准化执行 |
 | **验证范围收敛** | 2026-12-14 用户明确批准：① 跳过 Switch Pro / Joy-Con 真机验证；② 放弃 Win7 真机验证；③ PC-W11 完成非提权自动化 + 真实 ViGEmBus 端到端验证，真实物理手柄验收在 PC-W10 上使用 **飞智冰原狼 2** 与 **DS4** 完成 |
 
@@ -134,5 +134,6 @@ PC-W10 同步 `feat/sdl3-gamepad` 分支后，按以下顺序推进（不要复�
 
 ## 6. 风险与升级维护入口
 
-- **SDL3 后续版本升级**：随时触发技能 [qkeymapper-sdl3-upgrade](../../.agents/skills/qkeymapper-sdl3-upgrade/SKILL.md)，搭配 [scripts/update_sdl3.ps1](../../scripts/update_sdl3.ps1) 进行官方版本研判、SHA-256 与 PE 依赖守卫及分层回归。
+- **SDL3 后续版本升级**：随时触发技能 [qkeymapper-sdl3-upgrade](../../.agents/skills/qkeymapper-sdl3-upgrade/SKILL.md)，搭配 [scripts/update_sdl3.ps1](../../scripts/update_sdl3.ps1) 进行官方版本研判、SHA-256 与 PE 依赖守卫及分层回归；升级完成后按提示按需联动 [qkeymapper-sdl3-dbupdate](../../.agents/skills/qkeymapper-sdl3-dbupdate/SKILL.md)。
+- **社区手柄补缺映射库同步**：随时触发技能 [qkeymapper-sdl3-dbupdate](../../.agents/skills/qkeymapper-sdl3-dbupdate/SKILL.md)，搭配 [scripts/update_sdl3_gamecontrollerdb.ps1](../../scripts/update_sdl3_gamecontrollerdb.ps1) 同步上游 `mdqinc/SDL_GameControllerDB` Windows 段并基于当前 `SDL3.dll` 精准去重（只补缺不覆盖 SDL3 内置表）。
 - **发布说明提醒（待合入发版时）**：须在 `README.md` / `README_en.md` 中明确提示 SDL3 升级及 `U1=B` 物理方位统一可能影响 Nintendo Switch Pro / Joy-Con 旧配置的 A/B、X/Y 映射。

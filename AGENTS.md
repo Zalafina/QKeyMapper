@@ -18,7 +18,8 @@ Shared repository constitution for **Codex**, **Claude Code** (`CLAUDE.md` impor
 | Offline Chinese HTML user manual | [qkeymapper-manual-update](.agents/skills/qkeymapper-manual-update/SKILL.md) | `readme/manual/` maintenance only (`readme/manual/build.py`) |
 | Chinese `README.md` release notes (+ EN sync) | [qkeymapper-release-notes](.agents/skills/qkeymapper-release-notes/SKILL.md) | Draft review first; two-stage scoped local commits only after approval |
 | English `README_en.md` sync | [qkeymapper-readme-en-sync](.agents/skills/qkeymapper-readme-en-sync/SKILL.md) | Draft review first; supports targeted Build/section sync |
-| SDL3 VC SDK upgrade & PE guard | [qkeymapper-sdl3-upgrade](.agents/skills/qkeymapper-sdl3-upgrade/SKILL.md) | Evaluate official releases first; apply via `scripts/update_sdl3.ps1` after approval |
+| SDL3 VC SDK upgrade & PE guard | [qkeymapper-sdl3-upgrade](.agents/skills/qkeymapper-sdl3-upgrade/SKILL.md) | Evaluate official releases first; apply via `scripts/update_sdl3.ps1` after approval; prompt for DB sync after upgrade |
+| SDL3 community gamepad DB sync | [qkeymapper-sdl3-dbupdate](.agents/skills/qkeymapper-sdl3-dbupdate/SKILL.md) | Sync `mdqinc/SDL_GameControllerDB` Windows supplemental mappings via `scripts/update_sdl3_gamecontrollerdb.ps1` without overriding SDL3 built-ins |
 | Cross-session / cross-PC handoff | [handoff/README.md](handoff/README.md) | Read canonical plan first; update progress & handoff card at verified checkpoints |
 | Pitfalls, verified patterns & lessons | [project-memory.md](.agents/context/project-memory.md) | Scan module invariants before editing; store QKeyMapper `self-improving-agent` lessons only in `.agents/context/lessons/` + `lessons/MEMORY.md` (never global `memory/`) |
 
