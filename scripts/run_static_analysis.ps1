@@ -50,7 +50,7 @@ $clazy = Resolve-Tool $ClazyPath $clazyCandidates "clazy-standalone.exe"
 
 $sourceRoot = Join-Path $repoRoot 'QKeyMapper'
 $vendorDirectories = @('GamepadMotion', 'Interception', 'ViGEm', 'FakerInput', 'libusb',
-    'QJoysticks', 'QSimpleUpdater', 'QHotkey', 'singleapp', 'orderedmap', 'win_lib', 'ahk_utils')
+    'SDL3', 'QSimpleUpdater', 'QHotkey', 'singleapp', 'orderedmap', 'win_lib', 'ahk_utils')
 $sourcePrefix = [IO.Path]::GetFullPath($sourceRoot).Replace('\', '/') + '/'
 $vendorPattern = '(?:' + (($vendorDirectories | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')'
 $headerFilter = [regex]::Escape($sourcePrefix).Replace('/', '[\\/]') + "(?!$vendorPattern[\\/]).*"
@@ -112,11 +112,8 @@ $compatibilityVersion = $msvcVersion -replace '^14\.', '19.'
 
 $clangVersion = (& $clangTidy --version 2>&1) -join [Environment]::NewLine
 $clazyVersion = (& $clazy --version 2>&1) -join [Environment]::NewLine
-$sdlEndianPath = Join-Path $sourceRoot 'QJoysticks\lib\SDL\include\SDL_endian.h'
-# Analysis only: Clang 22 supplies the builtin duplicated by this legacy SDL shim.
-$useSdlGuard = $clangVersion -match 'LLVM version 22\.' -and
-    $clazyVersion -match 'LLVM version 22\.' -and
-    (Get-Content -Raw -LiteralPath $sdlEndianPath) -match '(?s)#ifndef __PRFCHWINTRIN_H.*?static __inline__.*?_m_prefetch\('
+# SDL 3.4.22 guards _m_prefetch with !SDL_HAS_BUILTIN(_m_prefetch), so no legacy SDL2 guard is needed.
+$useSdlGuard = $false
 
 $testBuildDirectory = Join-Path $reportDirectory 'diagnostics-test-qmake'
 New-Item -ItemType Directory -Force -Path $testBuildDirectory | Out-Null
@@ -154,6 +151,26 @@ $lifecycleExitCode = $LASTEXITCODE
 $lifecycleOutput | Set-Content -LiteralPath (Join-Path $reportDirectory 'qmake-sendinput-lifecycle-test.txt') -Encoding utf8
 if ($lifecycleExitCode -ne 0) { throw 'Cannot generate SendInput lifecycle test compilation parameters.' }
 $targets += @{ Name = 'sendinput-lifecycle-test'; Makefile = (Join-Path $lifecycleBuildDirectory 'Makefile.Release') }
+$gamepadTestBuildDirectory = Join-Path $reportDirectory 'gamepad-test-qmake'
+New-Item -ItemType Directory -Force -Path $gamepadTestBuildDirectory | Out-Null
+$gamepadTestMakefile = Join-Path $gamepadTestBuildDirectory 'Makefile'
+$gamepadTestProject = Join-Path $sourceRoot 'tests\gamepad\gamepad_test.pro'
+$gamepadTestCommand = 'call "{0}" >nul && "{1}" -o "{2}" "{3}" -spec win32-msvc "CONFIG+=release" "CONFIG-=debug" "INCLUDEPATH+={4}"{5}' -f $vcvars, $qmake, $gamepadTestMakefile, $gamepadTestProject, $BuildDirectory, $lifecycleFlags
+$gamepadTestOutput = @(& $env:ComSpec /d /s /c $gamepadTestCommand 2>&1)
+$gamepadTestExitCode = $LASTEXITCODE
+$gamepadTestOutput | Set-Content -LiteralPath (Join-Path $reportDirectory 'qmake-gamepad-test.txt') -Encoding utf8
+if ($gamepadTestExitCode -ne 0) { throw 'Cannot generate gamepad test compilation parameters.' }
+$targets += @{ Name = 'gamepad-test'; Makefile = (Join-Path $gamepadTestBuildDirectory 'Makefile.Release') }
+$vigemFeederBuildDirectory = Join-Path $reportDirectory 'vigem-feeder-qmake'
+New-Item -ItemType Directory -Force -Path $vigemFeederBuildDirectory | Out-Null
+$vigemFeederMakefile = Join-Path $vigemFeederBuildDirectory 'Makefile'
+$vigemFeederProject = Join-Path $sourceRoot 'tests\gamepad\vigem_feeder.pro'
+$vigemFeederCommand = 'call "{0}" >nul && "{1}" -o "{2}" "{3}" -spec win32-msvc' -f $vcvars, $qmake, $vigemFeederMakefile, $vigemFeederProject
+$vigemFeederOutput = @(& $env:ComSpec /d /s /c $vigemFeederCommand 2>&1)
+$vigemFeederExitCode = $LASTEXITCODE
+$vigemFeederOutput | Set-Content -LiteralPath (Join-Path $reportDirectory 'qmake-vigem-feeder.txt') -Encoding utf8
+if ($vigemFeederExitCode -ne 0) { throw 'Cannot generate vigem-feeder compilation parameters.' }
+$targets += @{ Name = 'vigem-feeder'; Makefile = $vigemFeederMakefile }
 foreach ($mcpVariant in @(
     @{ Name = 'mcp-ipc-test'; Arguments = ''; Project = 'tests\mcp_ipc\mcp_ipc_test.pro'; Moc = 'test_mcp_ipc.moc' },
     @{ Name = 'mcp-ipc-fault-test'; Arguments = ' CONFIG+=mcp_fault_injection'; Project = 'tests\mcp_ipc\mcp_ipc_test.pro'; Moc = 'test_mcp_ipc.moc' },

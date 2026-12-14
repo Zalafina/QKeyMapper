@@ -17,7 +17,7 @@ function Assert-Analysis {
 $passTool = Join-Path $testDirectory 'pass.exe'
 $failTool = Join-Path $testDirectory 'fail.exe'
 $stubSource = Join-Path $testDirectory 'stub.c'
-$vendorPath = (Join-Path $repoRoot 'QKeyMapper\QJoysticks\vendor.h').Replace('\', '/')
+$vendorPath = (Join-Path $repoRoot 'QKeyMapper\SDL3\vendor.h').Replace('\', '/')
 $ownedPath = (Join-Path $repoRoot 'QKeyMapper\tests\diagnostics\diagnostics_test.cpp').Replace('\', '/')
 @'
 #include <stdio.h>
@@ -53,10 +53,11 @@ Assert-Analysis (@($worker.arguments | Where-Object { $_ -match '^-I[A-Z]:/.*/Qt
 $reporter = $db | Where-Object { $_.file -like '*crash_reporter.cpp' }
 Assert-Analysis ($reporter.arguments -contains '-D_MT' -and $reporter.arguments -notcontains '-D_DLL' -and $reporter.arguments -notcontains '-DQT_CORE_LIB') 'Native helper inherited main-target flags.'
 $sharedTargets = @($runs.Runs | Where-Object { $_.Source -like '*crash_client.cpp' } | ForEach-Object { $_.Target } | Sort-Object -Unique)
-Assert-Analysis ($sharedTargets.Count -eq 3 -and $sharedTargets -contains 'main' -and $sharedTargets -contains 'diagnostics-test' -and $sharedTargets -contains 'sendinput-lifecycle-test') 'Shared diagnostic source needs every target configuration.'
+Assert-Analysis ($sharedTargets.Count -eq 4 -and $sharedTargets -contains 'main' -and $sharedTargets -contains 'diagnostics-test' -and $sharedTargets -contains 'sendinput-lifecycle-test' -and $sharedTargets -contains 'gamepad-test') 'Shared diagnostic source needs every target configuration.'
 Assert-Analysis (@($runs.Runs | Where-Object { $_.Target -eq 'diagnostics-test' -and $_.Source -like '*diagnostics_test.cpp' }).Count -eq 1) 'Diagnostics test was omitted.'
 Assert-Analysis (@($runs.Runs | Where-Object { $_.Target -eq 'ui-scale-test' -and $_.Source -like '*qkm_ui_scale_test.cpp' }).Count -eq 1) 'UI scale test was omitted.'
 Assert-Analysis (@($runs.Runs | Where-Object { $_.Target -eq 'sendinput-lifecycle-test' -and $_.Source -like '*qkm_sendinput_lifecycle_test.cpp' }).Count -eq 1) 'SendInput lifecycle test was omitted.'
+Assert-Analysis (@($runs.Runs | Where-Object { $_.Target -eq 'gamepad-test' -and $_.Source -like '*test_gamepad.cpp' }).Count -eq 1) 'Gamepad test was omitted.'
 foreach ($mcpTarget in @('mcp-ipc-test', 'mcp-ipc-fault-test')) {
     $mcpRuns = @($runs.Runs | Where-Object { $_.Target -eq $mcpTarget })
     Assert-Analysis ($mcpRuns.Count -eq 9) 'MCP IPC sources need both production and test-hook configurations.'
