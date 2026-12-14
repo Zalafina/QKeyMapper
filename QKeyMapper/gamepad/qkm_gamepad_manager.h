@@ -126,7 +126,8 @@ private:
     struct RawTriggerAxisCalibration
     {
         bool probedInitial = false;
-        bool confirmedNegOne = false; // Observed <= -0.85 -> confirmed legacy -1..+1 range
+        bool confirmedNegOne = false; // Observed <= -0.85 before zero-rest confirmation -> confirmed legacy -1..+1
+        bool confirmedZero = false;   // Settled stably near 0.0 -> confirmed zero-centered (tolerates negative travel)
         bool restNearZero = false;
         qreal zeroSettleAnchor = 0.0;
         int zeroSettlePolls = 0;

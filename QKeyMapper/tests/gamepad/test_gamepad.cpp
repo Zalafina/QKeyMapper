@@ -1590,6 +1590,97 @@ void testA8ReconcileSnapshotAndRemapAndRawTriggerBF2()
                     manager.pollNow();
                 }
 
+                // B1-R: Confirmed zero-centered bi-directional raw axis (e.g. Direwolf 2 D-Input a4/a5 resting at -512)
+                //       deflected strongly negative (-30000) and returned to -512 or exact 0 must stay zero-centered
+                //       and never emit/stick Joy-Key11(LT) / Joy-Key12(RT) Light or Heavy before detach.
+                {
+                    SDL_VirtualJoystickDesc biDirDesc = rawCenteredDesc;
+                    biDirDesc.product_id = 0x567F;
+                    biDirDesc.name = "QkmTestB1RZeroCenteredNegTravel";
+                    const SDL_JoystickID bid = SDL_AttachVirtualJoystick(&biDirDesc);
+                    CHECK(bid != 0);
+                    manager.pollNow();
+                    SDL_Joystick *bjs = SDL_GetJoystickFromID(bid);
+                    CHECK(bjs != nullptr);
+                    if (bjs != nullptr) {
+                        // Establish stable resting state at -512 (~ -0.01563) on both axis 4 (LT) and axis 5 (RT).
+                        CHECK(SDL_SetJoystickVirtualAxis(bjs, JOYSTICK_AXIS_LT_BUTTON, -512));
+                        CHECK(SDL_SetJoystickVirtualAxis(bjs, JOYSTICK_AXIS_RT_BUTTON, -512));
+                        for (int p = 0; p < 4; ++p) {
+                            manager.pollNow();
+                        }
+                        QkmGamepadDevice snap;
+                        CHECK(findSnapshot(static_cast<quint32>(bid), snap)
+                              && snap.rawLtRestNearZero && snap.rawRtRestNearZero);
+
+                        // Deflect strongly negative (-30000 ~ -0.91556) across multiple polls (event + main poll),
+                        // then release back to -512 and poll 5 times.
+                        CHECK(SDL_SetJoystickVirtualAxis(bjs, JOYSTICK_AXIS_LT_BUTTON, -30000));
+                        CHECK(SDL_SetJoystickVirtualAxis(bjs, JOYSTICK_AXIS_RT_BUTTON, -30000));
+                        for (int p = 0; p < 3; ++p) {
+                            manager.pollNow();
+                        }
+                        CHECK(findSnapshot(static_cast<quint32>(bid), snap)
+                              && snap.rawLtRestNearZero && snap.rawRtRestNearZero);
+                        {
+                            const QStringList keys = QKeyMapper_Worker::getPressedRealKeysListSnapshot();
+                            CHECK(!keys.contains(QStringLiteral("Joy-Key11(LT)")));
+                            CHECK(!keys.contains(QStringLiteral("Joy-Key11(LT)_Light")));
+                            CHECK(!keys.contains(QStringLiteral("Joy-Key12(RT)")));
+                            CHECK(!keys.contains(QStringLiteral("Joy-Key12(RT)_Light")));
+                        }
+
+                        CHECK(SDL_SetJoystickVirtualAxis(bjs, JOYSTICK_AXIS_LT_BUTTON, -512));
+                        CHECK(SDL_SetJoystickVirtualAxis(bjs, JOYSTICK_AXIS_RT_BUTTON, -512));
+                        for (int p = 0; p < 5; ++p) {
+                            manager.pollNow();
+                        }
+                        CHECK(findSnapshot(static_cast<quint32>(bid), snap)
+                              && snap.rawLtRestNearZero && snap.rawRtRestNearZero);
+                        {
+                            const QStringList keys = QKeyMapper_Worker::getPressedRealKeysListSnapshot();
+                            CHECK(!keys.contains(QStringLiteral("Joy-Key11(LT)")));
+                            CHECK(!keys.contains(QStringLiteral("Joy-Key11(LT)_Light")));
+                            CHECK(!keys.contains(QStringLiteral("Joy-Key12(RT)")));
+                            CHECK(!keys.contains(QStringLiteral("Joy-Key12(RT)_Light")));
+                        }
+
+                        // Return to exact 0 must also emit neither Light nor Heavy.
+                        CHECK(SDL_SetJoystickVirtualAxis(bjs, JOYSTICK_AXIS_LT_BUTTON, 0));
+                        CHECK(SDL_SetJoystickVirtualAxis(bjs, JOYSTICK_AXIS_RT_BUTTON, 0));
+                        manager.pollNow();
+                        {
+                            const QStringList keys = QKeyMapper_Worker::getPressedRealKeysListSnapshot();
+                            CHECK(!keys.contains(QStringLiteral("Joy-Key11(LT)")));
+                            CHECK(!keys.contains(QStringLiteral("Joy-Key11(LT)_Light")));
+                            CHECK(!keys.contains(QStringLiteral("Joy-Key12(RT)")));
+                            CHECK(!keys.contains(QStringLiteral("Joy-Key12(RT)_Light")));
+                        }
+
+                        // Positive press (+0.90) on LT & RT -> Heavy and return to -512 -> clean release before detach.
+                        CHECK(SDL_SetJoystickVirtualAxis(bjs, JOYSTICK_AXIS_LT_BUTTON, 29490));
+                        CHECK(SDL_SetJoystickVirtualAxis(bjs, JOYSTICK_AXIS_RT_BUTTON, 29490));
+                        manager.pollNow();
+                        {
+                            const QStringList keys = QKeyMapper_Worker::getPressedRealKeysListSnapshot();
+                            CHECK(keys.contains(QStringLiteral("Joy-Key11(LT)")));
+                            CHECK(keys.contains(QStringLiteral("Joy-Key12(RT)")));
+                        }
+                        CHECK(SDL_SetJoystickVirtualAxis(bjs, JOYSTICK_AXIS_LT_BUTTON, -512));
+                        CHECK(SDL_SetJoystickVirtualAxis(bjs, JOYSTICK_AXIS_RT_BUTTON, -512));
+                        manager.pollNow();
+                        {
+                            const QStringList keys = QKeyMapper_Worker::getPressedRealKeysListSnapshot();
+                            CHECK(!keys.contains(QStringLiteral("Joy-Key11(LT)")));
+                            CHECK(!keys.contains(QStringLiteral("Joy-Key11(LT)_Light")));
+                            CHECK(!keys.contains(QStringLiteral("Joy-Key12(RT)")));
+                            CHECK(!keys.contains(QStringLiteral("Joy-Key12(RT)_Light")));
+                        }
+                    }
+                    CHECK(SDL_DetachVirtualJoystick(bid));
+                    manager.pollNow();
+                }
+
                 QObject::disconnect(cAdd);
                 QObject::disconnect(cRem);
                 QObject::disconnect(cUpd);

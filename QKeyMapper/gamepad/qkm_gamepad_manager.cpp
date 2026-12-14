@@ -1055,6 +1055,7 @@ void QkmGamepadManager::RawTriggerAxisCalibration::reset()
 {
     probedInitial = false;
     confirmedNegOne = false;
+    confirmedZero = false;
     restNearZero = false;
     zeroSettleAnchor = 0.0;
     zeroSettlePolls = 0;
@@ -1064,17 +1065,18 @@ bool QkmGamepadManager::RawTriggerAxisCalibration::observeInitial(qreal initVal)
 {
     const bool prevRestNearZero = restNearZero;
     probedInitial = true;
+    confirmedNegOne = false;
+    confirmedZero = false;
     zeroSettlePolls = 0;
     if (initVal <= kRawTriggerNegOneThreshold) {
         confirmedNegOne = true;
         restNearZero = false;
     } else if (std::fabs(initVal) <= kRawTriggerZeroRestBand) {
-        confirmedNegOne = false;
+        // Tentative zero-centered rest until settled across kRawTriggerZeroSettlePolls main polls.
         restNearZero = true;
         zeroSettleAnchor = initVal;
     } else {
         // Deflected initial value (e.g. plugged in pressed/held): keep legacy default until rest is observed.
-        confirmedNegOne = false;
         restNearZero = false;
     }
     return (restNearZero != prevRestNearZero);
@@ -1082,6 +1084,9 @@ bool QkmGamepadManager::RawTriggerAxisCalibration::observeInitial(qreal initVal)
 
 bool QkmGamepadManager::RawTriggerAxisCalibration::observeSample(qreal val)
 {
+    if (confirmedNegOne || confirmedZero) {
+        return false;
+    }
     if (val <= kRawTriggerNegOneThreshold) {
         confirmedNegOne = true;
         zeroSettlePolls = 0;
@@ -1099,7 +1104,7 @@ bool QkmGamepadManager::RawTriggerAxisCalibration::observeSample(qreal val)
 
 bool QkmGamepadManager::RawTriggerAxisCalibration::observePollTick(qreal currentVal)
 {
-    if (!probedInitial) {
+    if (!probedInitial || confirmedNegOne || confirmedZero) {
         return false;
     }
     if (currentVal <= kRawTriggerNegOneThreshold) {
@@ -1111,9 +1116,6 @@ bool QkmGamepadManager::RawTriggerAxisCalibration::observePollTick(qreal current
         }
         return false;
     }
-    if (confirmedNegOne || restNearZero) {
-        return false;
-    }
     if (std::fabs(currentVal) <= kRawTriggerZeroRestBand) {
         if (zeroSettlePolls == 0 || std::fabs(currentVal - zeroSettleAnchor) > kRawTriggerZeroSettleDelta) {
             zeroSettleAnchor = currentVal;
@@ -1121,8 +1123,12 @@ bool QkmGamepadManager::RawTriggerAxisCalibration::observePollTick(qreal current
         } else {
             ++zeroSettlePolls;
             if (zeroSettlePolls >= kRawTriggerZeroSettlePolls) {
-                restNearZero = true;
-                return true;
+                confirmedZero = true;
+                if (!restNearZero) {
+                    restNearZero = true;
+                    return true;
+                }
+                return false;
             }
         }
     } else {
@@ -1187,7 +1193,7 @@ void QkmGamepadManager::updateRawTriggerRestCalibration()
         }
 
         auto checkAxis = [&](int axis, RawTriggerAxisCalibration &cal, bool &infoFlag) {
-            if (dev.info.numAxes <= axis || !cal.probedInitial || cal.confirmedNegOne) {
+            if (dev.info.numAxes <= axis || !cal.probedInitial || cal.confirmedNegOne || cal.confirmedZero) {
                 return;
             }
             const qreal curVal = normalizeAxisValue(SDL_GetJoystickAxis(dev.rawJoystick, axis));
