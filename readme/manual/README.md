@@ -1,6 +1,6 @@
 # 中文使用手册维护说明
 
-当前手册：v1.3（正式版），核对日期 `2026-12-10`（软件仍显示 `v1.5.0.20261018`，源码核对基线 `c4b07508`，`v1.5.0.20261018 + IbInput + MCP`）。已完成全册优化 **Phase 1 ～ Phase 5** 并按用户授权分阶段生成聚焦本地 commit 及同步 [QKeyMapper使用手册.html](../QKeyMapper使用手册.html)（`2,050,239` 字节、`SHA256` 前 8 位 `F38C023E`，34 个 `<article>`、285 个唯一锚点、保留全部既有 240 个稳定 ID、57 处内嵌 PNG / 55 唯一、8 处内联 SVG、零外部依赖，不推送）。
+当前手册：v1.3（正式版），核对日期 `2026-12-14`（源码核对基线 `feat/sdl3-gamepad`，`v1.5.0.20261018 + IbInput + MCP + SDL3`）。本次配合 SDL3 手柄子系统迁移与社区补缺映射库同步，在 [chapters.html](chapters.html) 更新手柄/驱动/陀螺仪/排错章节的 SDL3 表述，新增 `#gamepad-custom-db`（`gamepad\gamecontrollerdb.txt` 外部自定义手柄映射扩展说明、三层加载优先级、操作步骤与升级备份提醒）并补充 `#faq-devices` 交叉链接；同步生成 [QKeyMapper使用手册.html](../QKeyMapper使用手册.html)（`2,053,994` 字节、`SHA256` 前 8 位 `7EEEC32B`，34 个 `<article>`、286 个唯一锚点、保留全部既有 285 个稳定 ID、57 处内嵌 PNG / 55 唯一、8 处内联 SVG、零外部依赖，与 `out/user_manual/release/QKeyMapper使用手册.html` 逐字节一致；本机未安装 `out/tools/playwright`，未执行无头浏览器离线遍历，未推送）。
 
 ## 全册体验与内容大升级 v1.3：Phase 2 ～ Phase 5（2026-12-10，已发布待最终总审）
 

@@ -1,7 +1,8 @@
 # 手册功能覆盖表
 
-当前新增范围：v1.3（正式版，2026-12-10，源码基线 `c4b07508`，`v1.5.0.20261018 + IbInput + MCP`，软件仍显示 `v1.5.0.20261018`）。已完成全册优化 **Phase 1 ～ Phase 5** 并同步生成正式发布副本（`2,050,239` 字节、`SHA256` 前 8 位 `F38C023E`、34 章、285 个唯一锚点、保留全部既有 240 个稳定 ID、57 处内嵌 PNG / 55 唯一、8 处内联 SVG，Chrome `158.0.8127.108` 与 Edge `158.0.4370.61` 全册 34 章离线遍历通过，不推送）。状态只描述文档覆盖，未改原有各功能的产品／硬件验收结论。
+当前新增范围：v1.3（正式版，2026-12-14，源码基线 `feat/sdl3-gamepad`，`v1.5.0.20261018 + IbInput + MCP + SDL3`）。同步生成正式发布副本（`2,053,994` 字节、`SHA256` 前 8 位 `7EEEC32B`、34 章、286 个唯一锚点、保留全部既有 285 个稳定 ID、57 处内嵌 PNG / 55 唯一、8 处内联 SVG，未推送）。状态只描述文档覆盖，未改原有各功能的产品／硬件验收结论。
 
+- **2026-12-14 SDL3 与自定义手柄映射扩展修订**：同步 `#gamepad-boundary`、`#gamepad-first`、`#driver-choose`（含决策树 SVG）、`#motion`、`#faq-devices`、`#keys-gamepad` 为 SDL3 口径，新增 `#gamepad-custom-db` 说明内置 `SDL_GameControllerDB` Windows 补缺库与程序目录 `gamepad\gamecontrollerdb.txt` 外部自定义映射（含三层优先级、UTF-8 BOM/CRLF 兼容、4 MiB 上限与升级备份提醒）；`build.py` 全部结构/锚点/内链/资源校验通过，与 `out/user_manual/release/QKeyMapper使用手册.html` 逐字节一致（未执行 Playwright 无头浏览器检查）。
 - **2026-12-10 Phase 5B（UI 截图更新，本次发布）**：于非提权私有桌面重拍并逐张审阅 12 张新主图标／最新布局原像素 PNG（`overview.png`、`hotkeys.png`、`stage2-auto.png`、`ibinput-entry.png`、`editor.png`、`burst.png`、`ibinput-item.png`、`stage3-sequence.png`、`stage3-macro.png`、`stage4-mapping-advanced.png`、`stage4-general-advanced.png`、`stage4-tray.png`），其中 `hotkeys`/`stage2-auto`/`ibinput-entry` 为 557×227 原像素紧裁剪。其余次要旧截图沿用并在 `#sample-limits` 注明。
 - **2026-12-10 Phase 5A（`151098b4`，内联 SVG 概念图）**：为 `#drivers`、`#troubleshooting`、`#item-settings`、`#profiles`、`#mouse`、`#regex` 新增 6 张双主题自适应离线 SVG 概念图。
 - **2026-12-10 Phase 4（`3eafec01`，结构编排、场景配方与检索增强）**：新增 `#learning-paths` 与独立 `#recipes`（8 条配方）、独立拆出 `usage-notice-page` 与 `disclaimer-page`、34 章 DOM 与侧栏严格对齐（`drivers` 移至 `virtual-gamepad` 前）、`#mcp` 6 配置块改 `.tabs`（JSON／TOML 解析校验通过）并折叠提示词 3～8、补齐 70 张未包裹表格 `.table-wrap`、203 处 `data-copy` 并去除 `A~Z` 复制按钮、补齐 62/62 口语中文同义词与语气／术语统一。
