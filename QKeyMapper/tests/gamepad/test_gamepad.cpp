@@ -953,13 +953,21 @@ void testStageBSensorPairingAndSubpixel()
         CHECK(out[0].timestampNs == 5004000ULL);
         CHECK(std::fabs(out[0].accelX - (-0.4f)) < 1e-5f);
 
-        // 1f. Zero, duplicate, and backward timestamps ignored safely.
+        // 1f. Zero, duplicate, and backward timestamps ignored safely (including N1 equal-timestamp ACCEL).
         CHECK(pairer.feedGyro(1.0f, 1.0f, 1.0f, 0ULL, true, zeroFallback, false, out) == 0);
         CHECK(pairer.feedGyro(1.0f, 1.0f, 1.0f, 5004000ULL, true, zeroFallback, false, out) == 0);
         CHECK(pairer.feedGyro(1.0f, 1.0f, 1.0f, 5003000ULL, true, zeroFallback, false, out) == 0);
         CHECK(pairer.feedAccel(9.0f, 9.0f, 9.0f, 0ULL, single) == 0);
+        CHECK(pairer.feedAccel(9.0f, 9.0f, 9.0f, 5004000ULL, single) == 0);
         CHECK(pairer.feedAccel(9.0f, 9.0f, 9.0f, 4000000ULL, single) == 0);
         CHECK(std::fabs(pairer.lastAccel[0] - (-0.4f)) < 1e-5f);
+        // N1 explicit ordering: ACCEL(t, A) -> ACCEL(t, B) -> GYRO(t) preserves first-seen A.
+        CHECK(pairer.feedAccel(0.11f, -0.92f, 0.33f, 7000000ULL, single) == 0);
+        CHECK(pairer.feedAccel(0.88f, 0.77f, 0.66f, 7000000ULL, single) == 0);
+        CHECK(pairer.feedGyro(5.0f, 6.0f, 7.0f, 7000000ULL, true, zeroFallback, false, out) == 1);
+        CHECK(out[0].timestampNs == 7000000ULL);
+        CHECK(std::fabs(out[0].accelX - 0.11f) < 1e-5f);
+        CHECK(std::fabs(out[0].accelY - (-0.92f)) < 1e-5f);
 
         // 1g. Reset clears state; fallback accel is used when no ACCEL event has arrived yet.
         pairer.reset();
@@ -1294,6 +1302,65 @@ void testA8ReconcileSnapshotAndRemapAndRawTriggerBF2()
         CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key12(RT)")));
         CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key12(RT)_Light")));
 
+        // B2 regression: legal 0% release threshold (0% / 30% / 50%) must release LT and RT cleanly
+        // from both Light and Heavy back to exact 0.0 BEFORE unplug, while preserving multi-source holders.
+        {
+            QKeyMapper_Worker::GamepadRuntimeConfig zeroRelCfg = cfg;
+            zeroRelCfg.ltReleaseThreshold = 0;
+            zeroRelCfg.ltLightPressThreshold = 30;
+            zeroRelCfg.ltPressThreshold = 50;
+            zeroRelCfg.rtReleaseThreshold = 0;
+            zeroRelCfg.rtLightPressThreshold = 30;
+            zeroRelCfg.rtPressThreshold = 50;
+            worker->updateGamepadRuntimeConfig(zeroRelCfg);
+
+            QkmGamepadDevice centeredOther = centeredRaw;
+            centeredOther.instanceId = 4203;
+            worker->onJoystickAdded(centeredRaw);
+            worker->onJoystickAdded(centeredOther);
+
+            // LT: Heavy (0.90) -> exact 0.0 must leave neither Heavy nor Light held.
+            sendRawAxis(centeredRaw, JOYSTICK_AXIS_LT_BUTTON, 0.90);
+            CHECK(QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key11(LT)")));
+            sendRawAxis(centeredRaw, JOYSTICK_AXIS_LT_BUTTON, 0.0);
+            {
+                const QStringList keys = QKeyMapper_Worker::getPressedRealKeysListSnapshot();
+                CHECK(!keys.contains(QStringLiteral("Joy-Key11(LT)")));
+                CHECK(!keys.contains(QStringLiteral("Joy-Key11(LT)_Light")));
+            }
+            // LT: Light (0.35) -> exact 0.0 must release Light immediately.
+            sendRawAxis(centeredRaw, JOYSTICK_AXIS_LT_BUTTON, 0.35);
+            CHECK(QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key11(LT)_Light")));
+            sendRawAxis(centeredRaw, JOYSTICK_AXIS_LT_BUTTON, 0.0);
+            CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key11(LT)_Light")));
+
+            // RT: Heavy (0.90) -> exact 0.0 and Light (0.35) -> exact 0.0 must release cleanly.
+            sendRawAxis(centeredRaw, JOYSTICK_AXIS_RT_BUTTON, 0.90);
+            CHECK(QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key12(RT)")));
+            sendRawAxis(centeredRaw, JOYSTICK_AXIS_RT_BUTTON, 0.0);
+            {
+                const QStringList keys = QKeyMapper_Worker::getPressedRealKeysListSnapshot();
+                CHECK(!keys.contains(QStringLiteral("Joy-Key12(RT)")));
+                CHECK(!keys.contains(QStringLiteral("Joy-Key12(RT)_Light")));
+            }
+            sendRawAxis(centeredRaw, JOYSTICK_AXIS_RT_BUTTON, 0.35);
+            CHECK(QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key12(RT)_Light")));
+            sendRawAxis(centeredRaw, JOYSTICK_AXIS_RT_BUTTON, 0.0);
+            CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key12(RT)_Light")));
+
+            // Multi-source holder protection under 0% release: other device still holds LT_Light.
+            sendRawAxis(centeredRaw, JOYSTICK_AXIS_LT_BUTTON, 0.35);
+            sendRawAxis(centeredOther, JOYSTICK_AXIS_LT_BUTTON, 0.35);
+            sendRawAxis(centeredRaw, JOYSTICK_AXIS_LT_BUTTON, 0.0);
+            CHECK(QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key11(LT)_Light")));
+            sendRawAxis(centeredOther, JOYSTICK_AXIS_LT_BUTTON, 0.0);
+            CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key11(LT)_Light")));
+
+            worker->onJoystickRemoved(centeredRaw);
+            worker->onJoystickRemoved(centeredOther);
+            worker->updateGamepadRuntimeConfig(cfg);
+        }
+
         // Counter-example: traditional -1.0-resting raw joystick keeps -1..+1 range.
         QkmGamepadDevice legacyRaw;
         legacyRaw.instanceId = 4202;
@@ -1372,6 +1439,164 @@ void testA8ReconcileSnapshotAndRemapAndRawTriggerBF2()
 
             CHECK(SDL_DetachVirtualJoystick(rawId));
             manager.pollNow();
+
+            // 5. B1 regression (Manager -> Worker pipeline): mid-travel plug-in recovery & midpoint stability.
+            {
+                QKeyMapper_Worker::GamepadRuntimeConfig defaultTriggerCfg = cfg;
+                defaultTriggerCfg.ltReleaseThreshold = GAMEPAD_TRIGGER_RELEASE_THRESHOLD_PERCENT_DEFAULT;         // 15%
+                defaultTriggerCfg.ltLightPressThreshold = GAMEPAD_TRIGGER_LIGHTPRESS_THRESHOLD_PERCENT_DEFAULT;   // 30%
+                defaultTriggerCfg.ltPressThreshold = GAMEPAD_TRIGGER_PRESS_THRESHOLD_PERCENT_DEFAULT;             // 50%
+                defaultTriggerCfg.rtReleaseThreshold = GAMEPAD_TRIGGER_RELEASE_THRESHOLD_PERCENT_DEFAULT;
+                defaultTriggerCfg.rtLightPressThreshold = GAMEPAD_TRIGGER_LIGHTPRESS_THRESHOLD_PERCENT_DEFAULT;
+                defaultTriggerCfg.rtPressThreshold = GAMEPAD_TRIGGER_PRESS_THRESHOLD_PERCENT_DEFAULT;
+                worker->updateGamepadRuntimeConfig(defaultTriggerCfg);
+
+                const QMetaObject::Connection cAdd = QObject::connect(
+                    &manager, &QkmGamepadManager::deviceAdded, worker, &QKeyMapper_Worker::onJoystickAdded, Qt::DirectConnection);
+                const QMetaObject::Connection cRem = QObject::connect(
+                    &manager, &QkmGamepadManager::deviceRemoved, worker, &QKeyMapper_Worker::onJoystickRemoved, Qt::DirectConnection);
+                const QMetaObject::Connection cUpd = QObject::connect(
+                    &manager, &QkmGamepadManager::deviceUpdated, worker, &QKeyMapper_Worker::onJoystickUpdated, Qt::DirectConnection);
+                const QMetaObject::Connection cAxis = QObject::connect(
+                    &manager, &QkmGamepadManager::axisEvent, worker, &QKeyMapper_Worker::onJoystickAxisEvent, Qt::DirectConnection);
+
+                auto findSnapshot = [](quint32 id, QkmGamepadDevice &out) -> bool {
+                    const QList<QkmGamepadDevice> snaps = QkmGamepadManager::deviceSnapshots();
+                    for (const QkmGamepadDevice &s : snaps) {
+                        if (s.instanceId == id) {
+                            out = s;
+                            return true;
+                        }
+                    }
+                    return false;
+                };
+
+                // B1-a: Legacy -1..+1 trigger plugged in half-pressed at +0.10 -> released to -1.0 ->
+                //       pressed again to +0.10 (55% >= 50% Heavy) -> held at 0.0 -> released to -1.0.
+                {
+                    SDL_VirtualJoystickDesc legacyHalfDesc = rawCenteredDesc;
+                    legacyHalfDesc.product_id = 0x567C;
+                    legacyHalfDesc.name = "QkmTestB1LegacyHalfPlug";
+                    const SDL_JoystickID lid = SDL_AttachVirtualJoystick(&legacyHalfDesc);
+                    CHECK(lid != 0);
+                    manager.pollNow();
+                    SDL_Joystick *ljs = SDL_GetJoystickFromID(lid);
+                    CHECK(ljs != nullptr);
+                    if (ljs != nullptr) {
+                        CHECK(SDL_SetJoystickVirtualAxis(ljs, JOYSTICK_AXIS_LT_BUTTON, 3277)); // ~ +0.10
+                        manager.pollNow();
+                        QkmGamepadDevice snap;
+                        CHECK(findSnapshot(static_cast<quint32>(lid), snap) && snap.rawLtRestNearZero);
+
+                        // Release to -1.0 -> must recover to legacy -1..+1 range.
+                        CHECK(SDL_SetJoystickVirtualAxis(ljs, JOYSTICK_AXIS_LT_BUTTON, -32768));
+                        manager.pollNow();
+                        CHECK(findSnapshot(static_cast<quint32>(lid), snap) && !snap.rawLtRestNearZero);
+                        CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key11(LT)")));
+                        CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key11(LT)_Light")));
+
+                        // Press again to +0.10 -> 55% of [-1, +1] -> must trigger Heavy Joy-Key11(LT).
+                        CHECK(SDL_SetJoystickVirtualAxis(ljs, JOYSTICK_AXIS_LT_BUTTON, 3277));
+                        manager.pollNow();
+                        CHECK(QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key11(LT)")));
+
+                        // Crossing/holding at 0.0 across multiple polls must NEVER flip back to zero-centered.
+                        CHECK(SDL_SetJoystickVirtualAxis(ljs, JOYSTICK_AXIS_LT_BUTTON, 0));
+                        for (int p = 0; p < 5; ++p) {
+                            manager.pollNow();
+                        }
+                        CHECK(findSnapshot(static_cast<quint32>(lid), snap) && !snap.rawLtRestNearZero);
+                        CHECK(QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key11(LT)")));
+
+                        // Release to -1.0 -> cleanly releases Heavy.
+                        CHECK(SDL_SetJoystickVirtualAxis(ljs, JOYSTICK_AXIS_LT_BUTTON, -32768));
+                        manager.pollNow();
+                        CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key11(LT)")));
+                        CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key11(LT)_Light")));
+                    }
+                    CHECK(SDL_DetachVirtualJoystick(lid));
+                    manager.pollNow();
+                }
+
+                // B1-b: Zero-centered raw axis plugged in deflected at +0.75 -> returned to -512 (~ -0.0156)
+                //       and settles -> must recover to zero-centered and release any Light key;
+                //       subsequent press to +0.90 and return to 0.0 works cleanly.
+                {
+                    SDL_VirtualJoystickDesc centeredDeflDesc = rawCenteredDesc;
+                    centeredDeflDesc.product_id = 0x567D;
+                    centeredDeflDesc.name = "QkmTestB1CenteredDeflectedPlug";
+                    const SDL_JoystickID cid = SDL_AttachVirtualJoystick(&centeredDeflDesc);
+                    CHECK(cid != 0);
+                    manager.pollNow();
+                    SDL_Joystick *cjs = SDL_GetJoystickFromID(cid);
+                    CHECK(cjs != nullptr);
+                    if (cjs != nullptr) {
+                        CHECK(SDL_SetJoystickVirtualAxis(cjs, JOYSTICK_AXIS_LT_BUTTON, 24576)); // +0.75
+                        manager.pollNow();
+                        QkmGamepadDevice snap;
+                        CHECK(findSnapshot(static_cast<quint32>(cid), snap) && !snap.rawLtRestNearZero);
+
+                        // Return to resting -512 (-0.0156) and settle over 3 polls.
+                        CHECK(SDL_SetJoystickVirtualAxis(cjs, JOYSTICK_AXIS_LT_BUTTON, -512));
+                        for (int p = 0; p < 3; ++p) {
+                            manager.pollNow();
+                        }
+                        CHECK(findSnapshot(static_cast<quint32>(cid), snap) && snap.rawLtRestNearZero);
+                        CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key11(LT)")));
+                        CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key11(LT)_Light")));
+
+                        // Subsequent press to +0.90 -> Heavy, then back to 0.0 -> immediate clean release.
+                        CHECK(SDL_SetJoystickVirtualAxis(cjs, JOYSTICK_AXIS_LT_BUTTON, 29490)); // ~ +0.90
+                        manager.pollNow();
+                        CHECK(QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key11(LT)")));
+                        CHECK(SDL_SetJoystickVirtualAxis(cjs, JOYSTICK_AXIS_LT_BUTTON, 0));
+                        manager.pollNow();
+                        CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key11(LT)")));
+                        CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key11(LT)_Light")));
+                    }
+                    CHECK(SDL_DetachVirtualJoystick(cid));
+                    manager.pollNow();
+                }
+
+                // B1-c: Confirmed legacy trigger plugged in at -1.0 crossing/holding 0.0 must stay legacy.
+                {
+                    SDL_VirtualJoystickDesc legacyNormDesc = rawCenteredDesc;
+                    legacyNormDesc.product_id = 0x567E;
+                    legacyNormDesc.name = "QkmTestB1LegacyNormalMidpoint";
+                    const SDL_JoystickID nid = SDL_AttachVirtualJoystick(&legacyNormDesc);
+                    CHECK(nid != 0);
+                    manager.pollNow();
+                    SDL_Joystick *njs = SDL_GetJoystickFromID(nid);
+                    CHECK(njs != nullptr);
+                    if (njs != nullptr) {
+                        CHECK(SDL_SetJoystickVirtualAxis(njs, JOYSTICK_AXIS_LT_BUTTON, -32768));
+                        manager.pollNow();
+                        QkmGamepadDevice snap;
+                        CHECK(findSnapshot(static_cast<quint32>(nid), snap) && !snap.rawLtRestNearZero);
+
+                        // Move to 0.0 (50% Heavy) and hold for 5 polls -> must NEVER reclassify as zero-centered.
+                        CHECK(SDL_SetJoystickVirtualAxis(njs, JOYSTICK_AXIS_LT_BUTTON, 0));
+                        for (int p = 0; p < 5; ++p) {
+                            manager.pollNow();
+                        }
+                        CHECK(findSnapshot(static_cast<quint32>(nid), snap) && !snap.rawLtRestNearZero);
+                        CHECK(QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key11(LT)")));
+
+                        CHECK(SDL_SetJoystickVirtualAxis(njs, JOYSTICK_AXIS_LT_BUTTON, -32768));
+                        manager.pollNow();
+                        CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-Key11(LT)")));
+                    }
+                    CHECK(SDL_DetachVirtualJoystick(nid));
+                    manager.pollNow();
+                }
+
+                QObject::disconnect(cAdd);
+                QObject::disconnect(cRem);
+                QObject::disconnect(cUpd);
+                QObject::disconnect(cAxis);
+                worker->updateGamepadRuntimeConfig(cfg);
+            }
+
             manager.stopAndCloseAll();
         }
         QkmGamepadManager::shutdownSdlOnMainThread();

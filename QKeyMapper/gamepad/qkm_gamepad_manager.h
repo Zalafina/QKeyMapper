@@ -123,6 +123,20 @@ private slots:
     void drainBacklog();
 
 private:
+    struct RawTriggerAxisCalibration
+    {
+        bool probedInitial = false;
+        bool confirmedNegOne = false; // Observed <= -0.85 -> confirmed legacy -1..+1 range
+        bool restNearZero = false;
+        qreal zeroSettleAnchor = 0.0;
+        int zeroSettlePolls = 0;
+
+        void reset();
+        bool observeInitial(qreal initVal);
+        bool observeSample(qreal val);
+        bool observePollTick(qreal currentVal);
+    };
+
     struct InternalDevice
     {
         SDL_Gamepad *gamepad = Q_NULLPTR;       // Owned when non-null
@@ -130,14 +144,15 @@ private:
         QkmGamepadDevice info;
         SensorFramePairer sensorPairer;
         bool sensorsActive = false;
-        bool rawLtInitProbed = false;
-        bool rawRtInitProbed = false;
+        RawTriggerAxisCalibration rawLtCal;
+        RawTriggerAxisCalibration rawRtCal;
     };
 
     static SDL_Joystick *activeJoystickHandle(const InternalDevice &dev);
     static void publishSnapshots(const QHash<quint32, InternalDevice> &devices);
     static bool queryFallbackAccel(const InternalDevice &dev, float outAccel[3]);
     static bool probeRawTriggerRestState(InternalDevice &dev);
+    void updateRawTriggerRestCalibration();
     void emitPairedSensorFrame(const InternalDevice &dev, QkmGamepadSensorEvent &frame);
     void flushAgedPendingSensors();
 

@@ -1,4 +1,4 @@
-﻿#requires -Version 7.2
+#requires -Version 7.2
 [CmdletBinding()]
 param([switch]$CheckOnly, [ValidateRange(1, 64)][int]$Jobs = 4)
 

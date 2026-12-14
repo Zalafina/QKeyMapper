@@ -13644,6 +13644,24 @@ void QKeyMapper_Worker::joystickLTRTButtonProc(const QkmGamepadAxisEvent &e)
     const bool heavyPressed = isSourceHoldingLogicalKey(sourceKey, heavyKey);
     const bool lightPressed = isSourceHoldingLogicalKey(sourceKey, lightKey);
 
+    const bool isRawCenteredTrigger = (e.eventType == JoystickEvent)
+        && ((JOYSTICK_AXIS_LT_BUTTON == e.axis && e.device.rawLtRestNearZero)
+            || (JOYSTICK_AXIS_RT_BUTTON == e.axis && e.device.rawRtRestNearZero));
+    const bool isCenteredNeutral = isRawCenteredTrigger
+        && (std::fabs(e.value) < JOYSTICK_AXIS_NEAR_ZERO_THRESHOLD);
+    const bool isZeroReleaseAtMin = (releaseThresholdPct <= 0)
+        && (useZeroToOneRange ? (e.value <= 0.0) : (e.value <= -0.999));
+
+    if (isCenteredNeutral || isZeroReleaseAtMin) {
+        if (heavyPressed) {
+            trackAndDispatchSourceKey(e.device, sourceKey, heavyKey_withoutIndex, KEY_UP);
+        }
+        if (lightPressed) {
+            trackAndDispatchSourceKey(e.device, sourceKey, lightKey_withoutIndex, KEY_UP);
+        }
+        return;
+    }
+
     if (heavyPressed) {
         /* State: HEAVY — check if we need to transition down */
         if (e.value < releaseThresholdValue) {

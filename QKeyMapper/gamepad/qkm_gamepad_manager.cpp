@@ -30,7 +30,10 @@ constexpr qint64 kMaxExternalMappingFileBytes = 4 * 1024 * 1024;
 constexpr int kMaxPendingGyroPollAge = 1;
 constexpr float kRadToDeg = 57.29577951308232f;
 constexpr float kAccelToGs = 1.0f / SDL_STANDARD_GRAVITY;
-constexpr qreal kRawCenteredTriggerMaxInitAbs = 0.5;
+constexpr qreal kRawTriggerZeroRestBand = 0.15;
+constexpr qreal kRawTriggerNegOneThreshold = -0.85;
+constexpr qreal kRawTriggerZeroSettleDelta = 0.02;
+constexpr int kRawTriggerZeroSettlePolls = 3;
 
 #ifdef DEBUG_LOGOUT_ON
 constexpr size_t kPollIntervalSampleCapacity = 1024;
@@ -578,8 +581,8 @@ int QkmGamepadManager::SensorFramePairer::feedAccel(
     if (timestampNs == 0) {
         return 0;
     }
-    if (hasLastAccel && timestampNs < lastAccelTimestampNs) {
-        // Ignore out-of-order / backward ACCEL sample so newer gravity reference is preserved.
+    if (hasLastAccel && timestampNs <= lastAccelTimestampNs) {
+        // Ignore duplicate or out-of-order / backward ACCEL sample so first-seen gravity reference is preserved.
         return 0;
     }
 
@@ -948,7 +951,8 @@ void QkmGamepadManager::reconcileDevicesNow()
                 dev.info.powerLevel = mapPowerLevel(static_cast<int>(connState), static_cast<int>(powerState), percent);
             }
 
-            const bool rawTriggerChanged = (!dev.info.isGamepad && (!dev.rawLtInitProbed || !dev.rawRtInitProbed))
+            const bool rawTriggerChanged = (!dev.info.isGamepad
+                && (!dev.rawLtCal.probedInitial || !dev.rawRtCal.probedInitial))
                 ? probeRawTriggerRestState(dev)
                 : false;
 
@@ -1047,6 +1051,86 @@ bool QkmGamepadManager::queryFallbackAccel(const InternalDevice &dev, float outA
     return true;
 }
 
+void QkmGamepadManager::RawTriggerAxisCalibration::reset()
+{
+    probedInitial = false;
+    confirmedNegOne = false;
+    restNearZero = false;
+    zeroSettleAnchor = 0.0;
+    zeroSettlePolls = 0;
+}
+
+bool QkmGamepadManager::RawTriggerAxisCalibration::observeInitial(qreal initVal)
+{
+    const bool prevRestNearZero = restNearZero;
+    probedInitial = true;
+    zeroSettlePolls = 0;
+    if (initVal <= kRawTriggerNegOneThreshold) {
+        confirmedNegOne = true;
+        restNearZero = false;
+    } else if (std::fabs(initVal) <= kRawTriggerZeroRestBand) {
+        confirmedNegOne = false;
+        restNearZero = true;
+        zeroSettleAnchor = initVal;
+    } else {
+        // Deflected initial value (e.g. plugged in pressed/held): keep legacy default until rest is observed.
+        confirmedNegOne = false;
+        restNearZero = false;
+    }
+    return (restNearZero != prevRestNearZero);
+}
+
+bool QkmGamepadManager::RawTriggerAxisCalibration::observeSample(qreal val)
+{
+    if (val <= kRawTriggerNegOneThreshold) {
+        confirmedNegOne = true;
+        zeroSettlePolls = 0;
+        if (restNearZero) {
+            restNearZero = false;
+            return true;
+        }
+        return false;
+    }
+    if (std::fabs(val) > kRawTriggerZeroRestBand) {
+        zeroSettlePolls = 0;
+    }
+    return false;
+}
+
+bool QkmGamepadManager::RawTriggerAxisCalibration::observePollTick(qreal currentVal)
+{
+    if (!probedInitial) {
+        return false;
+    }
+    if (currentVal <= kRawTriggerNegOneThreshold) {
+        confirmedNegOne = true;
+        zeroSettlePolls = 0;
+        if (restNearZero) {
+            restNearZero = false;
+            return true;
+        }
+        return false;
+    }
+    if (confirmedNegOne || restNearZero) {
+        return false;
+    }
+    if (std::fabs(currentVal) <= kRawTriggerZeroRestBand) {
+        if (zeroSettlePolls == 0 || std::fabs(currentVal - zeroSettleAnchor) > kRawTriggerZeroSettleDelta) {
+            zeroSettleAnchor = currentVal;
+            zeroSettlePolls = 1;
+        } else {
+            ++zeroSettlePolls;
+            if (zeroSettlePolls >= kRawTriggerZeroSettlePolls) {
+                restNearZero = true;
+                return true;
+            }
+        }
+    } else {
+        zeroSettlePolls = 0;
+    }
+    return false;
+}
+
 bool QkmGamepadManager::probeRawTriggerRestState(InternalDevice &dev)
 {
     if (dev.gamepad != nullptr || dev.rawJoystick == nullptr) {
@@ -1055,29 +1139,84 @@ bool QkmGamepadManager::probeRawTriggerRestState(InternalDevice &dev)
 
     bool changed = false;
     Sint16 initVal = 0;
-    if (!dev.rawLtInitProbed
+    if (!dev.rawLtCal.probedInitial
         && dev.info.numAxes > QKeyMapperConstants::JOYSTICK_AXIS_LT_BUTTON
         && SDL_GetJoystickAxisInitialState(
             dev.rawJoystick, QKeyMapperConstants::JOYSTICK_AXIS_LT_BUTTON, &initVal)) {
-        dev.rawLtInitProbed = true;
-        const bool centered = (std::fabs(normalizeAxisValue(initVal)) < kRawCenteredTriggerMaxInitAbs);
-        if (dev.info.rawLtRestNearZero != centered) {
-            dev.info.rawLtRestNearZero = centered;
+        dev.rawLtCal.observeInitial(normalizeAxisValue(initVal));
+        if (dev.info.rawLtRestNearZero != dev.rawLtCal.restNearZero) {
+            dev.info.rawLtRestNearZero = dev.rawLtCal.restNearZero;
             changed = true;
         }
     }
-    if (!dev.rawRtInitProbed
+    if (!dev.rawRtCal.probedInitial
         && dev.info.numAxes > QKeyMapperConstants::JOYSTICK_AXIS_RT_BUTTON
         && SDL_GetJoystickAxisInitialState(
             dev.rawJoystick, QKeyMapperConstants::JOYSTICK_AXIS_RT_BUTTON, &initVal)) {
-        dev.rawRtInitProbed = true;
-        const bool centered = (std::fabs(normalizeAxisValue(initVal)) < kRawCenteredTriggerMaxInitAbs);
-        if (dev.info.rawRtRestNearZero != centered) {
-            dev.info.rawRtRestNearZero = centered;
+        dev.rawRtCal.observeInitial(normalizeAxisValue(initVal));
+        if (dev.info.rawRtRestNearZero != dev.rawRtCal.restNearZero) {
+            dev.info.rawRtRestNearZero = dev.rawRtCal.restNearZero;
             changed = true;
         }
     }
     return changed;
+}
+
+void QkmGamepadManager::updateRawTriggerRestCalibration()
+{
+    struct PendingReeval
+    {
+        quint32 instanceId = 0;
+        int axis = 0;
+        qreal value = 0.0;
+    };
+
+    bool snapshotChanged = false;
+    QList<PendingReeval> pendingReevals;
+
+    for (auto it = m_devices.begin(); it != m_devices.end(); ++it) {
+        InternalDevice &dev = it.value();
+        if (dev.gamepad != nullptr || dev.rawJoystick == nullptr) {
+            continue;
+        }
+
+        if (!dev.rawLtCal.probedInitial || !dev.rawRtCal.probedInitial) {
+            if (probeRawTriggerRestState(dev)) {
+                snapshotChanged = true;
+            }
+        }
+
+        auto checkAxis = [&](int axis, RawTriggerAxisCalibration &cal, bool &infoFlag) {
+            if (dev.info.numAxes <= axis || !cal.probedInitial || cal.confirmedNegOne) {
+                return;
+            }
+            const qreal curVal = normalizeAxisValue(SDL_GetJoystickAxis(dev.rawJoystick, axis));
+            if (cal.observePollTick(curVal)) {
+                infoFlag = cal.restNearZero;
+                snapshotChanged = true;
+                pendingReevals.append(PendingReeval{dev.info.instanceId, axis, curVal});
+            }
+        };
+
+        checkAxis(QKeyMapperConstants::JOYSTICK_AXIS_LT_BUTTON, dev.rawLtCal, dev.info.rawLtRestNearZero);
+        checkAxis(QKeyMapperConstants::JOYSTICK_AXIS_RT_BUTTON, dev.rawRtCal, dev.info.rawRtRestNearZero);
+    }
+
+    if (snapshotChanged) {
+        publishSnapshots(m_devices);
+    }
+    for (const PendingReeval &item : std::as_const(pendingReevals)) {
+        auto devIt = m_devices.constFind(item.instanceId);
+        if (devIt == m_devices.constEnd()) {
+            continue;
+        }
+        QkmGamepadAxisEvent ev;
+        ev.axis = item.axis;
+        ev.value = item.value;
+        ev.eventType = JoystickEvent;
+        ev.device = devIt.value().info;
+        emit axisEvent(ev);
+    }
 }
 
 void QkmGamepadManager::emitPairedSensorFrame(const InternalDevice &dev, QkmGamepadSensorEvent &frame)
@@ -1180,6 +1319,9 @@ void QkmGamepadManager::pollInternal(bool callUpdateJoysticks)
 
     // Bounded fallback flush for any pending GYRO that did not receive a matching ACCEL.
     flushAgedPendingSensors();
+    if (callUpdateJoysticks) {
+        updateRawTriggerRestCalibration();
+    }
 
 #ifdef DEBUG_LOGOUT_ON
     const quint64 processUs = static_cast<quint64>(qMax<qint64>(0, processTimer.nsecsElapsed() / 1000));
@@ -1472,16 +1614,32 @@ bool QkmGamepadManager::handleSdlEvent(const SDL_Event &event, bool &reconcileNe
         }
 
         const int axis = static_cast<int>(event.jaxis.axis);
-        if ((axis == QKeyMapperConstants::JOYSTICK_AXIS_LT_BUTTON && !dev.rawLtInitProbed)
-            || (axis == QKeyMapperConstants::JOYSTICK_AXIS_RT_BUTTON && !dev.rawRtInitProbed)) {
-            if (probeRawTriggerRestState(dev)) {
+        const qreal normalizedVal = normalizeAxisValue(event.jaxis.value);
+        if (axis == QKeyMapperConstants::JOYSTICK_AXIS_LT_BUTTON
+            || axis == QKeyMapperConstants::JOYSTICK_AXIS_RT_BUTTON) {
+            bool changed = false;
+            if (!dev.rawLtCal.probedInitial || !dev.rawRtCal.probedInitial) {
+                changed = probeRawTriggerRestState(dev);
+            }
+            if (axis == QKeyMapperConstants::JOYSTICK_AXIS_LT_BUTTON) {
+                if (dev.rawLtCal.observeSample(normalizedVal)) {
+                    dev.info.rawLtRestNearZero = dev.rawLtCal.restNearZero;
+                    changed = true;
+                }
+            } else {
+                if (dev.rawRtCal.observeSample(normalizedVal)) {
+                    dev.info.rawRtRestNearZero = dev.rawRtCal.restNearZero;
+                    changed = true;
+                }
+            }
+            if (changed) {
                 publishSnapshots(m_devices);
             }
         }
 
         QkmGamepadAxisEvent out;
         out.axis = axis;
-        out.value = normalizeAxisValue(event.jaxis.value);
+        out.value = normalizedVal;
         out.eventType = JoystickEvent;
         out.device = dev.info;
         emit axisEvent(out);
@@ -1750,15 +1908,15 @@ void QkmGamepadManager::populateDeviceMetadata(InternalDevice &dev, quint32 inst
         dev.info.hasAccel = SDL_GamepadHasSensor(dev.gamepad, SDL_SENSOR_ACCEL);
         dev.info.rawLtRestNearZero = false;
         dev.info.rawRtRestNearZero = false;
-        dev.rawLtInitProbed = false;
-        dev.rawRtInitProbed = false;
+        dev.rawLtCal.reset();
+        dev.rawRtCal.reset();
     } else {
         dev.info.hasGyro = false;
         dev.info.hasAccel = false;
         dev.info.rawLtRestNearZero = false;
         dev.info.rawRtRestNearZero = false;
-        dev.rawLtInitProbed = false;
-        dev.rawRtInitProbed = false;
+        dev.rawLtCal.reset();
+        dev.rawRtCal.reset();
         probeRawTriggerRestState(dev);
     }
 
