@@ -158,6 +158,8 @@ Put "$baseline/mcp/README.md" 'stale component guide'
 Put "$baseline/qkeymapper-mcp-rust.exe" 'stale root bridge'
 Put "$baseline/$script:McpBinary" 'stale standalone bridge'
 Put "$baseline/licenses/$script:McpLicense" 'stale combined license'
+Put "$baseline/SDL2.dll" 'stale sdl2'
+Put "$baseline/gamepad/stale_user.txt" 'stale gamepad runtime'
 Put "$baseline/映射表模版/keep.ini" 'template'
 Put "$baseline/keymapdata.ini" 'private runtime data'
 Put "$baseline/sound.wav" 'runtime wav'
@@ -183,7 +185,11 @@ foreach ($variant in $variants) {
     $architecture = if ($variant.Name -eq 'Qt5_x86') { 'x86' } else { 'x64' }
     foreach ($arch in @('x64','x86')) {
         Put "$variantRepo/QKeyMapper/IbInputSimulator/lib/$arch/IbInputSimulator.dll" "vendor-$arch"
+        Put "$variantRepo/QKeyMapper/SDL3/lib/$arch/SDL3.dll" "sdl3-$arch"
     }
+    Put "$variantRepo/QKeyMapper/SDL3/LICENSE.txt" "sdl3-license-$($variant.Name)"
+    Put "$variantRepo/QKeyMapper/gamepad/user_gamecontrollerdb_template.txt" "# gamepad-template-$($variant.Name)`n"
+    Put "$variantRepo/QKeyMapper/gamepad/SDL_GameControllerDB-LICENSE.txt" "gcdb-license-$($variant.Name)"
     foreach ($name in $script:IbInputLicenseFiles) { Put "$variantRepo/QKeyMapper/IbInputSimulator/licenses/$name" "license-$name" }
     if ($architecture -eq 'x64') {
         foreach ($name in $script:RazerDriverFiles) { Put "$variantRepo/QKeyMapper/RazerDriver/$name" "owned-$name" }
@@ -207,6 +213,12 @@ foreach ($variant in $variants) {
     }
     Check ([IO.File]::ReadAllText("$variantStage/IbInputSimulator.dll") -ceq "vendor-$architecture") "$($variant.Name) deploys matching IbInput DLL"
     Check (Test-Path -LiteralPath "$variantStage/licenses/IbInputSimulator/IbInputSimulator-LICENSE.txt") "$($variant.Name) includes IbInput license"
+    Check ([IO.File]::ReadAllText("$variantStage/SDL3.dll") -ceq "sdl3-$architecture") "$($variant.Name) deploys matching SDL3 DLL"
+    Check (-not (Test-Path -LiteralPath "$variantStage/SDL2.dll")) "$($variant.Name) removes stale baseline SDL2.dll"
+    Check ([IO.File]::ReadAllText("$variantStage/licenses/SDL3/LICENSE.txt") -ceq "sdl3-license-$($variant.Name)") "$($variant.Name) includes SDL3 license"
+    Check ([IO.File]::ReadAllText("$variantStage/licenses/SDL_GameControllerDB/LICENSE.txt") -ceq "gcdb-license-$($variant.Name)") "$($variant.Name) includes SDL_GameControllerDB license"
+    Check ([IO.File]::ReadAllText("$variantStage/gamepad/gamecontrollerdb.txt") -ceq "# gamepad-template-$($variant.Name)`n") "$($variant.Name) deploys gamepad user template"
+    Check (-not (Test-Path -LiteralPath "$variantStage/gamepad/stale_user.txt")) "$($variant.Name) resets stale baseline gamepad directory"
     if ($architecture -eq 'x64') {
         Check ([IO.File]::ReadAllText("$variantStage/RazerDriver/manage_driver.bat") -ceq 'owned-manage_driver.bat') "$($variant.Name) includes manual driver manager"
     } else {
@@ -227,6 +239,11 @@ foreach ($variant in $variants) {
         $reader = [IO.StreamReader]::new($entry.Open(), [Text.Encoding]::UTF8)
         try { Check ($reader.ReadToEnd() -ceq $manualContent) "$($variant.Name) ZIP manual matches its repository" } finally { $reader.Dispose() }
         Check ($null -ne $archive.GetEntry("QKeyMapper_$($variant.Name)/QKeyMapper按键名称说明.pdf")) "$($variant.Name) ZIP retains keyname PDF"
+        Check ($null -ne $archive.GetEntry("QKeyMapper_$($variant.Name)/SDL3.dll")) "$($variant.Name) ZIP contains SDL3.dll"
+        Check ($null -eq $archive.GetEntry("QKeyMapper_$($variant.Name)/SDL2.dll")) "$($variant.Name) ZIP excludes stale SDL2.dll"
+        Check ($null -ne $archive.GetEntry("QKeyMapper_$($variant.Name)/licenses/SDL3/LICENSE.txt")) "$($variant.Name) ZIP contains SDL3 license"
+        Check ($null -ne $archive.GetEntry("QKeyMapper_$($variant.Name)/licenses/SDL_GameControllerDB/LICENSE.txt")) "$($variant.Name) ZIP contains SDL_GameControllerDB license"
+        Check ($null -ne $archive.GetEntry("QKeyMapper_$($variant.Name)/gamepad/gamecontrollerdb.txt")) "$($variant.Name) ZIP contains gamepad user template"
         if ($architecture -eq 'x86') {
             Check (@($archive.Entries | Where-Object { $_.FullName -like '*/RazerDriver/*' }).Count -eq 0) 'Qt5_x86 ZIP contains no Razer driver payload'
         }
@@ -251,6 +268,20 @@ Remove-Item -LiteralPath "$repo/readme/QKeyMapper使用手册.html"
 Expect-Failure { Prepare-Package $baseline $stage $repo $release $work } '缺少必需文件.*QKeyMapper使用手册.html' 'missing manual stops deployment'
 Check ([IO.File]::ReadAllText("$stage/QKeyMapper使用手册.html") -ceq $originalManual) 'missing source manual does not reset existing stage'
 Put "$repo/readme/QKeyMapper使用手册.html" $originalManual
+$sdlSource = "$repo/QKeyMapper/SDL3/lib/x64/SDL3.dll"
+$sdlSaved = [IO.File]::ReadAllText($sdlSource)
+Remove-Item -LiteralPath $sdlSource
+Expect-Failure { Prepare-Package $baseline $stage $repo $release $work 'x64' $mcp } '缺少必需文件.*SDL3\.dll' 'missing SDL3.dll blocks staging before reset'
+Check ([IO.File]::ReadAllText("$stage/SDL3.dll") -ceq 'sdl3-x64') 'missing SDL3.dll preserves existing stage'
+Put $sdlSource $sdlSaved
+$templateSource = "$repo/QKeyMapper/gamepad/user_gamecontrollerdb_template.txt"
+$templateSaved = [IO.File]::ReadAllText($templateSource)
+Remove-Item -LiteralPath $templateSource
+Expect-Failure { Prepare-Package $baseline $stage $repo $release $work 'x64' $mcp } '缺少必需文件.*user_gamecontrollerdb_template\.txt' 'missing gamepad template blocks staging before reset'
+Check ([IO.File]::ReadAllText("$stage/gamepad/gamecontrollerdb.txt") -ceq $templateSaved) 'missing gamepad template preserves existing stage'
+Put $templateSource $templateSaved
+Check (Test-Path -LiteralPath "$baseline/SDL2.dll") 'baseline SDL2.dll is not deleted'
+Check (Test-Path -LiteralPath "$baseline/gamepad/stale_user.txt") 'baseline gamepad folder is not deleted'
 Check (Test-Path -LiteralPath "$stage/映射表模版/keep.ini") 'mapping template preserved'
 Check (-not (Test-Path -LiteralPath "$stage/keymapdata.ini")) 'runtime INI removed'
 Check (-not (Test-Path -LiteralPath "$stage/sound.wav")) 'runtime WAV removed'
@@ -262,12 +293,19 @@ Check (-not (Test-Path -LiteralPath "$stage/old.pdb")) 'PDB excluded'
 $zip = Join-Path $work 'QKeyMapper_v1.5.0.20261016_Qt6_x64.zip'
 Assert-PackageZip $zip $stage
 Check $true 'ZIP root, contents, EXE, manual and MCP file hashes and updater name checked'
-foreach ($relative in @($script:McpBinary, "licenses/$script:McpLicense")) {
+foreach ($relative in @($script:McpBinary, "licenses/$script:McpLicense", 'SDL3.dll', 'licenses/SDL3/LICENSE.txt', 'licenses/SDL_GameControllerDB/LICENSE.txt', 'gamepad/gamecontrollerdb.txt')) {
     $file = Join-Path $stage $relative
     $original = [IO.File]::ReadAllText($file)
     Put $file ('!' * $original.Length)
     Expect-Failure { Assert-PackageZip $zip $stage } ('不一致.*' + [regex]::Escape($relative)) "same-length stale ZIP member $relative rejected by hash"
     Put $file $original
+}
+foreach ($relative in @('SDL3.dll', 'licenses/SDL3/LICENSE.txt', 'licenses/SDL_GameControllerDB/LICENSE.txt', 'gamepad/gamecontrollerdb.txt')) {
+    $stagedPath = Join-Path $stage $relative
+    $savedContent = [IO.File]::ReadAllText($stagedPath)
+    Remove-Item -LiteralPath $stagedPath
+    Expect-Failure { Assert-PackageZip $zip $stage } ('缺少必需文件.*' + [regex]::Escape((Split-Path -Leaf $relative))) "ZIP check requires $relative in stage"
+    Put $stagedPath $savedContent
 }
 $stagedLicense = Join-Path $stage "licenses/$script:McpLicense"
 $originalLicense = [IO.File]::ReadAllText($stagedLicense)
