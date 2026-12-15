@@ -198,9 +198,9 @@ def package(args):
         runtime["VCRUNTIME140.dll"] = signed_runtime(crt)
     sources = rust_sources()
     output.mkdir(parents=True)
-    shutil.copyfile(exe, output / binary)
+    shutil.copy2(exe, output / binary)
     if args.crt is not None:
-        shutil.copyfile(crt, output / "VCRUNTIME140.dll")
+        shutil.copy2(crt, output / "VCRUNTIME140.dll")
     shutil.copyfile(ROOT / "LICENSE", output / "QKeyMapper-LICENSE.txt")
     readme = (CRATE / "BUNDLE_README.md").read_text(encoding="utf-8").replace(STANDALONE_EXE, binary)
     (output / "README.md").write_text(readme, encoding="utf-8", newline="\n")
@@ -220,7 +220,7 @@ def package(args):
     with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zipped:
         for file in sorted(output.rglob("*")):
             if file.is_file():
-                entry = zipfile.ZipInfo(output.name + "/" + file.relative_to(output).as_posix())
+                entry = zipfile.ZipInfo.from_file(file, output.name + "/" + file.relative_to(output).as_posix())
                 entry.create_system = 0
                 zipped.writestr(entry, file.read_bytes(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
     return {"archive":str(archive), "sha256":sha256(archive), "files":len(files) + 1,
