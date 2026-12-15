@@ -145,6 +145,8 @@ If the **QKeyMapper** key mapping software has been helpful to you, please give 
 
 ---
 ### 🎯 New features list (sorted in descending order of update time)
+* v1.5.0 (Build 20261220)
+    * Upgraded physical gamepad input detection to **SDL3**, improving gamepad input responsiveness and stability, and added custom mapping extension for unrecognized controllers via `gamepad/gamecontrollerdb.txt` (see the user manual for details; Switch Pro / Joy-Con now follow standard physical button positions, so existing configs may need A/B and X/Y bindings checked).
 * v1.5.0 (Build 20261212)
     * Added the **IbInput** send method (selectable under "Send Method" in the Mapping Item Settings window, with backend selection and status checks in the "Mapping Settings" tab → "IbInput settings"), supporting sending keyboard and mouse mappings via Logitech G HUB or Razer drivers (see the user manual for driver setup and usage details).
     * Added **QKeyMapper MCP** support (available in 64-bit Windows 10/11 release packages with the standalone `qkeymapper_mcp.exe` bridge): open "Agent / MCP Control" from the system tray menu or the "General Advanced Settings" window to enable the interface and approve client pairing and permissions, allowing an AI Agent to bind to the QKeyMapper process and inspect configurations, preview and apply edits, and perform controlled operations within granted permissions via natural language (see the user manual for setup details).
