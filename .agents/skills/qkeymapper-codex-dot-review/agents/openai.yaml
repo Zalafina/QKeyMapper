@@ -1,0 +1,4 @@
+interface:
+  display_name: "QKeyMapper Codex Dot 本地提交双端评审"
+  short_description: "通过 Codex Dot（默认 GPT-6.3 Astra Max 子代理）复用 qkeymapper-codex-review 协议完成本地未推送提交只读评审与复审闭环"
+  default_prompt: "使用 qkeymapper-codex-dot-review 复用 qkeymapper-codex-review 协议与 review_helper.py，为当前本地未推送提交发起送审并生成可复制发给 Codex Dot 的只读评审或复审提示词。"
