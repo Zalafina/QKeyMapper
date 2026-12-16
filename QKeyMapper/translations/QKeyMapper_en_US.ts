@@ -4926,6 +4926,59 @@ The &quot;Multi-Input&quot; setting tab contains options for distinguishing and 
         <source>Cleanup incomplete</source>
         <translation>Cleanup incomplete</translation>
     </message>
+    <message>
+        <location filename="../qkeymapper.cpp" line="25602"/>
+        <source>The setting name has been changed from &quot;%1&quot; to &quot;%2&quot;.</source>
+        <translation>The setting name has been changed from &quot;%1&quot; to &quot;%2&quot;.</translation>
+    </message>
+    <message>
+        <location filename="../qkeymapper.cpp" line="25603"/>
+        <source>Do you want to rename the current setting, or save it as a new setting?</source>
+        <translation>Do you want to rename the current setting, or save it as a new setting?</translation>
+    </message>
+    <message>
+        <location filename="../qkeymapper.cpp" line="25604"/>
+        <source>Rename &amp; Save</source>
+        <translation>Rename &amp; Save</translation>
+    </message>
+    <message>
+        <location filename="../qkeymapper.cpp" line="25605"/>
+        <source>Save as New</source>
+        <translation>Save as New</translation>
+    </message>
+    <message>
+        <location filename="../qkeymapper.cpp" line="25606"/>
+        <location filename="../qkeymapper.cpp" line="26450"/>
+        <source>Cancel</source>
+        <translation>Cancel</translation>
+    </message>
+    <message>
+        <location filename="../qkeymapper.cpp" line="26415"/>
+        <location filename="../qkeymapper.cpp" line="56701"/>
+        <source>Rename Setting</source>
+        <translation>Rename Setting</translation>
+    </message>
+    <message>
+        <location filename="../qkeymapper.cpp" line="26423"/>
+        <source>New setting name:</source>
+        <translation>New setting name:</translation>
+    </message>
+    <message>
+        <location filename="../qkeymapper.cpp" line="26444"/>
+        <source>OK</source>
+        <translation>OK</translation>
+    </message>
+    <message>
+        <location filename="../qkeymapper.cpp" line="26490"/>
+        <location filename="../qkeymapper.cpp" line="26570"/>
+        <source>Setting &quot;%1&quot; already exists.</source>
+        <translation>Setting &quot;%1&quot; already exists.</translation>
+    </message>
+    <message>
+        <location filename="../qkeymapper.cpp" line="26708"/>
+        <source>Rename success : %1 -&gt; %2</source>
+        <translation>Rename success : %1 -&gt; %2</translation>
+    </message>
 </context>
 <context>
     <name>QKeyRecord</name>

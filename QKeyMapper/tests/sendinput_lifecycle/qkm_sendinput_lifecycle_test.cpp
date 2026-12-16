@@ -115,6 +115,8 @@ public:
     static QJsonObject notificationSave(QKeyMapper *mapper, bool cold);
     static QJsonObject profileOptionSave(QKeyMapper *mapper, bool cold);
     static QJsonObject saveTarget(QKeyMapper *mapper, bool cold);
+    static QJsonObject renameSettingsGui(QKeyMapper *mapper);
+    static QJsonObject renameUiCapture(QKeyMapper *mapper);
     static QJsonObject mappingPreparation(QKeyMapper *mapper, bool cold);
     static QJsonObject hotKeyPreparation(QKeyMapper *mapper, bool cold);
     static QJsonObject fullSavePayload(QKeyMapper *mapper, bool cold);
@@ -478,6 +480,25 @@ void clickMappingButton(QWidget *button)
         Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
     QCoreApplication::sendEvent(button, &press);
     QCoreApplication::sendEvent(button, &release);
+}
+
+int clickSaveAsNewPromptIfShown(QKeyMapper *mapper, const std::function<void()> &trigger)
+{
+    int renamePrompts = 0;
+    QTimer answer;
+    QObject::connect(&answer, &QTimer::timeout, mapper, [&]() {
+        auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        if (!box || box->objectName() != QLatin1String("settingRenameSaveConfirmBox")) { return; }
+        if (auto *saveAs = box->findChild<QPushButton *>(QStringLiteral("saveAsNewButton"))) {
+            answer.stop();
+            ++renamePrompts;
+            clickMappingButton(saveAs);
+        }
+    });
+    answer.start(10);
+    trigger();
+    answer.stop();
+    return renamePrompts;
 }
 
 bool prepareGuiStopReturnFixture()
@@ -2881,6 +2902,20 @@ void installLifecycleTest()
             });
             return;
         }
+        if (guiMode == QStringLiteral("settings_rename_gui")) {
+            result->settingsGeneralEvidence = QkmMappingAdditionTestAccess::renameSettingsGui(QKeyMapper::getInstance());
+            QTimer::singleShot(2000, QCoreApplication::instance(), [] {
+                finish(result->settingsGeneralEvidence.value(QStringLiteral("passed")).toBool());
+            });
+            return;
+        }
+        if (guiMode == QStringLiteral("settings_rename_ui_capture")) {
+            result->settingsGeneralEvidence = QkmMappingAdditionTestAccess::renameUiCapture(QKeyMapper::getInstance());
+            QTimer::singleShot(500, QCoreApplication::instance(), [] {
+                finish(result->settingsGeneralEvidence.value(QStringLiteral("passed")).toBool());
+            });
+            return;
+        }
         if (guiMode == QStringLiteral("settings_options_save") || guiMode == QStringLiteral("settings_options_cold")) {
             result->settingsGeneralEvidence = QkmMappingAdditionTestAccess::profileOptionSave(
                 QKeyMapper::getInstance(), guiMode.endsWith(QStringLiteral("_cold")));
@@ -3903,7 +3938,7 @@ QJsonObject QkmMappingAdditionTestAccess::generalSave(QKeyMapper *mapper, bool r
             "mapping payload preserves Qt point and size types before the existing reload normalization");
     }
     // The baseline is driven through the real Save button, not the serialization helper.
-    clickMappingButton(save);
+    clickSaveAsNewPromptIfShown(mapper, [&] { clickMappingButton(save); });
     QSettings ini(QString::fromLatin1(CONFIG_FILENAME), QSettings::IniFormat);
     QKeyMapperQtCompat::setIniCodecUtf8(ini);
     ini.sync();
@@ -4066,7 +4101,7 @@ QJsonObject QkmMappingAdditionTestAccess::profileSave(QKeyMapper *mapper, bool c
         }
         check(name->text() == QStringLiteral("Map74Profile") && save->isEnabled(),
             "Qt editor events prepare a distinct profile before GUI Save");
-        clickMappingButton(save);
+        clickSaveAsNewPromptIfShown(mapper, [&] { clickMappingButton(save); });
     }
     ini.sync();
     const QString prefix = QStringLiteral("Map74Profile/");
@@ -4219,7 +4254,14 @@ QJsonObject QkmMappingAdditionTestAccess::windowMatchSave(QKeyMapper *mapper, bo
         QTimer answer;
         QObject::connect(&answer, &QTimer::timeout, mapper, [&] {
             auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
-            if (box && box->button(QMessageBox::Yes)) { answer.stop(); ++replies; clickMappingButton(box->button(QMessageBox::Yes)); }
+            if (!box) return;
+            if (box->objectName() == QLatin1String("settingRenameSaveConfirmBox")) {
+                if (auto *saveAs = box->findChild<QPushButton *>(QStringLiteral("saveAsNewButton"))) {
+                    answer.stop(); clickMappingButton(saveAs);
+                }
+                return;
+            }
+            if (box->button(QMessageBox::Yes)) { answer.stop(); ++replies; clickMappingButton(box->button(QMessageBox::Yes)); }
         });
         answer.start(10);
         clickMappingButton(save);
@@ -5770,7 +5812,7 @@ QJsonObject QkmMappingAdditionTestAccess::commonSave(QKeyMapper *mapper, bool co
         check(disk() == beforeCollection && mapper->m_SaveSettingDirty == dirty && mapper->m_MappingLoadGeneration == load
             && mapper->m_AutomationSourceEpoch == sourceEpoch && mapper->m_CommonMappingData == backup,
             "pure common serialization leaves disk, dirty, generations and the pre-sync backup unchanged");
-        clickMappingButton(save);
+        clickSaveAsNewPromptIfShown(mapper, [&] { clickMappingButton(save); });
     }
     QSettings ini(QString::fromLatin1(CONFIG_FILENAME), QSettings::IniFormat);
     QKeyMapperQtCompat::setIniCodecUtf8(ini);
@@ -5880,7 +5922,14 @@ QJsonObject QkmMappingAdditionTestAccess::notificationSave(QKeyMapper *mapper, b
         QTimer answer;
         QObject::connect(&answer, &QTimer::timeout, mapper, [&] {
             auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
-            if (box && box->button(QMessageBox::Yes)) { answer.stop(); ++replies; clickMappingButton(box->button(QMessageBox::Yes)); }
+            if (!box) return;
+            if (box->objectName() == QLatin1String("settingRenameSaveConfirmBox")) {
+                if (auto *saveAs = box->findChild<QPushButton *>(QStringLiteral("saveAsNewButton"))) {
+                    answer.stop(); clickMappingButton(saveAs);
+                }
+                return;
+            }
+            if (box->button(QMessageBox::Yes)) { answer.stop(); ++replies; clickMappingButton(box->button(QMessageBox::Yes)); }
         });
         answer.start(10);
         clickMappingButton(save);
@@ -6014,7 +6063,7 @@ QJsonObject QkmMappingAdditionTestAccess::profileOptionSave(QKeyMapper *mapper, 
             && mapper->m_AutomationSourceEpoch == source && panel->isVisible() == visible && panel->panelOffsets() == savedOffsets
             && mapper->m_VButtonPanelSettings.offsetX == initialSettings.offsetX && mapper->m_VButtonPanelSettings.offsetY == initialSettings.offsetY
             && buttonSignals == 0, "pure collection changes no disk, dirty, generations, cached/live offsets, visibility or panel input");
-        clickMappingButton(save);
+        clickSaveAsNewPromptIfShown(mapper, [&] { clickMappingButton(save); });
     }
     QSettings ini(QString::fromLatin1(CONFIG_FILENAME), QSettings::IniFormat);
     QKeyMapperQtCompat::setIniCodecUtf8(ini);
@@ -6141,8 +6190,15 @@ QJsonObject QkmMappingAdditionTestAccess::saveResult(QKeyMapper *mapper, bool co
         QTimer answer;
         QObject::connect(&answer, &QTimer::timeout, mapper, [&]() {
             auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            if (!box) return;
+            if (box->objectName() == QLatin1String("settingRenameSaveConfirmBox")) {
+                if (auto *saveAs = box->findChild<QPushButton *>(QStringLiteral("saveAsNewButton"))) {
+                    answer.stop(); clickMappingButton(saveAs);
+                }
+                return;
+            }
             const auto choice = variant == QStringLiteral("overwrite") ? QMessageBox::Yes : QMessageBox::No;
-            if (box && box->button(choice)) { answer.stop(); ++replies; clickMappingButton(box->button(choice)); }
+            if (box->button(choice)) { answer.stop(); ++replies; clickMappingButton(box->button(choice)); }
         });
         answer.start(10);
         QKeyMapper::SettingSaveResult outcome;
@@ -8546,7 +8602,14 @@ QJsonObject QkmMappingAdditionTestAccess::fullSavePayload(QKeyMapper *mapper, bo
         QTimer answer;
         QObject::connect(&answer, &QTimer::timeout, mapper, [&] {
             auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
-            if (box && box->button(QMessageBox::Yes)) { answer.stop(); ++replies; clickMappingButton(box->button(QMessageBox::Yes)); }
+            if (!box) return;
+            if (box->objectName() == QLatin1String("settingRenameSaveConfirmBox")) {
+                if (auto *saveAs = box->findChild<QPushButton *>(QStringLiteral("saveAsNewButton"))) {
+                    answer.stop(); clickMappingButton(saveAs);
+                }
+                return;
+            }
+            if (box->button(QMessageBox::Yes)) { answer.stop(); ++replies; clickMappingButton(box->button(QMessageBox::Yes)); }
         });
         answer.start(10); clickMappingButton(save); answer.stop();
         check(replies == (overwrite ? 1 : 0), "only explicit existing-target overwrite uses the original confirmation");
@@ -8700,7 +8763,7 @@ QJsonObject QkmMappingAdditionTestAccess::hotKeyPreparation(QKeyMapper *mapper, 
         check(disk() == before && state() == beforeAnalysis && QApplication::focusWidget() == focus && finishes == 0 && changes == 0
             && mapper->m_SaveSettingDirty == dirty && mapper->m_MappingLoadGeneration == load && mapper->m_AutomationSourceEpoch == epoch,
             "analysis changes no disk, dirty, generations, backing strings, editor text, focus, selection or completion signals");
-        clickMappingButton(save);
+        clickSaveAsNewPromptIfShown(mapper, [&] { clickMappingButton(save); });
     }
     QSettings ini(QString::fromLatin1(CONFIG_FILENAME), QSettings::IniFormat);
     QKeyMapperQtCompat::setIniCodecUtf8(ini); ini.sync();
@@ -8846,7 +8909,7 @@ QJsonObject QkmMappingAdditionTestAccess::mappingPreparation(QKeyMapper *mapper,
             && rowState(mapper->m_CommonMappingData) == backupBefore && rowState(QKeyMapper::s_ActiveKeyMappingDataList) == activeBefore
             && rowState(QKeyMapper::s_LastActiveKeyMappingDataList) == lastBefore,
             "preparation changes no disk, dirty, generations, pointer, source, runtime or stale backup");
-        clickMappingButton(save);
+        clickSaveAsNewPromptIfShown(mapper, [&] { clickMappingButton(save); });
     }
     QSettings ini(QString::fromLatin1(CONFIG_FILENAME), QSettings::IniFormat);
     QKeyMapperQtCompat::setIniCodecUtf8(ini); ini.sync();
@@ -8955,10 +9018,18 @@ QJsonObject QkmMappingAdditionTestAccess::saveTarget(QKeyMapper *mapper, bool co
             && mapper->m_MappingLoadGeneration == load && mapper->m_AutomationSourceEpoch == epoch,
             "target analysis changes no disk, dirty, loaded group or source/load generation");
         int replies = 0;
+        int renameReplies = 0;
         QTimer answer;
         QObject::connect(&answer, &QTimer::timeout, mapper, [&] {
             auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
-            if (!box || !box->button(QMessageBox::No)) return;
+            if (!box) return;
+            if (box->objectName() == QLatin1String("settingRenameSaveConfirmBox")) {
+                if (auto *saveAs = box->findChild<QPushButton *>(QStringLiteral("saveAsNewButton"))) {
+                    answer.stop(); ++renameReplies; clickMappingButton(saveAs);
+                }
+                return;
+            }
+            if (!box->button(QMessageBox::No)) return;
             answer.stop(); ++replies;
             if (variant == QStringLiteral("cancel")) {
                 QKeyEvent press(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier), release(QEvent::KeyRelease, Qt::Key_Escape, Qt::NoModifier);
@@ -8968,7 +9039,8 @@ QJsonObject QkmMappingAdditionTestAccess::saveTarget(QKeyMapper *mapper, bool co
         answer.start(10);
         clickMappingButton(save);
         answer.stop();
-        check(replies == (overwrite ? 1 : 0), "only a different existing target asks for the real overwrite decision");
+        check(replies == (overwrite ? 1 : 0) && renameReplies == (variant == QStringLiteral("new") ? 1 : 0),
+            "only a different existing target asks for overwrite and a new name on a selected profile asks rename-or-save-as");
         if (!success) check(disk() == before && mapper->m_LoadedMappingSettingGroup == source && mapper->m_SaveSettingDirty == dirty
             && mapper->m_MappingLoadGeneration == load && mapper->m_AutomationSourceEpoch == epoch,
             "invalid name, refusal and cancellation change no disk, loaded target, dirty or source/load generation");
@@ -8993,6 +9065,518 @@ QJsonObject QkmMappingAdditionTestAccess::saveTarget(QKeyMapper *mapper, bool co
     return {{QStringLiteral("passed"), passed}, {QStringLiteral("checks"), checks}, {QStringLiteral("variant"), variant},
         {QStringLiteral("saved_key_count"), ini.allKeys().size()}, {QStringLiteral("cold"), cold},
         {QStringLiteral("formal_mcp"), false}, {QStringLiteral("system_input"), false}};
+}
+
+QJsonObject QkmMappingAdditionTestAccess::renameSettingsGui(QKeyMapper *mapper)
+{
+    using namespace QKeyMapperConstants;
+    bool passed = true;
+    QJsonArray checks;
+    const auto check = [&](bool value, const char *name) {
+        checks.append(QJsonObject{{QStringLiteral("check"), QString::fromLatin1(name)}, {QStringLiteral("passed"), value}});
+        passed = passed && value;
+    };
+    if (!QDir::currentPath().contains(QStringLiteral("/out/"))
+        || QDir::currentPath() != QCoreApplication::applicationDirPath()) {
+        return {{QStringLiteral("passed"), false}};
+    }
+    const QString path = QFileInfo(QString::fromLatin1(CONFIG_FILENAME)).absoluteFilePath();
+    const auto disk = [&] { QFile file(path); return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray(); };
+    const auto readOrder = [&] {
+        QSettings s(path, QSettings::IniFormat); QKeyMapperQtCompat::setIniCodecUtf8(s); s.sync();
+        return s.value(QString::fromLatin1(SETTINGSELECT_ORDER_LIST)).toStringList();
+    };
+    const auto readGroups = [&] {
+        QSettings s(path, QSettings::IniFormat); QKeyMapperQtCompat::setIniCodecUtf8(s); s.sync();
+        return s.childGroups();
+    };
+    auto *name = mapper->findChild<QLineEdit *>(QStringLiteral("settingNameLineEdit"));
+    auto *save = mapper->findChild<QPushButton *>(QStringLiteral("savemaplistButton"));
+    auto *selector = mapper->findChild<QComboBox *>(QStringLiteral("settingselectComboBox"));
+    if (!name || !save || !selector) return {{QStringLiteral("passed"), false}};
+
+    const auto enterName = [](QLineEdit *editor, const QString &text) {
+        editor->setFocus();
+        QKeyEvent select(QEvent::KeyPress, Qt::Key_A, Qt::ControlModifier), selected(QEvent::KeyRelease, Qt::Key_A, Qt::ControlModifier);
+        QCoreApplication::sendEvent(editor, &select); QCoreApplication::sendEvent(editor, &selected);
+        for (const QChar character : text) {
+            QKeyEvent press(QEvent::KeyPress, 0, Qt::NoModifier, QString(character)), release(QEvent::KeyRelease, 0, Qt::NoModifier, QString(character));
+            QCoreApplication::sendEvent(editor, &press); QCoreApplication::sendEvent(editor, &release);
+        }
+    };
+
+    check(mapper->m_LoadedMappingSettingGroup == QStringLiteral("RenameTarget")
+        && mapper->m_KeyMapStatus == QKeyMapper::KEYMAP_IDLE
+        && readOrder() == QStringList{QStringLiteral("FirstOrder"), QStringLiteral("RenameTarget"), QStringLiteral("LastOrder")},
+        "rename fixture starts on RenameTarget with custom three-item order");
+
+    // 1. Blank setting selection must NOT trigger the three-way rename prompt.
+    check(mapper->selectEmptySettingGroup() && selector->currentIndex() == EMPTYSETTING_INDEX,
+        "selecting empty setting resets combo index to EMPTYSETTING_INDEX");
+    *QKeyMapper::KeyMappingDataList = QList<MAP_KEYDATA>{mapper->createDefaultKeyMappingData(QStringLiteral("G"), QStringLiteral("H"), false)};
+    enterName(name, QStringLiteral("BlankCreated"));
+    {
+        int unexpectedPopups = 0;
+        QTimer watcher;
+        QObject::connect(&watcher, &QTimer::timeout, mapper, [&] {
+            if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+                watcher.stop(); ++unexpectedPopups; box->reject();
+            }
+        });
+        watcher.start(10);
+        const auto outcome = mapper->saveKeyMapSettingWithResult(false);
+        watcher.stop();
+        check(unexpectedPopups == 0 && outcome.reloaded && outcome.settingName == QStringLiteral("BlankCreated")
+            && readGroups().contains(QStringLiteral("BlankCreated"))
+            && readOrder() == QStringList{QStringLiteral("FirstOrder"), QStringLiteral("RenameTarget"), QStringLiteral("LastOrder"), QStringLiteral("BlankCreated")},
+            "blank setting saves directly as a new setting without any rename prompt");
+    }
+
+    // Remove BlankCreated so order returns to 3 items and switch back to RenameTarget.
+    check(mapper->removeSettingByIndex(mapper->findSettingSelectIndexByGroupName(QStringLiteral("BlankCreated")), false, true),
+        "cleanup BlankCreated restores three-item order");
+    mapper->setCurrentSettingSelectByGroupName(QStringLiteral("RenameTarget"));
+    check(mapper->loadSelectedSettingGroup(QStringLiteral("RenameTarget")) == QStringLiteral("RenameTarget")
+        && name->text() == QStringLiteral("RenameTarget"),
+        "reloaded RenameTarget before rename-save branches");
+
+    // 2. Cancel branch on three-way rename prompt leaves disk and dirty state untouched.
+    enterName(name, QStringLiteral("RenameCancelledName"));
+    const QByteArray beforeCancel = disk();
+    const bool dirtyBeforeCancel = mapper->m_SaveSettingDirty;
+    {
+        int prompts = 0;
+        bool defaultIsRename = false;
+        QTimer answer;
+        QObject::connect(&answer, &QTimer::timeout, mapper, [&] {
+            auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            if (!box || box->objectName() != QLatin1String("settingRenameSaveConfirmBox")) return;
+            auto *renameBtn = box->findChild<QPushButton *>(QStringLiteral("renameSaveButton"));
+            auto *cancelBtn = box->findChild<QPushButton *>(QStringLiteral("cancelRenameSaveButton"));
+            if (!renameBtn || !cancelBtn) return;
+            answer.stop(); ++prompts;
+            defaultIsRename = (box->defaultButton() == renameBtn);
+            clickMappingButton(cancelBtn);
+        });
+        answer.start(10);
+        const auto outcome = mapper->saveKeyMapSettingWithResult(false);
+        answer.stop();
+        check(prompts == 1 && defaultIsRename
+            && outcome.failure == QKeyMapper::SettingSaveResult::Failure::RenameCancelled
+            && !outcome.diskSaved && disk() == beforeCancel
+            && mapper->m_LoadedMappingSettingGroup == QStringLiteral("RenameTarget")
+            && mapper->m_SaveSettingDirty == dirtyBeforeCancel,
+            "cancel on rename-or-save-as prompt preserves disk, loaded group and dirty state");
+    }
+
+    // 3. Save-as-New branch preserves original and appends new setting to order list.
+    enterName(name, QStringLiteral("RenameCopy"));
+    {
+        const int prompts = clickSaveAsNewPromptIfShown(mapper, [&] {
+            const auto outcome = mapper->saveKeyMapSettingWithResult(false);
+            check(outcome.reloaded && outcome.settingName == QStringLiteral("RenameCopy"),
+                "save-as-new branch saves and reloads RenameCopy");
+        });
+        const QStringList groupsAfterCopy = readGroups();
+        check(prompts == 1 && groupsAfterCopy.contains(QStringLiteral("RenameTarget"))
+            && groupsAfterCopy.contains(QStringLiteral("RenameCopy"))
+            && readOrder() == QStringList{QStringLiteral("FirstOrder"), QStringLiteral("RenameTarget"), QStringLiteral("LastOrder"), QStringLiteral("RenameCopy")},
+            "save-as-new keeps original setting and appends copy to custom order");
+    }
+    check(mapper->removeSettingByIndex(mapper->findSettingSelectIndexByGroupName(QStringLiteral("RenameCopy")), false, true),
+        "cleanup RenameCopy restores baseline");
+    mapper->setCurrentSettingSelectByGroupName(QStringLiteral("RenameTarget"));
+    check(mapper->loadSelectedSettingGroup(QStringLiteral("RenameTarget")) == QStringLiteral("RenameTarget"),
+        "reloaded RenameTarget for rename-and-save test");
+
+    // 4. Rename & Save branch removes old group, preserves in-place order, saves edits and updates m_LastAutoMatchedSetting.
+    mapper->m_LastAutoMatchedSetting = QStringLiteral("RenameTarget");
+    if (QKeyMapper::KeyMappingDataList && !QKeyMapper::KeyMappingDataList->isEmpty()) {
+        QKeyMapper::KeyMappingDataList->first().Mapping_Keys = QStringList{QStringLiteral("C")};
+        QKeyMapper::KeyMappingDataList->first().Pure_MappingKeys = QStringList{QStringLiteral("C")};
+    }
+    enterName(name, QStringLiteral("RenameTarget_New"));
+    {
+        int prompts = 0;
+        QTimer answer;
+        QObject::connect(&answer, &QTimer::timeout, mapper, [&] {
+            auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            if (!box || box->objectName() != QLatin1String("settingRenameSaveConfirmBox")) return;
+            if (auto *renameBtn = box->findChild<QPushButton *>(QStringLiteral("renameSaveButton"))) {
+                answer.stop(); ++prompts; clickMappingButton(renameBtn);
+            }
+        });
+        answer.start(10);
+        const auto outcome = mapper->saveKeyMapSettingWithResult(false);
+        answer.stop();
+        QSettings ini(path, QSettings::IniFormat); QKeyMapperQtCompat::setIniCodecUtf8(ini); ini.sync();
+        const QStringList groupsAfterRename = ini.childGroups();
+        check(prompts == 1 && outcome.reloaded && outcome.settingName == QStringLiteral("RenameTarget_New")
+            && !groupsAfterRename.contains(QStringLiteral("RenameTarget"))
+            && groupsAfterRename.contains(QStringLiteral("RenameTarget_New"))
+            && ini.value(QString::fromLatin1(SETTINGSELECT)).toString() == QStringLiteral("RenameTarget_New")
+            && ini.value(QStringLiteral("RenameTarget_New/") + KEYMAPDATA_MAPPINGKEYS).toString() == QStringLiteral("C")
+            && readOrder() == QStringList{QStringLiteral("FirstOrder"), QStringLiteral("RenameTarget_New"), QStringLiteral("LastOrder")}
+            && mapper->m_LoadedMappingSettingGroup == QStringLiteral("RenameTarget_New")
+            && name->text() == QStringLiteral("RenameTarget_New") && !mapper->m_SaveSettingDirty
+            && mapper->m_LastAutoMatchedSetting == QStringLiteral("RenameTarget_New"),
+            "rename-and-save removes old group, preserves custom order slot, persists edits and updates auto-match record");
+    }
+
+    // 5. Case-only rename via top input box renames in-place without prompting and writes exact new section casing on Windows.
+    enterName(name, QStringLiteral("renametarget_new"));
+    {
+        int unexpectedPopups = 0;
+        QTimer watcher;
+        QObject::connect(&watcher, &QTimer::timeout, mapper, [&] {
+            if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+                watcher.stop(); ++unexpectedPopups; box->reject();
+            }
+        });
+        watcher.start(10);
+        const auto outcome = mapper->saveKeyMapSettingWithResult(false);
+        watcher.stop();
+        const QByteArray rawIni = disk();
+        const QStringList groupsAfterCase = readGroups();
+        check(unexpectedPopups == 0 && outcome.reloaded && outcome.settingName == QStringLiteral("renametarget_new")
+            && groupsAfterCase.contains(QStringLiteral("renametarget_new"))
+            && !groupsAfterCase.contains(QStringLiteral("RenameTarget_New"))
+            && rawIni.contains("[renametarget_new]") && !rawIni.contains("[RenameTarget_New]")
+            && readOrder() == QStringList{QStringLiteral("FirstOrder"), QStringLiteral("renametarget_new"), QStringLiteral("LastOrder")}
+            && mapper->m_LastAutoMatchedSetting == QStringLiteral("renametarget_new"),
+            "case-only rename saves in-place without modal prompt and writes exact new section casing");
+    }
+
+    // 6. Case-insensitive conflict with another existing setting prompts overwrite confirmation and leaves both intact on No.
+    enterName(name, QStringLiteral("firstorder"));
+    const QByteArray beforeConflict = disk();
+    {
+        int overwritePrompts = 0;
+        QTimer answer;
+        QObject::connect(&answer, &QTimer::timeout, mapper, [&] {
+            auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            if (box && box->button(QMessageBox::No)) { answer.stop(); ++overwritePrompts; clickMappingButton(box->button(QMessageBox::No)); }
+        });
+        answer.start(10);
+        const auto outcome = mapper->saveKeyMapSettingWithResult(false);
+        answer.stop();
+        check(overwritePrompts == 1 && outcome.failure == QKeyMapper::SettingSaveResult::Failure::OverwriteCancelled
+            && disk() == beforeConflict && mapper->m_LoadedMappingSettingGroup == QStringLiteral("renametarget_new"),
+            "case-insensitive collision with another profile triggers overwrite confirmation without deleting current profile");
+    }
+
+    // Restore name editor to current name and mark dirty to test pure in-place rename preserving unsaved edits.
+    {
+        QScopedValueRollback<bool> loading(mapper->loadSetting_flag, true);
+        name->setText(QStringLiteral("renametarget_new"));
+    }
+    if (QKeyMapper::KeyMappingDataList && !QKeyMapper::KeyMappingDataList->isEmpty()) {
+        QKeyMapper::KeyMappingDataList->first().Mapping_Keys = QStringList{QStringLiteral("Z")};
+        QKeyMapper::KeyMappingDataList->first().Pure_MappingKeys = QStringList{QStringLiteral("Z")};
+    }
+    mapper->markSaveSettingDirty();
+    check(mapper->m_SaveSettingDirty, "unsaved mapping edit marks current setting dirty before popup rename");
+
+    // 7. Non-current setting pure rename preserves current selection, unsaved edits, and custom order.
+    check(mapper->renameSettingByName(QStringLiteral("LastOrder"), QStringLiteral("LastOrder_Renamed"), false),
+        "non-current setting pure rename succeeds");
+    {
+        QSettings ini(path, QSettings::IniFormat); QKeyMapperQtCompat::setIniCodecUtf8(ini); ini.sync();
+        check(!ini.childGroups().contains(QStringLiteral("LastOrder"))
+            && ini.childGroups().contains(QStringLiteral("LastOrder_Renamed"))
+            && ini.value(QStringLiteral("LastOrder_Renamed/") + KEYMAPDATA_ORIGINALKEYS).toString() == QStringLiteral("X")
+            && readOrder() == QStringList{QStringLiteral("FirstOrder"), QStringLiteral("renametarget_new"), QStringLiteral("LastOrder_Renamed")}
+            && mapper->currentSettingSelectGroupName() == QStringLiteral("renametarget_new")
+            && mapper->m_LoadedMappingSettingGroup == QStringLiteral("renametarget_new")
+            && mapper->m_SaveSettingDirty
+            && QKeyMapper::KeyMappingDataList->first().Mapping_Keys == QStringList{QStringLiteral("Z")},
+            "non-current rename preserves its stored keys, custom order slot and current dirty draft");
+    }
+
+    // 8. Interactive rename dialog on current dirty setting rejects invalid & duplicate names inline, then renames preserving dirty draft.
+    const quint64 epochBeforeDialog = mapper->m_AutomationSourceEpoch;
+    {
+        bool sawInvalidError = false;
+        bool sawDuplicateError = false;
+        int stage = 0;
+        QTimer driver;
+        QObject::connect(&driver, &QTimer::timeout, mapper, [&] {
+            auto *dlg = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dlg || dlg->objectName() != QLatin1String("renameSettingDialog")) return;
+            auto *edit = dlg->findChild<QLineEdit *>(QStringLiteral("renameSettingLineEdit"));
+            auto *err = dlg->findChild<QLabel *>(QStringLiteral("renameSettingErrorLabel"));
+            auto *okBtn = dlg->findChild<QPushButton *>(QStringLiteral("renameSettingOkButton"));
+            if (!edit || !err || !okBtn) return;
+            if (stage == 0) {
+                stage = 1;
+                edit->setText(QStringLiteral("bad[]"));
+                clickMappingButton(okBtn);
+                sawInvalidError = err->isVisible() && !err->text().isEmpty();
+                edit->setText(QStringLiteral("firstorder"));
+                clickMappingButton(okBtn);
+                sawDuplicateError = err->isVisible() && !err->text().isEmpty();
+                edit->setText(QStringLiteral("Current_Renamed"));
+                driver.stop();
+                clickMappingButton(okBtn);
+            }
+        });
+        driver.start(10);
+        QString renamedOut;
+        const bool ok = mapper->renameSettingInteractively(QStringLiteral("renametarget_new"), &renamedOut);
+        driver.stop();
+        QSettings ini(path, QSettings::IniFormat); QKeyMapperQtCompat::setIniCodecUtf8(ini); ini.sync();
+        check(ok && renamedOut == QStringLiteral("Current_Renamed") && sawInvalidError && sawDuplicateError
+            && !ini.childGroups().contains(QStringLiteral("renametarget_new"))
+            && ini.childGroups().contains(QStringLiteral("Current_Renamed"))
+            && ini.value(QString::fromLatin1(SETTINGSELECT)).toString() == QStringLiteral("Current_Renamed")
+            && readOrder() == QStringList{QStringLiteral("FirstOrder"), QStringLiteral("Current_Renamed"), QStringLiteral("LastOrder_Renamed")}
+            && mapper->currentSettingSelectGroupName() == QStringLiteral("Current_Renamed")
+            && mapper->m_LoadedMappingSettingGroup == QStringLiteral("Current_Renamed")
+            && name->text() == QStringLiteral("Current_Renamed")
+            && mapper->m_SaveSettingDirty
+            && QKeyMapper::KeyMappingDataList->first().Mapping_Keys == QStringList{QStringLiteral("Z")}
+            && mapper->m_LastAutoMatchedSetting == QStringLiteral("Current_Renamed")
+            && mapper->m_AutomationSourceEpoch == epochBeforeDialog + 1,
+            "interactive rename validates inline, updates disk/order/selection/epoch and preserves unsaved draft");
+    }
+
+    // 9. Case-only pure rename via renameSettingByName updates exact INI section casing.
+    check(mapper->renameSettingByName(QStringLiteral("Current_Renamed"), QStringLiteral("current_renamed"), false),
+        "case-only pure rename succeeds");
+    {
+        const QByteArray rawIni = disk();
+        check(rawIni.contains("[current_renamed]") && !rawIni.contains("[Current_Renamed]")
+            && readGroups().contains(QStringLiteral("current_renamed"))
+            && readOrder() == QStringList{QStringLiteral("FirstOrder"), QStringLiteral("current_renamed"), QStringLiteral("LastOrder_Renamed")},
+            "case-only pure rename writes exact new INI casing and keeps custom order");
+    }
+
+    // 10. Write-failure rollback in renameSettingByName does not leak pending keys into shared QSettings cache.
+    {
+        QVariantMap beforeLockValues;
+        {
+            QSettings reader(path, QSettings::IniFormat); QKeyMapperQtCompat::setIniCodecUtf8(reader);
+            for (const QString &k : reader.allKeys()) beforeLockValues.insert(k, reader.value(k));
+        }
+        HANDLE blocker = CreateFileW(reinterpret_cast<LPCWSTR>(path.utf16()), GENERIC_READ, FILE_SHARE_READ,
+                                     nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        const auto releaseBlocker = qScopeGuard([&] { if (blocker != INVALID_HANDLE_VALUE) CloseHandle(blocker); });
+        check(blocker != INVALID_HANDLE_VALUE, "acquired read-only lock to test rename write failure");
+        const bool failed = !mapper->renameSettingByName(QStringLiteral("FirstOrder"), QStringLiteral("FirstOrder_Failed"), false);
+        if (blocker != INVALID_HANDLE_VALUE) { CloseHandle(blocker); blocker = INVALID_HANDLE_VALUE; }
+        QSettings afterReader(path, QSettings::IniFormat); QKeyMapperQtCompat::setIniCodecUtf8(afterReader); afterReader.sync();
+        QVariantMap afterLockValues;
+        for (const QString &k : afterReader.allKeys()) afterLockValues.insert(k, afterReader.value(k));
+        check(failed && afterReader.status() == QSettings::NoError && afterLockValues == beforeLockValues
+            && afterReader.childGroups().contains(QStringLiteral("FirstOrder"))
+            && !afterReader.childGroups().contains(QStringLiteral("FirstOrder_Failed")),
+            "failed pure rename rolls back shared QSettings pending cache cleanly");
+    }
+
+    // 11. Popup F2 shortcut opens rename dialog and refreshes popup on renamed group.
+    {
+        selector->showPopup();
+        QCoreApplication::processEvents();
+        QWidget *popup = QApplication::activePopupWidget();
+        auto *searchEdit = popup ? popup->findChild<QLineEdit *>() : Q_NULLPTR;
+        check(popup != Q_NULLPTR && popup->isVisible() && searchEdit != Q_NULLPTR,
+            "setting select custom popup opens for F2 rename check");
+        if (popup && searchEdit) {
+            bool renamedViaF2 = false;
+            QTimer driver;
+            QObject::connect(&driver, &QTimer::timeout, mapper, [&] {
+                auto *dlg = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                if (!dlg || dlg->objectName() != QLatin1String("renameSettingDialog")) return;
+                auto *edit = dlg->findChild<QLineEdit *>(QStringLiteral("renameSettingLineEdit"));
+                auto *okBtn = dlg->findChild<QPushButton *>(QStringLiteral("renameSettingOkButton"));
+                if (!edit || !okBtn) return;
+                driver.stop();
+                renamedViaF2 = true;
+                edit->setText(QStringLiteral("Current_F2_Renamed"));
+                clickMappingButton(okBtn);
+            });
+            driver.start(10);
+            QKeyEvent f2Press(QEvent::KeyPress, Qt::Key_F2, Qt::NoModifier);
+            QKeyEvent f2Release(QEvent::KeyRelease, Qt::Key_F2, Qt::NoModifier);
+            QCoreApplication::sendEvent(searchEdit, &f2Press);
+            QCoreApplication::sendEvent(searchEdit, &f2Release);
+            driver.stop();
+            selector->hidePopup();
+            check(renamedViaF2 && mapper->currentSettingSelectGroupName() == QStringLiteral("Current_F2_Renamed")
+                && readGroups().contains(QStringLiteral("Current_F2_Renamed"))
+                && !readGroups().contains(QStringLiteral("current_renamed")),
+                "F2 inside setting select popup renames highlighted setting cleanly");
+        }
+    }
+
+    // 12. Verify compiled EN/ZH/JA QM files load and resolve all 10 approved strings via QTranslator.
+    const QString translationsDir = qEnvironmentVariable("QKM_TRANSLATIONS_DIR");
+    if (!translationsDir.isEmpty()) {
+        struct TranslationCheck { const char *source; const char *en; const char *zh; const char *ja; };
+        const QList<TranslationCheck> entries = {
+            {"The setting name has been changed from \"%1\" to \"%2\".",
+             "The setting name has been changed from \"%1\" to \"%2\".",
+             "设定名称已从「%1」更改为「%2」。",
+             "設定名が「%1」から「%2」に変更されました。"},
+            {"Do you want to rename the current setting, or save it as a new setting?",
+             "Do you want to rename the current setting, or save it as a new setting?",
+             "是否重命名当前设定并保存，还是另存为新的设定？",
+             "現在の設定名を変更して保存しますか、それとも新しい設定として保存しますか？"},
+            {"Rename & Save", "Rename & Save", "重命名保存", "名前変更して保存"},
+            {"Save as New", "Save as New", "另存为新设定", "新規設定として保存"},
+            {"Cancel", "Cancel", "取消", "キャンセル"},
+            {"Rename Setting", "Rename Setting", "重命名设定", "設定名を変更"},
+            {"New setting name:", "New setting name:", "新设定名称：", "新しい設定名："},
+            {"OK", "OK", "确定", "OK"},
+            {"Setting \"%1\" already exists.", "Setting \"%1\" already exists.", "设定「%1」已存在。", "設定「%1」は既に存在します。"},
+            {"Rename success : %1 -> %2", "Rename success : %1 -> %2", "重命名成功 : %1 -> %2", "名前変更成功 : %1 -> %2"},
+        };
+        const QList<QPair<QString, int>> langs = {
+            {QStringLiteral("QKeyMapper_en_US.qm"), 0},
+            {QStringLiteral("QKeyMapper_zh_CN.qm"), 1},
+            {QStringLiteral("QKeyMapper_ja_JP.qm"), 2},
+        };
+        bool allQmMatched = true;
+        for (const auto &lang : langs) {
+            QTranslator translator;
+            const bool loaded = translator.load(QDir(translationsDir).filePath(lang.first));
+            allQmMatched = allQmMatched && loaded;
+            for (const auto &entry : entries) {
+                const QString expectedText = QString::fromUtf8(lang.second == 0 ? entry.en : (lang.second == 1 ? entry.zh : entry.ja));
+                const QString actualText = translator.translate("QKeyMapper", entry.source);
+                allQmMatched = allQmMatched && (actualText == expectedText);
+            }
+        }
+        check(allQmMatched, "QTranslator resolves all 10 approved EN/ZH/JA rename strings from compiled QM files");
+    }
+
+    return {{QStringLiteral("passed"), passed}, {QStringLiteral("checks"), checks},
+        {QStringLiteral("formal_mcp"), false}, {QStringLiteral("system_input"), false}};
+}
+
+QJsonObject QkmMappingAdditionTestAccess::renameUiCapture(QKeyMapper *mapper)
+{
+    const QString stateDir = qEnvironmentVariable("QKM_RENAME_CAPTURE_DIR");
+    if (stateDir.isEmpty() || !QDir::cleanPath(stateDir).contains(QStringLiteral("/out/"))) {
+        return {{QStringLiteral("passed"), false}};
+    }
+    const auto waitCapture = [&](const QString &scene, QWidget *widget) -> bool {
+        if (!widget || !widget->isVisible()) return false;
+        widget->repaint();
+        QCoreApplication::processEvents();
+        const QString readyPath = QDir(stateDir).filePath(scene + QStringLiteral("_ready.json"));
+        const QString donePath = readyPath + QStringLiteral(".done");
+        QFile::remove(donePath);
+        wchar_t desktop[256]{};
+        GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), UOI_NAME, desktop, sizeof(desktop), nullptr);
+        QJsonObject meta{
+            {QStringLiteral("scene"), scene},
+            {QStringLiteral("pid"), qint64(QCoreApplication::applicationPid())},
+            {QStringLiteral("hwnd"), QString::number(quintptr(widget->winId()))},
+            {QStringLiteral("desktop"), QString::fromWCharArray(desktop)},
+            {QStringLiteral("width"), widget->width()},
+            {QStringLiteral("height"), widget->height()},
+        };
+        QSaveFile out(readyPath);
+        const QByteArray bytes = QJsonDocument(meta).toJson();
+        if (!out.open(QIODevice::WriteOnly) || out.write(bytes) != bytes.size() || !out.commit()) return false;
+        QElapsedTimer timer;
+        timer.start();
+        while (!QFileInfo::exists(donePath) && timer.elapsed() < 20000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            Sleep(15);
+        }
+        return QFileInfo::exists(donePath);
+    };
+
+    auto *name = mapper->findChild<QLineEdit *>(QStringLiteral("settingNameLineEdit"));
+    auto *selector = mapper->findChild<QComboBox *>(QStringLiteral("settingselectComboBox"));
+    if (!name || !selector) return {{QStringLiteral("passed"), false}};
+    const QString originalName = mapper->currentSettingSelectGroupName();
+    bool ok = true;
+
+    // Scene 1: Three-way Rename & Save / Save as New / Cancel dialog.
+    name->setText(originalName + QStringLiteral("-修改"));
+    {
+        bool captured = false;
+        QTimer driver;
+        QObject::connect(&driver, &QTimer::timeout, mapper, [&] {
+            auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            if (!box || box->objectName() != QLatin1String("settingRenameSaveConfirmBox")) return;
+            driver.stop();
+            captured = waitCapture(QStringLiteral("rename_save_box"), box);
+            if (auto *cancelBtn = box->findChild<QPushButton *>(QStringLiteral("cancelRenameSaveButton"))) {
+                clickMappingButton(cancelBtn);
+            } else {
+                box->reject();
+            }
+        });
+        driver.start(30);
+        (void)mapper->saveKeyMapSettingWithResult(false);
+        driver.stop();
+        ok = ok && captured;
+    }
+
+    // Scene 2 & 3: Rename Setting modal dialog (normal + inline duplicate error).
+    {
+        bool capturedNormal = false;
+        bool capturedError = false;
+        QTimer driver;
+        QObject::connect(&driver, &QTimer::timeout, mapper, [&] {
+            auto *dlg = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dlg || dlg->objectName() != QLatin1String("renameSettingDialog")) return;
+            driver.stop();
+            capturedNormal = waitCapture(QStringLiteral("rename_dialog_normal"), dlg);
+            auto *edit = dlg->findChild<QLineEdit *>(QStringLiteral("renameSettingLineEdit"));
+            auto *okBtn = dlg->findChild<QPushButton *>(QStringLiteral("renameSettingOkButton"));
+            if (edit && okBtn) {
+                edit->setText(QStringLiteral("Forza Horizon 6"));
+                clickMappingButton(okBtn);
+                QCoreApplication::processEvents();
+                capturedError = waitCapture(QStringLiteral("rename_dialog_error"), dlg);
+            }
+            dlg->reject();
+        });
+        driver.start(30);
+        QString dummy;
+        (void)mapper->renameSettingInteractively(originalName, &dummy);
+        driver.stop();
+        ok = ok && capturedNormal && capturedError;
+    }
+
+    // Scene 4: SettingSelectComboBoxPopup right-click context menu.
+    {
+        selector->showPopup();
+        QCoreApplication::processEvents();
+        QWidget *popup = QApplication::activePopupWidget();
+        auto *listWidget = popup ? popup->findChild<QListWidget *>() : Q_NULLPTR;
+        bool capturedMenu = false;
+        if (popup && listWidget) {
+            QListWidgetItem *targetItem = Q_NULLPTR;
+            for (int r = 0; r < listWidget->count(); ++r) {
+                if (listWidget->item(r)->text().contains(originalName)) { targetItem = listWidget->item(r); break; }
+            }
+            if (targetItem) {
+                const QPoint pos = listWidget->visualItemRect(targetItem).center();
+                QTimer menuDriver;
+                QObject::connect(&menuDriver, &QTimer::timeout, mapper, [&] {
+                    auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+                    if (!menu || !menu->isVisible()) return;
+                    menuDriver.stop();
+                    capturedMenu = waitCapture(QStringLiteral("popup_context_menu"), menu);
+                    menu->close();
+                });
+                menuDriver.start(30);
+                QContextMenuEvent ctx(QContextMenuEvent::Keyboard, pos, listWidget->viewport()->mapToGlobal(pos));
+                QCoreApplication::sendEvent(listWidget->viewport(), &ctx);
+                menuDriver.stop();
+            }
+        }
+        selector->hidePopup();
+        ok = ok && capturedMenu;
+    }
+
+    return {{QStringLiteral("passed"), ok}};
 }
 
 QJsonObject QkmMappingAdditionTestAccess::tableState(QKeyMapper *mapper)
@@ -9103,7 +9687,7 @@ QJsonObject QkmMappingAdditionTestAccess::commonComments(QKeyMapper *mapper, con
         }
         name->setText(QStringLiteral("Common71"));
         mapper->markSaveSettingDirty();
-        clickMappingButton(save);
+        clickSaveAsNewPromptIfShown(mapper, [&] { clickMappingButton(save); });
     }
     check(mapper->m_LoadedMappingSettingGroup == QStringLiteral("Common71") && !mapper->m_SaveSettingDirty
         && mapper->m_KeyMapStatus == QKeyMapper::KEYMAP_IDLE && QKeyMapper_Worker::s_AtomicHookProcState.loadAcquire() == HOOKPROC_STATE_STOPPED,
@@ -9396,6 +9980,7 @@ int main(int argc, char *argv[])
         QStringLiteral("settings_notification_save"), QStringLiteral("settings_notification_cold"),
         QStringLiteral("settings_options_save"), QStringLiteral("settings_options_cold"),
         QStringLiteral("settings_target_save"), QStringLiteral("settings_target_cold"),
+        QStringLiteral("settings_rename_gui"), QStringLiteral("settings_rename_ui_capture"),
         QStringLiteral("settings_prepare_save"), QStringLiteral("settings_prepare_cold"),
         QStringLiteral("settings_hotkey_save"), QStringLiteral("settings_hotkey_cold"),
         QStringLiteral("settings_payload_save"), QStringLiteral("settings_payload_cold"),

@@ -844,6 +844,7 @@ private:
     QString actualGroupNameForIndex(int index) const;
     int findIndexByActualGroup(const QString &groupName) const;
     bool movePopupSelectionToUserIndex(const QString &groupName, int targetUserIndex);
+    bool renamePopupSelection(const QString &groupName, QString *renamedGroupName = Q_NULLPTR);
     bool deletePopupSelection(const QString &groupName);
 
     QWidget *m_KeyMapper_ptr = Q_NULLPTR;
@@ -905,6 +906,7 @@ private:
     bool isDeletableActualGroup(const QString &groupName) const;
     QString preferredActualGroupAfterDelete(const QString &groupName) const;
     void moveHighlightedItemTo(int targetUserIndex);
+    void renameHighlightedItem(const QString &groupName = QString());
     void showMainListMenu(const QPoint &pos);
     void onSearchTextChanged(const QString &text);
     void onMainListItemClicked(QListWidgetItem *item);
@@ -2611,15 +2613,20 @@ private:
     QStringList currentSettingSelectUserGroups(void) const;
     void writeSettingSelectOrder(QSettings &settingFile, const QStringList &orderedUserGroups);
     void appendSettingSelectOrderIfMissing(QSettings &settingFile, const QString &settingName);
+    void replaceSettingSelectOrderEntry(QSettings &settingFile, const QString &oldName, const QString &newName,
+        const QStringList *previousOrder = Q_NULLPTR);
     void removeSettingSelectOrderEntry(QSettings &settingFile, const QString &settingName);
     void setCurrentSettingSelectByGroupName(const QString &settingName);
     void refreshSettingSelectOrder(QSettings &settingFile);
     bool moveSettingSelectOrderEntry(const QString &settingName, int targetUserIndex, bool showWriteFailure = true);
+    bool renameSettingByName(const QString &oldSettingName, const QString &newSettingName, bool interactive = true);
+    bool renameSettingInteractively(const QString &oldSettingName, QString *renamedSettingNameOut = Q_NULLPTR);
+    bool promptRenameSettingName(const QString &oldSettingName, QString &newSettingNameOut);
     bool removeSettingByName(const QString &settingName);
     bool removeSettingByIndex(int targetSettingIndex, bool interactive, bool allowCurrentSelection = false);
     struct SettingSaveResult {
         enum class Failure { None, StateRejected, InvalidTarget, OverwriteCancelled,
-            ConfigurationUnavailable, WriteFailed, ReloadFailed };
+            ConfigurationUnavailable, WriteFailed, ReloadFailed, RenameCancelled };
         QString settingName;
         Failure failure = Failure::None;
         bool diskSaved = false;
@@ -2629,7 +2636,8 @@ private:
     };
     SettingSaveResult saveKeyMapSettingWithResult(bool showSuccessPopup);
     SettingSaveResult finalizeSettingSave(QSettings &settingFile, const QVariantMap &valuesBeforeSave,
-        const QStringList &keysBeforeSave, SettingSaveResult result, int tabIndexBeforeSaveReload, bool showSuccessPopup);
+        const QStringList &keysBeforeSave, SettingSaveResult result, int tabIndexBeforeSaveReload, bool showSuccessPopup,
+        bool flushedRemovalOnDisk = false);
     struct SettingSaveTarget {
         enum class Error { None, EmptyName, InvalidCharacters, GlobalSelectionRequired };
         QString settingName;

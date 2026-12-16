@@ -481,6 +481,47 @@ QStringList orderedSettingSelectUserGroups(const QSettings &settingFile)
     return normalizeSettingSelectOrderList(userGroups, storedOrder);
 }
 
+QString findSettingGroupCaseInsensitive(const QStringList &groups, const QString &targetName)
+{
+    const QString normalizedTarget = targetName.trimmed();
+    if (normalizedTarget.isEmpty()) {
+        return QString();
+    }
+    for (const QString &group : groups) {
+        if (group == normalizedTarget) {
+            return group;
+        }
+    }
+    for (const QString &group : groups) {
+        if (group.compare(normalizedTarget, Qt::CaseInsensitive) == 0) {
+            return group;
+        }
+    }
+    return QString();
+}
+
+// A fresh snapshot catches format errors consumed by earlier QSettings readers.
+bool validateConfigFileSnapshot(void)
+{
+    QFile source(CONFIG_FILENAME);
+    if (!source.exists()) {
+        return true;
+    }
+    QTemporaryFile snapshot(QDir::tempPath() + QStringLiteral("/QKeyMapper-config-XXXXXX.ini"));
+    if (!source.open(QIODevice::ReadOnly) || !snapshot.open()) {
+        return false;
+    }
+    const QByteArray data = source.readAll();
+    if (source.error() != QFile::NoError || snapshot.write(data) != data.size() || !snapshot.flush()) {
+        return false;
+    }
+    snapshot.close();
+    QSettings validation(snapshot.fileName(), QSettings::IniFormat);
+    QKeyMapperQtCompat::setIniCodecUtf8(validation);
+    (void)validation.allKeys();
+    return validation.status() == QSettings::NoError;
+}
+
 QString settingSelectDisplayText(const QString &group, const QString &description)
 {
     return description.isEmpty() ? group : QString(SETTING_DESCRIPTION_FORMAT).arg(group, description);
@@ -25515,37 +25556,85 @@ QKeyMapper::SettingSaveResult QKeyMapper::saveKeyMapSettingWithResult(bool showS
         return fail(Failure::InvalidTarget);
     }
     result.settingName = target.settingName;
-    if (target.requiresOverwriteConfirmation) {
-        const QString message = tr("Setting \"%1\" already exists. Do you want to overwrite it?").arg(target.settingName);
+
+    const bool hasSelectedUserSetting = !globalSelected
+        && curSettingSelectIndex > GLOBALSETTING_INDEX
+        && !cursettingSelectStr.isEmpty()
+        && groups.contains(cursettingSelectStr);
+    const QString existingGroupMatch = globalSelected
+        ? QString()
+        : findSettingGroupCaseInsensitive(groups, target.settingName);
+    const bool caseOnlySelfRename = hasSelectedUserSetting
+        && existingGroupMatch == cursettingSelectStr
+        && target.settingName != cursettingSelectStr;
+    const bool conflictsOtherGroup = !globalSelected
+        && !existingGroupMatch.isEmpty()
+        && existingGroupMatch != cursettingSelectStr;
+
+    QString groupToRemoveBeforeWrite;
+    QString orderOldNameToReplace;
+    bool renamedCurrentSetting = false;
+    if (caseOnlySelfRename) {
+        groupToRemoveBeforeWrite = cursettingSelectStr;
+        orderOldNameToReplace = cursettingSelectStr;
+        renamedCurrentSetting = true;
+        createNewSetting = false;
+    }
+    else if (conflictsOtherGroup || target.requiresOverwriteConfirmation) {
+        const QString conflictDisplayName = existingGroupMatch.isEmpty() ? target.settingName : existingGroupMatch;
+        const QString message = tr("Setting \"%1\" already exists. Do you want to overwrite it?").arg(conflictDisplayName);
         const auto reply = QkmMessageBox::question(this, PROGRAM_NAME, message,
                                                   QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
         if (reply != QMessageBox::Yes) return fail(Failure::OverwriteCancelled);
+        if (KEYMAP_STOPPING == m_KeyMapStatus || m_IbInputStopPending
+            || QkmIbInputClient::instance().busy()) { return fail(Failure::StateRejected); }
+        if (!existingGroupMatch.isEmpty() && existingGroupMatch != target.settingName) {
+            groupToRemoveBeforeWrite = existingGroupMatch;
+            orderOldNameToReplace = existingGroupMatch;
+        }
+        createNewSetting = false;
+    }
+    else if (hasSelectedUserSetting && target.settingName != cursettingSelectStr) {
+        QMessageBox msgBox(this);
+        msgBox.setObjectName(QStringLiteral("settingRenameSaveConfirmBox"));
+        msgBox.setWindowTitle(PROGRAM_NAME);
+        msgBox.setIcon(QMessageBox::Question);
+        msgBox.setText(tr("The setting name has been changed from \"%1\" to \"%2\".").arg(cursettingSelectStr, target.settingName));
+        msgBox.setInformativeText(tr("Do you want to rename the current setting, or save it as a new setting?"));
+        QPushButton *renameButton = msgBox.addButton(
+            tr("Rename & Save").replace(QLatin1Char('&'), QStringLiteral("&&")), QMessageBox::AcceptRole);
+        QPushButton *saveAsButton = msgBox.addButton(tr("Save as New"), QMessageBox::ActionRole);
+        QPushButton *cancelButton = msgBox.addButton(tr("Cancel"), QMessageBox::RejectRole);
+        renameButton->setObjectName(QStringLiteral("renameSaveButton"));
+        saveAsButton->setObjectName(QStringLiteral("saveAsNewButton"));
+        cancelButton->setObjectName(QStringLiteral("cancelRenameSaveButton"));
+        saveAsButton->setAutoDefault(false);
+        cancelButton->setAutoDefault(false);
+        msgBox.setDefaultButton(renameButton);
+        msgBox.setEscapeButton(cancelButton);
+        QkmMessageBox::exec(msgBox);
+        if (KEYMAP_STOPPING == m_KeyMapStatus || m_IbInputStopPending
+            || QkmIbInputClient::instance().busy()) { return fail(Failure::StateRejected); }
+        if (msgBox.clickedButton() == renameButton) {
+            groupToRemoveBeforeWrite = cursettingSelectStr;
+            orderOldNameToReplace = cursettingSelectStr;
+            renamedCurrentSetting = true;
+            createNewSetting = false;
+        }
+        else if (msgBox.clickedButton() == saveAsButton) {
+            createNewSetting = true;
+        }
+        else {
+            return fail(Failure::RenameCancelled);
+        }
+    }
+    else {
+        createNewSetting = target.createNewSetting;
     }
     saveSettingSelectStr = target.settingName;
     saveGlobalSetting = target.saveGlobalSetting;
-    createNewSetting = target.createNewSetting;
 
-    // A fresh snapshot catches format errors consumed by earlier QSettings readers.
-    const auto validateConfigFile = []() {
-        QFile source(CONFIG_FILENAME);
-        if (!source.exists()) {
-            return true;
-        }
-        QTemporaryFile snapshot(QDir::tempPath() + QStringLiteral("/QKeyMapper-config-XXXXXX.ini"));
-        if (!source.open(QIODevice::ReadOnly) || !snapshot.open()) {
-            return false;
-        }
-        const QByteArray data = source.readAll();
-        if (source.error() != QFile::NoError || snapshot.write(data) != data.size() || !snapshot.flush()) {
-            return false;
-        }
-        snapshot.close();
-        QSettings validation(snapshot.fileName(), QSettings::IniFormat);
-        QKeyMapperQtCompat::setIniCodecUtf8(validation);
-        (void)validation.allKeys();
-        return validation.status() == QSettings::NoError;
-    };
-    if (!validateConfigFile()) {
+    if (!validateConfigFileSnapshot()) {
         showFailurePopup(tr("Save failure : ") + saveSettingSelectStr);
         return fail(Failure::ConfigurationUnavailable);
     }
@@ -25559,6 +25648,42 @@ QKeyMapper::SettingSaveResult QKeyMapper::saveKeyMapSettingWithResult(bool showS
     if (settingFile.status() != QSettings::NoError) {
         showFailurePopup(tr("Save failure : ") + saveSettingSelectStr);
         return fail(Failure::ConfigurationUnavailable);
+    }
+
+    const QStringList oldOrderBeforeRemove = orderOldNameToReplace.isEmpty()
+        ? QStringList()
+        : orderedSettingSelectUserGroups(settingFile);
+    const QString fallbackFilePathGroupPrefix = !groupToRemoveBeforeWrite.isEmpty()
+        ? (groupToRemoveBeforeWrite + QLatin1Char('/'))
+        : (saveSettingSelectStr + QLatin1Char('/'));
+    const QString fallbackSavedFilePathString = (!saveGlobalSetting && m_MapProcessInfo.FilePath.isEmpty())
+        ? settingFile.value(fallbackFilePathGroupPrefix + PROCESSINFO_FILEPATH).toString()
+        : QString();
+
+    bool flushedRemovalOnDisk = false;
+    if (!groupToRemoveBeforeWrite.isEmpty()) {
+        const QStringList rootKeys = settingFile.childKeys();
+        const auto sameNameKey = std::find_if(rootKeys.cbegin(), rootKeys.cend(), [&](const QString &key) {
+            return key.compare(groupToRemoveBeforeWrite, Qt::CaseInsensitive) == 0;
+        });
+        const QVariant sameNameValue = sameNameKey != rootKeys.cend() ? settingFile.value(*sameNameKey) : QVariant();
+        settingFile.remove(groupToRemoveBeforeWrite);
+        if (sameNameKey != rootKeys.cend()) {
+            settingFile.setValue(*sameNameKey, sameNameValue);
+        }
+        // Flush case-only removals first so Qt drops the old IniKey casing from originalKeys on Windows.
+        if (groupToRemoveBeforeWrite.compare(saveSettingSelectStr, Qt::CaseInsensitive) == 0
+            && groupToRemoveBeforeWrite != saveSettingSelectStr) {
+            settingFile.sync();
+            if (settingFile.status() != QSettings::NoError) {
+                for (const QString &key : keysBeforeSave) {
+                    settingFile.setValue(key, valuesBeforeSave.value(key));
+                }
+                showFailurePopup(tr("Save failure : ") + saveSettingSelectStr);
+                return fail(Failure::WriteFailed);
+            }
+            flushedRemovalOnDisk = true;
+        }
     }
     saveIgnoreRulesToINI();
 
@@ -25729,9 +25854,7 @@ QKeyMapper::SettingSaveResult QKeyMapper::saveKeyMapSettingWithResult(bool showS
 #endif
     }
     else {
-        const QString savedFilePathString = m_MapProcessInfo.FilePath.isEmpty()
-            ? settingFile.value(saveSettingSelectStr+PROCESSINFO_FILEPATH).toString() : QString();
-        const auto matchValues = collectWindowMatchSaveValues(savedFilePathString);
+        const auto matchValues = collectWindowMatchSaveValues(fallbackSavedFilePathString);
         for (auto it = matchValues.begin(); it != matchValues.end(); ++it) {
             settingFile.setValue(saveSettingSelectStr + it.key(), it.value());
         }
@@ -25796,8 +25919,13 @@ QKeyMapper::SettingSaveResult QKeyMapper::saveKeyMapSettingWithResult(bool showS
     }
 
     const QString savedSettingName = saveSettingSelectStr.remove("/");
-    if (!saveGlobalSetting && createNewSetting) {
-        appendSettingSelectOrderIfMissing(settingFile, savedSettingName);
+    if (!saveGlobalSetting) {
+        if (!orderOldNameToReplace.isEmpty()) {
+            replaceSettingSelectOrderEntry(settingFile, orderOldNameToReplace, savedSettingName, &oldOrderBeforeRemove);
+        }
+        else if (createNewSetting) {
+            appendSettingSelectOrderIfMissing(settingFile, savedSettingName);
+        }
     }
 
     // Save VButton panel settings to INI
@@ -25819,37 +25947,52 @@ QKeyMapper::SettingSaveResult QKeyMapper::saveKeyMapSettingWithResult(bool showS
     // Save SyncGroupNotes to INI file
     saveSyncGroupNotesToINI(savedSettingName);
 
-    return finalizeSettingSave(settingFile, valuesBeforeSave, keysBeforeSave, result, tabIndexBeforeSaveReload, showSuccessPopup);
+    result = finalizeSettingSave(settingFile, valuesBeforeSave, keysBeforeSave, result,
+                                 tabIndexBeforeSaveReload, showSuccessPopup, flushedRemovalOnDisk);
+    if (result.reloaded && renamedCurrentSetting && m_LastAutoMatchedSetting == orderOldNameToReplace) {
+        m_LastAutoMatchedSetting = result.settingName;
+    }
+    return result;
 }
 
 QKeyMapper::SettingSaveResult QKeyMapper::finalizeSettingSave(QSettings &settingFile, const QVariantMap &valuesBeforeSave,
-    const QStringList &keysBeforeSave, SettingSaveResult result, int tabIndexBeforeSaveReload, bool showSuccessPopup)
+    const QStringList &keysBeforeSave, SettingSaveResult result, int tabIndexBeforeSaveReload, bool showSuccessPopup,
+    bool flushedRemovalOnDisk)
 {
     using Failure = SettingSaveResult::Failure;
     const auto fail = [&](Failure failure) { result.failure = failure; return result; };
     const QString &savedSettingName = result.settingName;
     QStringList changedKeys;
     const QStringList keysAfterSave = settingFile.allKeys();
+    QSet<QString> keysAfterSaveSet;
+    keysAfterSaveSet.reserve(keysAfterSave.size());
     for (const QString &key : keysAfterSave) {
+        keysAfterSaveSet.insert(key);
         if (!valuesBeforeSave.contains(key) || valuesBeforeSave.value(key) != settingFile.value(key)) {
             changedKeys.append(key);
         }
     }
     for (const QString &key : keysBeforeSave) {
-        if (!settingFile.contains(key)) {
+        if (!keysAfterSaveSet.contains(key)) {
             changedKeys.append(key);
         }
     }
 
     settingFile.sync();
     if (settingFile.status() != QSettings::NoError) {
-        // Roll back only this save's changes in the shared pending cache.
+        // Roll back only this save's changes in the shared pending cache (remove added keys before restoring old casing).
+        for (const QString &key : std::as_const(changedKeys)) {
+            if (!valuesBeforeSave.contains(key)) {
+                settingFile.remove(key);
+            }
+        }
         for (const QString &key : std::as_const(changedKeys)) {
             if (valuesBeforeSave.contains(key)) {
                 settingFile.setValue(key, valuesBeforeSave.value(key));
-            } else {
-                settingFile.remove(key);
             }
+        }
+        if (flushedRemovalOnDisk) {
+            settingFile.sync();
         }
         showFailurePopup(tr("Save failure : ") + savedSettingName);
         return fail(Failure::WriteFailed);
@@ -26079,6 +26222,31 @@ void QKeyMapper::appendSettingSelectOrderIfMissing(QSettings &settingFile, const
     writeSettingSelectOrder(settingFile, orderedUserGroups);
 }
 
+void QKeyMapper::replaceSettingSelectOrderEntry(QSettings &settingFile, const QString &oldName, const QString &newName,
+    const QStringList *previousOrder)
+{
+    const QString normalizedOld = oldName.trimmed();
+    const QString normalizedNew = newName.trimmed();
+    if (normalizedOld.isEmpty() || normalizedNew.isEmpty()
+        || normalizedOld == GROUPNAME_GLOBALSETTING
+        || normalizedNew == GROUPNAME_GLOBALSETTING) {
+        return;
+    }
+
+    QStringList orderedUserGroups = previousOrder != Q_NULLPTR
+        ? *previousOrder
+        : orderedSettingSelectUserGroups(settingFile);
+    const int oldIndex = orderedUserGroups.indexOf(normalizedOld);
+    if (oldIndex >= 0) {
+        orderedUserGroups[oldIndex] = normalizedNew;
+    }
+    else if (!orderedUserGroups.contains(normalizedNew)) {
+        orderedUserGroups.append(normalizedNew);
+    }
+
+    writeSettingSelectOrder(settingFile, orderedUserGroups);
+}
+
 void QKeyMapper::removeSettingSelectOrderEntry(QSettings &settingFile, const QString &settingName)
 {
     const QString normalizedName = settingName.trimmed();
@@ -26230,6 +26398,320 @@ bool QKeyMapper::moveSettingSelectOrderEntry(const QString &settingName, int tar
         << ", sourceComboIndex=" << sourceComboIndex
         << ", targetComboIndex=" << targetComboIndex
         << ", elapsedMs=" << elapsedTimer.elapsed();
+#endif
+    return true;
+}
+
+bool QKeyMapper::promptRenameSettingName(const QString &oldSettingName, QString &newSettingNameOut)
+{
+    newSettingNameOut.clear();
+    const QString normalizedOld = oldSettingName.trimmed();
+    if (normalizedOld.isEmpty() || normalizedOld == GROUPNAME_GLOBALSETTING) {
+        return false;
+    }
+
+    QDialog dialog(this);
+    dialog.setObjectName(QStringLiteral("renameSettingDialog"));
+    dialog.setFont(QFont(FONTNAME_ENGLISH, 9));
+    dialog.setWindowTitle(tr("Rename Setting"));
+    dialog.setWindowFlags(dialog.windowFlags() & ~Qt::WindowContextHelpButtonHint);
+    dialog.setModal(true);
+
+    QVBoxLayout *mainLayout = new QVBoxLayout(&dialog);
+    mainLayout->setContentsMargins(12, 12, 12, 12);
+    mainLayout->setSpacing(8);
+
+    QLabel *promptLabel = new QLabel(tr("New setting name:"), &dialog);
+    mainLayout->addWidget(promptLabel);
+
+    QLineEdit *nameLineEdit = new QLineEdit(normalizedOld, &dialog);
+    nameLineEdit->setObjectName(QStringLiteral("renameSettingLineEdit"));
+    nameLineEdit->setMinimumWidth(300);
+    nameLineEdit->setFocusPolicy(Qt::ClickFocus);
+    mainLayout->addWidget(nameLineEdit);
+
+    QLabel *errorLabel = new QLabel(&dialog);
+    errorLabel->setObjectName(QStringLiteral("renameSettingErrorLabel"));
+    errorLabel->setStyleSheet(QStringLiteral("color: #d93025;"));
+    errorLabel->setWordWrap(true);
+    errorLabel->setVisible(false);
+    mainLayout->addWidget(errorLabel);
+
+    QHBoxLayout *buttonLayout = new QHBoxLayout();
+    buttonLayout->setContentsMargins(0, 4, 0, 0);
+    buttonLayout->setSpacing(6);
+    buttonLayout->addStretch(1);
+
+    QPushButton *okButton = new QPushButton(tr("OK"), &dialog);
+    okButton->setObjectName(QStringLiteral("renameSettingOkButton"));
+    okButton->setFocusPolicy(Qt::NoFocus);
+    okButton->setAutoDefault(false);
+    okButton->setDefault(false);
+
+    QPushButton *cancelButton = new QPushButton(tr("Cancel"), &dialog);
+    cancelButton->setObjectName(QStringLiteral("renameSettingCancelButton"));
+    cancelButton->setFocusPolicy(Qt::NoFocus);
+    cancelButton->setAutoDefault(false);
+    cancelButton->setDefault(false);
+
+    if (QStyle *fusionStyle = QKeyMapperStyle::fusionStyle()) {
+        nameLineEdit->setStyle(fusionStyle);
+        okButton->setStyle(fusionStyle);
+        cancelButton->setStyle(fusionStyle);
+    }
+
+    buttonLayout->addWidget(okButton);
+    buttonLayout->addWidget(cancelButton);
+    mainLayout->addLayout(buttonLayout);
+
+    const auto showInlineError = [&](const QString &message) {
+        errorLabel->setText(message);
+        errorLabel->setVisible(true);
+        dialog.adjustSize();
+        nameLineEdit->setFocus(Qt::OtherFocusReason);
+        nameLineEdit->selectAll();
+    };
+
+    const auto tryAccept = [&]() {
+        const QString candidate = nameLineEdit->text().trimmed();
+        if (candidate == normalizedOld) {
+            dialog.reject();
+            return;
+        }
+        QSettings settingFile(CONFIG_FILENAME, QSettings::IniFormat);
+        QKeyMapperQtCompat::setIniCodecUtf8(settingFile);
+        const QStringList groups = settingFile.childGroups();
+        const auto target = analyzeSettingSaveTarget(candidate, normalizedOld, false, groups);
+        if (!target.ok()) {
+            showInlineError(target.errorMessage);
+            return;
+        }
+        const QString conflictGroup = findSettingGroupCaseInsensitive(groups, target.settingName);
+        if (!conflictGroup.isEmpty() && conflictGroup != normalizedOld) {
+            showInlineError(tr("Setting \"%1\" already exists.").arg(conflictGroup));
+            return;
+        }
+        newSettingNameOut = target.settingName;
+        dialog.accept();
+    };
+
+    QObject::connect(nameLineEdit, &QLineEdit::textChanged, &dialog, [&]() {
+        if (errorLabel->isVisible()) {
+            errorLabel->clear();
+            errorLabel->setVisible(false);
+            dialog.adjustSize();
+        }
+    });
+    QObject::connect(nameLineEdit, &QLineEdit::returnPressed, &dialog, tryAccept);
+    QObject::connect(okButton, &QPushButton::clicked, &dialog, tryAccept);
+    QObject::connect(cancelButton, &QPushButton::clicked, &dialog, &QDialog::reject);
+
+    registerEditorUiScale(&dialog);
+    nameLineEdit->setFocus(Qt::OtherFocusReason);
+    nameLineEdit->selectAll();
+    return dialog.exec() == QDialog::Accepted && !newSettingNameOut.isEmpty();
+}
+
+bool QKeyMapper::renameSettingInteractively(const QString &oldSettingName, QString *renamedSettingNameOut)
+{
+    if (renamedSettingNameOut != Q_NULLPTR) {
+        renamedSettingNameOut->clear();
+    }
+    if (m_KeyMapStatus != KEYMAP_IDLE) {
+        return false;
+    }
+
+    QString newSettingName;
+    if (!promptRenameSettingName(oldSettingName, newSettingName)) {
+        return false;
+    }
+
+    if (!renameSettingByName(oldSettingName, newSettingName, true)) {
+        return false;
+    }
+
+    if (renamedSettingNameOut != Q_NULLPTR) {
+        *renamedSettingNameOut = newSettingName;
+    }
+    return true;
+}
+
+bool QKeyMapper::renameSettingByName(const QString &oldSettingName, const QString &newSettingName, bool interactive)
+{
+    if (m_KeyMapStatus != KEYMAP_IDLE
+        || ui == Q_NULLPTR
+        || ui->settingselectComboBox == Q_NULLPTR) {
+        return false;
+    }
+
+    const QString oldName = oldSettingName.trimmed();
+    const QString requestedNewName = newSettingName.trimmed();
+    if (oldName.isEmpty() || oldName == GROUPNAME_GLOBALSETTING || oldName == requestedNewName) {
+        return false;
+    }
+
+    QSettings settingFile(CONFIG_FILENAME, QSettings::IniFormat);
+    QKeyMapperQtCompat::setIniCodecUtf8(settingFile);
+    const QStringList groups = settingFile.childGroups();
+    if (!groups.contains(oldName)) {
+        return false;
+    }
+
+    const auto target = analyzeSettingSaveTarget(requestedNewName, oldName, false, groups);
+    if (!target.ok()) {
+        if (interactive) {
+            showFailurePopup(target.errorMessage);
+        }
+        return false;
+    }
+
+    const QString conflictGroup = findSettingGroupCaseInsensitive(groups, target.settingName);
+    if (!conflictGroup.isEmpty() && conflictGroup != oldName) {
+        if (interactive) {
+            showFailurePopup(tr("Setting \"%1\" already exists.").arg(conflictGroup));
+        }
+        return false;
+    }
+
+    if (!validateConfigFileSnapshot()) {
+        if (interactive) {
+            showFailurePopup(tr("Save failure : ") + target.settingName);
+        }
+        return false;
+    }
+
+    QVariantMap valuesBeforeRename;
+    const QStringList keysBeforeRename = settingFile.allKeys();
+    for (const QString &key : keysBeforeRename) {
+        valuesBeforeRename.insert(key, settingFile.value(key));
+    }
+    const QVariantMap savedGroup = collectIniDescendantValues(settingFile, oldName);
+    if (settingFile.status() != QSettings::NoError || savedGroup.isEmpty()) {
+        if (interactive) {
+            showFailurePopup(tr("Save failure : ") + target.settingName);
+        }
+        return false;
+    }
+
+    const QStringList oldOrder = orderedSettingSelectUserGroups(settingFile);
+    const QString startupKey = QString::fromLatin1(SETTINGSELECT);
+    const bool updatesStartup = (settingFile.value(startupKey).toString() == oldName);
+    const QStringList rootKeys = settingFile.childKeys();
+    const auto sameNameKey = std::find_if(rootKeys.cbegin(), rootKeys.cend(), [&](const QString &key) {
+        return key.compare(oldName, Qt::CaseInsensitive) == 0;
+    });
+    const QVariant sameNameValue = sameNameKey != rootKeys.cend() ? settingFile.value(*sameNameKey) : QVariant();
+
+    const bool caseOnlyRename = (oldName.compare(target.settingName, Qt::CaseInsensitive) == 0);
+    settingFile.remove(oldName);
+    if (sameNameKey != rootKeys.cend()) {
+        settingFile.setValue(*sameNameKey, sameNameValue);
+    }
+
+    bool flushedCaseRemoval = false;
+    if (caseOnlyRename) {
+        settingFile.sync();
+        if (settingFile.status() != QSettings::NoError) {
+            restoreIniValues(settingFile, savedGroup);
+            if (interactive) {
+                showFailurePopup(tr("Save failure : ") + target.settingName);
+            }
+            return false;
+        }
+        flushedCaseRemoval = true;
+    }
+
+    const int oldPrefixLen = oldName.length() + 1;
+    for (auto it = savedGroup.cbegin(); it != savedGroup.cend(); ++it) {
+        const QString subKey = it.key().mid(oldPrefixLen);
+        settingFile.setValue(target.settingName + QLatin1Char('/') + subKey, it.value());
+    }
+    replaceSettingSelectOrderEntry(settingFile, oldName, target.settingName, &oldOrder);
+    if (updatesStartup) {
+        settingFile.setValue(startupKey, target.settingName);
+    }
+
+    const QStringList keysAfterRename = settingFile.allKeys();
+    QSet<QString> keysAfterRenameSet;
+    keysAfterRenameSet.reserve(keysAfterRename.size());
+    QStringList changedKeys;
+    for (const QString &key : keysAfterRename) {
+        keysAfterRenameSet.insert(key);
+        if (!valuesBeforeRename.contains(key) || valuesBeforeRename.value(key) != settingFile.value(key)) {
+            changedKeys.append(key);
+        }
+    }
+    for (const QString &key : keysBeforeRename) {
+        if (!keysAfterRenameSet.contains(key)) {
+            changedKeys.append(key);
+        }
+    }
+
+    settingFile.sync();
+    if (settingFile.status() != QSettings::NoError) {
+        for (const QString &key : std::as_const(changedKeys)) {
+            if (!valuesBeforeRename.contains(key)) {
+                settingFile.remove(key);
+            }
+        }
+        for (const QString &key : std::as_const(changedKeys)) {
+            if (valuesBeforeRename.contains(key)) {
+                settingFile.setValue(key, valuesBeforeRename.value(key));
+            }
+        }
+        if (flushedCaseRemoval) {
+            settingFile.sync();
+        }
+        if (interactive) {
+            showFailurePopup(tr("Save failure : ") + target.settingName);
+        }
+        return false;
+    }
+
+    (void)backupFile(CONFIG_FILENAME, CONFIG_LATEST_FILENAME);
+
+    const bool isCurrentSelection = (currentSettingSelectGroupName() == oldName);
+    const QString description = settingFile.value(target.settingName + QLatin1Char('/') + PROCESSINFO_DESCRIPTION).toString();
+    const QString newDisplayText = settingSelectDisplayText(target.settingName, description);
+    const int targetComboIndex = findSettingSelectIndexByGroupName(oldName);
+    {
+        const QSignalBlocker blocker(ui->settingselectComboBox);
+        if (targetComboIndex > GLOBALSETTING_INDEX
+            && targetComboIndex < ui->settingselectComboBox->count()
+            && targetComboIndex < m_SettingSelectListWithoutDescription.size()) {
+            ui->settingselectComboBox->setItemText(targetComboIndex, newDisplayText);
+            ui->settingselectComboBox->setItemData(targetComboIndex, target.settingName, SETTINGSELECT_ACTUAL_GROUP_ROLE);
+            m_SettingSelectListWithoutDescription[targetComboIndex] = target.settingName;
+            if (isCurrentSelection) {
+                ui->settingselectComboBox->setToolTip(newDisplayText);
+            }
+        }
+        else {
+            const QString selectionAfter = isCurrentSelection ? target.settingName : currentSettingSelectGroupName();
+            rebuildSettingSelectComboBox(settingFile);
+            setCurrentSettingSelectByGroupName(selectionAfter);
+        }
+    }
+
+    if (isCurrentSelection) {
+        QScopedValueRollback<bool> loading(loadSetting_flag, true);
+        ui->settingNameLineEdit->setText(target.settingName);
+    }
+    if (m_LoadedMappingSettingGroup == oldName) {
+        m_LoadedMappingSettingGroup = target.settingName;
+        ++m_AutomationSourceEpoch;
+    }
+    if (m_LastAutoMatchedSetting == oldName) {
+        m_LastAutoMatchedSetting = target.settingName;
+    }
+
+    if (interactive) {
+        showPopupMessage(tr("Rename success : %1 -> %2").arg(oldName, target.settingName), SUCCESS_COLOR, 3000);
+    }
+
+#ifdef DEBUG_LOGOUT_ON
+    qDebug().noquote().nospace() << "[renameSettingByName] Renamed setting \"" << oldName
+                                 << "\" -> \"" << target.settingName << "\"";
 #endif
     return true;
 }
@@ -55498,6 +55980,12 @@ bool SettingSelectComboBox::movePopupSelectionToUserIndex(const QString &groupNa
     return keyMapper != Q_NULLPTR && keyMapper->moveSettingSelectOrderEntry(groupName, targetUserIndex);
 }
 
+bool SettingSelectComboBox::renamePopupSelection(const QString &groupName, QString *renamedGroupName)
+{
+    QKeyMapper *keyMapper = settingSelectKeyMapperForCombo(this);
+    return keyMapper != Q_NULLPTR && keyMapper->renameSettingInteractively(groupName, renamedGroupName);
+}
+
 bool SettingSelectComboBox::deletePopupSelection(const QString &groupName)
 {
     QKeyMapper *keyMapper = settingSelectKeyMapperForCombo(this);
@@ -55734,6 +56222,17 @@ bool SettingSelectComboBoxPopup::eventFilter(QObject *watched, QEvent *event)
 
         if (!hasShiftModifier && keyEvent->key() == Qt::Key_Down) {
             moveHighlightedItemTo(currentUserIndex + 1);
+            return true;
+        }
+    }
+
+    if (keyEvent->key() == Qt::Key_F2 && modifiers == Qt::NoModifier) {
+        const QString actualGroup = highlightedActualGroupName();
+        QKeyMapper *keyMapper = settingSelectKeyMapperForCombo(m_ComboBox);
+        if (keyMapper != Q_NULLPTR
+            && keyMapper->m_KeyMapStatus == QKeyMapper::KEYMAP_IDLE
+            && isDeletableActualGroup(actualGroup)) {
+            renameHighlightedItem(actualGroup);
             return true;
         }
     }
@@ -56134,6 +56633,41 @@ void SettingSelectComboBoxPopup::moveHighlightedItemTo(int targetUserIndex)
     }
 }
 
+void SettingSelectComboBoxPopup::renameHighlightedItem(const QString &groupName)
+{
+    if (m_ComboBox == Q_NULLPTR) {
+        return;
+    }
+
+    const QString actualGroup = groupName.isEmpty() ? highlightedActualGroupName() : groupName;
+    QKeyMapper *keyMapper = settingSelectKeyMapperForCombo(m_ComboBox);
+    if (keyMapper == Q_NULLPTR
+        || keyMapper->m_KeyMapStatus != QKeyMapper::KEYMAP_IDLE
+        || !isDeletableActualGroup(actualGroup)) {
+        return;
+    }
+
+    const QString searchText = m_SearchLineEdit->text();
+    const int previousScrollValue = currentListVerticalScrollValue(m_MainListWidget);
+    QString renamedGroup;
+    const bool renamed = m_ComboBox->renamePopupSelection(actualGroup, &renamedGroup);
+
+    if (!isVisible()) {
+        showForComboBox();
+    }
+
+    if (m_SearchLineEdit->text() != searchText) {
+        QSignalBlocker blocker(m_SearchLineEdit);
+        m_SearchLineEdit->setText(searchText);
+    }
+
+    refreshPopupContents(renamed ? renamedGroup : actualGroup, false);
+    restoreListVerticalScrollValue(m_MainListWidget, previousScrollValue);
+    if (isVisible()) {
+        m_SearchLineEdit->setFocus(Qt::OtherFocusReason);
+    }
+}
+
 void SettingSelectComboBoxPopup::showMainListMenu(const QPoint &pos)
 {
     if (m_MainListWidget == Q_NULLPTR || m_ComboBox == Q_NULLPTR) {
@@ -56165,12 +56699,14 @@ void SettingSelectComboBoxPopup::showMainListMenu(const QPoint &pos)
     QAction *moveTopAction = menu.addAction(QKeyMapper::tr("Move to Top"));
     QAction *moveBottomAction = menu.addAction(QKeyMapper::tr("Move to Bottom"));
     menu.addSeparator();
+    QAction *renameAction = menu.addAction(QKeyMapper::tr("Rename Setting"));
     QAction *deleteAction = menu.addAction(QKeyMapper::tr("Remove Setting"));
 
     moveTopAction->setEnabled(movable && currentUserIndex > 0);
     moveUpAction->setEnabled(movable && currentUserIndex > 0);
     moveDownAction->setEnabled(movable && currentUserIndex >= 0 && currentUserIndex < orderedUserGroups.size() - 1);
     moveBottomAction->setEnabled(movable && currentUserIndex >= 0 && currentUserIndex < orderedUserGroups.size() - 1);
+    renameAction->setEnabled(deletable);
     deleteAction->setEnabled(deletable);
 
     if (QStyle *windowsStyle = QKeyMapperStyle::windowsStyle()) {
@@ -56188,6 +56724,9 @@ void SettingSelectComboBoxPopup::showMainListMenu(const QPoint &pos)
     }
     else if (selectedAction == moveBottomAction) {
         moveHighlightedItemTo(orderedUserGroups.size() - 1);
+    }
+    else if (selectedAction == renameAction) {
+        renameHighlightedItem(actualGroup);
     }
     else if (selectedAction == deleteAction) {
         const QString searchText = m_SearchLineEdit->text();

@@ -4922,6 +4922,59 @@ Interceptionドライバのインストールを続行してもよろしいで�
         <source>Cleanup incomplete</source>
         <translation>後処理が未完了</translation>
     </message>
+    <message>
+        <location filename="../qkeymapper.cpp" line="25602"/>
+        <source>The setting name has been changed from &quot;%1&quot; to &quot;%2&quot;.</source>
+        <translation>設定名が「%1」から「%2」に変更されました。</translation>
+    </message>
+    <message>
+        <location filename="../qkeymapper.cpp" line="25603"/>
+        <source>Do you want to rename the current setting, or save it as a new setting?</source>
+        <translation>現在の設定名を変更して保存しますか、それとも新しい設定として保存しますか？</translation>
+    </message>
+    <message>
+        <location filename="../qkeymapper.cpp" line="25604"/>
+        <source>Rename &amp; Save</source>
+        <translation>名前変更して保存</translation>
+    </message>
+    <message>
+        <location filename="../qkeymapper.cpp" line="25605"/>
+        <source>Save as New</source>
+        <translation>新規設定として保存</translation>
+    </message>
+    <message>
+        <location filename="../qkeymapper.cpp" line="25606"/>
+        <location filename="../qkeymapper.cpp" line="26450"/>
+        <source>Cancel</source>
+        <translation>キャンセル</translation>
+    </message>
+    <message>
+        <location filename="../qkeymapper.cpp" line="26415"/>
+        <location filename="../qkeymapper.cpp" line="56701"/>
+        <source>Rename Setting</source>
+        <translation>設定名を変更</translation>
+    </message>
+    <message>
+        <location filename="../qkeymapper.cpp" line="26423"/>
+        <source>New setting name:</source>
+        <translation>新しい設定名：</translation>
+    </message>
+    <message>
+        <location filename="../qkeymapper.cpp" line="26444"/>
+        <source>OK</source>
+        <translation>OK</translation>
+    </message>
+    <message>
+        <location filename="../qkeymapper.cpp" line="26490"/>
+        <location filename="../qkeymapper.cpp" line="26570"/>
+        <source>Setting &quot;%1&quot; already exists.</source>
+        <translation>設定「%1」は既に存在します。</translation>
+    </message>
+    <message>
+        <location filename="../qkeymapper.cpp" line="26708"/>
+        <source>Rename success : %1 -&gt; %2</source>
+        <translation>名前変更成功 : %1 -&gt; %2</translation>
+    </message>
 </context>
 <context>
     <name>QKeyRecord</name>
