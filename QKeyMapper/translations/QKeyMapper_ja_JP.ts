@@ -4975,6 +4975,16 @@ Interceptionドライバのインストールを続行してもよろしいで�
         <source>Rename success : %1 -&gt; %2</source>
         <translation>名前変更成功 : %1 -&gt; %2</translation>
     </message>
+    <message>
+        <location filename="../qkeymapper.cpp" line="26464"/>
+        <source>Original setting name:</source>
+        <translation>元の設定名：</translation>
+    </message>
+    <message>
+        <location filename="../qkeymapper.cpp" line="25507"/>
+        <source>Setting name &quot;%1&quot; is reserved. Please enter a different setting name.</source>
+        <translation>設定名「%1」は予約名のため使用できません。別の設定名を入力してください。</translation>
+    </message>
 </context>
 <context>
     <name>QKeyRecord</name>

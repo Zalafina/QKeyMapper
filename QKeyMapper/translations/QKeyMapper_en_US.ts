@@ -4979,6 +4979,16 @@ The &quot;Multi-Input&quot; setting tab contains options for distinguishing and 
         <source>Rename success : %1 -&gt; %2</source>
         <translation>Rename success : %1 -&gt; %2</translation>
     </message>
+    <message>
+        <location filename="../qkeymapper.cpp" line="26464"/>
+        <source>Original setting name:</source>
+        <translation>Original setting name:</translation>
+    </message>
+    <message>
+        <location filename="../qkeymapper.cpp" line="25507"/>
+        <source>Setting name &quot;%1&quot; is reserved. Please enter a different setting name.</source>
+        <translation>Setting name &quot;%1&quot; is reserved. Please enter a different setting name.</translation>
+    </message>
 </context>
 <context>
     <name>QKeyRecord</name>

@@ -2637,9 +2637,9 @@ private:
     SettingSaveResult saveKeyMapSettingWithResult(bool showSuccessPopup);
     SettingSaveResult finalizeSettingSave(QSettings &settingFile, const QVariantMap &valuesBeforeSave,
         const QStringList &keysBeforeSave, SettingSaveResult result, int tabIndexBeforeSaveReload, bool showSuccessPopup,
-        bool flushedRemovalOnDisk = false);
+        bool alreadyCommittedOnDisk = false);
     struct SettingSaveTarget {
-        enum class Error { None, EmptyName, InvalidCharacters, GlobalSelectionRequired };
+        enum class Error { None, EmptyName, InvalidCharacters, GlobalSelectionRequired, ReservedName };
         QString settingName;
         QString errorMessage;
         Error error = Error::None;

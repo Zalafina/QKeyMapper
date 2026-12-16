@@ -38,7 +38,9 @@
 #include <QJsonParseError>
 #include <QCryptographicHash>
 #include <QDataStream>
+#include <QLockFile>
 #include <QPainterPath>
+#include <QSaveFile>
 #include <QScrollBar>
 #include <QSet>
 #include <QStackedWidget>
@@ -25493,9 +25495,16 @@ QKeyMapper::SettingSaveTarget QKeyMapper::analyzeSettingSaveTarget(const QString
         target.errorMessage = tr("Setting name cannot contain the following characters: %1").arg(foundInvalidChars);
         return target;
     }
-    if (settingNameString == GROUPNAME_GLOBALSETTING || settingNameString == tr(DISPLAYNAME_GLOBALSETTING)) {
+    if (settingNameString.compare(QLatin1String(GROUPNAME_GLOBALSETTING), Qt::CaseInsensitive) == 0
+        || settingNameString.compare(QLatin1String(DISPLAYNAME_GLOBALSETTING), Qt::CaseInsensitive) == 0
+        || settingNameString.compare(tr(DISPLAYNAME_GLOBALSETTING), Qt::CaseInsensitive) == 0) {
         target.error = SettingSaveTarget::Error::GlobalSelectionRequired;
         target.errorMessage = tr("Please select \"%1\", if you want to modify the global keymapping setting.").arg(tr(DISPLAYNAME_GLOBALSETTING));
+        return target;
+    }
+    if (settingNameString.compare(QStringLiteral("General"), Qt::CaseInsensitive) == 0) {
+        target.error = SettingSaveTarget::Error::ReservedName;
+        target.errorMessage = tr("Setting name \"%1\" is reserved. Please enter a different setting name.").arg(settingNameString);
         return target;
     }
     target.settingName = settingNameString;
@@ -25504,6 +25513,211 @@ QKeyMapper::SettingSaveTarget QKeyMapper::analyzeSettingSaveTarget(const QString
         target.createNewSetting = !target.requiresOverwriteConfirmation;
     }
     return target;
+}
+
+static QVariantMap collectIniDescendantValues(const QSettings &settingFile, const QString &group)
+{
+    const QString groupPrefix = group + QLatin1Char('/');
+    QVariantMap nestedValues;
+    const QStringList keys = settingFile.allKeys();
+    for (const auto &existingKey : keys) {
+        if (existingKey.startsWith(groupPrefix, Qt::CaseInsensitive)) {
+            nestedValues.insert(existingKey, settingFile.value(existingKey));
+        }
+    }
+    return nestedValues;
+}
+
+static void restoreIniValues(QSettings &settingFile, const QVariantMap &values)
+{
+    for (auto it = values.cbegin(); it != values.cend(); ++it) {
+        settingFile.setValue(it.key(), it.value());
+    }
+}
+
+static void removeIniScalarPreservingGroup(QSettings &settingFile, const QString &key, const QVariantMap &nestedValues)
+{
+    // QSettings::remove also removes descendants; preserve any configuration with the same name.
+    settingFile.remove(key);
+    restoreIniValues(settingFile, nestedValues);
+}
+
+static void rollbackIniChanges(QSettings &settingFile, const QVariantMap &valuesBefore, const QStringList &changedKeys)
+{
+    QStringList removedPrefixes;
+    for (const QString &key : changedKeys) {
+        if (!valuesBefore.contains(key)) {
+            settingFile.remove(key);
+            removedPrefixes.append(key + QLatin1Char('/'));
+        }
+    }
+
+    QVariantMap valuesToRestore;
+    for (const QString &key : changedKeys) {
+        const auto it = valuesBefore.constFind(key);
+        if (it != valuesBefore.constEnd()) {
+            valuesToRestore.insert(it.key(), it.value());
+        }
+    }
+    if (!removedPrefixes.isEmpty()) {
+        for (auto it = valuesBefore.cbegin(); it != valuesBefore.cend(); ++it) {
+            const QString &beforeKey = it.key();
+            for (const QString &prefix : std::as_const(removedPrefixes)) {
+                if (beforeKey.startsWith(prefix, Qt::CaseInsensitive)) {
+                    valuesToRestore.insert(beforeKey, it.value());
+                    break;
+                }
+            }
+        }
+    }
+    restoreIniValues(settingFile, valuesToRestore);
+}
+
+static bool commitCaseOnlyRenameViaIsolatedStage(
+    QSettings &liveSettings,
+    const QSettings *persistentReader,
+    const QString &oldName,
+    const QString &newName,
+    const std::function<void(QSettings &)> &applyFinalWrites)
+{
+    const QString targetPath = liveSettings.fileName();
+    if (targetPath.isEmpty() || oldName.isEmpty() || newName.isEmpty()
+        || oldName.compare(newName, Qt::CaseInsensitive) != 0
+        || oldName == newName) {
+        return false;
+    }
+
+    QFileInfo targetInfo(targetPath);
+    if (!targetInfo.exists() || !targetInfo.isWritable()) {
+        return false;
+    }
+
+    QLockFile lockFile(targetPath + QStringLiteral(".lock"));
+    if (!lockFile.tryLock(5000)) {
+        return false;
+    }
+
+    targetInfo.refresh();
+    const qint64 beforeSize = targetInfo.size();
+    const QDateTime beforeModifiedUtc = targetInfo.lastModified().toUTC();
+
+    QByteArray sourceBytes;
+    {
+        QFile sourceFile(targetPath);
+        if (!sourceFile.open(QIODevice::ReadOnly)) {
+            return false;
+        }
+        sourceBytes = sourceFile.readAll();
+        if (sourceFile.error() != QFile::NoError) {
+            return false;
+        }
+    }
+
+    QTemporaryDir stageDir(QDir::tempPath() + QStringLiteral("/QKeyMapper-case-rename-XXXXXX"));
+    if (!stageDir.isValid()) {
+        return false;
+    }
+    const QString stagedPath = stageDir.filePath(QStringLiteral("staged.ini"));
+    {
+        QFile stagedSeed(stagedPath);
+        if (!stagedSeed.open(QIODevice::WriteOnly | QIODevice::Truncate)
+            || stagedSeed.write(sourceBytes) != sourceBytes.size()
+            || !stagedSeed.flush()) {
+            return false;
+        }
+    }
+
+    {
+        QSettings stagedSettings(stagedPath, QSettings::IniFormat);
+        QKeyMapperQtCompat::setIniCodecUtf8(stagedSettings);
+        if (stagedSettings.status() != QSettings::NoError
+            || !stagedSettings.childGroups().contains(oldName)) {
+            return false;
+        }
+        const QStringList rootKeys = stagedSettings.childKeys();
+        const auto sameNameKey = std::find_if(rootKeys.cbegin(), rootKeys.cend(), [&](const QString &key) {
+            return key.compare(oldName, Qt::CaseInsensitive) == 0;
+        });
+        const QVariant sameNameValue = sameNameKey != rootKeys.cend() ? stagedSettings.value(*sameNameKey) : QVariant();
+
+        // Flush removal inside the isolated copy so Qt drops old IniKey casing without touching CONFIG_FILENAME.
+        stagedSettings.remove(oldName);
+        if (sameNameKey != rootKeys.cend()) {
+            stagedSettings.setValue(*sameNameKey, sameNameValue);
+        }
+        stagedSettings.sync();
+        if (stagedSettings.status() != QSettings::NoError) {
+            return false;
+        }
+
+        applyFinalWrites(stagedSettings);
+        stagedSettings.sync();
+        if (stagedSettings.status() != QSettings::NoError) {
+            return false;
+        }
+    }
+
+    QByteArray stagedBytes;
+    {
+        QFile stagedRead(stagedPath);
+        if (!stagedRead.open(QIODevice::ReadOnly)) {
+            return false;
+        }
+        stagedBytes = stagedRead.readAll();
+        if (stagedRead.error() != QFile::NoError || stagedBytes.isEmpty()) {
+            return false;
+        }
+    }
+    // Verify with an independent path so QSettings parses the raw bytes rather than reusing stagedPath's cache.
+    {
+        const QString verifyPath = stageDir.filePath(QStringLiteral("verify.ini"));
+        QFile verifySeed(verifyPath);
+        if (!verifySeed.open(QIODevice::WriteOnly | QIODevice::Truncate)
+            || verifySeed.write(stagedBytes) != stagedBytes.size()
+            || !verifySeed.flush()) {
+            return false;
+        }
+        verifySeed.close();
+
+        QSettings verifySettings(verifyPath, QSettings::IniFormat);
+        QKeyMapperQtCompat::setIniCodecUtf8(verifySettings);
+        const QStringList verifyGroups = verifySettings.childGroups();
+        if (verifySettings.status() != QSettings::NoError
+            || !verifyGroups.contains(newName)
+            || verifyGroups.contains(oldName)) {
+            return false;
+        }
+    }
+
+    QSaveFile atomicTarget(targetPath);
+    atomicTarget.setDirectWriteFallback(false);
+    if (!atomicTarget.open(QIODevice::WriteOnly)
+        || atomicTarget.write(stagedBytes) != stagedBytes.size()
+        || !atomicTarget.commit()) {
+        return false;
+    }
+
+    // Ensure QSettings' read-only sync detects a same-size, same-tick case-only replacement.
+    QFileInfo afterInfo(targetPath);
+    if (afterInfo.size() == beforeSize && afterInfo.lastModified().toUTC() == beforeModifiedUtc) {
+        QFile touchFile(targetPath);
+        if (touchFile.open(QIODevice::ReadWrite | QIODevice::ExistingOnly)) {
+            touchFile.setFileTime(beforeModifiedUtc.addSecs(2), QFileDevice::FileModificationTime);
+            touchFile.close();
+        }
+    }
+
+    lockFile.unlock();
+
+    liveSettings.sync();
+    const bool liveOk = liveSettings.status() == QSettings::NoError
+        && liveSettings.childGroups().contains(newName)
+        && !liveSettings.childGroups().contains(oldName);
+    const bool readerOk = persistentReader == Q_NULLPTR
+        || (persistentReader->status() == QSettings::NoError
+            && persistentReader->childGroups().contains(newName)
+            && !persistentReader->childGroups().contains(oldName));
+    return liveOk && readerOk;
 }
 
 bool QKeyMapper::saveKeyMapSetting(bool showSuccessPopup)
@@ -25571,6 +25785,7 @@ QKeyMapper::SettingSaveResult QKeyMapper::saveKeyMapSettingWithResult(bool showS
         && !existingGroupMatch.isEmpty()
         && existingGroupMatch != cursettingSelectStr;
 
+    QString effectiveTargetName = target.settingName;
     QString groupToRemoveBeforeWrite;
     QString orderOldNameToReplace;
     bool renamedCurrentSetting = false;
@@ -25588,10 +25803,9 @@ QKeyMapper::SettingSaveResult QKeyMapper::saveKeyMapSettingWithResult(bool showS
         if (reply != QMessageBox::Yes) return fail(Failure::OverwriteCancelled);
         if (KEYMAP_STOPPING == m_KeyMapStatus || m_IbInputStopPending
             || QkmIbInputClient::instance().busy()) { return fail(Failure::StateRejected); }
-        if (!existingGroupMatch.isEmpty() && existingGroupMatch != target.settingName) {
-            groupToRemoveBeforeWrite = existingGroupMatch;
-            orderOldNameToReplace = existingGroupMatch;
-        }
+        // Adopt the existing section spelling on overwrite so omitted fields stay intact in place.
+        effectiveTargetName = conflictDisplayName;
+        result.settingName = effectiveTargetName;
         createNewSetting = false;
     }
     else if (hasSelectedUserSetting && target.settingName != cursettingSelectStr) {
@@ -25631,7 +25845,7 @@ QKeyMapper::SettingSaveResult QKeyMapper::saveKeyMapSettingWithResult(bool showS
     else {
         createNewSetting = target.createNewSetting;
     }
-    saveSettingSelectStr = target.settingName;
+    saveSettingSelectStr = effectiveTargetName;
     saveGlobalSetting = target.saveGlobalSetting;
 
     if (!validateConfigFileSnapshot()) {
@@ -25653,6 +25867,9 @@ QKeyMapper::SettingSaveResult QKeyMapper::saveKeyMapSettingWithResult(bool showS
     const QStringList oldOrderBeforeRemove = orderOldNameToReplace.isEmpty()
         ? QStringList()
         : orderedSettingSelectUserGroups(settingFile);
+    const QVariantMap preservedOldGroupValues = !groupToRemoveBeforeWrite.isEmpty()
+        ? collectIniDescendantValues(settingFile, groupToRemoveBeforeWrite)
+        : QVariantMap();
     const QString fallbackFilePathGroupPrefix = !groupToRemoveBeforeWrite.isEmpty()
         ? (groupToRemoveBeforeWrite + QLatin1Char('/'))
         : (saveSettingSelectStr + QLatin1Char('/'));
@@ -25660,295 +25877,157 @@ QKeyMapper::SettingSaveResult QKeyMapper::saveKeyMapSettingWithResult(bool showS
         ? settingFile.value(fallbackFilePathGroupPrefix + PROCESSINFO_FILEPATH).toString()
         : QString();
 
-    bool flushedRemovalOnDisk = false;
-    if (!groupToRemoveBeforeWrite.isEmpty()) {
-        const QStringList rootKeys = settingFile.childKeys();
-        const auto sameNameKey = std::find_if(rootKeys.cbegin(), rootKeys.cend(), [&](const QString &key) {
-            return key.compare(groupToRemoveBeforeWrite, Qt::CaseInsensitive) == 0;
-        });
-        const QVariant sameNameValue = sameNameKey != rootKeys.cend() ? settingFile.value(*sameNameKey) : QVariant();
-        settingFile.remove(groupToRemoveBeforeWrite);
-        if (sameNameKey != rootKeys.cend()) {
-            settingFile.setValue(*sameNameKey, sameNameValue);
-        }
-        // Flush case-only removals first so Qt drops the old IniKey casing from originalKeys on Windows.
-        if (groupToRemoveBeforeWrite.compare(saveSettingSelectStr, Qt::CaseInsensitive) == 0
-            && groupToRemoveBeforeWrite != saveSettingSelectStr) {
-            settingFile.sync();
-            if (settingFile.status() != QSettings::NoError) {
-                for (const QString &key : keysBeforeSave) {
-                    settingFile.setValue(key, valuesBeforeSave.value(key));
-                }
-                showFailurePopup(tr("Save failure : ") + saveSettingSelectStr);
-                return fail(Failure::WriteFailed);
-            }
-            flushedRemovalOnDisk = true;
-        }
-    }
-    saveIgnoreRulesToINI();
-
-    settingFile.setValue(SETTINGSELECT, saveSettingSelectStr);
-    saveSettingSelectStr += "/";
-
-    const auto generalValues = collectGeneralSettingSaveValues(languageIndex);
-    for (auto it = generalValues.begin(); it != generalValues.end(); ++it) {
-        settingFile.setValue(it.key(), it.value());
-    }
-#ifdef DEBUG_LOGOUT_ON
-    qDebug() << "[UI_SCALE] SAVE seq=" << m_uiScaleDiagnosticSequence
-             << "base=" << m_normalWindowBaseSize << "size=" << size()
-             << "R=" << m_runtimeScaleCompensation;
-#endif
-
-//         if (m_windowswitchKeySeqEdit->keySequence().isEmpty()) {
-//             if (m_windowswitchKeySeqEdit->lastKeySequence().isEmpty()) {
-//                 m_windowswitchKeySeqEdit->setKeySequence(QKeySequence(m_windowswitchKeySeqEdit->defaultKeySequence()));
-//             }
-//             else {
-//                 m_windowswitchKeySeqEdit->setKeySequence(QKeySequence(m_windowswitchKeySeqEdit->lastKeySequence()));
-//             }
-//         }
-//         m_windowswitchKeySeqEdit->clearFocus();
-//         if (false == m_windowswitchKeySeqEdit->keySequence().isEmpty()) {
-//             updateWindowSwitchKeySeq(m_windowswitchKeySeqEdit->keySequence());
-//             settingFile.setValue(WINDOWSWITCH_KEYSEQ, m_windowswitchKeySeqEdit->keySequence().toString());
-// #ifdef DEBUG_LOGOUT_ON
-//             qDebug() << "[saveKeyMapSetting]" << "Save & Set Window Switch KeySequence ->" << m_windowswitchKeySeqEdit->keySequence().toString(QKeySequence::NativeText);
-// #endif
-//         }
+    const QString savedSettingName = saveSettingSelectStr;
+    const QString saveSettingPrefix = savedSettingName + QLatin1Char('/');
+    const int tabIndexBeforeSaveReload = s_KeyMappingTabWidgetCurrentIndex;
 
     if (s_WindowSwitchKeyString.isEmpty()) {
         s_WindowSwitchKeyString = DISPLAYSWITCH_KEY_DEFAULT;
     }
     ui->windowswitchkeyLineEdit->clearFocus();
-    if (false == s_WindowSwitchKeyString.isEmpty()) {
-        settingFile.setValue(WINDOWSWITCH_KEYSEQ, s_WindowSwitchKeyString);
-#ifdef DEBUG_LOGOUT_ON
-        qDebug() << "[saveKeyMapSetting]" << "Save & Set Window Switch Key ->" << s_WindowSwitchKeyString;
-#endif
-    }
-
-
-#if 0
-    if (cursettingSelectStr == GROUPNAME_GLOBALSETTING && ui->settingselectComboBox->currentIndex() == GLOBALSETTING_INDEX) {
-        saveGlobalSetting = true;
-        saveSettingSelectStr = cursettingSelectStr;
-        settingFile.setValue(SETTINGSELECT , saveSettingSelectStr);
-        saveSettingSelectStr = saveSettingSelectStr + "/";
-    }
-    else if (cursettingSelectStr.startsWith(GROUPNAME_CUSTOMGLOBALSETTING, Qt::CaseInsensitive)
-            && cursettingSelectStr.endsWith(GROUPNAME_EXECUTABLE_SUFFIX, Qt::CaseInsensitive) != true) {
-        saveSettingSelectStr = cursettingSelectStr;
-        settingFile.setValue(SETTINGSELECT , saveSettingSelectStr);
-        saveSettingSelectStr = saveSettingSelectStr + "/";
-    }
-    else {
-        QStringList groups = settingFile.childGroups();
-        QStringList validgroups_customsetting;
-#ifdef DEBUG_LOGOUT_ON
-        qDebug() << "[saveKeyMapSetting]" << "childGroups >>" << groups;
-#endif
-
-        for (const QString &group : std::as_const(groups)){
-            if (group.startsWith(GROUPNAME_CUSTOMGLOBALSETTING, Qt::CaseInsensitive)
-                    && group.endsWith(GROUPNAME_EXECUTABLE_SUFFIX, Qt::CaseInsensitive) != true) {
-                validgroups_customsetting.append(group);
-            }
-        }
-
-        int customGlobalSettingIndex;
-        if (validgroups_customsetting.size() > 0) {
-            QString lastgroup = validgroups_customsetting.last();
-            QString lastNumberStr = lastgroup.remove(GROUPNAME_CUSTOMGLOBALSETTING);
-
-            if (lastNumberStr.toInt() >= CUSTOMSETTING_INDEX_MAX) {
-                QString message = "There is already " + lastNumberStr + " CustomGlobalSettings, please remove some CustomGlobalSettings!";
-                showFailurePopup(message);
-                return;
-            }
-            else {
-                customGlobalSettingIndex = lastNumberStr.toInt() + 1;
-            }
-#ifdef DEBUG_LOGOUT_ON
-            qDebug() << "[saveKeyMapSetting] Last custom setting index ->" << lastNumberStr.toInt();
-            qDebug() << "[saveKeyMapSetting] Save current custom setting to ->" << customGlobalSettingIndex;
-#endif
-        }
-        else {
-            customGlobalSettingIndex = 1;
-        }
-
-        if ((false == ui->processLineEdit->text().isEmpty())
-                 && (false == ui->windowTitleLineEdit->text().isEmpty())
-                 && (true == ui->processCheckBox->isChecked())
-                 && (true == ui->titleCheckBox->isChecked())
-                 && (ui->processLineEdit->text() == m_MapProcessInfo.FileName)
-                 && (!m_MapProcessInfo.FilePath.isEmpty())){
-            QStringList groups = settingFile.childGroups();
-            int index = -1;
-            for (index = 1; index <= TITLESETTING_INDEX_MAX; index++) {
-                QString subgroup = m_MapProcessInfo.FileName + SEPARATOR_TITLESETTING + QString(WINDOWTITLE_STRING) + QString::number(index);
-
-                if (groups.contains(subgroup)) {
-                    QVariant windowTitle_Var;
-                    if (readSaveSettingData(subgroup, PROCESSINFO_WINDOWTITLE, windowTitle_Var)) {
-                        QString titleStr = windowTitle_Var.toString();
-                        if (titleStr == ui->windowTitleLineEdit->text()) {
-                            break;
-                        }
-                    }
-                }
-                else {
-                    break;
-                }
-            }
-
-            if (0 < index && index <= TITLESETTING_INDEX_MAX) {
-                QString subgroup = m_MapProcessInfo.FileName + SEPARATOR_TITLESETTING + QString(WINDOWTITLE_STRING) + QString::number(index);
-                settingFile.setValue(SETTINGSELECT , subgroup);
-                saveSettingSelectStr = subgroup + "/";
-            }
-            else {
-                QString message = "There is already " + QString::number(TITLESETTING_INDEX_MAX) + " settings of [" + m_MapProcessInfo.FileName + "], please remove some settings of [" + m_MapProcessInfo.FileName + "] first!";
-                showFailurePopup(message);
-                return;
-            }
-        }
-        else if ((false == ui->processLineEdit->text().isEmpty())
-            && (true == ui->processCheckBox->isChecked())
-            && (false == ui->titleCheckBox->isChecked())
-            && (ui->processLineEdit->text() == m_MapProcessInfo.FileName)
-            && (!m_MapProcessInfo.FilePath.isEmpty())){
-            QString subgroup = m_MapProcessInfo.FileName + SEPARATOR_TITLESETTING + QString(ANYWINDOWTITLE_STRING);
-            settingFile.setValue(SETTINGSELECT , subgroup);
-            saveSettingSelectStr = subgroup + "/";
-        }
-        else {
-            if (customGlobalSettingIndex < 10) {
-                saveSettingSelectStr = QString(GROUPNAME_CUSTOMGLOBALSETTING) + " " + QString::number(customGlobalSettingIndex);
-            }
-            else {
-                saveSettingSelectStr = QString(GROUPNAME_CUSTOMGLOBALSETTING) + QString::number(customGlobalSettingIndex);
-            }
-            settingFile.setValue(SETTINGSELECT , saveSettingSelectStr);
-            saveSettingSelectStr = saveSettingSelectStr + "/";
-        }
-    }
-#endif
-
-    const int tabIndexBeforeSaveReload = s_KeyMappingTabWidgetCurrentIndex;
-
-    const auto mappingValues = collectMappingTableSaveValues();
-    for (auto it = mappingValues.begin(); it != mappingValues.end(); ++it) {
-        settingFile.setValue(saveSettingSelectStr + it.key(), it.value());
-    }
-
-    const auto profileValues = collectProfileParameterSaveValues();
-    for (auto it = profileValues.begin(); it != profileValues.end(); ++it) {
-        settingFile.setValue(saveSettingSelectStr + it.key(), it.value());
-    }
-
-    if (saveGlobalSetting) {
-#ifdef DEBUG_LOGOUT_ON
-        qDebug() << "[saveKeyMapSetting]" << "GlobalSetting do not need processinfo!";
-#endif
-    }
-    else {
-        const auto matchValues = collectWindowMatchSaveValues(fallbackSavedFilePathString);
-        for (auto it = matchValues.begin(); it != matchValues.end(); ++it) {
-            settingFile.setValue(saveSettingSelectStr + it.key(), it.value());
-        }
-    }
-
-    const auto optionValues = collectProfileMappingOptionSaveValues();
-    for (auto it = optionValues.begin(); it != optionValues.end(); ++it) {
-        settingFile.setValue(saveSettingSelectStr + it.key(), it.value());
-    }
-
-    // Save common mapping data as a standalone backup (survives tab detach).
-    // Uses QVariantMap per entry → QVariantList, same pattern as macro export.
-    // Always write the list (even empty) to clear stale data from previous saves.
-    syncCommonMappingDataForSave();
-    settingFile.setValue(saveSettingSelectStr + COMMONMAPPINGDATA, serializeCommonMappingData(m_CommonMappingData));
-
-    settingFile.setValue(saveSettingSelectStr+CUSTOM_NOTIFICATION_ENABLED, m_MappingAdvancedDialog->getCustomNotificationEnabled());
-    settingFile.setValue(saveSettingSelectStr+CUSTOM_NOTIFICATION_POSITION, m_MappingAdvancedDialog->getCustomNotificationPosition());
-    saveCustomNotificationStyleSettings(settingFile, saveSettingSelectStr);
-    const auto inputValues = collectProfileInputSaveValues();
-    for (auto it = inputValues.begin(); it != inputValues.end(); ++it) {
-        settingFile.setValue(saveSettingSelectStr + it.key(), it.value());
-    }
-
-//         if (m_mappingswitchKeySeqEdit->keySequence().isEmpty()) {
-//             if (m_mappingswitchKeySeqEdit->lastKeySequence().isEmpty()) {
-//                 m_mappingswitchKeySeqEdit->setKeySequence(QKeySequence(m_mappingswitchKeySeqEdit->defaultKeySequence()));
-//             }
-//             else {
-//                 m_mappingswitchKeySeqEdit->setKeySequence(QKeySequence(m_mappingswitchKeySeqEdit->lastKeySequence()));
-//             }
-//         }
-//         m_mappingswitchKeySeqEdit->clearFocus();
-//         if (false == m_mappingswitchKeySeqEdit->keySequence().isEmpty()) {
-//             updateMappingSwitchKeySeq(m_mappingswitchKeySeqEdit->keySequence());
-//             settingFile.setValue(saveSettingSelectStr+MAPPINGSTART_KEY, m_mappingswitchKeySeqEdit->keySequence().toString());
-// #ifdef DEBUG_LOGOUT_ON
-//             qDebug().nospace().noquote() << "[saveKeyMapSetting]" << " Save & Set Mapping Switch KeySequence [" << saveSettingSelectStr+MAPPINGSTART_KEY << "] -> \"" << m_mappingswitchKeySeqEdit->keySequence().toString(QKeySequence::NativeText) << "\"";
-// #endif
-//         }
 
     if (s_MappingStartKeyString.isEmpty()) {
         updateMappingStartKeyString(MAPPINGSWITCH_KEY_DEFAULT);
     }
     ui->mappingStartKeyLineEdit->clearFocus();
-    if (false == s_MappingStartKeyString.isEmpty()) {
-        settingFile.setValue(saveSettingSelectStr+MAPPINGSTART_KEY, s_MappingStartKeyString);
-#ifdef DEBUG_LOGOUT_ON
-        qDebug().nospace().noquote() << "[saveKeyMapSetting]" << " Save & Set Mapping Start Key [" << saveSettingSelectStr+MAPPINGSTART_KEY << "] -> \"" << s_MappingStartKeyString << "\"";
-#endif
-    }
 
     if (s_MappingStopKeyString.isEmpty()) {
         updateMappingStopKeyString(MAPPINGSWITCH_KEY_DEFAULT);
     }
     ui->mappingStopKeyLineEdit->clearFocus();
-    if (false == s_MappingStopKeyString.isEmpty()) {
-        settingFile.setValue(saveSettingSelectStr+MAPPINGSTOP_KEY, s_MappingStopKeyString);
+
+    syncCommonMappingDataForSave();
+
+    const QVariant ignoreRulesValue = serializeIgnoreRules(s_IgnoreWindowInfoMap);
+    const auto generalValues = collectGeneralSettingSaveValues(languageIndex);
+    const auto mappingValues = collectMappingTableSaveValues();
+    const auto profileValues = collectProfileParameterSaveValues();
+    const auto matchValues = saveGlobalSetting
+        ? OrderedMap<QString, QVariant>()
+        : collectWindowMatchSaveValues(fallbackSavedFilePathString);
+    const auto optionValues = collectProfileMappingOptionSaveValues();
+    const QVariant commonMappingValue = serializeCommonMappingData(m_CommonMappingData);
+    const bool customNotifEnabled = m_MappingAdvancedDialog->getCustomNotificationEnabled();
+    const int customNotifPosition = m_MappingAdvancedDialog->getCustomNotificationPosition();
+    const auto inputValues = collectProfileInputSaveValues();
+    const auto panelValues = collectVButtonPanelSaveValues();
+    const QVariant macroListValue = serializeMappingMacros(s_MappingMacroList);
+    const QVariant universalMacroListValue = serializeMappingMacros(s_UniversalMappingMacroList);
+    const QVariant syncGroupNotesValue = serializeSyncGroupNotes(m_FloatingButtonSyncGroupNotes);
+
 #ifdef DEBUG_LOGOUT_ON
-        qDebug().nospace().noquote() << "[saveKeyMapSetting]" << " Save & Set Mapping Stop Key [" << saveSettingSelectStr+MAPPINGSTOP_KEY << "] -> \"" << s_MappingStopKeyString << "\"";
+    qDebug() << "[UI_SCALE] SAVE seq=" << m_uiScaleDiagnosticSequence
+             << "base=" << m_normalWindowBaseSize << "size=" << size()
+             << "R=" << m_runtimeScaleCompensation;
+    if (false == s_WindowSwitchKeyString.isEmpty()) {
+        qDebug() << "[saveKeyMapSetting]" << "Save & Set Window Switch Key ->" << s_WindowSwitchKeyString;
+    }
+    if (saveGlobalSetting) {
+        qDebug() << "[saveKeyMapSetting]" << "GlobalSetting do not need processinfo!";
+    }
+    if (false == s_MappingStartKeyString.isEmpty()) {
+        qDebug().nospace().noquote() << "[saveKeyMapSetting]" << " Save & Set Mapping Start Key [" << saveSettingPrefix + MAPPINGSTART_KEY << "] -> \"" << s_MappingStartKeyString << "\"";
+    }
+    if (false == s_MappingStopKeyString.isEmpty()) {
+        qDebug().nospace().noquote() << "[saveKeyMapSetting]" << " Save & Set Mapping Stop Key [" << saveSettingPrefix + MAPPINGSTOP_KEY << "] -> \"" << s_MappingStopKeyString << "\"";
+    }
 #endif
-    }
 
-    const QString savedSettingName = saveSettingSelectStr.remove("/");
-    if (!saveGlobalSetting) {
-        if (!orderOldNameToReplace.isEmpty()) {
-            replaceSettingSelectOrderEntry(settingFile, orderOldNameToReplace, savedSettingName, &oldOrderBeforeRemove);
+    // Write every section and shared key through one QSettings handle so no partial deletion flushes early.
+    const auto writeAllSaveFields = [&](QSettings &targetSettings) {
+        if (!preservedOldGroupValues.isEmpty()) {
+            const int oldPrefixLen = groupToRemoveBeforeWrite.length() + 1;
+            for (auto it = preservedOldGroupValues.cbegin(); it != preservedOldGroupValues.cend(); ++it) {
+                targetSettings.setValue(saveSettingPrefix + it.key().mid(oldPrefixLen), it.value());
+            }
         }
-        else if (createNewSetting) {
-            appendSettingSelectOrderIfMissing(settingFile, savedSettingName);
-        }
-    }
 
-    // Save VButton panel settings to INI
-    Q_ASSERT(!savedSettingName.isEmpty());
-    {
-        const QString vbtnPrefix = QString("%1/").arg(savedSettingName);
-        const auto panelValues = collectVButtonPanelSaveValues();
+        targetSettings.setValue(IGNOREWINDOWINFO_RULES, ignoreRulesValue);
+        targetSettings.setValue(SETTINGSELECT, savedSettingName);
+
+        for (auto it = generalValues.begin(); it != generalValues.end(); ++it) {
+            targetSettings.setValue(it.key(), it.value());
+        }
+        if (false == s_WindowSwitchKeyString.isEmpty()) {
+            targetSettings.setValue(WINDOWSWITCH_KEYSEQ, s_WindowSwitchKeyString);
+        }
+
+        for (auto it = mappingValues.begin(); it != mappingValues.end(); ++it) {
+            targetSettings.setValue(saveSettingPrefix + it.key(), it.value());
+        }
+        for (auto it = profileValues.begin(); it != profileValues.end(); ++it) {
+            targetSettings.setValue(saveSettingPrefix + it.key(), it.value());
+        }
+        if (!saveGlobalSetting) {
+            for (auto it = matchValues.begin(); it != matchValues.end(); ++it) {
+                targetSettings.setValue(saveSettingPrefix + it.key(), it.value());
+            }
+        }
+        for (auto it = optionValues.begin(); it != optionValues.end(); ++it) {
+            targetSettings.setValue(saveSettingPrefix + it.key(), it.value());
+        }
+
+        // Save common mapping data as a standalone backup (survives tab detach).
+        // Always write the list (even empty) to clear stale data from previous saves.
+        targetSettings.setValue(saveSettingPrefix + COMMONMAPPINGDATA, commonMappingValue);
+        targetSettings.setValue(saveSettingPrefix + CUSTOM_NOTIFICATION_ENABLED, customNotifEnabled);
+        targetSettings.setValue(saveSettingPrefix + CUSTOM_NOTIFICATION_POSITION, customNotifPosition);
+        saveCustomNotificationStyleSettings(targetSettings, saveSettingPrefix);
+
+        for (auto it = inputValues.begin(); it != inputValues.end(); ++it) {
+            targetSettings.setValue(saveSettingPrefix + it.key(), it.value());
+        }
+        if (false == s_MappingStartKeyString.isEmpty()) {
+            targetSettings.setValue(saveSettingPrefix + MAPPINGSTART_KEY, s_MappingStartKeyString);
+        }
+        if (false == s_MappingStopKeyString.isEmpty()) {
+            targetSettings.setValue(saveSettingPrefix + MAPPINGSTOP_KEY, s_MappingStopKeyString);
+        }
+
+        if (!saveGlobalSetting) {
+            if (!orderOldNameToReplace.isEmpty()) {
+                replaceSettingSelectOrderEntry(targetSettings, orderOldNameToReplace, savedSettingName, &oldOrderBeforeRemove);
+            }
+            else if (createNewSetting) {
+                appendSettingSelectOrderIfMissing(targetSettings, savedSettingName);
+            }
+        }
+
+        Q_ASSERT(!savedSettingName.isEmpty());
         for (auto it = panelValues.begin(); it != panelValues.end(); ++it) {
-            settingFile.setValue(vbtnPrefix + it.key(), it.value());
+            targetSettings.setValue(saveSettingPrefix + it.key(), it.value());
         }
+        targetSettings.setValue(saveSettingPrefix + MACROLIST, macroListValue);
+        targetSettings.setValue(MACROLIST_UNIVERSAL, universalMacroListValue);
+        targetSettings.setValue(saveSettingPrefix + SYNCGROUPNOTES, syncGroupNotesValue);
+    };
+
+    bool alreadyCommittedOnDisk = false;
+    if (caseOnlySelfRename) {
+        if (!commitCaseOnlyRenameViaIsolatedStage(settingFile, m_AutomationSettingsReader.get(),
+                                                  groupToRemoveBeforeWrite, savedSettingName, writeAllSaveFields)) {
+            showFailurePopup(tr("Save failure : ") + savedSettingName);
+            return fail(Failure::WriteFailed);
+        }
+        alreadyCommittedOnDisk = true;
     }
-
-    // Save MacroList to INI file
-    saveMacroListToINI(savedSettingName);
-
-    // Save UniversalMacroList to INI file
-    saveUniversalMacroListToINI();
-
-    // Save SyncGroupNotes to INI file
-    saveSyncGroupNotesToINI(savedSettingName);
+    else {
+        if (!groupToRemoveBeforeWrite.isEmpty()) {
+            const QStringList rootKeys = settingFile.childKeys();
+            const auto sameNameKey = std::find_if(rootKeys.cbegin(), rootKeys.cend(), [&](const QString &key) {
+                return key.compare(groupToRemoveBeforeWrite, Qt::CaseInsensitive) == 0;
+            });
+            const QVariant sameNameValue = sameNameKey != rootKeys.cend() ? settingFile.value(*sameNameKey) : QVariant();
+            settingFile.remove(groupToRemoveBeforeWrite);
+            if (sameNameKey != rootKeys.cend()) {
+                settingFile.setValue(*sameNameKey, sameNameValue);
+            }
+        }
+        writeAllSaveFields(settingFile);
+    }
 
     result = finalizeSettingSave(settingFile, valuesBeforeSave, keysBeforeSave, result,
-                                 tabIndexBeforeSaveReload, showSuccessPopup, flushedRemovalOnDisk);
+                                 tabIndexBeforeSaveReload, showSuccessPopup, alreadyCommittedOnDisk);
     if (result.reloaded && renamedCurrentSetting && m_LastAutoMatchedSetting == orderOldNameToReplace) {
         m_LastAutoMatchedSetting = result.settingName;
     }
@@ -25957,45 +26036,35 @@ QKeyMapper::SettingSaveResult QKeyMapper::saveKeyMapSettingWithResult(bool showS
 
 QKeyMapper::SettingSaveResult QKeyMapper::finalizeSettingSave(QSettings &settingFile, const QVariantMap &valuesBeforeSave,
     const QStringList &keysBeforeSave, SettingSaveResult result, int tabIndexBeforeSaveReload, bool showSuccessPopup,
-    bool flushedRemovalOnDisk)
+    bool alreadyCommittedOnDisk)
 {
     using Failure = SettingSaveResult::Failure;
     const auto fail = [&](Failure failure) { result.failure = failure; return result; };
     const QString &savedSettingName = result.settingName;
-    QStringList changedKeys;
-    const QStringList keysAfterSave = settingFile.allKeys();
-    QSet<QString> keysAfterSaveSet;
-    keysAfterSaveSet.reserve(keysAfterSave.size());
-    for (const QString &key : keysAfterSave) {
-        keysAfterSaveSet.insert(key);
-        if (!valuesBeforeSave.contains(key) || valuesBeforeSave.value(key) != settingFile.value(key)) {
-            changedKeys.append(key);
+    if (!alreadyCommittedOnDisk) {
+        QStringList changedKeys;
+        const QStringList keysAfterSave = settingFile.allKeys();
+        QSet<QString> keysAfterSaveSet;
+        keysAfterSaveSet.reserve(keysAfterSave.size());
+        for (const QString &key : keysAfterSave) {
+            keysAfterSaveSet.insert(key);
+            if (!valuesBeforeSave.contains(key) || valuesBeforeSave.value(key) != settingFile.value(key)) {
+                changedKeys.append(key);
+            }
         }
-    }
-    for (const QString &key : keysBeforeSave) {
-        if (!keysAfterSaveSet.contains(key)) {
-            changedKeys.append(key);
+        for (const QString &key : keysBeforeSave) {
+            if (!keysAfterSaveSet.contains(key)) {
+                changedKeys.append(key);
+            }
         }
-    }
 
-    settingFile.sync();
-    if (settingFile.status() != QSettings::NoError) {
-        // Roll back only this save's changes in the shared pending cache (remove added keys before restoring old casing).
-        for (const QString &key : std::as_const(changedKeys)) {
-            if (!valuesBeforeSave.contains(key)) {
-                settingFile.remove(key);
-            }
+        settingFile.sync();
+        if (settingFile.status() != QSettings::NoError) {
+            // Roll back only this save's changes in the shared pending cache without deleting preexisting groups.
+            rollbackIniChanges(settingFile, valuesBeforeSave, changedKeys);
+            showFailurePopup(tr("Save failure : ") + savedSettingName);
+            return fail(Failure::WriteFailed);
         }
-        for (const QString &key : std::as_const(changedKeys)) {
-            if (valuesBeforeSave.contains(key)) {
-                settingFile.setValue(key, valuesBeforeSave.value(key));
-            }
-        }
-        if (flushedRemovalOnDisk) {
-            settingFile.sync();
-        }
-        showFailurePopup(tr("Save failure : ") + savedSettingName);
-        return fail(Failure::WriteFailed);
     }
     result.diskSaved = true;
 
@@ -26274,33 +26343,6 @@ void QKeyMapper::setCurrentSettingSelectByGroupName(const QString &settingName)
     ui->settingselectComboBox->setToolTip(ui->settingselectComboBox->currentText());
 }
 
-static QVariantMap collectIniDescendantValues(const QSettings &settingFile, const QString &group)
-{
-    const QString groupPrefix = group + QLatin1Char('/');
-    QVariantMap nestedValues;
-    const QStringList keys = settingFile.allKeys();
-    for (const auto &existingKey : keys) {
-        if (existingKey.startsWith(groupPrefix, Qt::CaseInsensitive)) {
-            nestedValues.insert(existingKey, settingFile.value(existingKey));
-        }
-    }
-    return nestedValues;
-}
-
-static void restoreIniValues(QSettings &settingFile, const QVariantMap &values)
-{
-    for (auto it = values.cbegin(); it != values.cend(); ++it) {
-        settingFile.setValue(it.key(), it.value());
-    }
-}
-
-static void removeIniScalarPreservingGroup(QSettings &settingFile, const QString &key, const QVariantMap &nestedValues)
-{
-    // QSettings::remove also removes descendants; preserve any configuration with the same name.
-    settingFile.remove(key);
-    restoreIniValues(settingFile, nestedValues);
-}
-
 static bool resetStoredSettingSelectOrder(QSettings &settingFile)
 {
     const QString key = QString::fromLatin1(SETTINGSELECT_ORDER_LIST);
@@ -26421,7 +26463,21 @@ bool QKeyMapper::promptRenameSettingName(const QString &oldSettingName, QString 
     mainLayout->setContentsMargins(12, 12, 12, 12);
     mainLayout->setSpacing(8);
 
+    QLabel *originalLabel = new QLabel(tr("Original setting name:"), &dialog);
+    originalLabel->setObjectName(QStringLiteral("renameSettingOriginalLabel"));
+    mainLayout->addWidget(originalLabel);
+
+    QLineEdit *originalNameLineEdit = new QLineEdit(normalizedOld, &dialog);
+    originalNameLineEdit->setObjectName(QStringLiteral("renameSettingOriginalLineEdit"));
+    originalNameLineEdit->setReadOnly(true);
+    originalNameLineEdit->setMinimumWidth(300);
+    originalNameLineEdit->setFocusPolicy(Qt::ClickFocus);
+    originalNameLineEdit->setCursorPosition(0);
+    originalNameLineEdit->setToolTip(normalizedOld);
+    mainLayout->addWidget(originalNameLineEdit);
+
     QLabel *promptLabel = new QLabel(tr("New setting name:"), &dialog);
+    promptLabel->setObjectName(QStringLiteral("renameSettingPromptLabel"));
     mainLayout->addWidget(promptLabel);
 
     QLineEdit *nameLineEdit = new QLineEdit(normalizedOld, &dialog);
@@ -26455,6 +26511,7 @@ bool QKeyMapper::promptRenameSettingName(const QString &oldSettingName, QString 
     cancelButton->setDefault(false);
 
     if (QStyle *fusionStyle = QKeyMapperStyle::fusionStyle()) {
+        originalNameLineEdit->setStyle(fusionStyle);
         nameLineEdit->setStyle(fusionStyle);
         okButton->setStyle(fusionStyle);
         cancelButton->setStyle(fusionStyle);
@@ -26603,69 +26660,58 @@ bool QKeyMapper::renameSettingByName(const QString &oldSettingName, const QStrin
     const QVariant sameNameValue = sameNameKey != rootKeys.cend() ? settingFile.value(*sameNameKey) : QVariant();
 
     const bool caseOnlyRename = (oldName.compare(target.settingName, Qt::CaseInsensitive) == 0);
-    settingFile.remove(oldName);
-    if (sameNameKey != rootKeys.cend()) {
-        settingFile.setValue(*sameNameKey, sameNameValue);
-    }
+    const auto applyRenameWrites = [&](QSettings &targetSettings) {
+        const int oldPrefixLen = oldName.length() + 1;
+        for (auto it = savedGroup.cbegin(); it != savedGroup.cend(); ++it) {
+            const QString subKey = it.key().mid(oldPrefixLen);
+            targetSettings.setValue(target.settingName + QLatin1Char('/') + subKey, it.value());
+        }
+        replaceSettingSelectOrderEntry(targetSettings, oldName, target.settingName, &oldOrder);
+        if (updatesStartup) {
+            targetSettings.setValue(startupKey, target.settingName);
+        }
+    };
 
-    bool flushedCaseRemoval = false;
     if (caseOnlyRename) {
-        settingFile.sync();
-        if (settingFile.status() != QSettings::NoError) {
-            restoreIniValues(settingFile, savedGroup);
+        if (!commitCaseOnlyRenameViaIsolatedStage(settingFile, m_AutomationSettingsReader.get(),
+                                                  oldName, target.settingName, applyRenameWrites)) {
             if (interactive) {
                 showFailurePopup(tr("Save failure : ") + target.settingName);
             }
             return false;
         }
-        flushedCaseRemoval = true;
     }
-
-    const int oldPrefixLen = oldName.length() + 1;
-    for (auto it = savedGroup.cbegin(); it != savedGroup.cend(); ++it) {
-        const QString subKey = it.key().mid(oldPrefixLen);
-        settingFile.setValue(target.settingName + QLatin1Char('/') + subKey, it.value());
-    }
-    replaceSettingSelectOrderEntry(settingFile, oldName, target.settingName, &oldOrder);
-    if (updatesStartup) {
-        settingFile.setValue(startupKey, target.settingName);
-    }
-
-    const QStringList keysAfterRename = settingFile.allKeys();
-    QSet<QString> keysAfterRenameSet;
-    keysAfterRenameSet.reserve(keysAfterRename.size());
-    QStringList changedKeys;
-    for (const QString &key : keysAfterRename) {
-        keysAfterRenameSet.insert(key);
-        if (!valuesBeforeRename.contains(key) || valuesBeforeRename.value(key) != settingFile.value(key)) {
-            changedKeys.append(key);
+    else {
+        settingFile.remove(oldName);
+        if (sameNameKey != rootKeys.cend()) {
+            settingFile.setValue(*sameNameKey, sameNameValue);
         }
-    }
-    for (const QString &key : keysBeforeRename) {
-        if (!keysAfterRenameSet.contains(key)) {
-            changedKeys.append(key);
-        }
-    }
+        applyRenameWrites(settingFile);
 
-    settingFile.sync();
-    if (settingFile.status() != QSettings::NoError) {
-        for (const QString &key : std::as_const(changedKeys)) {
-            if (!valuesBeforeRename.contains(key)) {
-                settingFile.remove(key);
+        const QStringList keysAfterRename = settingFile.allKeys();
+        QSet<QString> keysAfterRenameSet;
+        keysAfterRenameSet.reserve(keysAfterRename.size());
+        QStringList changedKeys;
+        for (const QString &key : keysAfterRename) {
+            keysAfterRenameSet.insert(key);
+            if (!valuesBeforeRename.contains(key) || valuesBeforeRename.value(key) != settingFile.value(key)) {
+                changedKeys.append(key);
             }
         }
-        for (const QString &key : std::as_const(changedKeys)) {
-            if (valuesBeforeRename.contains(key)) {
-                settingFile.setValue(key, valuesBeforeRename.value(key));
+        for (const QString &key : keysBeforeRename) {
+            if (!keysAfterRenameSet.contains(key)) {
+                changedKeys.append(key);
             }
         }
-        if (flushedCaseRemoval) {
-            settingFile.sync();
+
+        settingFile.sync();
+        if (settingFile.status() != QSettings::NoError) {
+            rollbackIniChanges(settingFile, valuesBeforeRename, changedKeys);
+            if (interactive) {
+                showFailurePopup(tr("Save failure : ") + target.settingName);
+            }
+            return false;
         }
-        if (interactive) {
-            showFailurePopup(tr("Save failure : ") + target.settingName);
-        }
-        return false;
     }
 
     (void)backupFile(CONFIG_FILENAME, CONFIG_LATEST_FILENAME);

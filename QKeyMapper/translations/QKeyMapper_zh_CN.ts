@@ -4975,6 +4975,16 @@ Do you confirm to continue installing Interception driver?</source>
         <source>Rename success : %1 -&gt; %2</source>
         <translation>重命名成功 : %1 -&gt; %2</translation>
     </message>
+    <message>
+        <location filename="../qkeymapper.cpp" line="26464"/>
+        <source>Original setting name:</source>
+        <translation>原设定名称：</translation>
+    </message>
+    <message>
+        <location filename="../qkeymapper.cpp" line="25507"/>
+        <source>Setting name &quot;%1&quot; is reserved. Please enter a different setting name.</source>
+        <translation>设定名称「%1」为保留名称，请输入其他设定名称。</translation>
+    </message>
 </context>
 <context>
     <name>QKeyRecord</name>
