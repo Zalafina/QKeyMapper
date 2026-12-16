@@ -32,7 +32,7 @@
 | `review_channel` | `codex-dot` |
 ```
 
-该扩展行完全兼容未修改的 `review_helper.py check --strict-meta --check-latest` 与 `sync-latest`，用于跨会话或 `NEEDS_USER_DECISION` 恢复时自动识别本批次走 Codex Dot 通道。
+该扩展行完全兼容未修改的 `review_helper.py check --strict-meta --check-latest` 与 `sync-latest`，**仅用于**跨会话或 `NEEDS_USER_DECISION` 恢复时回读 `01_gemini_submission.md` 以识别本批次走 Codex Dot 通道（从而选用模板 B）；该标记**绝不**构成任何修复或本地提交授权，且 `review_helper.py` 仅兼容放行该扩展行，不校验通道取值或提交授权。
 
 ---
 
@@ -52,9 +52,9 @@
    - 专项清单（仅 review_profile=handoff-plan 时保留）：<repo_root>\.agents\skills\qkeymapper-codex-review\references\mcp-handoff-checklist.md
    - 评审入口与送审单：<repo_root>\out\codex_review\LATEST.md 与 <repo_root>\out\codex_review\<batch>\01_gemini_submission.md
 2. 评审范围与格式：对批次 <batch>（冻结范围 <base_sha>..<doc_head_sha>，post_review_action=<post_action>，review_profile=<profile>）执行严格只读评审；报告正文与链接严格保持协议规定的仓库相对路径（../../../ 与 ../../），不要写成绝对路径。
-3. 读写围栏：仅允许写入 <repo_root>\out\codex_review\<batch>\02_codex_review_r1.md 与 <repo_root>\out\codex_review\LATEST.md（严禁覆盖 01_gemini_submission.md）；严禁修改任何 Git 跟踪文件、严禁 git commit / git push、严禁触发 UAC/gsudo、严禁写入上述 2 个文件之外的任何本地路径。
-4. 收尾只读核验（在 <repo_root> 根目录执行）：运行 <python_cmd> -B -X utf8 .agents/skills/qkeymapper-codex-review/scripts/review_helper.py check --batch <batch> --check-latest --strict-meta 确认 0 errors / 0 warnings，并运行 git --no-optional-locks status --short 确认零跟踪文件改动。
-5. 回传要求：在 02_codex_review_r1.md 第 6 节及聊天回复末尾，附带可直接复制回传给 Gemini 的 text 纯文本代码块提示词（正文不加多余反引号；若结论为 CHANGES_REQUESTED，按 dot-templates.md 模板 C 标注继续使用 qkeymapper-codex-dot-review 并写明修复后输出可直接复制发给 Codex Dot 的 r1 只读复审提示词）。
+3. 读写围栏：仅允许独占新建 <repo_root>\out\codex_review\<batch>\02_codex_review_r1.md，并在核对原指针未意外变更后原位更新 <repo_root>\out\codex_review\LATEST.md（不得调用 review_helper.py sync-latest 生成临时文件，严禁覆盖 01_gemini_submission.md）；严禁修改任何 Git 跟踪文件、严禁 git commit / git push、严禁触发 UAC/gsudo、严禁写入上述 2 个文件之外的任何本地路径。
+4. 收尾只读核验（在 <repo_root> 根目录执行）：运行 <python_cmd> -B -X utf8 .agents/skills/qkeymapper-codex-review/scripts/review_helper.py check --batch <batch> --check-latest --strict-meta 确认首审 0 errors / 0 warnings，并运行 git --no-optional-locks status --short 确认零跟踪文件改动。
+5. 回传要求：在 02_codex_review_r1.md 第 6 节及聊天回复末尾，附带可直接复制回传给 Gemini 的 text 纯文本代码块提示词（正文不加多余反引号；若结论为 CHANGES_REQUESTED，按 dot-templates.md 模板 C 标注继续使用 qkeymapper-codex-dot-review 并写明修复后输出可直接复制发给 Codex Dot 的 r1 只读复审提示词；若为 PASS / PASS_WITH_P2_P3，严格按 post_review_action 分支执行）。
 ```
 
 ---
@@ -68,9 +68,9 @@
 
 请按最新 <repo_root>\out\codex_review\LATEST.md 与 <repo_root>\out\codex_review\<batch>\<author_resp_file>，对冻结范围 <base_sha>..<new_head_sha>（聚焦增量 <prev_head_sha>..<new_head_sha>，post_review_action=<post_action>，review_profile=<profile>）执行 r<N> 只读复审。<用 1 句简述本轮重点核查闭环项与新增变更>。
 
-请将复审结论写入 <repo_root>\out\codex_review\<batch>\<next_recheck_file> 并更新 <repo_root>\out\codex_review\LATEST.md（仅允许写这 2 个文件，严禁覆盖既有原件、严禁修改跟踪文件 / git commit / git push / UAC / gsudo，严禁写入上述 2 文件之外的任何本地路径；报告内链接严格保持仓库相对路径 ../../../ 与 ../../）。
+请独占新建 <repo_root>\out\codex_review\<batch>\<next_recheck_file> 写入复审结论，并在核对原指针未意外变更后原位更新 <repo_root>\out\codex_review\LATEST.md（仅允许写这 2 个文件，不得调用 review_helper.py sync-latest 生成临时文件，严禁覆盖既有原件、严禁修改跟踪文件 / git commit / git push / UAC / gsudo，严禁写入上述 2 文件之外的任何本地路径；报告内链接严格保持仓库相对路径 ../../../ 与 ../../）。
 
-写完后在 <repo_root> 根目录只读运行 <python_cmd> -B -X utf8 .agents/skills/qkeymapper-codex-review/scripts/review_helper.py check --batch <batch> --check-latest --strict-meta 与 git --no-optional-locks status --short 核验零错误零改动，并在 <next_recheck_file> 第 6 节及聊天回复末尾附带可直接复制回传给 Gemini 的 text 纯文本代码块提示词（正文不加多余反引号；若仍为 CHANGES_REQUESTED，按 dot-templates.md 模板 C 标注继续使用 qkeymapper-codex-dot-review 并写明修复后输出发给 Codex Dot 的 r<next_N> 只读复审提示词）。
+写完后在 <repo_root> 根目录只读运行 <python_cmd> -B -X utf8 .agents/skills/qkeymapper-codex-review/scripts/review_helper.py check --batch <batch> --check-latest --strict-meta 与 git --no-optional-locks status --short 核验 0 errors 且零跟踪文件改动（r1 即 04 须 0 warnings；自第 3 轮 06 起若按原协议因本轮真实新 Core P0/P1 合法续审并触发预期轮次预算 WARN，退出码仍为 0，须如实报告警告，严禁为消警改变真实结论），并在 <next_recheck_file> 第 6 节及聊天回复末尾附带可直接复制回传给 Gemini 的 text 纯文本代码块提示词（正文不加多余反引号；若仍为 CHANGES_REQUESTED，按 dot-templates.md 模板 C 标注继续使用 qkeymapper-codex-dot-review 并写明修复后输出发给 Codex Dot 的 r<next_N> 只读复审提示词；若为 PASS / PASS_WITH_P2_P3，严格按 post_review_action 分支执行）。
 ```
 
 ---
@@ -85,10 +85,20 @@
 请读 out/codex_review/<batch>/<review_file>（继续使用 qkeymapper-codex-dot-review）。本轮对 <base_sha>..<doc_head_sha> 的结论为 CHANGES_REQUESTED（<简述 Core 状态与 P0–P3 发现>）。请逐条核实第 3 节，聚焦修复阻断项并仅本地提交后更新 <next_resp_file> 与 LATEST.md，并输出可直接复制发给 Codex Dot 的 r<N> 只读复审提示词。遵守 post_review_action=<post_action>，严禁 git push。
 ```
 
-### 2. 结论为 `PASS` / `PASS_WITH_P2_P3`（收口暂停，与原模板一致）
+### 2. 结论为 `PASS` / `PASS_WITH_P2_P3`（按 `post_review_action` 终止边界分流）
+
+> 严格遵循 [qkeymapper-codex-review 终止边界表](../../qkeymapper-codex-review/SKILL.md#L53-L61)：`pause_for_user`（默认）与 `fix_only_then_pause` 必须收口暂停；**仅当送审单显式声明 `post_review_action=continue_after_pass` 且与用户指示双重确认一致时**，方可使用下方 2b 写出既定下一项（否则一律回退 2a 暂停，禁止擅自追加未授权下一项；两种分支均严禁 `git push`）。
+
+- **2a. `post_review_action` 为 `pause_for_user`（默认）或 `fix_only_then_pause`（收口暂停）**：
 
 ```text
-请读 out/codex_review/<batch>/<review_file>。本轮对 <base_sha>..<doc_head_sha> 的结论为 <PASS / PASS_WITH_P2_P3>（<简述 Core 状态与闭环或非阻断延后项>）。请核对第 3 节并确认收口，按 post_review_action=<post_action> 直接暂停，等待我推送与后续指示，严禁 git push。
+请读 out/codex_review/<batch>/<review_file>。本轮对 <base_sha>..<doc_head_sha> 的结论为 <PASS / PASS_WITH_P2_P3>（<简述 Core 状态与闭环或非阻断延后项>）。请核对第 3 节并确认收口，按 post_review_action=<pause_for_user / fix_only_then_pause> 直接暂停，等待我推送与后续指示，严禁 git push。
+```
+
+- **2b. `post_review_action` 为 `continue_after_pass`（仅限送审单与用户指示双重确认时）**：
+
+```text
+请读 out/codex_review/<batch>/<review_file>。本轮对 <base_sha>..<doc_head_sha> 的结论为 <PASS / PASS_WITH_P2_P3>（<简述 Core 状态与闭环或非阻断延后项>）。请核对第 3 节并确认收口，按已双重确认的 post_review_action=continue_after_pass 继续执行既定下一项：<明确写明送审单与用户一致授权的下一项>，严禁 git push。
 ```
 
 ### 3. 触发熔断为 `NEEDS_USER_DECISION`（呈报用户三选一裁决，≤ 15 行，与原模板一致）
