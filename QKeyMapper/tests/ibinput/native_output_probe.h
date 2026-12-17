@@ -9,6 +9,8 @@
 #include <QAtomicInt>
 #include <QJsonObject>
 #include <QList>
+#include <QPoint>
+#include <functional>
 
 // Only the opt-in maintenance build replaces these final native boundaries.
 namespace QkmNativeOutputProbe {
@@ -20,6 +22,16 @@ int sendInputDownCount(WORD virtualKey);
 int sendInputUpCount(WORD virtualKey);
 int ibInputDownCount(WORD virtualKey);
 int ibInputUpCount(WORD virtualKey);
+struct PostedMouseMove {
+    HWND hwnd = nullptr;
+    QPoint clientPos;
+};
+QList<QPoint> sendInputRelativeMouseMoves();
+QList<QPoint> ibInputRelativeMouseMoves();
+QList<PostedMouseMove> postedMouseMoves();
+void setSendInputMouseMoveObserver(std::function<void(QPoint)> observer);
+void seedIbInputClient(bool connected, bool fallback = false, bool ghub = false);
+void clearIbInputClient();
 QStringList eventTrace();
 QJsonObject counts();
 QJsonArray exercise(bool demo);
@@ -32,6 +44,7 @@ QJsonObject fakerInputCounts();
 BYTE lastFakerInputShiftFlags();
 QList<BYTE> lastFakerInputKeyCodes();
 BYTE lastFakerInputMouseButtons();
+QList<QPoint> fakerInputRelativeMouseMoves();
 #endif
 }
 Send::Error __stdcall qkmProbeIbSendInit(Send::SendType, Send::InitFlags, void *);
@@ -39,7 +52,9 @@ void __stdcall qkmProbeIbSendDestroy();
 UINT WINAPI qkmProbeIbSendInput(UINT, LPINPUT, int);
 UINT WINAPI qkmProbeSendInput(UINT, LPINPUT, int);
 BOOL WINAPI qkmProbeSetCursorPos(int, int);
+LRESULT WINAPI qkmProbeSendMessageTimeout(HWND, UINT, WPARAM, LPARAM, UINT, UINT, PDWORD_PTR);
 void qkmProbeWorkerIbOutput(int scenario, quint64 generation);
+quint64 qkmProbeSetWorkerIbInputGeneration(quint64 generation);
 #ifdef FAKERINPUT_SUPPORT
 pfakerinput_client qkmProbeFakerInputAlloc();
 void qkmProbeFakerInputFree(pfakerinput_client clientHandle);
@@ -58,6 +73,10 @@ bool qkmProbeFakerInputUpdateAbsoluteMouse(pfakerinput_client clientHandle, BYTE
 #define IbSendInput(...) qkmProbeIbSendInput(__VA_ARGS__)
 #define SendInput(...) qkmProbeSendInput(__VA_ARGS__)
 #define SetCursorPos(...) qkmProbeSetCursorPos(__VA_ARGS__)
+#ifdef SendMessageTimeout
+#undef SendMessageTimeout
+#endif
+#define SendMessageTimeout(...) qkmProbeSendMessageTimeout(__VA_ARGS__)
 #ifdef FAKERINPUT_SUPPORT
 #define fakerinput_alloc(...) qkmProbeFakerInputAlloc(__VA_ARGS__)
 #define fakerinput_free(...) qkmProbeFakerInputFree(__VA_ARGS__)

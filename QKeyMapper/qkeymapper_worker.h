@@ -1530,9 +1530,11 @@ private:
     void joystickLSVerticalProc(const QkmGamepadAxisEvent &e);
     void joystickRSHorizontalProc(const QkmGamepadAxisEvent &e);
     void joystickRSVerticalProc(const QkmGamepadAxisEvent &e);
+    static bool isJoystick2MouseAxisActive(qreal axis_value);
     int  joystickCalculateDelta(qreal axis_value, int Speed_Factor, bool checkJoystick);
-    void joystick2MouseMoveProc(int player_index, int sendmappingkeymethod);
-    void key2MouseMoveProc(int sendmappingkeymethod);
+    QPoint calculateJoystick2MouseDelta(const Joystick_AxisState &axis_state, bool checkLeftJoystick, bool checkRightJoystick, const GamepadRuntimeConfig &runtimeConfig);
+    void sendRelativeMouseMoveByMethod(int delta_x, int delta_y, int sendmappingkeymethod);
+    void syncSameTitleWindowsMouseMove(int delta_x, int delta_y, const char *logTag);
     void gyro2MouseMoveProc(quint32 instanceId, const GameControllerSensorData &sensor_data, int sendmappingkeymethod);
     void gamepadTouchpad2MouseMoveProc(const QkmGamepadTouchpadEvent &e, int sendmappingkeymethod, bool suppressMouseMove = false);
     bool handleGamepadTouchpadGesture(const QkmGamepadTouchpadEvent &e);

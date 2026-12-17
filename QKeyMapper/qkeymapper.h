@@ -1742,7 +1742,15 @@ public:
     static int getDataPortNumber(void);
     static double getBrakeThreshold(void);
     static double getAccelThreshold(void);
+    struct SameTitleWindowSyncSnapshot
+    {
+        bool enabled = false;
+        QList<HWND> hwndList;
+    };
     static bool getSendToSameTitleWindowsStatus(void);
+    static SameTitleWindowSyncSnapshot sameTitleWindowSyncSnapshot(void);
+    static void setSameTitleWindowSyncSnapshot(bool enabled, const QList<HWND> &hwndList);
+    void syncSendToSameTitleWindowsState(void);
     static bool getAcceptVirtualGamepadInputStatus(void);
     void syncGamepadRuntimeConfigToWorker(void);
     static bool getProcessIconAsTrayIconStatus(void);

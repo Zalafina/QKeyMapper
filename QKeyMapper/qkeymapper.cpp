@@ -39,6 +39,8 @@
 #include <QCryptographicHash>
 #include <QDataStream>
 #include <QLockFile>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QPainterPath>
 #include <QSaveFile>
 #include <QScrollBar>
@@ -4002,6 +4004,11 @@ QKeyMapper::QKeyMapper(QWidget *parent) :
                      this, &QKeyMapper::onCustomNotificationEnabledChanged);
     QObject::connect(m_MappingAdvancedDialog, &QMappingAdvancedDialog::gamepadRuntimeConfigChanged,
                      this, &QKeyMapper::syncGamepadRuntimeConfigToWorker);
+    QObject::connect(ui->autoStartMappingCheckBox, &QCheckBox::toggled,
+                     this, [this](bool) { syncSendToSameTitleWindowsState(); });
+    QObject::connect(ui->sendToSameTitleWindowsCheckBox, &QCheckBox::toggled,
+                     this, [this](bool) { syncSendToSameTitleWindowsState(); });
+    syncSendToSameTitleWindowsState();
     QObject::connect(m_Gyro2MouseOptionDialog, &QGyro2MouseOptionDialog::settingsChanged,
                      this, &QKeyMapper::syncGamepadRuntimeConfigToWorker);
     for (QDoubleSpinBox *gyroSpin : {
@@ -4434,6 +4441,7 @@ QKeyMapper::~QKeyMapper()
     m_uiScaleDiagnosticTimer.stop();
 #endif
     QKEYMAPPER_ATOMIC_STORE_RELAXED(s_AtomicIsInitialized, 0);
+    setSameTitleWindowSyncSnapshot(false, QList<HWND>());
 
     restoreSystemFilterKeysBaseline();
     clearSystemFilterKeysSession();
@@ -5540,6 +5548,9 @@ void QKeyMapper::updateHWNDListProc()
     }
 
     s_last_HWNDList = s_hWndList;
+    const bool sendToSameWindowsEnabled = (false == ui->autoStartMappingCheckBox->isChecked()
+                                           && true == ui->sendToSameTitleWindowsCheckBox->isChecked());
+    setSameTitleWindowSyncSnapshot(sendToSameWindowsEnabled, s_last_HWNDList);
 
     if (!s_last_HWNDList.isEmpty()) {
         HWND hwnd = GetForegroundWindow();
@@ -13368,15 +13379,66 @@ double QKeyMapper::getAccelThreshold()
     return getInstance()->ui->accelThresholdDoubleSpinBox->value();
 }
 
+namespace {
+struct SameTitleWindowSyncState
+{
+    QMutex mutex;
+    bool enabled = false;
+    QList<HWND> hwndList;
+};
+
+SameTitleWindowSyncState &sameTitleWindowSyncState()
+{
+    static SameTitleWindowSyncState state;
+    return state;
+}
+} // namespace
+
 bool QKeyMapper::getSendToSameTitleWindowsStatus()
 {
-    if (false == getInstance()->ui->autoStartMappingCheckBox->isChecked()
-        && true == getInstance()->ui->sendToSameTitleWindowsCheckBox->isChecked()) {
-        return true;
+    QKeyMapper *instance = getInstance();
+    if (instance != Q_NULLPTR && instance->ui != Q_NULLPTR
+        && QThread::currentThread() == instance->thread()) {
+        return false == instance->ui->autoStartMappingCheckBox->isChecked()
+            && true == instance->ui->sendToSameTitleWindowsCheckBox->isChecked();
     }
-    else {
-        return false;
+
+    SameTitleWindowSyncState &state = sameTitleWindowSyncState();
+    QMutexLocker locker(&state.mutex);
+    return state.enabled;
+}
+
+QKeyMapper::SameTitleWindowSyncSnapshot QKeyMapper::sameTitleWindowSyncSnapshot()
+{
+    SameTitleWindowSyncState &state = sameTitleWindowSyncState();
+    QMutexLocker locker(&state.mutex);
+    SameTitleWindowSyncSnapshot snapshot;
+    snapshot.enabled = state.enabled;
+    if (snapshot.enabled) {
+        snapshot.hwndList = state.hwndList;
     }
+    return snapshot;
+}
+
+void QKeyMapper::setSameTitleWindowSyncSnapshot(bool enabled, const QList<HWND> &hwndList)
+{
+    SameTitleWindowSyncState &state = sameTitleWindowSyncState();
+    QMutexLocker locker(&state.mutex);
+    state.enabled = enabled;
+    state.hwndList = hwndList;
+}
+
+void QKeyMapper::syncSendToSameTitleWindowsState()
+{
+    if (ui == Q_NULLPTR) {
+        return;
+    }
+
+    const bool enabled = (false == ui->autoStartMappingCheckBox->isChecked()
+                          && true == ui->sendToSameTitleWindowsCheckBox->isChecked());
+    SameTitleWindowSyncState &state = sameTitleWindowSyncState();
+    QMutexLocker locker(&state.mutex);
+    state.enabled = enabled;
 }
 
 bool QKeyMapper::getAcceptVirtualGamepadInputStatus()
@@ -13430,6 +13492,7 @@ void QKeyMapper::syncGamepadRuntimeConfigToWorker(void)
     config.gyro2MouseMaxYSensitivity = ui->Gyro2MouseMaxYSensSpinBox->value();
 
     worker->updateGamepadRuntimeConfig(config);
+    syncSendToSameTitleWindowsState();
 }
 
 bool QKeyMapper::getProcessIconAsTrayIconStatus()

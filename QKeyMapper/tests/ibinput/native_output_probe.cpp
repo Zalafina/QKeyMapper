@@ -1,6 +1,7 @@
 #define QKM_OUTPUT_PROBE_IMPLEMENTATION
 #include "native_output_probe.h"
 #include "../../qkm_ibinput_client.h"
+#include <windowsx.h>
 #include <QMutex>
 #include <QMutexLocker>
 #include <atomic>
@@ -18,6 +19,10 @@ struct SendInputProbeState {
     QList<WORD> upVks;
     QList<WORD> ibDownVks;
     QList<WORD> ibUpVks;
+    QList<QPoint> sendInputRelMoves;
+    QList<QPoint> ibInputRelMoves;
+    QList<QkmNativeOutputProbe::PostedMouseMove> postedMoves;
+    std::function<void(QPoint)> sendInputMouseMoveObserver;
     QStringList trace;
     WORD breakKey = 0;
     int breakValue = 0;
@@ -51,6 +56,7 @@ struct FakerInputProbeState {
     BYTE lastShiftFlags = 0;
     BYTE lastKeyCodes[KBD_KEY_CODES]{};
     BYTE lastMouseButtons = 0;
+    QList<QPoint> relativeMouseMoves;
     QkmNativeOutputProbe::FakerInputKeyboardObserver keyboardObserver = nullptr;
     QkmNativeOutputProbe::FakerInputMouseObserver mouseObserver = nullptr;
     int dummyClientToken = 0;
@@ -97,40 +103,77 @@ UINT WINAPI qkmProbeIbSendInput(UINT count, LPINPUT inputs, int size)
                 .arg(isKeyUp ? QStringLiteral("UP") : QStringLiteral("DOWN"), probeVkTag(input.ki.wVk)));
         } else if (input.type == INPUT_MOUSE && (input.mi.dwFlags & MOUSEEVENTF_MOVE) && !(input.mi.dwFlags & MOUSEEVENTF_ABSOLUTE)) {
             cursor.x += input.mi.dx; cursor.y += input.mi.dy;
+            state.ibInputRelMoves.append(QPoint(input.mi.dx, input.mi.dy));
         }
     }
     return count;
 }
 UINT WINAPI qkmProbeSendInput(UINT count, LPINPUT inputs, int) {
     ++sendInputCalls;
-    auto &state = sendInputState();
-    QMutexLocker locker(&state.mutex);
-    if (state.failNextUpKey != 0 && inputs && count == 1 && inputs[0].type == INPUT_KEYBOARD
-        && (inputs[0].ki.dwFlags & KEYEVENTF_KEYUP) && state.failNextUpKey == inputs[0].ki.wVk) {
-        state.failNextUpKey = 0;
-        return 0;
+    QList<QPoint> observedMoves;
+    std::function<void(QPoint)> moveObserver;
+    {
+        auto &state = sendInputState();
+        QMutexLocker locker(&state.mutex);
+        if (state.failNextUpKey != 0 && inputs && count == 1 && inputs[0].type == INPUT_KEYBOARD
+            && (inputs[0].ki.dwFlags & KEYEVENTF_KEYUP) && state.failNextUpKey == inputs[0].ki.wVk) {
+            state.failNextUpKey = 0;
+            return 0;
+        }
+        moveObserver = state.sendInputMouseMoveObserver;
+        for (UINT index = 0; inputs && index < count; ++index) {
+            if (inputs[index].type == INPUT_MOUSE
+                && (inputs[index].mi.dwFlags & MOUSEEVENTF_MOVE)
+                && !(inputs[index].mi.dwFlags & MOUSEEVENTF_ABSOLUTE)) {
+                const QPoint delta(inputs[index].mi.dx, inputs[index].mi.dy);
+                state.sendInputRelMoves.append(delta);
+                if (moveObserver) {
+                    observedMoves.append(delta);
+                }
+                continue;
+            }
+            if (inputs[index].type != INPUT_KEYBOARD) {
+                continue;
+            }
+            const bool isKeyUp = (inputs[index].ki.dwFlags & KEYEVENTF_KEYUP) != 0;
+            if (isKeyUp) {
+                state.upVks.append(inputs[index].ki.wVk);
+            } else {
+                state.downVks.append(inputs[index].ki.wVk);
+            }
+            state.trace.append(QStringLiteral("SendInput:%1:%2")
+                .arg(isKeyUp ? QStringLiteral("UP") : QStringLiteral("DOWN"), probeVkTag(inputs[index].ki.wVk)));
+            if (sendInputBreakFlag && inputs[index].ki.wVk == state.breakKey && (isKeyUp != state.breakOnDown)) {
+                QAtomicInt *const targetFlag = sendInputBreakFlag;
+                sendInputBreakFlag = nullptr;
+                targetFlag->storeRelease(state.breakValue);
+            }
+        }
     }
-    for (UINT index = 0; inputs && index < count; ++index) {
-        if (inputs[index].type != INPUT_KEYBOARD) {
-            continue;
-        }
-        const bool isKeyUp = (inputs[index].ki.dwFlags & KEYEVENTF_KEYUP) != 0;
-        if (isKeyUp) {
-            state.upVks.append(inputs[index].ki.wVk);
-        } else {
-            state.downVks.append(inputs[index].ki.wVk);
-        }
-        state.trace.append(QStringLiteral("SendInput:%1:%2")
-            .arg(isKeyUp ? QStringLiteral("UP") : QStringLiteral("DOWN"), probeVkTag(inputs[index].ki.wVk)));
-        if (sendInputBreakFlag && inputs[index].ki.wVk == state.breakKey && (isKeyUp != state.breakOnDown)) {
-            QAtomicInt *const targetFlag = sendInputBreakFlag;
-            sendInputBreakFlag = nullptr;
-            targetFlag->storeRelease(state.breakValue);
+    if (moveObserver) {
+        for (const QPoint &delta : std::as_const(observedMoves)) {
+            moveObserver(delta);
         }
     }
     return count;
 }
 BOOL WINAPI qkmProbeSetCursorPos(int, int) { ++cursorCalls; return TRUE; }
+LRESULT WINAPI qkmProbeSendMessageTimeout(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam, UINT, UINT, PDWORD_PTR lpdwResult)
+{
+    Q_UNUSED(wParam);
+    if (lpdwResult != nullptr) {
+        *lpdwResult = 0;
+    }
+    if (uMsg == WM_MOUSEMOVE) {
+        auto &state = sendInputState();
+        QMutexLocker locker(&state.mutex);
+        state.postedMoves.append(QkmNativeOutputProbe::PostedMouseMove{
+            hWnd,
+            QPoint(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam))
+        });
+    }
+    return 1;
+}
 
 #ifdef FAKERINPUT_SUPPORT
 // Fixed substitutes for the entire opt-in probe lifetime, including startup and teardown.
@@ -171,7 +214,7 @@ bool qkmProbeFakerInputUpdateRelativeMouse(pfakerinput_client clientHandle, BYTE
     SHORT x, SHORT y, BYTE wheelPosition, BYTE hWheelPosition)
 {
     auto &state = fakerInputState();
-    Q_UNUSED(x); Q_UNUSED(y); Q_UNUSED(wheelPosition); Q_UNUSED(hWheelPosition);
+    Q_UNUSED(wheelPosition); Q_UNUSED(hWheelPosition);
     if (clientHandle == nullptr) {
         return false;
     }
@@ -179,6 +222,7 @@ bool qkmProbeFakerInputUpdateRelativeMouse(pfakerinput_client clientHandle, BYTE
     {
         QMutexLocker locker(&state.mutex);
         state.lastMouseButtons = button;
+        state.relativeMouseMoves.append(QPoint(x, y));
         observer = state.mouseObserver;
     }
     ++state.relativeMouseUpdates;
@@ -299,6 +343,44 @@ int ibInputUpCount(WORD virtualKey)
     return static_cast<int>(state.ibUpVks.count(virtualKey));
 }
 
+QList<QPoint> sendInputRelativeMouseMoves()
+{
+    auto &state = sendInputState();
+    QMutexLocker locker(&state.mutex);
+    return state.sendInputRelMoves;
+}
+
+QList<QPoint> ibInputRelativeMouseMoves()
+{
+    auto &state = sendInputState();
+    QMutexLocker locker(&state.mutex);
+    return state.ibInputRelMoves;
+}
+
+QList<PostedMouseMove> postedMouseMoves()
+{
+    auto &state = sendInputState();
+    QMutexLocker locker(&state.mutex);
+    return state.postedMoves;
+}
+
+void setSendInputMouseMoveObserver(std::function<void(QPoint)> observer)
+{
+    auto &state = sendInputState();
+    QMutexLocker locker(&state.mutex);
+    state.sendInputMouseMoveObserver = std::move(observer);
+}
+
+void seedIbInputClient(bool connected, bool fallback, bool ghub)
+{
+    QkmIbInputDemoTestAccess::seed(QkmIbInputClient::instance(), connected, fallback, ghub);
+}
+
+void clearIbInputClient()
+{
+    QkmIbInputDemoTestAccess::clear(QkmIbInputClient::instance());
+}
+
 QStringList eventTrace()
 {
     auto &state = sendInputState();
@@ -320,6 +402,10 @@ void reset()
         state.upVks.clear();
         state.ibDownVks.clear();
         state.ibUpVks.clear();
+        state.sendInputRelMoves.clear();
+        state.ibInputRelMoves.clear();
+        state.postedMoves.clear();
+        state.sendInputMouseMoveObserver = nullptr;
         state.trace.clear();
     }
     initCalls = 0; ibInputCalls = 0; destroyCalls = 0; sendInputCalls = 0; cursorCalls = 0; cursor = {}; clockTicks = 0;
@@ -336,6 +422,7 @@ void resetFakerInput()
     state.lastShiftFlags = 0;
     std::memset(state.lastKeyCodes, 0, sizeof(state.lastKeyCodes));
     state.lastMouseButtons = 0;
+    state.relativeMouseMoves.clear();
 }
 
 void setFakerInputObservers(FakerInputKeyboardObserver keyboardObserver, FakerInputMouseObserver mouseObserver)
@@ -390,6 +477,13 @@ BYTE lastFakerInputMouseButtons()
     auto &state = fakerInputState();
     QMutexLocker locker(&state.mutex);
     return state.lastMouseButtons;
+}
+
+QList<QPoint> fakerInputRelativeMouseMoves()
+{
+    auto &state = fakerInputState();
+    QMutexLocker locker(&state.mutex);
+    return state.relativeMouseMoves;
 }
 #endif
 

@@ -222,6 +222,10 @@ void qkmProbeWorkerIbOutput(int scenario, quint64 generation)
     } else if (scenario == 2) sendIbMove(12, 10, false, generation);
     ibInputGeneration.store(previous);
 }
+quint64 qkmProbeSetWorkerIbInputGeneration(quint64 generation)
+{
+    return ibInputGeneration.exchange(generation);
+}
 #endif
 
 bool QKeyMapper_Worker::prepareIbInputRun(quint64 generation) {
@@ -1550,6 +1554,7 @@ QKeyMapper_Worker::QKeyMapper_Worker(QObject *parent) :
     initMouse2vJoyResetTimerMap();
 #endif
 
+    m_Key2MouseCycleTimer.setObjectName(QStringLiteral("Key2MouseCycleTimer"));
     m_Key2MouseCycleTimer.setTimerType(Qt::PreciseTimer);
     QObject::connect(&m_Key2MouseCycleTimer, &QTimer::timeout, this, &QKeyMapper_Worker::onKey2MouseCycleTimeout);
 
@@ -3269,23 +3274,117 @@ void QKeyMapper_Worker::onMouse2vJoyResetTimeoutForMap(int mouse_index)
 void QKeyMapper_Worker::onKey2MouseCycleTimeout()
 {
     if (s_MappingInputClosed.loadAcquire()) { return; }
-    if (false == s_Joy2Mouse_EnableStateMap.isEmpty()) {
-        bool joy2mouse_update = false;
+
+    // Single-pass sample for Joy2Mouse (worker-thread-confined axis map)
+    bool joyActive = false;
+    bool checkLeftJoystick = false;
+    bool checkRightJoystick = false;
+    Joystick_AxisState joyAxisState;
+    if (false == s_Joy2Mouse_EnableStateMap.isEmpty() && false == s_JoyAxisStateMap.isEmpty()) {
         int player_index = s_LastJoyAxisPlayerIndex;
-        if (s_Joy2Mouse_EnableStateMap.contains(INITIAL_PLAYER_INDEX)) {
-            player_index = -1;
-            joy2mouse_update = true;
+        auto enableIt = s_Joy2Mouse_EnableStateMap.constFind(INITIAL_PLAYER_INDEX);
+        if (enableIt != s_Joy2Mouse_EnableStateMap.cend()) {
+            player_index = INITIAL_PLAYER_INDEX;
         }
-        else if (s_Joy2Mouse_EnableStateMap.contains(player_index)) {
-            joy2mouse_update = true;
+        else {
+            enableIt = s_Joy2Mouse_EnableStateMap.constFind(player_index);
         }
 
-        if (joy2mouse_update) {
-            joystick2MouseMoveProc(player_index, s_Joy2Mouse_SendMethod);
+        if (enableIt != s_Joy2Mouse_EnableStateMap.cend()) {
+            const auto axisIt = s_JoyAxisStateMap.constFind(player_index);
+            if (axisIt != s_JoyAxisStateMap.cend() && !axisIt->isvirtual) {
+                const Joy2MouseStates enableState = enableIt.value();
+                checkLeftJoystick = (enableState & JOY2MOUSE_LEFT) != 0;
+                checkRightJoystick = (enableState & JOY2MOUSE_RIGHT) != 0;
+                const bool leftActive = checkLeftJoystick
+                    && (isJoystick2MouseAxisActive(axisIt->left_x) || isJoystick2MouseAxisActive(axisIt->left_y));
+                const bool rightActive = checkRightJoystick
+                    && (isJoystick2MouseAxisActive(axisIt->right_x) || isJoystick2MouseAxisActive(axisIt->right_y));
+                if (leftActive || rightActive) {
+                    joyAxisState = axisIt.value();
+                    joyActive = true;
+                }
+            }
         }
     }
-    else if (s_Key2Mouse_EnableState) {
-        key2MouseMoveProc(s_Key2Mouse_SendMethod);
+
+    // Single-pass sample for Key2Mouse (read each atomic direction flag at most once)
+    const bool keyUp = s_Key2Mouse_EnableState && s_Key2Mouse_Up;
+    const bool keyDown = s_Key2Mouse_EnableState && s_Key2Mouse_Down;
+    const bool keyLeft = s_Key2Mouse_EnableState && s_Key2Mouse_Left;
+    const bool keyRight = s_Key2Mouse_EnableState && s_Key2Mouse_Right;
+    const int keyDirX = (keyRight ? 1 : 0) - (keyLeft ? 1 : 0);
+    const int keyDirY = (keyDown ? 1 : 0) - (keyUp ? 1 : 0);
+    const bool keyActive = (keyDirX != 0 || keyDirY != 0);
+
+    // Idle fast-path: skip config snapshot mutex lock when neither source produces movement
+    if (!joyActive && !keyActive) {
+        return;
+    }
+
+    const GamepadRuntimeConfig runtimeConfig = gamepadRuntimeConfigSnapshot();
+    const QPoint joyDelta = joyActive
+        ? calculateJoystick2MouseDelta(joyAxisState, checkLeftJoystick, checkRightJoystick, runtimeConfig)
+        : QPoint();
+    const QPoint keyDelta = keyActive
+        ? QPoint(keyDirX * runtimeConfig.mouseXSpeed, keyDirY * runtimeConfig.mouseYSpeed)
+        : QPoint();
+
+#ifdef MOUSE_VERBOSE_LOG
+    if (!keyDelta.isNull()) {
+        QStringList key2mousePressedKeys;
+        if (keyUp) {
+            key2mousePressedKeys.append(KEY2MOUSE_UP_STR);
+        }
+        if (keyDown) {
+            key2mousePressedKeys.append(KEY2MOUSE_DOWN_STR);
+        }
+        if (keyLeft) {
+            key2mousePressedKeys.append(KEY2MOUSE_LEFT_STR);
+        }
+        if (keyRight) {
+            key2mousePressedKeys.append(KEY2MOUSE_RIGHT_STR);
+        }
+        qDebug().nospace().noquote() << "[key2MouseMoveProc]" << "Key2MousePressedKeys = " << key2mousePressedKeys
+                                     << ", Speed_Factor_X = " << runtimeConfig.mouseXSpeed
+                                     << ", Speed_Factor_Y = " << runtimeConfig.mouseYSpeed
+                                     << ", final_x = " << keyDelta.x() << ", final_y = " << keyDelta.y()
+                                     << "-> delta_x = " << keyDelta.x() << ", delta_y = " << keyDelta.y();
+    }
+#endif
+
+    const bool hasJoyDelta = !joyDelta.isNull();
+    const bool hasKeyDelta = !keyDelta.isNull();
+    if (!hasJoyDelta && !hasKeyDelta) {
+        return;
+    }
+
+    QPoint dispatchedDelta;
+    const char *syncLogTag = "onKey2MouseCycleTimeout";
+    if (hasJoyDelta && hasKeyDelta && s_Joy2Mouse_SendMethod == s_Key2Mouse_SendMethod) {
+        const QPoint netDelta = joyDelta + keyDelta;
+        if (!netDelta.isNull()) {
+            sendRelativeMouseMoveByMethod(netDelta.x(), netDelta.y(), s_Joy2Mouse_SendMethod);
+            dispatchedDelta = netDelta;
+        }
+    }
+    else {
+        if (hasJoyDelta) {
+            sendRelativeMouseMoveByMethod(joyDelta.x(), joyDelta.y(), s_Joy2Mouse_SendMethod);
+            dispatchedDelta += joyDelta;
+            syncLogTag = hasKeyDelta ? "onKey2MouseCycleTimeout" : "joystick2MouseMoveProc";
+        }
+        if (hasKeyDelta && !s_MappingInputClosed.loadAcquire()) {
+            sendRelativeMouseMoveByMethod(keyDelta.x(), keyDelta.y(), s_Key2Mouse_SendMethod);
+            dispatchedDelta += keyDelta;
+            if (!hasJoyDelta) {
+                syncLogTag = "key2MouseMoveProc";
+            }
+        }
+    }
+
+    if (!dispatchedDelta.isNull() && !s_MappingInputClosed.loadAcquire()) {
+        syncSameTitleWindowsMouseMove(dispatchedDelta.x(), dispatchedDelta.y(), syncLogTag);
     }
 }
 
@@ -14258,10 +14357,16 @@ void QKeyMapper_Worker::joystickRSVerticalProc(const QkmGamepadAxisEvent &e)
     }
 }
 
+bool QKeyMapper_Worker::isJoystick2MouseAxisActive(qreal axis_value)
+{
+    return axis_value > JOYSTICK2MOUSE_AXIS_PLUS_LOW_THRESHOLD
+        || axis_value < JOYSTICK2MOUSE_AXIS_MINUS_LOW_THRESHOLD;
+}
+
 int QKeyMapper_Worker::joystickCalculateDelta(qreal axis_value, int Speed_Factor, bool checkJoystick)
 {
     int delta = 0;
-    if (checkJoystick) {
+    if (checkJoystick && isJoystick2MouseAxisActive(axis_value)) {
         if (axis_value > JOYSTICK2MOUSE_AXIS_PLUS_LOW_THRESHOLD) {
             if (axis_value >= 1.0) {
                 delta += Speed_Factor;
@@ -14296,124 +14401,55 @@ int QKeyMapper_Worker::joystickCalculateDelta(qreal axis_value, int Speed_Factor
     return delta;
 }
 
-void QKeyMapper_Worker::joystick2MouseMoveProc(int player_index, int sendmappingkeymethod)
+QPoint QKeyMapper_Worker::calculateJoystick2MouseDelta(const Joystick_AxisState &axis_state, bool checkLeftJoystick, bool checkRightJoystick, const GamepadRuntimeConfig &runtimeConfig)
 {
-    Joystick_AxisState axis_state = s_JoyAxisStateMap.value(player_index);
-    if (axis_state.isvirtual) {
-        return;
-    }
+    const int Speed_Factor_X = runtimeConfig.mouseXSpeed;
+    const int Speed_Factor_Y = runtimeConfig.mouseYSpeed;
+    const int delta_x = joystickCalculateDelta(axis_state.left_x, Speed_Factor_X, checkLeftJoystick)
+                      + joystickCalculateDelta(axis_state.right_x, Speed_Factor_X, checkRightJoystick);
+    const int delta_y = joystickCalculateDelta(axis_state.left_y, Speed_Factor_Y, checkLeftJoystick)
+                      + joystickCalculateDelta(axis_state.right_y, Speed_Factor_Y, checkRightJoystick);
 
-    int delta_x = 0;
-    int delta_y = 0;
-    bool checkLeftJoystick = false;
-    bool checkRightJoystick = false;
-    const GamepadRuntimeConfig runtimeConfig = gamepadRuntimeConfigSnapshot();
-    int Speed_Factor_X = runtimeConfig.mouseXSpeed;
-    int Speed_Factor_Y = runtimeConfig.mouseYSpeed;
-    Joy2MouseStates Joy2Mouse_EnableState = s_Joy2Mouse_EnableStateMap.value(player_index);
-
-    if (JOY2MOUSE_LEFT == Joy2Mouse_EnableState) {
-        checkLeftJoystick = true;
-    }
-    else if (JOY2MOUSE_RIGHT == Joy2Mouse_EnableState) {
-        checkRightJoystick = true;
-    }
-    else if (JOY2MOUSE_BOTH == Joy2Mouse_EnableState) {
-        checkLeftJoystick = true;
-        checkRightJoystick = true;
-    }
-
-    delta_x = joystickCalculateDelta(axis_state.left_x, Speed_Factor_X, checkLeftJoystick) + joystickCalculateDelta(axis_state.right_x, Speed_Factor_X, checkRightJoystick);
-    delta_y = joystickCalculateDelta(axis_state.left_y, Speed_Factor_Y, checkLeftJoystick) + joystickCalculateDelta(axis_state.right_y, Speed_Factor_Y, checkRightJoystick);
-
-    if (delta_x != 0 || delta_y != 0) {
 #ifdef JOYSTICK_VERBOSE_LOG
-        qDebug().nospace().noquote() << "[joystick2MouseMoveProc]" << "JoyAxis -> Left-X = " << axis_state.left_x << ", Left-Y = " << axis_state.left_y << ", Right-X = " << axis_state.right_x << ", Right-Y = " << axis_state.right_y \
+    if (delta_x != 0 || delta_y != 0) {
+        qDebug().nospace().noquote() << "[joystick2MouseMoveProc]" << "JoyAxis -> Left-X = " << axis_state.left_x << ", Left-Y = " << axis_state.left_y << ", Right-X = " << axis_state.right_x << ", Right-Y = " << axis_state.right_y
                                      << ", delta_x = " << delta_x << ", delta_y = " << delta_y;
+    }
 #endif
-        if (sendmappingkeymethod == SENDMAPPINGKEY_METHOD_FAKERINPUT) {
-            (void)FakerInputClient_sendMouseMove(delta_x, delta_y);
-        }
-        else if (sendmappingkeymethod==SENDMAPPINGKEY_METHOD_IBINPUT) {
-            sendIbMove(delta_x,delta_y);
-        }
-        else {
-            sendMouseMove(delta_x, delta_y);
-        }
 
-        if (QKeyMapper::getSendToSameTitleWindowsStatus()) {
-            for (const HWND &hwnd : std::as_const(QKeyMapper::s_last_HWNDList)) {
-                postMouseMove(hwnd, delta_x, delta_y);
-            }
-#ifdef MOUSE_VERBOSE_LOG
-            qDebug().nospace().noquote() << "[joystick2MouseMoveProc] postMouseMove(" << delta_x << ", " << delta_y <<") -> " << QKeyMapper::s_last_HWNDList;
-#endif
-        }
+    return QPoint(delta_x, delta_y);
+}
+
+void QKeyMapper_Worker::sendRelativeMouseMoveByMethod(int delta_x, int delta_y, int sendmappingkeymethod)
+{
+    if (sendmappingkeymethod == SENDMAPPINGKEY_METHOD_FAKERINPUT) {
+        (void)FakerInputClient_sendMouseMove(delta_x, delta_y);
+    }
+    else if (sendmappingkeymethod == SENDMAPPINGKEY_METHOD_IBINPUT) {
+        sendIbMove(delta_x, delta_y);
+    }
+    else {
+        sendMouseMove(delta_x, delta_y);
     }
 }
 
-void QKeyMapper_Worker::key2MouseMoveProc(int sendmappingkeymethod)
+void QKeyMapper_Worker::syncSameTitleWindowsMouseMove(int delta_x, int delta_y, const char *logTag)
 {
-    int delta_x = 0;
-    int delta_y = 0;
-    const GamepadRuntimeConfig runtimeConfig = gamepadRuntimeConfigSnapshot();
-    int Speed_Factor_X = runtimeConfig.mouseXSpeed;
-    int Speed_Factor_Y = runtimeConfig.mouseYSpeed;
-    int final_x = 0;
-    int final_y = 0;
-    bool key2mouse_up = s_Key2Mouse_Up;
-    bool key2mouse_down = s_Key2Mouse_Down;
-    bool key2mouse_left = s_Key2Mouse_Left;
-    bool key2mouse_right = s_Key2Mouse_Right;
-    QStringList key2mousePressedKeys;
+    Q_UNUSED(logTag);
+    const QKeyMapper::SameTitleWindowSyncSnapshot syncSnapshot = QKeyMapper::sameTitleWindowSyncSnapshot();
+    if (!syncSnapshot.enabled || syncSnapshot.hwndList.isEmpty()) {
+        return;
+    }
 
-    if (key2mouse_up) {
-        final_y -= Speed_Factor_Y;
-        key2mousePressedKeys.append(KEY2MOUSE_UP_STR);
+    for (const HWND &hwnd : std::as_const(syncSnapshot.hwndList)) {
+        if (s_MappingInputClosed.loadAcquire()) {
+            return;
+        }
+        postMouseMove(hwnd, delta_x, delta_y);
     }
-    if (key2mouse_down) {
-        final_y += Speed_Factor_Y;
-        key2mousePressedKeys.append(KEY2MOUSE_DOWN_STR);
-    }
-    if (key2mouse_left) {
-        final_x -= Speed_Factor_X;
-        key2mousePressedKeys.append(KEY2MOUSE_LEFT_STR);
-    }
-    if (key2mouse_right) {
-        final_x += Speed_Factor_X;
-        key2mousePressedKeys.append(KEY2MOUSE_RIGHT_STR);
-    }
-    Q_UNUSED(key2mousePressedKeys);
-
-    delta_x += final_x;
-    delta_y += final_y;
-
-    if (delta_x != 0 || delta_y != 0) {
 #ifdef MOUSE_VERBOSE_LOG
-        qDebug().nospace().noquote() << "[key2MouseMoveProc]"   << "Key2MousePressedKeys = " << key2mousePressedKeys \
-                                                                << ", Speed_Factor_X = " << Speed_Factor_X << ", Speed_Factor_Y = " << Speed_Factor_Y \
-                                                                << ", final_x = " << final_x << ", final_y = " << final_y \
-                                                                << "-> delta_x = " << delta_x << ", delta_y = " << delta_y;
+    qDebug().nospace().noquote() << "[" << logTag << "] postMouseMove(" << delta_x << ", " << delta_y << ") -> " << syncSnapshot.hwndList;
 #endif
-        if (sendmappingkeymethod == SENDMAPPINGKEY_METHOD_FAKERINPUT) {
-            (void)FakerInputClient_sendMouseMove(delta_x, delta_y);
-        }
-        else if (sendmappingkeymethod==SENDMAPPINGKEY_METHOD_IBINPUT) {
-            sendIbMove(delta_x,delta_y);
-        }
-        else {
-            sendMouseMove(delta_x, delta_y);
-        }
-
-        if (QKeyMapper::getSendToSameTitleWindowsStatus()) {
-            for (const HWND &hwnd : std::as_const(QKeyMapper::s_last_HWNDList)) {
-                postMouseMove(hwnd, delta_x, delta_y);
-            }
-#ifdef MOUSE_VERBOSE_LOG
-            qDebug().nospace().noquote() << "[key2MouseMoveProc] postMouseMove(" << delta_x << ", " << delta_y <<") -> " << QKeyMapper::s_last_HWNDList;
-#endif
-        }
-    }
 }
 
 void QKeyMapper_Worker::gyro2MouseMoveProc(quint32 instanceId, const GameControllerSensorData &sensor_data, int sendmappingkeymethod)

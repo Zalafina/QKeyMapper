@@ -10,6 +10,8 @@
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QTimer>
+#include <QWidget>
 
 #include <SDL3/SDL.h>
 
@@ -22,8 +24,10 @@
 #include <memory>
 
 #include "gamepad/qkm_gamepad_manager.h"
+#include "qkeymapper.h"
 #include "qkeymapper_constants.h"
 #include "qkeymapper_worker.h"
+#include "tests/ibinput/native_output_probe.h"
 
 using namespace QKeyMapperConstants;
 
@@ -2210,6 +2214,151 @@ void testViGEmRealDriverE2E(const QString &feederExePath, const QString &rawInpu
         }
     }
 
+    // Scenario 6: Figure 2 six-mapping coexistence (W/S/A/D -> Key2Mouse-* + Joy-LS2Mouse + Joy-RS2Mouse)
+    // driven by real ViGEmBus -> SDL3 -> QkmGamepadManager -> independent worker QThread + live 2ms timer.
+    {
+        syncAcceptVirtualGamepadInput(true);
+        CHECK(feeder.sendCommand(QStringLiteral("ATTACH_X360 km6")) == QStringLiteral("OK ATTACHED km6 x360 0x045E 0x028E"));
+
+        QkmGamepadDevice km6Dev;
+        const bool km6Found = waitForCondition([&]() {
+            return findNewDeviceByVidPid(0x045Eu, 0x028Eu, km6Dev);
+        }, 6000);
+        CHECK(km6Found);
+        if (km6Found) {
+            auto makeRow = [](const QString &oriKey, const QString &mapKey) {
+                MAP_KEYDATA row;
+                row.Original_Key = oriKey;
+                row.Mapping_Keys = QStringList{mapKey};
+                row.MappingKeys_KeyUp = QStringList{mapKey};
+                row.Pure_OriginalKeys = QStringList{oriKey};
+                row.Pure_MappingKeys = QStringList{mapKey};
+                row.Pure_MappingKeys_KeyUp = QStringList{mapKey};
+                row.SendMappingKeyMethod = SENDMAPPINGKEY_METHOD_SENDINPUT;
+                return row;
+            };
+
+            QList<MAP_KEYDATA> figure2Rows{
+                makeRow(QStringLiteral("W"), QString::fromLatin1(KEY2MOUSE_UP_STR)),
+                makeRow(QStringLiteral("S"), QString::fromLatin1(KEY2MOUSE_DOWN_STR)),
+                makeRow(QStringLiteral("A"), QString::fromLatin1(KEY2MOUSE_LEFT_STR)),
+                makeRow(QStringLiteral("D"), QString::fromLatin1(KEY2MOUSE_RIGHT_STR)),
+                makeRow(QString::fromLatin1(JOY_LS2MOUSE_STR), QString::fromLatin1(JOY_LS2MOUSE_STR)),
+                makeRow(QString::fromLatin1(JOY_RS2MOUSE_STR), QString::fromLatin1(JOY_RS2MOUSE_STR)),
+            };
+
+            runtimeCfg.mouseXSpeed = 6;
+            runtimeCfg.mouseYSpeed = 8;
+            runtimeCfg.mousePollingInterval = 2;
+            worker->updateGamepadRuntimeConfig(runtimeCfg);
+
+            QList<MAP_KEYDATA> *prevList = QKeyMapper::KeyMappingDataList;
+            QKeyMapper::KeyMappingDataList = &figure2Rows;
+            QKeyMapper::setSameTitleWindowSyncSnapshot(false, QList<HWND>());
+
+            bool setupOk = false;
+            QMetaObject::invokeMethod(worker, [&setupOk, worker]() {
+                QKeyMapper_Worker::s_MappingInputClosed.storeRelease(false);
+                QKeyMapper_Worker::s_JoyAxisStateMap.clear();
+                QKeyMapper_Worker::s_LastJoyAxisPlayerIndex = INITIAL_PLAYER_INDEX;
+                QKeyMapper_Worker::s_Key2Mouse_Up = false;
+                QKeyMapper_Worker::s_Key2Mouse_Down = false;
+                QKeyMapper_Worker::s_Key2Mouse_Left = false;
+                QKeyMapper_Worker::s_Key2Mouse_Right = false;
+
+                QKeyMapper_Worker::s_Key2Mouse_EnableState =
+                    worker->checkKey2MouseEnableState(QKeyMapper_Worker::s_Key2Mouse_SendMethod);
+                QKeyMapper_Worker::s_Joy2Mouse_EnableStateMap =
+                    worker->checkJoy2MouseEnableStateMap(QKeyMapper_Worker::s_Joy2Mouse_SendMethod);
+
+                QTimer *cycleTimer = worker->findChild<QTimer *>(QStringLiteral("Key2MouseCycleTimer"));
+                if (cycleTimer != Q_NULLPTR && QKeyMapper_Worker::s_Key2Mouse_EnableState
+                    && !QKeyMapper_Worker::s_Joy2Mouse_EnableStateMap.isEmpty()) {
+                    cycleTimer->start(worker->gamepadRuntimeConfigSnapshot().mousePollingInterval);
+                    setupOk = cycleTimer->isActive();
+                }
+            }, Qt::BlockingQueuedConnection);
+            CHECK(setupOk);
+
+            auto expectDeltaObserved = [&](const QPoint &expectedDelta, int timeoutMs) -> bool {
+                QkmNativeOutputProbe::reset();
+                return waitForCondition([&]() {
+                    const QList<QPoint> moves = QkmNativeOutputProbe::sendInputRelativeMouseMoves();
+                    return moves.contains(expectedDelta);
+                }, timeoutMs);
+            };
+
+            // 6a. Stick centered: all 4 WSAD Key2Mouse directions must move mouse cleanly.
+            CHECK(feeder.sendCommand(QStringLiteral("X360_REPORT km6 0x0000 0 0 0 0 0 0")) == QStringLiteral("OK"));
+            QKeyMapper_Worker::s_Key2Mouse_Up = true;
+            CHECK(expectDeltaObserved(QPoint(0, -8), 500));
+            QKeyMapper_Worker::s_Key2Mouse_Up = false;
+
+            QKeyMapper_Worker::s_Key2Mouse_Down = true;
+            CHECK(expectDeltaObserved(QPoint(0, 8), 500));
+            QKeyMapper_Worker::s_Key2Mouse_Down = false;
+
+            QKeyMapper_Worker::s_Key2Mouse_Left = true;
+            CHECK(expectDeltaObserved(QPoint(-6, 0), 500));
+            QKeyMapper_Worker::s_Key2Mouse_Left = false;
+
+            QKeyMapper_Worker::s_Key2Mouse_Right = true;
+            CHECK(expectDeltaObserved(QPoint(6, 0), 500));
+            QKeyMapper_Worker::s_Key2Mouse_Right = false;
+
+            // 6b. Real ViGEmBus -> SDL3 Joy-LS2Mouse (push left stick right).
+            CHECK(feeder.sendCommand(QStringLiteral("X360_REPORT km6 0x0000 0 0 32767 0 0 0")) == QStringLiteral("OK"));
+            CHECK(expectDeltaObserved(QPoint(6, 0), 1500));
+
+            // 6c. Simultaneous real ViGEmBus LS right (+6, 0) + Key2Mouse W up (0, -8) -> coalesced (+6, -8).
+            QKeyMapper_Worker::s_Key2Mouse_Up = true;
+            CHECK(expectDeltaObserved(QPoint(6, -8), 500));
+            QKeyMapper_Worker::s_Key2Mouse_Up = false;
+
+            // 6d. Simultaneous real ViGEmBus LS right (+6, 0) + Key2Mouse A left (-6, 0) -> opposite cancel (0 moves).
+            QKeyMapper_Worker::s_Key2Mouse_Left = true;
+            waitForCondition([]() { return false; }, 25);
+            QkmNativeOutputProbe::reset();
+            waitForCondition([]() { return false; }, 35);
+            CHECK(QkmNativeOutputProbe::sendInputRelativeMouseMoves().isEmpty());
+            QKeyMapper_Worker::s_Key2Mouse_Left = false;
+
+            // 6e. Recenter LS and push RS right + up via real ViGEmBus -> Joy-RS2Mouse moves (+6, -8).
+            CHECK(feeder.sendCommand(QStringLiteral("X360_REPORT km6 0x0000 0 0 0 0 32767 32767")) == QStringLiteral("OK"));
+            CHECK(expectDeltaObserved(QPoint(6, -8), 1500));
+
+            // 6f. Recenter RS -> movement stops completely.
+            CHECK(feeder.sendCommand(QStringLiteral("X360_REPORT km6 0x0000 0 0 0 0 0 0")) == QStringLiteral("OK"));
+            CHECK(waitForCondition([&]() {
+                QkmNativeOutputProbe::reset();
+                waitForCondition([]() { return false; }, 25);
+                return QkmNativeOutputProbe::sendInputRelativeMouseMoves().isEmpty();
+            }, 1500));
+
+            std::printf("[ViGEmE2E] Scenario 6 (Figure 2 six-mapping coexistence via ViGEmBus + SDL3 + 2ms timer) verified.\n");
+
+            QMetaObject::invokeMethod(worker, [worker]() {
+                if (QTimer *cycleTimer = worker->findChild<QTimer *>(QStringLiteral("Key2MouseCycleTimer"))) {
+                    cycleTimer->stop();
+                }
+                QKeyMapper_Worker::s_Key2Mouse_Up = false;
+                QKeyMapper_Worker::s_Key2Mouse_Down = false;
+                QKeyMapper_Worker::s_Key2Mouse_Left = false;
+                QKeyMapper_Worker::s_Key2Mouse_Right = false;
+                QKeyMapper_Worker::s_Key2Mouse_EnableState = false;
+                QKeyMapper_Worker::s_Joy2Mouse_EnableStateMap.clear();
+                QKeyMapper_Worker::s_JoyAxisStateMap.clear();
+            }, Qt::BlockingQueuedConnection);
+            QKeyMapper::KeyMappingDataList = prevList;
+
+            CHECK(feeder.sendCommand(QStringLiteral("DETACH km6")) == QStringLiteral("OK DETACHED km6"));
+            CHECK(waitForCondition([&]() { return !hasDeviceId(km6Dev.instanceId); }, 6000));
+        }
+        else {
+            feeder.sendCommand(QStringLiteral("DETACH km6"));
+        }
+    }
+
     CHECK(feeder.stop());
 
     // Deterministic shutdown mirroring main.cpp.
@@ -2222,6 +2371,445 @@ void testViGEmRealDriverE2E(const QString &feederExePath, const QString &rawInpu
     QkmGamepadManager::shutdownSdlOnMainThread();
     CHECK(!QkmGamepadManager::isSdlInitialized());
     CHECK(SDL_WasInit(SDL_INIT_JOYSTICK | SDL_INIT_GAMEPAD) == 0);
+}
+
+void testKey2MouseAndJoy2MouseCoexistence()
+{
+    auto makeRow = [](const QString &oriKey, const QString &mapKey, int sendMethod = SENDMAPPINGKEY_METHOD_SENDINPUT) {
+        MAP_KEYDATA row;
+        row.Original_Key = oriKey;
+        row.Mapping_Keys = QStringList{mapKey};
+        row.MappingKeys_KeyUp = QStringList{mapKey};
+        row.Pure_OriginalKeys = QStringList{oriKey};
+        row.Pure_MappingKeys = QStringList{mapKey};
+        row.Pure_MappingKeys_KeyUp = QStringList{mapKey};
+        row.SendMappingKeyMethod = sendMethod;
+        return row;
+    };
+
+    QKeyMapper_Worker *worker = QKeyMapper_Worker::getInstance();
+    QList<MAP_KEYDATA> *prevList = QKeyMapper::KeyMappingDataList;
+
+    QKeyMapper_Worker::GamepadRuntimeConfig cfg;
+    cfg.mouseXSpeed = 6;
+    cfg.mouseYSpeed = 8;
+    cfg.mousePollingInterval = 2;
+    worker->updateGamepadRuntimeConfig(cfg);
+
+    auto configureRows = [&](QList<MAP_KEYDATA> &rows) {
+        QKeyMapper::KeyMappingDataList = &rows;
+        QKeyMapper_Worker::s_MappingInputClosed.storeRelease(false);
+        QKeyMapper_Worker::s_JoyAxisStateMap.clear();
+        QKeyMapper_Worker::s_LastJoyAxisPlayerIndex = INITIAL_PLAYER_INDEX;
+        QKeyMapper_Worker::s_Key2Mouse_Up = false;
+        QKeyMapper_Worker::s_Key2Mouse_Down = false;
+        QKeyMapper_Worker::s_Key2Mouse_Left = false;
+        QKeyMapper_Worker::s_Key2Mouse_Right = false;
+        QKeyMapper::setSameTitleWindowSyncSnapshot(false, QList<HWND>());
+        QKeyMapper_Worker::s_Key2Mouse_EnableState =
+            worker->checkKey2MouseEnableState(QKeyMapper_Worker::s_Key2Mouse_SendMethod);
+        QKeyMapper_Worker::s_Joy2Mouse_EnableStateMap =
+            worker->checkJoy2MouseEnableStateMap(QKeyMapper_Worker::s_Joy2Mouse_SendMethod);
+    };
+
+    // 1. Control: WSAD only.
+    QList<MAP_KEYDATA> wsadOnly{
+        makeRow(QStringLiteral("W"), QString::fromLatin1(KEY2MOUSE_UP_STR)),
+        makeRow(QStringLiteral("S"), QString::fromLatin1(KEY2MOUSE_DOWN_STR)),
+        makeRow(QStringLiteral("A"), QString::fromLatin1(KEY2MOUSE_LEFT_STR)),
+        makeRow(QStringLiteral("D"), QString::fromLatin1(KEY2MOUSE_RIGHT_STR)),
+    };
+    configureRows(wsadOnly);
+    CHECK(QKeyMapper_Worker::s_Key2Mouse_EnableState);
+    CHECK(QKeyMapper_Worker::s_Joy2Mouse_EnableStateMap.isEmpty());
+
+    QkmNativeOutputProbe::reset();
+    QKeyMapper_Worker::s_Key2Mouse_Up = true;
+    worker->onKey2MouseCycleTimeout();
+    CHECK(QkmNativeOutputProbe::sendInputRelativeMouseMoves() == QList<QPoint>{QPoint(0, -8)});
+    QKeyMapper_Worker::s_Key2Mouse_Right = true;
+    QkmNativeOutputProbe::reset();
+    worker->onKey2MouseCycleTimeout();
+    CHECK(QkmNativeOutputProbe::sendInputRelativeMouseMoves() == QList<QPoint>{QPoint(6, -8)});
+
+    // 2. Figure 2 exact 6-row table: W/S/A/D -> Key2Mouse-* + Joy-LS2Mouse + Joy-RS2Mouse.
+    QList<MAP_KEYDATA> figure2Rows = wsadOnly;
+    figure2Rows.append(makeRow(QString::fromLatin1(JOY_LS2MOUSE_STR), QString::fromLatin1(JOY_LS2MOUSE_STR)));
+    figure2Rows.append(makeRow(QString::fromLatin1(JOY_RS2MOUSE_STR), QString::fromLatin1(JOY_RS2MOUSE_STR)));
+    configureRows(figure2Rows);
+    CHECK(QKeyMapper_Worker::s_Key2Mouse_EnableState);
+    CHECK(QKeyMapper_Worker::s_Joy2Mouse_EnableStateMap.value(INITIAL_PLAYER_INDEX) == QKeyMapper_Worker::JOY2MOUSE_BOTH);
+
+    // Idle fast-path produces zero output.
+    QkmNativeOutputProbe::reset();
+    worker->onKey2MouseCycleTimeout();
+    CHECK(QkmNativeOutputProbe::sendInputRelativeMouseMoves().isEmpty());
+
+    // All 4 keyboard directions + diagonal must work while Joy-LS2Mouse & Joy-RS2Mouse are enabled.
+    auto checkSingleKeyDir = [&](QAtomicBool &flag, const QPoint &expected) {
+        QKeyMapper_Worker::s_Key2Mouse_Up = false;
+        QKeyMapper_Worker::s_Key2Mouse_Down = false;
+        QKeyMapper_Worker::s_Key2Mouse_Left = false;
+        QKeyMapper_Worker::s_Key2Mouse_Right = false;
+        flag = true;
+        QkmNativeOutputProbe::reset();
+        worker->onKey2MouseCycleTimeout();
+        CHECK(QkmNativeOutputProbe::sendInputRelativeMouseMoves() == QList<QPoint>{expected});
+        flag = false;
+    };
+    checkSingleKeyDir(QKeyMapper_Worker::s_Key2Mouse_Up, QPoint(0, -8));
+    checkSingleKeyDir(QKeyMapper_Worker::s_Key2Mouse_Down, QPoint(0, 8));
+    checkSingleKeyDir(QKeyMapper_Worker::s_Key2Mouse_Left, QPoint(-6, 0));
+    checkSingleKeyDir(QKeyMapper_Worker::s_Key2Mouse_Right, QPoint(6, 0));
+
+    // 3. Single Joy-LS2Mouse, single Joy-RS2Mouse, and player-indexed Joy-LS2Mouse@0 (unmatched player index).
+    for (const QString &joyOri : QStringList{
+             QString::fromLatin1(JOY_LS2MOUSE_STR),
+             QString::fromLatin1(JOY_RS2MOUSE_STR),
+             QStringLiteral("Joy-LS2Mouse@0")}) {
+        QList<MAP_KEYDATA> rows = wsadOnly;
+        rows.append(makeRow(joyOri, QString::fromLatin1(JOY_LS2MOUSE_STR)));
+        configureRows(rows);
+        QKeyMapper_Worker::s_LastJoyAxisPlayerIndex = 1; // intentionally mismatched for @0
+        QKeyMapper_Worker::s_Key2Mouse_Up = true;
+        QkmNativeOutputProbe::reset();
+        worker->onKey2MouseCycleTimeout();
+        CHECK(QkmNativeOutputProbe::sendInputRelativeMouseMoves() == QList<QPoint>{QPoint(0, -8)});
+    }
+
+    // 4. Strict deadzone boundary (+/-0.25 must NOT move; +/-0.251 MUST move) and must not block Key2Mouse.
+    configureRows(figure2Rows);
+    Joystick_AxisState axisState;
+    axisState.isvirtual = false;
+    axisState.left_x = JOYSTICK2MOUSE_AXIS_PLUS_LOW_THRESHOLD;   // exactly +0.25 -> inactive
+    axisState.right_y = JOYSTICK2MOUSE_AXIS_MINUS_LOW_THRESHOLD; // exactly -0.25 -> inactive
+    QKeyMapper_Worker::s_JoyAxisStateMap.insert(INITIAL_PLAYER_INDEX, axisState);
+
+    QkmNativeOutputProbe::reset();
+    worker->onKey2MouseCycleTimeout();
+    CHECK(QkmNativeOutputProbe::sendInputRelativeMouseMoves().isEmpty());
+
+    QKeyMapper_Worker::s_Key2Mouse_Up = true;
+    QkmNativeOutputProbe::reset();
+    worker->onKey2MouseCycleTimeout();
+    CHECK(QkmNativeOutputProbe::sendInputRelativeMouseMoves() == QList<QPoint>{QPoint(0, -8)});
+    QKeyMapper_Worker::s_Key2Mouse_Up = false;
+
+    axisState.left_x = JOYSTICK2MOUSE_AXIS_PLUS_LOW_THRESHOLD + 0.001;
+    axisState.right_y = JOYSTICK2MOUSE_AXIS_MINUS_LOW_THRESHOLD - 0.001;
+    QKeyMapper_Worker::s_JoyAxisStateMap.insert(INITIAL_PLAYER_INDEX, axisState);
+    QkmNativeOutputProbe::reset();
+    worker->onKey2MouseCycleTimeout();
+    CHECK(QkmNativeOutputProbe::sendInputRelativeMouseMoves() == QList<QPoint>{QPoint(1, -1)});
+
+    // 5. Same backend simultaneous: orthogonal coalescing & opposite cancellation.
+    axisState = Joystick_AxisState();
+    axisState.left_x = 1.0; // +6
+    QKeyMapper_Worker::s_JoyAxisStateMap.insert(INITIAL_PLAYER_INDEX, axisState);
+    QKeyMapper_Worker::s_Key2Mouse_Up = true; // -8
+    QkmNativeOutputProbe::reset();
+    worker->onKey2MouseCycleTimeout();
+    CHECK(QkmNativeOutputProbe::sendInputRelativeMouseMoves() == QList<QPoint>{QPoint(6, -8)});
+    QKeyMapper_Worker::s_Key2Mouse_Up = false;
+
+    QKeyMapper_Worker::s_Key2Mouse_Left = true; // -6 cancels +6
+    QkmNativeOutputProbe::reset();
+    worker->onKey2MouseCycleTimeout();
+    CHECK(QkmNativeOutputProbe::sendInputRelativeMouseMoves().isEmpty());
+    QKeyMapper_Worker::s_Key2Mouse_Left = false;
+
+    // 6. Cross-backend dispatch: Joy=SendInput, Key=FakerInput.
+#ifdef FAKERINPUT_SUPPORT
+    {
+        QList<MAP_KEYDATA> mixedFakerRows{
+            makeRow(QStringLiteral("W"), QString::fromLatin1(KEY2MOUSE_UP_STR), SENDMAPPINGKEY_METHOD_FAKERINPUT),
+            makeRow(QString::fromLatin1(JOY_LS2MOUSE_STR), QString::fromLatin1(JOY_LS2MOUSE_STR), SENDMAPPINGKEY_METHOD_SENDINPUT),
+        };
+        configureRows(mixedFakerRows);
+        CHECK(QKeyMapper_Worker::s_Joy2Mouse_SendMethod == SENDMAPPINGKEY_METHOD_SENDINPUT);
+        CHECK(QKeyMapper_Worker::s_Key2Mouse_SendMethod == SENDMAPPINGKEY_METHOD_FAKERINPUT);
+
+        pfakerinput_client prevClient = QKeyMapper_Worker::s_FakerInputClient;
+        const auto prevConnectState = QKeyMapper_Worker::s_FakerInputClient_ConnectState;
+        {
+            QMutexLocker locker(&QKeyMapper_Worker::s_FakerInputClient_Mutex);
+            QKeyMapper_Worker::s_FakerInputClient = qkmProbeFakerInputAlloc();
+            QKeyMapper_Worker::s_FakerInputClient_ConnectState = QKeyMapper_Worker::FAKERINPUT_CONNECT_SUCCESS;
+        }
+
+        axisState = Joystick_AxisState();
+        axisState.left_x = 1.0; // +6 via SendInput
+        QKeyMapper_Worker::s_JoyAxisStateMap.insert(INITIAL_PLAYER_INDEX, axisState);
+        QKeyMapper_Worker::s_Key2Mouse_Up = true; // -8 via FakerInput
+
+        QkmNativeOutputProbe::reset();
+        QkmNativeOutputProbe::resetFakerInput();
+        worker->onKey2MouseCycleTimeout();
+        CHECK(QkmNativeOutputProbe::sendInputRelativeMouseMoves() == QList<QPoint>{QPoint(6, 0)});
+        CHECK(QkmNativeOutputProbe::fakerInputRelativeMouseMoves() == QList<QPoint>{QPoint(0, -8)});
+
+        {
+            QMutexLocker locker(&QKeyMapper_Worker::s_FakerInputClient_Mutex);
+            QKeyMapper_Worker::s_FakerInputClient = prevClient;
+            QKeyMapper_Worker::s_FakerInputClient_ConnectState = prevConnectState;
+        }
+    }
+#endif
+
+    // 7. IbInput backend: same-backend coalescing + cross-backend (Joy=SendInput, Key=IbInput) + same-title windows + mid-flight stop.
+    {
+        QWidget dummyWin1;
+        QWidget dummyWin2;
+        const HWND hwnd1 = reinterpret_cast<HWND>(dummyWin1.winId());
+        const HWND hwnd2 = reinterpret_cast<HWND>(dummyWin2.winId());
+        const QList<HWND> targetWindows{hwnd1, hwnd2};
+
+        QkmNativeOutputProbe::seedIbInputClient(true, false, false);
+        const quint64 prevIbGen = qkmProbeSetWorkerIbInputGeneration(1);
+
+        // 7a. Both Joy and Key on IbInput -> single coalesced IbInput move + 1 postMouseMove per window.
+        QList<MAP_KEYDATA> bothIbRows{
+            makeRow(QStringLiteral("W"), QString::fromLatin1(KEY2MOUSE_UP_STR), SENDMAPPINGKEY_METHOD_IBINPUT),
+            makeRow(QString::fromLatin1(JOY_LS2MOUSE_STR), QString::fromLatin1(JOY_LS2MOUSE_STR), SENDMAPPINGKEY_METHOD_IBINPUT),
+        };
+        configureRows(bothIbRows);
+        CHECK(QKeyMapper_Worker::s_Joy2Mouse_SendMethod == SENDMAPPINGKEY_METHOD_IBINPUT);
+        CHECK(QKeyMapper_Worker::s_Key2Mouse_SendMethod == SENDMAPPINGKEY_METHOD_IBINPUT);
+        QKeyMapper::setSameTitleWindowSyncSnapshot(true, targetWindows);
+
+        axisState = Joystick_AxisState();
+        axisState.left_x = 1.0;
+        QKeyMapper_Worker::s_JoyAxisStateMap.insert(INITIAL_PLAYER_INDEX, axisState);
+        QKeyMapper_Worker::s_Key2Mouse_Up = true;
+
+        QkmNativeOutputProbe::reset();
+        worker->onKey2MouseCycleTimeout();
+        CHECK(QkmNativeOutputProbe::ibInputRelativeMouseMoves() == QList<QPoint>{QPoint(6, -8)});
+        CHECK(QkmNativeOutputProbe::sendInputRelativeMouseMoves().isEmpty());
+        const QList<QkmNativeOutputProbe::PostedMouseMove> sameBackendPosted = QkmNativeOutputProbe::postedMouseMoves();
+        CHECK(sameBackendPosted.size() == 2);
+        if (sameBackendPosted.size() == 2) {
+            CHECK(sameBackendPosted.at(0).hwnd == hwnd1);
+            CHECK(sameBackendPosted.at(1).hwnd == hwnd2);
+        }
+
+        // 7b. Cross-backend (Joy=SendInput, Key=IbInput): each backend gets its delta, same-title windows STILL get at most 1 postMouseMove per window.
+        QList<MAP_KEYDATA> mixedIbRows{
+            makeRow(QStringLiteral("W"), QString::fromLatin1(KEY2MOUSE_UP_STR), SENDMAPPINGKEY_METHOD_IBINPUT),
+            makeRow(QStringLiteral("A"), QString::fromLatin1(KEY2MOUSE_LEFT_STR), SENDMAPPINGKEY_METHOD_IBINPUT),
+            makeRow(QString::fromLatin1(JOY_LS2MOUSE_STR), QString::fromLatin1(JOY_LS2MOUSE_STR), SENDMAPPINGKEY_METHOD_SENDINPUT),
+        };
+        configureRows(mixedIbRows);
+        CHECK(QKeyMapper_Worker::s_Joy2Mouse_SendMethod == SENDMAPPINGKEY_METHOD_SENDINPUT);
+        CHECK(QKeyMapper_Worker::s_Key2Mouse_SendMethod == SENDMAPPINGKEY_METHOD_IBINPUT);
+        QKeyMapper::setSameTitleWindowSyncSnapshot(true, targetWindows);
+
+        axisState = Joystick_AxisState();
+        axisState.left_x = 1.0; // +6 via SendInput
+        QKeyMapper_Worker::s_JoyAxisStateMap.insert(INITIAL_PLAYER_INDEX, axisState);
+        QKeyMapper_Worker::s_Key2Mouse_Up = true; // -8 via IbInput
+
+        QkmNativeOutputProbe::reset();
+        worker->onKey2MouseCycleTimeout();
+        CHECK(QkmNativeOutputProbe::sendInputRelativeMouseMoves() == QList<QPoint>{QPoint(6, 0)});
+        CHECK(QkmNativeOutputProbe::ibInputRelativeMouseMoves() == QList<QPoint>{QPoint(0, -8)});
+        const QList<QkmNativeOutputProbe::PostedMouseMove> crossBackendPosted = QkmNativeOutputProbe::postedMouseMoves();
+        CHECK(crossBackendPosted.size() == 2); // 1 per window, NOT 4!
+        if (crossBackendPosted.size() == 2) {
+            CHECK(crossBackendPosted.at(0).hwnd == hwnd1);
+            CHECK(crossBackendPosted.at(1).hwnd == hwnd2);
+        }
+
+        // 7c. Cross-backend net-zero cancellation: backends receive their respective deltas, same-title windows receive 0 postMouseMove.
+        QKeyMapper_Worker::s_Key2Mouse_Up = false;
+        QKeyMapper_Worker::s_Key2Mouse_Left = true; // -6 via IbInput cancels +6 via SendInput
+        QkmNativeOutputProbe::reset();
+        worker->onKey2MouseCycleTimeout();
+        CHECK(QkmNativeOutputProbe::sendInputRelativeMouseMoves() == QList<QPoint>{QPoint(6, 0)});
+        CHECK(QkmNativeOutputProbe::ibInputRelativeMouseMoves() == QList<QPoint>{QPoint(-6, 0)});
+        CHECK(QkmNativeOutputProbe::postedMouseMoves().isEmpty());
+
+        // 7d. Mid-flight stop guard between first (SendInput) and second (IbInput) sends.
+        QKeyMapper_Worker::s_Key2Mouse_Left = false;
+        QKeyMapper_Worker::s_Key2Mouse_Up = true;
+        QkmNativeOutputProbe::reset();
+        QkmNativeOutputProbe::setSendInputMouseMoveObserver([](QPoint) {
+            QKeyMapper_Worker::s_MappingInputClosed.storeRelease(true);
+        });
+        worker->onKey2MouseCycleTimeout();
+        CHECK(QkmNativeOutputProbe::sendInputRelativeMouseMoves() == QList<QPoint>{QPoint(6, 0)});
+        CHECK(QkmNativeOutputProbe::ibInputRelativeMouseMoves().isEmpty());
+        CHECK(QkmNativeOutputProbe::postedMouseMoves().isEmpty());
+        QkmNativeOutputProbe::setSendInputMouseMoveObserver(nullptr);
+        QKeyMapper_Worker::s_MappingInputClosed.storeRelease(false);
+
+        qkmProbeSetWorkerIbInputGeneration(prevIbGen);
+        QkmNativeOutputProbe::clearIbInputClient();
+        QKeyMapper::setSameTitleWindowSyncSnapshot(false, QList<HWND>());
+    }
+
+    // 8. Virtual blacklisted stick must not block Key2Mouse, and s_MappingInputClosed blocks both.
+    configureRows(figure2Rows);
+    axisState = Joystick_AxisState();
+    axisState.isvirtual = true;
+    axisState.left_x = 1.0;
+    QKeyMapper_Worker::s_JoyAxisStateMap.insert(INITIAL_PLAYER_INDEX, axisState);
+    QKeyMapper_Worker::s_Key2Mouse_Up = true;
+    QkmNativeOutputProbe::reset();
+    worker->onKey2MouseCycleTimeout();
+    CHECK(QkmNativeOutputProbe::sendInputRelativeMouseMoves() == QList<QPoint>{QPoint(0, -8)});
+
+    QKeyMapper_Worker::s_MappingInputClosed.storeRelease(true);
+    QkmNativeOutputProbe::reset();
+    worker->onKey2MouseCycleTimeout();
+    CHECK(QkmNativeOutputProbe::sendInputRelativeMouseMoves().isEmpty());
+
+    // Restore state cleanly.
+    QKeyMapper_Worker::s_MappingInputClosed.storeRelease(false);
+    QKeyMapper_Worker::s_Key2Mouse_Up = false;
+    QKeyMapper_Worker::s_Key2Mouse_Down = false;
+    QKeyMapper_Worker::s_Key2Mouse_Left = false;
+    QKeyMapper_Worker::s_Key2Mouse_Right = false;
+    QKeyMapper_Worker::s_Key2Mouse_EnableState = false;
+    QKeyMapper_Worker::s_Joy2Mouse_EnableStateMap.clear();
+    QKeyMapper_Worker::s_JoyAxisStateMap.clear();
+    QKeyMapper::setSameTitleWindowSyncSnapshot(false, QList<HWND>());
+    QKeyMapper::KeyMappingDataList = prevList;
+}
+
+void testKey2MouseWorkerThreadConcurrencyAndStopRestart()
+{
+    QKeyMapper_Worker *worker = QKeyMapper_Worker::getInstance();
+    QThread *mainThread = QThread::currentThread();
+    QList<MAP_KEYDATA> *prevList = QKeyMapper::KeyMappingDataList;
+
+    auto makeRow = [](const QString &oriKey, const QString &mapKey) {
+        MAP_KEYDATA row;
+        row.Original_Key = oriKey;
+        row.Mapping_Keys = QStringList{mapKey};
+        row.MappingKeys_KeyUp = QStringList{mapKey};
+        row.Pure_OriginalKeys = QStringList{oriKey};
+        row.Pure_MappingKeys = QStringList{mapKey};
+        row.Pure_MappingKeys_KeyUp = QStringList{mapKey};
+        row.SendMappingKeyMethod = SENDMAPPINGKEY_METHOD_SENDINPUT;
+        return row;
+    };
+
+    QList<MAP_KEYDATA> figure2Rows{
+        makeRow(QStringLiteral("W"), QString::fromLatin1(KEY2MOUSE_UP_STR)),
+        makeRow(QStringLiteral("S"), QString::fromLatin1(KEY2MOUSE_DOWN_STR)),
+        makeRow(QStringLiteral("A"), QString::fromLatin1(KEY2MOUSE_LEFT_STR)),
+        makeRow(QStringLiteral("D"), QString::fromLatin1(KEY2MOUSE_RIGHT_STR)),
+        makeRow(QString::fromLatin1(JOY_LS2MOUSE_STR), QString::fromLatin1(JOY_LS2MOUSE_STR)),
+        makeRow(QString::fromLatin1(JOY_RS2MOUSE_STR), QString::fromLatin1(JOY_RS2MOUSE_STR)),
+    };
+    QKeyMapper::KeyMappingDataList = &figure2Rows;
+
+    QWidget dummyWin1;
+    QWidget dummyWin2;
+    const HWND hwnd1 = reinterpret_cast<HWND>(dummyWin1.winId());
+    const HWND hwnd2 = reinterpret_cast<HWND>(dummyWin2.winId());
+
+    QThread workerThread;
+    workerThread.setObjectName(QStringLiteral("QkmKey2MouseConcurrencyThread"));
+    worker->moveToThread(&workerThread);
+    workerThread.start();
+
+    bool timerStarted = false;
+    QMetaObject::invokeMethod(worker, [&timerStarted, worker]() {
+        QKeyMapper_Worker::GamepadRuntimeConfig cfg;
+        cfg.mouseXSpeed = 5;
+        cfg.mouseYSpeed = 7;
+        cfg.mousePollingInterval = 2;
+        worker->updateGamepadRuntimeConfig(cfg);
+
+        QKeyMapper_Worker::s_MappingInputClosed.storeRelease(false);
+        QKeyMapper_Worker::s_Key2Mouse_EnableState =
+            worker->checkKey2MouseEnableState(QKeyMapper_Worker::s_Key2Mouse_SendMethod);
+        QKeyMapper_Worker::s_Joy2Mouse_EnableStateMap =
+            worker->checkJoy2MouseEnableStateMap(QKeyMapper_Worker::s_Joy2Mouse_SendMethod);
+        Joystick_AxisState st;
+        st.isvirtual = false;
+        st.left_x = 1.0;
+        QKeyMapper_Worker::s_JoyAxisStateMap.insert(INITIAL_PLAYER_INDEX, st);
+        QKeyMapper_Worker::s_LastJoyAxisPlayerIndex = INITIAL_PLAYER_INDEX;
+        QKeyMapper_Worker::s_Key2Mouse_Up = true;
+
+        if (QTimer *cycleTimer = worker->findChild<QTimer *>(QStringLiteral("Key2MouseCycleTimer"))) {
+            cycleTimer->start(2);
+            timerStarted = cycleTimer->isActive();
+        }
+    }, Qt::BlockingQueuedConnection);
+    CHECK(timerStarted);
+
+    // Hammer runtime config & same-title window snapshot updates from main thread while worker 2ms timer fires.
+    QkmNativeOutputProbe::reset();
+    for (int i = 0; i < 40; ++i) {
+        QKeyMapper_Worker::GamepadRuntimeConfig cfg;
+        cfg.mouseXSpeed = 4 + (i % 5);
+        cfg.mouseYSpeed = 6 + (i % 5);
+        cfg.mousePollingInterval = 2;
+        worker->updateGamepadRuntimeConfig(cfg);
+        if (i % 2 == 0) {
+            QKeyMapper::setSameTitleWindowSyncSnapshot(true, QList<HWND>{hwnd1, hwnd2});
+        }
+        else {
+            QKeyMapper::setSameTitleWindowSyncSnapshot(false, QList<HWND>());
+        }
+        QThread::msleep(1);
+    }
+
+    const QList<QPoint> liveMoves = QkmNativeOutputProbe::sendInputRelativeMouseMoves();
+    CHECK(!liveMoves.isEmpty());
+    bool observedCombinedDiagonal = false;
+    for (const QPoint &pt : liveMoves) {
+        if (pt.x() > 0 && pt.y() < 0) {
+            observedCombinedDiagonal = true;
+            break;
+        }
+    }
+    CHECK(observedCombinedDiagonal);
+
+    // Interleave stop/restart gates cleanly: once closed, zero residual moves must be emitted.
+    for (int cycle = 0; cycle < 3; ++cycle) {
+        QKeyMapper_Worker::s_MappingInputClosed.storeRelease(true);
+        // Barrier on worker thread guarantees any in-flight timeout before close has completed.
+        QMetaObject::invokeMethod(worker, []() {}, Qt::BlockingQueuedConnection);
+        QkmNativeOutputProbe::reset();
+        QThread::msleep(15);
+        CHECK(QkmNativeOutputProbe::sendInputRelativeMouseMoves().isEmpty());
+        CHECK(QkmNativeOutputProbe::postedMouseMoves().isEmpty());
+
+        QKeyMapper_Worker::s_MappingInputClosed.storeRelease(false);
+        QElapsedTimer restartTimer;
+        restartTimer.start();
+        while (restartTimer.elapsed() < 200 && QkmNativeOutputProbe::sendInputRelativeMouseMoves().isEmpty()) {
+            QThread::msleep(2);
+        }
+        CHECK(!QkmNativeOutputProbe::sendInputRelativeMouseMoves().isEmpty());
+    }
+
+    // Cleanly stop timer and move worker back to mainThread before joining.
+    QMetaObject::invokeMethod(worker, [worker, mainThread]() {
+        if (QTimer *cycleTimer = worker->findChild<QTimer *>(QStringLiteral("Key2MouseCycleTimer"))) {
+            cycleTimer->stop();
+        }
+        QKeyMapper_Worker::s_MappingInputClosed.storeRelease(false);
+        QKeyMapper_Worker::s_Key2Mouse_Up = false;
+        QKeyMapper_Worker::s_Key2Mouse_Down = false;
+        QKeyMapper_Worker::s_Key2Mouse_Left = false;
+        QKeyMapper_Worker::s_Key2Mouse_Right = false;
+        QKeyMapper_Worker::s_Key2Mouse_EnableState = false;
+        QKeyMapper_Worker::s_Joy2Mouse_EnableStateMap.clear();
+        QKeyMapper_Worker::s_JoyAxisStateMap.clear();
+        worker->moveToThread(mainThread);
+    }, Qt::BlockingQueuedConnection);
+
+    workerThread.quit();
+    workerThread.wait();
+
+    QKeyMapper::setSameTitleWindowSyncSnapshot(false, QList<HWND>());
+    QKeyMapper::KeyMappingDataList = prevList;
 }
 
 } // namespace
@@ -2259,6 +2847,8 @@ int main(int argc, char *argv[])
     testGamepadMappingDatabases();
     testStageBSensorPairingAndSubpixel();
     testA8ReconcileSnapshotAndRemapAndRawTriggerBF2();
+    testKey2MouseAndJoy2MouseCoexistence();
+    testKey2MouseWorkerThreadConcurrencyAndStopRestart();
 
     // Shut down worker input tasks while QApplication is still alive (mirrors main.cpp).
     QKeyMapper_Worker *worker = QKeyMapper_Worker::getInstance();
