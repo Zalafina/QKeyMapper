@@ -2462,24 +2462,49 @@ void testKey2MouseAndJoy2MouseCoexistence()
     checkSingleKeyDir(QKeyMapper_Worker::s_Key2Mouse_Left, QPoint(-6, 0));
     checkSingleKeyDir(QKeyMapper_Worker::s_Key2Mouse_Right, QPoint(6, 0));
 
-    // 3. Single Joy-LS2Mouse, single Joy-RS2Mouse, and player-indexed Joy-LS2Mouse@0 (unmatched player index).
+    // 3. Single Joy-LS2Mouse, single Joy-RS2Mouse, and player-indexed Joy-LS2Mouse@0 / @1 (non-empty axis map).
     for (const QString &joyOri : QStringList{
              QString::fromLatin1(JOY_LS2MOUSE_STR),
-             QString::fromLatin1(JOY_RS2MOUSE_STR),
-             QStringLiteral("Joy-LS2Mouse@0")}) {
+             QString::fromLatin1(JOY_RS2MOUSE_STR)}) {
         QList<MAP_KEYDATA> rows = wsadOnly;
-        rows.append(makeRow(joyOri, QString::fromLatin1(JOY_LS2MOUSE_STR)));
+        rows.append(makeRow(joyOri, joyOri));
         configureRows(rows);
-        QKeyMapper_Worker::s_LastJoyAxisPlayerIndex = 1; // intentionally mismatched for @0
         QKeyMapper_Worker::s_Key2Mouse_Up = true;
         QkmNativeOutputProbe::reset();
         worker->onKey2MouseCycleTimeout();
         CHECK(QkmNativeOutputProbe::sendInputRelativeMouseMoves() == QList<QPoint>{QPoint(0, -8)});
     }
+    {
+        // Populate active full-right left stick for player 1 so @0 mismatch exercises lookup, not empty-map skip.
+        Joystick_AxisState p1Axis{};
+        p1Axis.left_x = 1.0;
+        p1Axis.isvirtual = false;
+
+        QList<MAP_KEYDATA> rowsP0 = wsadOnly;
+        rowsP0.append(makeRow(QStringLiteral("Joy-LS2Mouse@0"), QString::fromLatin1(JOY_LS2MOUSE_STR)));
+        configureRows(rowsP0);
+        QKeyMapper_Worker::s_JoyAxisStateMap.insert(1, p1Axis);
+        QKeyMapper_Worker::s_LastJoyAxisPlayerIndex = 1; // mismatched with @0
+        QKeyMapper_Worker::s_Key2Mouse_Up = true;
+        QkmNativeOutputProbe::reset();
+        worker->onKey2MouseCycleTimeout();
+        CHECK(QkmNativeOutputProbe::sendInputRelativeMouseMoves() == QList<QPoint>{QPoint(0, -8)});
+
+        // Matching player 1 mapping must combine both Joy (+6, 0) and Key (0, -8).
+        QList<MAP_KEYDATA> rowsP1 = wsadOnly;
+        rowsP1.append(makeRow(QStringLiteral("Joy-LS2Mouse@1"), QString::fromLatin1(JOY_LS2MOUSE_STR)));
+        configureRows(rowsP1);
+        QKeyMapper_Worker::s_JoyAxisStateMap.insert(1, p1Axis);
+        QKeyMapper_Worker::s_LastJoyAxisPlayerIndex = 1; // matched with @1
+        QKeyMapper_Worker::s_Key2Mouse_Up = true;
+        QkmNativeOutputProbe::reset();
+        worker->onKey2MouseCycleTimeout();
+        CHECK(QkmNativeOutputProbe::sendInputRelativeMouseMoves() == QList<QPoint>{QPoint(6, -8)});
+    }
 
     // 4. Strict deadzone boundary (+/-0.25 must NOT move; +/-0.251 MUST move) and must not block Key2Mouse.
     configureRows(figure2Rows);
-    Joystick_AxisState axisState;
+    Joystick_AxisState axisState{};
     axisState.isvirtual = false;
     axisState.left_x = JOYSTICK2MOUSE_AXIS_PLUS_LOW_THRESHOLD;   // exactly +0.25 -> inactive
     axisState.right_y = JOYSTICK2MOUSE_AXIS_MINUS_LOW_THRESHOLD; // exactly -0.25 -> inactive
@@ -2518,11 +2543,18 @@ void testKey2MouseAndJoy2MouseCoexistence()
     CHECK(QkmNativeOutputProbe::sendInputRelativeMouseMoves().isEmpty());
     QKeyMapper_Worker::s_Key2Mouse_Left = false;
 
-    // 6. Cross-backend dispatch: Joy=SendInput, Key=FakerInput.
+    // 6. Cross-backend dispatch & rejection accounting: Joy=SendInput, Key=FakerInput (+ same-title window sync).
 #ifdef FAKERINPUT_SUPPORT
     {
+        QWidget fakerSyncWin1;
+        QWidget fakerSyncWin2;
+        const HWND fHwnd1 = reinterpret_cast<HWND>(fakerSyncWin1.winId());
+        const HWND fHwnd2 = reinterpret_cast<HWND>(fakerSyncWin2.winId());
+        const QList<HWND> fakerTargetWindows{fHwnd1, fHwnd2};
+
         QList<MAP_KEYDATA> mixedFakerRows{
             makeRow(QStringLiteral("W"), QString::fromLatin1(KEY2MOUSE_UP_STR), SENDMAPPINGKEY_METHOD_FAKERINPUT),
+            makeRow(QStringLiteral("A"), QString::fromLatin1(KEY2MOUSE_LEFT_STR), SENDMAPPINGKEY_METHOD_FAKERINPUT),
             makeRow(QString::fromLatin1(JOY_LS2MOUSE_STR), QString::fromLatin1(JOY_LS2MOUSE_STR), SENDMAPPINGKEY_METHOD_SENDINPUT),
         };
         configureRows(mixedFakerRows);
@@ -2537,7 +2569,8 @@ void testKey2MouseAndJoy2MouseCoexistence()
             QKeyMapper_Worker::s_FakerInputClient_ConnectState = QKeyMapper_Worker::FAKERINPUT_CONNECT_SUCCESS;
         }
 
-        axisState = Joystick_AxisState();
+        // 6a. Orthogonal cross-backend (both succeed).
+        axisState = Joystick_AxisState{};
         axisState.left_x = 1.0; // +6 via SendInput
         QKeyMapper_Worker::s_JoyAxisStateMap.insert(INITIAL_PLAYER_INDEX, axisState);
         QKeyMapper_Worker::s_Key2Mouse_Up = true; // -8 via FakerInput
@@ -2548,6 +2581,75 @@ void testKey2MouseAndJoy2MouseCoexistence()
         CHECK(QkmNativeOutputProbe::sendInputRelativeMouseMoves() == QList<QPoint>{QPoint(6, 0)});
         CHECK(QkmNativeOutputProbe::fakerInputRelativeMouseMoves() == QList<QPoint>{QPoint(0, -8)});
 
+        // 6b. Opposite cancellation when both backends accept -> net zero, 0 same-title window sync.
+        QKeyMapper_Worker::s_Key2Mouse_Up = false;
+        QKeyMapper_Worker::s_Key2Mouse_Left = true; // -6 via FakerInput cancels +6 via SendInput
+        QKeyMapper::setSameTitleWindowSyncSnapshot(true, fakerTargetWindows);
+        QkmNativeOutputProbe::reset();
+        QkmNativeOutputProbe::resetFakerInput();
+        worker->onKey2MouseCycleTimeout();
+        CHECK(QkmNativeOutputProbe::sendInputRelativeMouseMoves() == QList<QPoint>{QPoint(6, 0)});
+        CHECK(QkmNativeOutputProbe::fakerInputRelativeMouseMoves() == QList<QPoint>{QPoint(-6, 0)});
+        CHECK(QkmNativeOutputProbe::postedMouseMoves().isEmpty());
+
+        // 6c. KJM-01 regression: Joy (+6,0) accepted by SendInput, Key (-6,0) rejected by disconnected FakerInput
+        // -> rejected Key move must NOT cancel accepted Joy move; each same-title window must sync once for (+6,0).
+        {
+            QMutexLocker locker(&QKeyMapper_Worker::s_FakerInputClient_Mutex);
+            QKeyMapper_Worker::s_FakerInputClient = Q_NULLPTR;
+            QKeyMapper_Worker::s_FakerInputClient_ConnectState = QKeyMapper_Worker::FAKERINPUT_CONNECT_FAILED;
+        }
+        QkmNativeOutputProbe::reset();
+        QkmNativeOutputProbe::resetFakerInput();
+        worker->onKey2MouseCycleTimeout();
+        CHECK(QkmNativeOutputProbe::sendInputRelativeMouseMoves() == QList<QPoint>{QPoint(6, 0)});
+        CHECK(QkmNativeOutputProbe::fakerInputRelativeMouseMoves().isEmpty());
+        const QList<QkmNativeOutputProbe::PostedMouseMove> partialRejectPosted = QkmNativeOutputProbe::postedMouseMoves();
+        CHECK(partialRejectPosted.size() == 2);
+        if (partialRejectPosted.size() == 2) {
+            CHECK(partialRejectPosted.at(0).hwnd == fHwnd1);
+            CHECK(partialRejectPosted.at(1).hwnd == fHwnd2);
+        }
+
+        // 6d. Both backends reject (FakerInput disconnected + IbInput disconnected) -> 0 same-title window sync.
+        QList<MAP_KEYDATA> bothRejectRows{
+            makeRow(QStringLiteral("A"), QString::fromLatin1(KEY2MOUSE_LEFT_STR), SENDMAPPINGKEY_METHOD_IBINPUT),
+            makeRow(QString::fromLatin1(JOY_LS2MOUSE_STR), QString::fromLatin1(JOY_LS2MOUSE_STR), SENDMAPPINGKEY_METHOD_FAKERINPUT),
+        };
+        configureRows(bothRejectRows);
+        QKeyMapper::setSameTitleWindowSyncSnapshot(true, fakerTargetWindows);
+        QkmNativeOutputProbe::clearIbInputClient();
+        const quint64 prevIbGenReject = qkmProbeSetWorkerIbInputGeneration(0);
+        axisState = Joystick_AxisState{};
+        axisState.left_x = 1.0;
+        QKeyMapper_Worker::s_JoyAxisStateMap.insert(INITIAL_PLAYER_INDEX, axisState);
+        QKeyMapper_Worker::s_Key2Mouse_Left = true;
+        QkmNativeOutputProbe::reset();
+        QkmNativeOutputProbe::resetFakerInput();
+        worker->onKey2MouseCycleTimeout();
+        CHECK(QkmNativeOutputProbe::fakerInputRelativeMouseMoves().isEmpty());
+        CHECK(QkmNativeOutputProbe::ibInputRelativeMouseMoves().isEmpty());
+        CHECK(QkmNativeOutputProbe::postedMouseMoves().isEmpty());
+
+        // 6e. Same-backend (both FakerInput disconnected) rejected -> 0 same-title window sync.
+        QList<MAP_KEYDATA> sameBackendRejectRows{
+            makeRow(QStringLiteral("W"), QString::fromLatin1(KEY2MOUSE_UP_STR), SENDMAPPINGKEY_METHOD_FAKERINPUT),
+            makeRow(QString::fromLatin1(JOY_LS2MOUSE_STR), QString::fromLatin1(JOY_LS2MOUSE_STR), SENDMAPPINGKEY_METHOD_FAKERINPUT),
+        };
+        configureRows(sameBackendRejectRows);
+        QKeyMapper::setSameTitleWindowSyncSnapshot(true, fakerTargetWindows);
+        axisState = Joystick_AxisState{};
+        axisState.left_x = 1.0;
+        QKeyMapper_Worker::s_JoyAxisStateMap.insert(INITIAL_PLAYER_INDEX, axisState);
+        QKeyMapper_Worker::s_Key2Mouse_Up = true;
+        QkmNativeOutputProbe::reset();
+        QkmNativeOutputProbe::resetFakerInput();
+        worker->onKey2MouseCycleTimeout();
+        CHECK(QkmNativeOutputProbe::fakerInputRelativeMouseMoves().isEmpty());
+        CHECK(QkmNativeOutputProbe::postedMouseMoves().isEmpty());
+
+        qkmProbeSetWorkerIbInputGeneration(prevIbGenReject);
+        QKeyMapper::setSameTitleWindowSyncSnapshot(false, QList<HWND>());
         {
             QMutexLocker locker(&QKeyMapper_Worker::s_FakerInputClient_Mutex);
             QKeyMapper_Worker::s_FakerInputClient = prevClient;
@@ -2728,7 +2830,7 @@ void testKey2MouseWorkerThreadConcurrencyAndStopRestart()
             worker->checkKey2MouseEnableState(QKeyMapper_Worker::s_Key2Mouse_SendMethod);
         QKeyMapper_Worker::s_Joy2Mouse_EnableStateMap =
             worker->checkJoy2MouseEnableStateMap(QKeyMapper_Worker::s_Joy2Mouse_SendMethod);
-        Joystick_AxisState st;
+        Joystick_AxisState st{};
         st.isvirtual = false;
         st.left_x = 1.0;
         QKeyMapper_Worker::s_JoyAxisStateMap.insert(INITIAL_PLAYER_INDEX, st);

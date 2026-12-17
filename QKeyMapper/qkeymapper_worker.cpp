@@ -179,7 +179,7 @@ bool sendIbEvent(const INPUT &input,quint64 generation,bool stopAction=false,con
     }
     return success;
 }
-void sendIbMove(int x,int y,bool stopAction=false,quint64 generation=qkmCurrentIbInputGeneration()) { INPUT input{}; input.type=INPUT_MOUSE; input.mi.dx=x; input.mi.dy=y; input.mi.dwFlags=MOUSEEVENTF_MOVE; (void)sendIbEvent(input,generation,stopAction); }
+bool sendIbMove(int x,int y,bool stopAction=false,quint64 generation=qkmCurrentIbInputGeneration()) { INPUT input{}; input.type=INPUT_MOUSE; input.mi.dx=x; input.mi.dy=y; input.mi.dwFlags=MOUSEEVENTF_MOVE; return sendIbEvent(input,generation,stopAction); }
 void sendIbAbsolute(INPUT input,POINT point,quint64 generation,bool stopAction,HWND window=nullptr) {
     if (QkmAutomation::denyDemoEffect()) return;
     const auto reject=[&] {
@@ -3039,9 +3039,9 @@ void QKeyMapper_Worker::sendMouseClick(V_MOUSECODE vmousecode, int keyupdown)
     }
 }
 
-void QKeyMapper_Worker::sendMouseMove(int delta_x, int delta_y)
+bool QKeyMapper_Worker::sendMouseMove(int delta_x, int delta_y)
 {
-    if (QkmAutomation::denyDemoEffect()) return;
+    if (QkmAutomation::denyDemoEffect()) return false;
     INPUT mouse_input = { 0 };
     mouse_input.type = INPUT_MOUSE;
     mouse_input.mi.dx = delta_x;
@@ -3057,7 +3057,9 @@ void QKeyMapper_Worker::sendMouseMove(int delta_x, int delta_y)
 #ifdef DEBUG_LOGOUT_ON
         qDebug("sendMouseMove(): SendInput failed: 0x%X\n", HRESULT_FROM_WIN32(GetLastError()));
 #endif
+        return false;
     }
+    return true;
 }
 
 void QKeyMapper_Worker::sendMouseWheel(int wheel_updown)
@@ -3279,7 +3281,7 @@ void QKeyMapper_Worker::onKey2MouseCycleTimeout()
     bool joyActive = false;
     bool checkLeftJoystick = false;
     bool checkRightJoystick = false;
-    Joystick_AxisState joyAxisState;
+    Joystick_AxisState joyAxisState{};
     if (false == s_Joy2Mouse_EnableStateMap.isEmpty() && false == s_JoyAxisStateMap.isEmpty()) {
         int player_index = s_LastJoyAxisPlayerIndex;
         auto enableIt = s_Joy2Mouse_EnableStateMap.constFind(INITIAL_PLAYER_INDEX);
@@ -3363,23 +3365,31 @@ void QKeyMapper_Worker::onKey2MouseCycleTimeout()
     const char *syncLogTag = "onKey2MouseCycleTimeout";
     if (hasJoyDelta && hasKeyDelta && s_Joy2Mouse_SendMethod == s_Key2Mouse_SendMethod) {
         const QPoint netDelta = joyDelta + keyDelta;
-        if (!netDelta.isNull()) {
-            sendRelativeMouseMoveByMethod(netDelta.x(), netDelta.y(), s_Joy2Mouse_SendMethod);
+        if (!netDelta.isNull()
+            && sendRelativeMouseMoveByMethod(netDelta.x(), netDelta.y(), s_Joy2Mouse_SendMethod)) {
             dispatchedDelta = netDelta;
         }
     }
     else {
+        bool joySent = false;
+        bool keySent = false;
         if (hasJoyDelta) {
-            sendRelativeMouseMoveByMethod(joyDelta.x(), joyDelta.y(), s_Joy2Mouse_SendMethod);
-            dispatchedDelta += joyDelta;
-            syncLogTag = hasKeyDelta ? "onKey2MouseCycleTimeout" : "joystick2MouseMoveProc";
+            joySent = sendRelativeMouseMoveByMethod(joyDelta.x(), joyDelta.y(), s_Joy2Mouse_SendMethod);
+            if (joySent) {
+                dispatchedDelta += joyDelta;
+            }
         }
         if (hasKeyDelta && !s_MappingInputClosed.loadAcquire()) {
-            sendRelativeMouseMoveByMethod(keyDelta.x(), keyDelta.y(), s_Key2Mouse_SendMethod);
-            dispatchedDelta += keyDelta;
-            if (!hasJoyDelta) {
-                syncLogTag = "key2MouseMoveProc";
+            keySent = sendRelativeMouseMoveByMethod(keyDelta.x(), keyDelta.y(), s_Key2Mouse_SendMethod);
+            if (keySent) {
+                dispatchedDelta += keyDelta;
             }
+        }
+        if (joySent && !keySent) {
+            syncLogTag = "joystick2MouseMoveProc";
+        }
+        else if (keySent && !joySent) {
+            syncLogTag = "key2MouseMoveProc";
         }
     }
 
@@ -14420,16 +14430,16 @@ QPoint QKeyMapper_Worker::calculateJoystick2MouseDelta(const Joystick_AxisState 
     return QPoint(delta_x, delta_y);
 }
 
-void QKeyMapper_Worker::sendRelativeMouseMoveByMethod(int delta_x, int delta_y, int sendmappingkeymethod)
+bool QKeyMapper_Worker::sendRelativeMouseMoveByMethod(int delta_x, int delta_y, int sendmappingkeymethod)
 {
     if (sendmappingkeymethod == SENDMAPPINGKEY_METHOD_FAKERINPUT) {
-        (void)FakerInputClient_sendMouseMove(delta_x, delta_y);
+        return FakerInputClient_sendMouseMove(delta_x, delta_y);
     }
     else if (sendmappingkeymethod == SENDMAPPINGKEY_METHOD_IBINPUT) {
-        sendIbMove(delta_x, delta_y);
+        return sendIbMove(delta_x, delta_y);
     }
     else {
-        sendMouseMove(delta_x, delta_y);
+        return sendMouseMove(delta_x, delta_y);
     }
 }
 

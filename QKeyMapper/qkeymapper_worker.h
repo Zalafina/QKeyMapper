@@ -1206,7 +1206,7 @@ public:
     void postMouseWheel(HWND hwnd, const QString &mousewheel);
     void postMouseMove(HWND hwnd, int delta_x, int delta_y);
     void postMouseMoveToPoint(HWND hwnd, const QPoint &mousepoint = QPoint(-1, -1));
-    void sendMouseMove(int delta_x, int delta_y);
+    bool sendMouseMove(int delta_x, int delta_y);
     void sendMouseWheel(int wheel_updown);
     void setMouseToScreenCenter(void);
     void setMouseToPoint(POINT point);
@@ -1533,7 +1533,7 @@ private:
     static bool isJoystick2MouseAxisActive(qreal axis_value);
     int  joystickCalculateDelta(qreal axis_value, int Speed_Factor, bool checkJoystick);
     QPoint calculateJoystick2MouseDelta(const Joystick_AxisState &axis_state, bool checkLeftJoystick, bool checkRightJoystick, const GamepadRuntimeConfig &runtimeConfig);
-    void sendRelativeMouseMoveByMethod(int delta_x, int delta_y, int sendmappingkeymethod);
+    bool sendRelativeMouseMoveByMethod(int delta_x, int delta_y, int sendmappingkeymethod);
     void syncSameTitleWindowsMouseMove(int delta_x, int delta_y, const char *logTag);
     void gyro2MouseMoveProc(quint32 instanceId, const GameControllerSensorData &sensor_data, int sendmappingkeymethod);
     void gamepadTouchpad2MouseMoveProc(const QkmGamepadTouchpadEvent &e, int sendmappingkeymethod, bool suppressMouseMove = false);
