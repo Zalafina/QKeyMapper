@@ -27,6 +27,7 @@
 #include "qkeymapper.h"
 #include "qkeymapper_constants.h"
 #include "qkeymapper_worker.h"
+#include "qkm_ibinput_client.h"
 #include "tests/ibinput/native_output_probe.h"
 
 using namespace QKeyMapperConstants;
@@ -2914,6 +2915,247 @@ void testKey2MouseWorkerThreadConcurrencyAndStopRestart()
     QKeyMapper::KeyMappingDataList = prevList;
 }
 
+void testSetWorkerKeyHookSeamlessSwitchStopsCycleTimer()
+{
+    auto makeRow = [](const QString &oriKey, const QString &mapKey) {
+        MAP_KEYDATA row;
+        row.Original_Key = oriKey;
+        row.Mapping_Keys = QStringList{mapKey};
+        row.MappingKeys_KeyUp = QStringList{mapKey};
+        row.Pure_OriginalKeys = QStringList{oriKey};
+        row.Pure_MappingKeys = QStringList{mapKey};
+        row.Pure_MappingKeys_KeyUp = QStringList{mapKey};
+        row.SendMappingKeyMethod = SENDMAPPINGKEY_METHOD_SENDINPUT;
+        return row;
+    };
+
+    QKeyMapper_Worker *worker = QKeyMapper_Worker::getInstance();
+    QThread *mainThread = QThread::currentThread();
+    QList<MAP_KEYDATA> *prevList = QKeyMapper::KeyMappingDataList;
+    const QKeyMapper_Worker::GamepadRuntimeConfig prevCfg = worker->gamepadRuntimeConfigSnapshot();
+    const int prevHookState = QKeyMapper_Worker::s_AtomicHookProcState.loadAcquire();
+
+    QList<MAP_KEYDATA> plainRows{
+        makeRow(QStringLiteral("A"), QStringLiteral("B")),
+    };
+    QList<MAP_KEYDATA> keyOnlyRows{
+        makeRow(QStringLiteral("W"), QString::fromLatin1(KEY2MOUSE_UP_STR)),
+    };
+    QList<MAP_KEYDATA> joyOnlyRows{
+        makeRow(QString::fromLatin1(JOY_LS2MOUSE_STR), QString::fromLatin1(JOY_LS2MOUSE_STR)),
+    };
+    QList<MAP_KEYDATA> combinedRows{
+        makeRow(QStringLiteral("W"), QString::fromLatin1(KEY2MOUSE_UP_STR)),
+        makeRow(QString::fromLatin1(JOY_LS2MOUSE_STR), QString::fromLatin1(JOY_LS2MOUSE_STR)),
+    };
+
+    QThread workerThread;
+    workerThread.setObjectName(QStringLiteral("QkmSeamlessSwitchTimerThread"));
+    worker->moveToThread(&workerThread);
+    workerThread.start();
+
+    QTimer *cycleTimer = nullptr;
+    std::atomic<int> timeoutCount{0};
+    QMetaObject::Connection timeoutConn;
+
+    QMetaObject::invokeMethod(worker, [&]() {
+        cycleTimer = worker->findChild<QTimer *>(QStringLiteral("Key2MouseCycleTimer"));
+        if (cycleTimer != nullptr) {
+            cycleTimer->stop();
+            timeoutConn = QObject::connect(cycleTimer, &QTimer::timeout, worker,
+                                           [&timeoutCount]() { timeoutCount.fetch_add(1, std::memory_order_relaxed); },
+                                           Qt::DirectConnection);
+        }
+        QKeyMapper_Worker::s_MappingInputClosed.storeRelease(false);
+        QKeyMapper_Worker::s_AtomicHookProcState.storeRelease(HOOKPROC_STATE_STOPPED);
+        QKeyMapper_Worker::s_Key2Mouse_Up = false;
+        QKeyMapper_Worker::s_Key2Mouse_Down = false;
+        QKeyMapper_Worker::s_Key2Mouse_Left = false;
+        QKeyMapper_Worker::s_Key2Mouse_Right = false;
+        QKeyMapper::setSameTitleWindowSyncSnapshot(false, QList<HWND>());
+    }, Qt::BlockingQueuedConnection);
+    CHECK(cycleTimer != nullptr);
+
+    struct SwitchCheckResult {
+        bool genConsumed = false;
+        bool hookStarted = false;
+        bool keyEnabled = false;
+        bool joyEnabled = false;
+        bool timerActive = false;
+        int timerInterval = -1;
+    };
+
+    auto seamlessSwitchTo = [&](QList<MAP_KEYDATA> &rows, int pollingMs, int xSpeed = 6, int ySpeed = 8) -> SwitchCheckResult {
+        SwitchCheckResult res;
+        QKeyMapper_Worker::GamepadRuntimeConfig cfg;
+        cfg.mouseXSpeed = xSpeed;
+        cfg.mouseYSpeed = ySpeed;
+        cfg.mousePollingInterval = pollingMs;
+        worker->updateGamepadRuntimeConfig(cfg);
+
+        auto &ibClient = QkmIbInputClient::instance();
+        const quint64 gen = ibClient.requestRun();
+        CHECK(gen != 0);
+        CHECK(ibClient.requestedGeneration() == gen);
+        CHECK(ibClient.acceptingInput());
+
+        QMetaObject::invokeMethod(worker, [&]() {
+            QKeyMapper::KeyMappingDataList = &rows;
+            worker->setWorkerKeyHook(gen);
+            res.genConsumed = (ibClient.requestedGeneration() == gen && !ibClient.acceptingInput());
+            res.hookStarted = (QKeyMapper_Worker::s_AtomicHookProcState.loadAcquire() == HOOKPROC_STATE_STARTED);
+            res.keyEnabled = QKeyMapper_Worker::s_Key2Mouse_EnableState;
+            res.joyEnabled = !QKeyMapper_Worker::s_Joy2Mouse_EnableStateMap.isEmpty();
+            if (cycleTimer != nullptr) {
+                res.timerActive = cycleTimer->isActive();
+                res.timerInterval = cycleTimer->interval();
+            }
+        }, Qt::BlockingQueuedConnection);
+        return res;
+    };
+
+    // 1. Initial start with ordinary rows (no Key2Mouse / Joy2Mouse) -> timer stays inactive.
+    {
+        const SwitchCheckResult r = seamlessSwitchTo(plainRows, 2);
+        CHECK(r.genConsumed);
+        CHECK(r.hookStarted);
+        CHECK(!r.keyEnabled);
+        CHECK(!r.joyEnabled);
+        CHECK(!r.timerActive);
+    }
+
+    // 2. Seamless switch to Key2Mouse-only (4 ms) -> timer starts at 4 ms and ticks.
+    {
+        timeoutCount.store(0, std::memory_order_relaxed);
+        const SwitchCheckResult r = seamlessSwitchTo(keyOnlyRows, 4);
+        CHECK(r.genConsumed);
+        CHECK(r.hookStarted);
+        CHECK(r.keyEnabled);
+        CHECK(!r.joyEnabled);
+        CHECK(r.timerActive);
+        CHECK(r.timerInterval == 4);
+
+        QElapsedTimer waitTimer;
+        waitTimer.start();
+        while (waitTimer.elapsed() < 200 && timeoutCount.load(std::memory_order_relaxed) == 0) {
+            QThread::msleep(2);
+        }
+        CHECK(timeoutCount.load(std::memory_order_relaxed) > 0);
+    }
+
+    // 3. Core regression #1: Key2Mouse-only -> ordinary rows -> timer MUST stop and emit 0 timeouts.
+    {
+        const SwitchCheckResult r = seamlessSwitchTo(plainRows, 4);
+        CHECK(r.genConsumed);
+        CHECK(r.hookStarted);
+        CHECK(!r.keyEnabled);
+        CHECK(!r.joyEnabled);
+        CHECK(!r.timerActive);
+
+        timeoutCount.store(0, std::memory_order_relaxed);
+        QThread::msleep(25);
+        CHECK(timeoutCount.load(std::memory_order_relaxed) == 0);
+    }
+
+    // 4. Mouse-enabled -> mouse-enabled with different interval (Key2Mouse 6 ms -> Joy2Mouse 10 ms),
+    //    then Core regression #2: Joy2Mouse-only -> ordinary rows -> timer MUST stop.
+    {
+        const SwitchCheckResult rKey = seamlessSwitchTo(keyOnlyRows, 6);
+        CHECK(rKey.genConsumed);
+        CHECK(rKey.hookStarted);
+        CHECK(rKey.keyEnabled);
+        CHECK(!rKey.joyEnabled);
+        CHECK(rKey.timerActive);
+        CHECK(rKey.timerInterval == 6);
+
+        const SwitchCheckResult rJoy = seamlessSwitchTo(joyOnlyRows, 10);
+        CHECK(rJoy.genConsumed);
+        CHECK(rJoy.hookStarted);
+        CHECK(!rJoy.keyEnabled);
+        CHECK(rJoy.joyEnabled);
+        CHECK(rJoy.timerActive);
+        CHECK(rJoy.timerInterval == 10);
+
+        const SwitchCheckResult rPlain = seamlessSwitchTo(plainRows, 10);
+        CHECK(rPlain.genConsumed);
+        CHECK(rPlain.hookStarted);
+        CHECK(!rPlain.keyEnabled);
+        CHECK(!rPlain.joyEnabled);
+        CHECK(!rPlain.timerActive);
+
+        timeoutCount.store(0, std::memory_order_relaxed);
+        QThread::msleep(25);
+        CHECK(timeoutCount.load(std::memory_order_relaxed) == 0);
+    }
+
+    // 5. Seamless switch back to combined Key2Mouse + Joy2Mouse (2 ms) -> timer resumes and emits coalesced (6, -8).
+    {
+        const SwitchCheckResult r = seamlessSwitchTo(combinedRows, 2, 6, 8);
+        CHECK(r.genConsumed);
+        CHECK(r.hookStarted);
+        CHECK(r.keyEnabled);
+        CHECK(r.joyEnabled);
+        CHECK(r.timerActive);
+        CHECK(r.timerInterval == 2);
+
+        QkmNativeOutputProbe::reset();
+        QMetaObject::invokeMethod(worker, []() {
+            Joystick_AxisState axisState{};
+            axisState.isvirtual = false;
+            axisState.left_x = 1.0; // +6
+            QKeyMapper_Worker::s_JoyAxisStateMap.insert(INITIAL_PLAYER_INDEX, axisState);
+            QKeyMapper_Worker::s_LastJoyAxisPlayerIndex = INITIAL_PLAYER_INDEX;
+            QKeyMapper_Worker::s_Key2Mouse_Up = true; // -8
+        }, Qt::BlockingQueuedConnection);
+
+        QElapsedTimer waitTimer;
+        waitTimer.start();
+        bool observedCombined = false;
+        while (waitTimer.elapsed() < 200) {
+            const QList<QPoint> moves = QkmNativeOutputProbe::sendInputRelativeMouseMoves();
+            if (moves.contains(QPoint(6, -8))) {
+                observedCombined = true;
+                break;
+            }
+            QThread::msleep(2);
+        }
+        CHECK(observedCombined);
+    }
+
+    // Clean teardown on Worker thread without invoking private resetGlobalSendInputTaskController()
+    // or setWorkerKeyUnHook() (which expects a live QKeyMapper main window in clearCustomKeyFlags()).
+    QMetaObject::invokeMethod(worker, [&]() {
+        if (timeoutConn) {
+            QObject::disconnect(timeoutConn);
+        }
+        if (cycleTimer != nullptr) {
+            cycleTimer->stop();
+        }
+        SendInputTask::clearSendInputTaskControllerMap();
+        worker->setWorkerJoystickCaptureStop();
+        QKeyMapper_Worker::s_MappingInputClosed.storeRelease(false);
+        QKeyMapper_Worker::s_AtomicHookProcState.storeRelease(prevHookState);
+        QKeyMapper_Worker::s_Key2Mouse_Up = false;
+        QKeyMapper_Worker::s_Key2Mouse_Down = false;
+        QKeyMapper_Worker::s_Key2Mouse_Left = false;
+        QKeyMapper_Worker::s_Key2Mouse_Right = false;
+        QKeyMapper_Worker::s_Key2Mouse_EnableState = false;
+        QKeyMapper_Worker::s_Joy2Mouse_EnableStateMap.clear();
+        QKeyMapper_Worker::s_JoyAxisStateMap.clear();
+        QKeyMapper_Worker::s_Key2Mouse_SendMethod = SENDMAPPINGKEY_METHOD_SENDINPUT;
+        QKeyMapper_Worker::s_Joy2Mouse_SendMethod = SENDMAPPINGKEY_METHOD_SENDINPUT;
+        QKeyMapper::KeyMappingDataList = prevList;
+        worker->moveToThread(mainThread);
+    }, Qt::BlockingQueuedConnection);
+
+    workerThread.quit();
+    workerThread.wait();
+
+    worker->updateGamepadRuntimeConfig(prevCfg);
+    QKeyMapper::setSameTitleWindowSyncSnapshot(false, QList<HWND>());
+    QkmNativeOutputProbe::reset();
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -2951,6 +3193,7 @@ int main(int argc, char *argv[])
     testA8ReconcileSnapshotAndRemapAndRawTriggerBF2();
     testKey2MouseAndJoy2MouseCoexistence();
     testKey2MouseWorkerThreadConcurrencyAndStopRestart();
+    testSetWorkerKeyHookSeamlessSwitchStopsCycleTimer();
 
     // Shut down worker input tasks while QApplication is still alive (mirrors main.cpp).
     QKeyMapper_Worker *worker = QKeyMapper_Worker::getInstance();

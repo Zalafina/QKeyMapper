@@ -11159,6 +11159,12 @@ void QKeyMapper_Worker::setWorkerKeyHook(quint64 generation)
 #endif
         m_Key2MouseCycleTimer.start(gamepadRuntimeConfigSnapshot().mousePollingInterval);
     }
+    else if (m_Key2MouseCycleTimer.isActive()) {
+#ifdef DEBUG_LOGOUT_ON
+        qDebug("[setWorkerKeyHook] Key2MouseCycleTimer Stopped.");
+#endif
+        m_Key2MouseCycleTimer.stop();
+    }
 
     startDataPortListener();
 //    setWorkerDInputKeyHook(hWnd);
