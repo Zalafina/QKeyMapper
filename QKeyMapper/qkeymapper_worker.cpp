@@ -114,20 +114,41 @@ inline void clearPressedMappingKeyEpochsLocked()
     }
 }
 
-bool burstKeyMatchesMappingRow(const QString &burstKey, const MAP_KEYDATA &row)
+bool burstKeyMatchesOriginalKey(const QString &burstKey, const QString &rowOriginalKey)
 {
     if (burstKey.isEmpty()) {
         return true;
     }
     const QString burstKeyRemoveMultiInput = QKeyMapper_Worker::getKeycodeStringRemoveMultiInput(burstKey);
-    if (row.Original_Key == burstKey || row.Original_Key == burstKeyRemoveMultiInput) {
+    if (rowOriginalKey == burstKey || rowOriginalKey == burstKeyRemoveMultiInput) {
         return true;
     }
     if (burstKey.endsWith(SEPARATOR_DOUBLEPRESS)
-        && (row.Original_Key.startsWith(burstKey) || row.Original_Key.startsWith(burstKeyRemoveMultiInput))) {
+        && (rowOriginalKey.startsWith(burstKey) || rowOriginalKey.startsWith(burstKeyRemoveMultiInput))) {
         return true;
     }
     return false;
+}
+
+bool burstKeyMatchesMappingRow(const QString &burstKey, const MAP_KEYDATA &row)
+{
+    return burstKeyMatchesOriginalKey(burstKey, row.Original_Key);
+}
+
+bool isOwnedPressedMappingKeyForSessionLocked(const QString &originalKey, quint64 eventEpoch)
+{
+    if (!QKeyMapper_Worker::pressedMappingKeysMap.contains(originalKey)) {
+        return false;
+    }
+    if (eventEpoch == 0) {
+        return true;
+    }
+    const auto *epochMap = s_PressedMappingKeysEpochMap();
+    if (epochMap == Q_NULLPTR) {
+        return false;
+    }
+    const auto it = epochMap->constFind(originalKey);
+    return it != epochMap->constEnd() && it.value() == eventEpoch;
 }
 
 bool isStaleEpochAllowedForOwnedKeyUp(quint64 eventEpoch, int keyupdown, const QString &originalKey)
@@ -136,14 +157,27 @@ bool isStaleEpochAllowedForOwnedKeyUp(quint64 eventEpoch, int keyupdown, const Q
         return false;
     }
     QMutexLocker locker(&QKeyMapper_Worker::s_PressedMappingKeysMapMutex);
+    return isOwnedPressedMappingKeyForSessionLocked(originalKey, eventEpoch);
+}
+
+bool isStaleEpochAllowedForOwnedBurstKeyUp(quint64 eventEpoch, const QString &burstKey)
+{
+    if (eventEpoch == 0) {
+        return false;
+    }
+    QMutexLocker locker(&QKeyMapper_Worker::s_PressedMappingKeysMapMutex);
     const auto *epochMap = s_PressedMappingKeysEpochMap();
     if (epochMap == Q_NULLPTR) {
         return false;
     }
-    const auto it = epochMap->constFind(originalKey);
-    return it != epochMap->constEnd()
-        && it.value() == eventEpoch
-        && QKeyMapper_Worker::pressedMappingKeysMap.contains(originalKey);
+    for (auto it = epochMap->constBegin(); it != epochMap->constEnd(); ++it) {
+        if (it.value() == eventEpoch
+            && QKeyMapper_Worker::pressedMappingKeysMap.contains(it.key())
+            && burstKeyMatchesOriginalKey(burstKey, it.key())) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool isSessionEpochAllowed(quint64 eventEpoch, int keyupdown, const QString &originalKey)
@@ -19833,7 +19867,8 @@ void QKeyMapper_Worker::startBurstKeyTimer(const QString &burstKey, int mappingI
 
 void QKeyMapper_Worker::stopBurstKeyTimer(const QString &burstKey, int mappingIndex, QList<MAP_KEYDATA> *keyMappingDataList, quint64 key2MouseSessionEpoch)
 {
-    if (key2MouseSessionEpoch != 0 && !isSessionEpochAllowed(key2MouseSessionEpoch, KEY_UP, burstKey)) {
+    const bool isCurrentSession = (key2MouseSessionEpoch == 0 || key2MouseSessionEpoch == currentKey2MouseSessionEpoch());
+    if (!isCurrentSession && !isStaleEpochAllowedForOwnedBurstKeyUp(key2MouseSessionEpoch, burstKey)) {
         return;
     }
 
@@ -19845,7 +19880,11 @@ void QKeyMapper_Worker::stopBurstKeyTimer(const QString &burstKey, int mappingIn
         return;
     }
 
-    const bool isCurrentSession = (key2MouseSessionEpoch == 0 || key2MouseSessionEpoch == currentKey2MouseSessionEpoch());
+    const QString &rowOriginalKey = keyMappingDataList->at(mappingIndex).Original_Key;
+    if (!isCurrentSession && !isStaleEpochAllowedForOwnedKeyUp(key2MouseSessionEpoch, KEY_UP, rowOriginalKey)) {
+        return;
+    }
+
     QMutexLocker locker(&s_BurstKeyTimerMutex);
 
 #ifdef DEBUG_LOGOUT_ON
@@ -21322,7 +21361,6 @@ void QKeyMapper_Worker::onBurstKeyPressTimeOut(const QString burstKey, int mappi
 #ifdef DEBUG_LOGOUT_ON
     qDebug().nospace().noquote() << "[onBurstKeyPressTimeOut] Key [" << burstKey << "], MappingIndex =" << mappingIndex;
 #endif
-    const bool allowRelease = isSessionEpochAllowed(key2MouseSessionEpoch, KEY_UP, burstKey);
     const bool isCurrentSession = (key2MouseSessionEpoch == 0 || key2MouseSessionEpoch == currentKey2MouseSessionEpoch());
     QMutexLocker locker(&s_BurstKeyTimerMutex);
     if (isCurrentSession && s_BurstKeyPressTimerMap.contains(burstKey)) {
@@ -21334,8 +21372,11 @@ void QKeyMapper_Worker::onBurstKeyPressTimeOut(const QString burstKey, int mappi
             && mappingIndex >= 0
             && mappingIndex < keyMappingDataList->size()
             && burstKeyMatchesMappingRow(burstKey, keyMappingDataList->at(mappingIndex)));
-        if (allowRelease && rowMatches) {
-            sendBurstKeyUp(mappingIndex, false, keyMappingDataList, key2MouseSessionEpoch);
+        if (rowMatches) {
+            const QString &rowOriginalKey = keyMappingDataList->at(mappingIndex).Original_Key;
+            if (isSessionEpochAllowed(key2MouseSessionEpoch, KEY_UP, rowOriginalKey)) {
+                sendBurstKeyUp(mappingIndex, false, keyMappingDataList, key2MouseSessionEpoch);
+            }
         }
     }
     else if (!isCurrentSession) {
@@ -22827,12 +22868,13 @@ void QKeyMapper_Worker::clearAllBurstKeyTimersAndLockKeys(QList<MAP_KEYDATA> *ke
                     }
                 }
 
+                const QString &rowOriginalKey = targetKeyMappingDataList->at(findindex).Original_Key;
                 bool hasOwnedPressedMappingKey = false;
                 {
                     QMutexLocker locker(&s_PressedMappingKeysMapMutex);
-                    hasOwnedPressedMappingKey = pressedMappingKeysMap.contains(burstKey);
+                    hasOwnedPressedMappingKey = isOwnedPressedMappingKeyForSessionLocked(rowOriginalKey, sessionEpoch);
                     if (hasOwnedPressedMappingKey && isStopping) {
-                        recordPendingBurstStopRestoreLocked(burstKey, sessionEpoch);
+                        recordPendingBurstStopRestoreLocked(rowOriginalKey, sessionEpoch);
                     }
                 }
 
