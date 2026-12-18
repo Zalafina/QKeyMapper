@@ -2134,6 +2134,37 @@ Conflicting mappings in other mapping tables were disabled.</translation>
         <source>Mapping item note update success</source>
         <translation>Mapping item note update success</translation>
     </message>
+    <message>
+        <location filename="../qitemsetupdialog.ui" line="1616"/>
+        <location filename="../qitemsetupdialog.cpp" line="259"/>
+        <source>Mouse Move Speed</source>
+        <translation>Mouse Move Speed</translation>
+    </message>
+    <message>
+        <location filename="../qitemsetupdialog.ui" line="1642"/>
+        <location filename="../qitemsetupdialog.cpp" line="260"/>
+        <source>X Speed</source>
+        <translation>X Speed</translation>
+    </message>
+    <message>
+        <location filename="../qitemsetupdialog.ui" line="1681"/>
+        <location filename="../qitemsetupdialog.cpp" line="261"/>
+        <source>Y Speed</source>
+        <translation>Y Speed</translation>
+    </message>
+    <message>
+        <location filename="../qitemsetupdialog.cpp" line="153"/>
+        <location filename="../qitemsetupdialog.cpp" line="154"/>
+        <location filename="../qitemsetupdialog.cpp" line="262"/>
+        <location filename="../qitemsetupdialog.cpp" line="263"/>
+        <source>Follow Profile</source>
+        <translation>Follow Profile</translation>
+    </message>
+    <message>
+        <location filename="../qitemsetupdialog.cpp" line="4286"/>
+        <source>Follow Profile uses Mapping Advanced Setting (current: X=%1, Y=%2)</source>
+        <translation>Follow Profile uses Mapping Advanced Setting (current: X=%1, Y=%2)</translation>
+    </message>
 </context>
 <context>
     <name>QKeyMapper</name>

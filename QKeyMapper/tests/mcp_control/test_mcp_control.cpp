@@ -3339,12 +3339,21 @@ static void verifyRowUpdateAndCopyArgumentsValidation(const QString &previewMeth
     changed.insert(QStringLiteral("row_modes"), QJsonObject{{QStringLiteral("check_combo_order"), 0}});
     QVERIFY(!validateMappingChangeRequest(previewMethod, changed).ok());
     changed = rowModes; changed.insert(QStringLiteral("row_modes"), QJsonObject{
-        {QStringLiteral("fixed_vkey_code"), 255}, {QStringLiteral("paste_text_mode"), 0}, {QStringLiteral("disable_fn_key_switch"), true}});
+        {QStringLiteral("fixed_vkey_code"), 255}, {QStringLiteral("key2mouse_x_speed"), 12},
+        {QStringLiteral("key2mouse_y_speed"), 0}, {QStringLiteral("paste_text_mode"), 0},
+        {QStringLiteral("disable_fn_key_switch"), true}});
     const auto advanced = validateMappingChangeRequest(previewMethod, changed);
     QVERIFY(advanced.ok());
     QCOMPARE(advanced.update.rowModes, changed.value(QStringLiteral("row_modes")).toObject());
     for (const auto &invalid : {QJsonObject{{QStringLiteral("fixed_vkey_code"), 256}},
-            QJsonObject{{QStringLiteral("fixed_vkey_code"), -1}}, QJsonObject{{QStringLiteral("paste_text_mode"), 2}},
+            QJsonObject{{QStringLiteral("fixed_vkey_code"), -1}},
+            QJsonObject{{QStringLiteral("key2mouse_x_speed"), 100}},
+            QJsonObject{{QStringLiteral("key2mouse_x_speed"), -1}},
+            QJsonObject{{QStringLiteral("key2mouse_y_speed"), 100}},
+            QJsonObject{{QStringLiteral("key2mouse_y_speed"), 1.5}},
+            QJsonObject{{QStringLiteral("key2mouse_x_speed"), QStringLiteral("5")}},
+            QJsonObject{{QStringLiteral("key2mouse_y_speed"), QJsonValue::Null}},
+            QJsonObject{{QStringLiteral("paste_text_mode"), 2}},
             QJsonObject{{QStringLiteral("paste_text_mode"), 0.5}}, QJsonObject{{QStringLiteral("disable_fn_key_switch"), 1}}}) {
         changed.insert(QStringLiteral("row_modes"), invalid);
         QVERIFY(!validateMappingChangeRequest(previewMethod, changed).ok());

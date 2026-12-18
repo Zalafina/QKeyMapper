@@ -5,6 +5,7 @@
 #include <QFileInfo>
 #include <QList>
 #include <QProcess>
+#include <QSemaphore>
 #include <QSet>
 #include <QString>
 #include <QStringList>
@@ -3156,6 +3157,499 @@ void testSetWorkerKeyHookSeamlessSwitchStopsCycleTimer()
     QkmNativeOutputProbe::reset();
 }
 
+void testKey2MouseAndJoy2MouseItemSpeedOverride()
+{
+    auto makeRow = [](const QString &oriKey, const QStringList &mapKeys, int xSpeed = MOUSE_SPEED_INHERIT, int ySpeed = MOUSE_SPEED_INHERIT, int sendMethod = SENDMAPPINGKEY_METHOD_SENDINPUT) {
+        MAP_KEYDATA row;
+        row.Original_Key = oriKey;
+        row.Mapping_Keys = mapKeys;
+        row.MappingKeys_KeyUp = mapKeys;
+        row.Pure_OriginalKeys = QStringList{oriKey};
+        row.Pure_MappingKeys = mapKeys;
+        row.Pure_MappingKeys_KeyUp = mapKeys;
+        row.SendMappingKeyMethod = sendMethod;
+        row.Key2Mouse_XSpeed = xSpeed;
+        row.Key2Mouse_YSpeed = ySpeed;
+        return row;
+    };
+
+    QKeyMapper_Worker *worker = QKeyMapper_Worker::getInstance();
+    QList<MAP_KEYDATA> *prevList = QKeyMapper::KeyMappingDataList;
+    const QKeyMapper_Worker::GamepadRuntimeConfig prevCfg = worker->gamepadRuntimeConfigSnapshot();
+    const int prevHookState = QKeyMapper_Worker::s_AtomicHookProcState.loadAcquire();
+    const auto prevMacros = QKeyMapper::s_MappingMacroList;
+    QThread *mainThread = QThread::currentThread();
+
+    QThread workerThread;
+    workerThread.setObjectName(QStringLiteral("Stage1AMouseSpeedWorkerThread"));
+    worker->moveToThread(&workerThread);
+    workerThread.start();
+
+    auto drainSendInput = [&](int timeoutMs = 2000) {
+        QElapsedTimer timer;
+        timer.start();
+        while (timer.elapsed() < timeoutMs) {
+            if (SendInputWorkItem::outstanding() == 0 && SendInputTask::poolsFinished()) {
+                return true;
+            }
+            QThread::msleep(2);
+        }
+        return SendInputWorkItem::outstanding() == 0 && SendInputTask::poolsFinished();
+    };
+
+    auto startTableOnWorker = [&](QList<MAP_KEYDATA> &rows, int profileX, int profileY) -> quint64 {
+        QKeyMapper_Worker::GamepadRuntimeConfig cfg;
+        cfg.mouseXSpeed = profileX;
+        cfg.mouseYSpeed = profileY;
+        cfg.mousePollingInterval = 1000;
+        worker->updateGamepadRuntimeConfig(cfg);
+        quint64 epoch = 0;
+        QMetaObject::invokeMethod(worker, [&]() {
+            if (QTimer *t = worker->findChild<QTimer *>(QStringLiteral("Key2MouseCycleTimer"))) {
+                t->stop();
+            }
+            QKeyMapper::KeyMappingDataList = &rows;
+            QKeyMapper_Worker::s_MappingInputClosed.storeRelease(false);
+            QKeyMapper_Worker::s_AtomicHookProcState.storeRelease(HOOKPROC_STATE_STARTED);
+            QKeyMapper_Worker::s_JoyAxisStateMap.clear();
+            QKeyMapper_Worker::s_LastJoyAxisPlayerIndex = INITIAL_PLAYER_INDEX;
+            QKeyMapper::setSameTitleWindowSyncSnapshot(false, QList<HWND>());
+            SendInputTask::clearSendInputTaskControllerMap();
+            {
+                QMutexLocker lock(&QKeyMapper_Worker::s_PressedMappingKeysMapMutex);
+                QKeyMapper_Worker::pressedMappingKeysMap.clear();
+            }
+            QKeyMapper_Worker::clearPressedVirtualKeysList();
+            epoch = QKeyMapper_Worker::advanceKey2MouseSessionEpoch(true);
+            QKeyMapper_Worker::s_Key2Mouse_EnableState =
+                worker->checkKey2MouseEnableState(QKeyMapper_Worker::s_Key2Mouse_SendMethod);
+            QKeyMapper_Worker::s_Joy2Mouse_EnableStateMap =
+                worker->checkJoy2MouseEnableStateMap(QKeyMapper_Worker::s_Joy2Mouse_SendMethod);
+            SendInputTask::initSendInputTaskControllerMap();
+        }, Qt::BlockingQueuedConnection);
+        return epoch;
+    };
+
+    auto sampleCycleMoves = [&]() -> QList<QPoint> {
+        QList<QPoint> moves;
+        QMetaObject::invokeMethod(worker, [&]() {
+            QkmNativeOutputProbe::reset();
+            worker->onKey2MouseCycleTimeout();
+            moves = QkmNativeOutputProbe::sendInputRelativeMouseMoves();
+        }, Qt::BlockingQueuedConnection);
+        return moves;
+    };
+
+    // 1. Stale epoch intercepted BEFORE SendInputTask creation:
+    //    (a) old row resolved before tab switch, not yet queued;
+    //    (b) real cross-queue late DOWN/UP arriving after tab switch.
+    {
+        QList<MAP_KEYDATA> tabA{
+            makeRow(QStringLiteral("W"), {QString::fromLatin1(KEY2MOUSE_UP_STR)}, 0, 2),
+        };
+        QList<MAP_KEYDATA> tabB{
+            makeRow(QStringLiteral("W"), {QString::fromLatin1(KEY2MOUSE_UP_STR)}, 0, 10),
+        };
+
+        // (a) Resolved on Tab A (epochA), then switched to Tab B (epochB) before wrapper call.
+        const quint64 epochA = startTableOnWorker(tabA, 3, 3);
+        const quint64 epochB = startTableOnWorker(tabB, 3, 3);
+        CHECK(epochB > epochA);
+
+        QString origW = tabB[0].Original_Key;
+        QStringList keysUp = tabB[0].Mapping_Keys;
+        worker->emit_sendInputKeysSignal_Wrapper(0, keysUp, KEY_DOWN, origW, SENDMODE_NORMAL,
+            SENDVIRTUALKEY_STATE_NORMAL, &tabB, {}, epochB);
+        CHECK(drainSendInput());
+        CHECK(QKeyMapper_Worker::s_Key2Mouse_Up.loadAcquire());
+        CHECK(sampleCycleMoves() == QList<QPoint>{QPoint(0, -10)});
+
+        // Stale epochA UP resolved before switch must be rejected before touching Tab B's controller/state.
+        worker->emit_sendInputKeysSignal_Wrapper(0, keysUp, KEY_UP, origW, SENDMODE_NORMAL,
+            SENDVIRTUALKEY_STATE_NORMAL, &tabA, {}, epochA);
+        CHECK(drainSendInput());
+        bool tabBKeyUpSentAfterPreQueueStale = true;
+        {
+            QMutexLocker lock(&SendInputTask::s_SendInputTaskControllerMapMutex);
+            auto it = SendInputTask::s_SendInputTaskControllerMap.constFind(origW);
+            if (it != SendInputTask::s_SendInputTaskControllerMap.cend()) {
+                tabBKeyUpSentAfterPreQueueStale = it->task_keyup_sent;
+            }
+        }
+        CHECK(!tabBKeyUpSentAfterPreQueueStale);
+        CHECK(QKeyMapper_Worker::s_Key2Mouse_Up.loadAcquire());
+        CHECK(sampleCycleMoves() == QList<QPoint>{QPoint(0, -10)});
+
+        // (b) Real cross-queue late DOWN/UP: queue epochA2 events while worker thread is blocked in gate,
+        //     switch to Tab B (epochB2) and press Tab B inside gate before queued epochA2 events are dequeued.
+        const quint64 epochA2 = startTableOnWorker(tabA, 3, 3);
+        QSemaphore workerAtGate(0);
+        QSemaphore staleEventsQueued(0);
+        quint64 epochB2 = 0;
+
+        QMetaObject::invokeMethod(worker, [&]() {
+            workerAtGate.release(1);
+            staleEventsQueued.acquire(1);
+
+            QKeyMapper::KeyMappingDataList = &tabB;
+            SendInputTask::clearSendInputTaskControllerMap();
+            {
+                QMutexLocker lock(&QKeyMapper_Worker::s_PressedMappingKeysMapMutex);
+                QKeyMapper_Worker::pressedMappingKeysMap.clear();
+            }
+            QKeyMapper_Worker::clearPressedVirtualKeysList();
+            epochB2 = QKeyMapper_Worker::advanceKey2MouseSessionEpoch(true);
+            QKeyMapper_Worker::s_Key2Mouse_EnableState =
+                worker->checkKey2MouseEnableState(QKeyMapper_Worker::s_Key2Mouse_SendMethod);
+            QKeyMapper_Worker::s_Joy2Mouse_EnableStateMap =
+                worker->checkJoy2MouseEnableStateMap(QKeyMapper_Worker::s_Joy2Mouse_SendMethod);
+            SendInputTask::initSendInputTaskControllerMap();
+
+            // Activate Tab B's row 0 BEFORE the queued epochA2 signals are dequeued.
+            worker->onSendInputKeys(0, tabB[0].Mapping_Keys, KEY_DOWN, tabB[0].Original_Key,
+                SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, &tabB, 0,
+                QSharedPointer<SendInputWorkItem>::create(QSharedPointer<KeySequenceContext>(), epochB2));
+            QElapsedTimer t;
+            t.start();
+            while (t.elapsed() < 2000 && !SendInputTask::poolsFinished()) {
+                QThread::msleep(2);
+            }
+        }, Qt::QueuedConnection);
+
+        CHECK(workerAtGate.tryAcquire(1, 2000));
+        // Enqueue real cross-queue stale epochA2 DOWN and UP onto workerThread while workerThread is still at epochA2!
+        QString staleOrig = tabA[0].Original_Key;
+        QStringList staleKeys = tabA[0].Mapping_Keys;
+        worker->emit_sendInputKeysSignal_Wrapper(0, staleKeys, KEY_DOWN, staleOrig, SENDMODE_NORMAL,
+            SENDVIRTUALKEY_STATE_NORMAL, &tabA, {}, epochA2);
+        worker->emit_sendInputKeysSignal_Wrapper(0, staleKeys, KEY_UP, staleOrig, SENDMODE_NORMAL,
+            SENDVIRTUALKEY_STATE_NORMAL, &tabA, {}, epochA2);
+        staleEventsQueued.release(1);
+
+        CHECK(drainSendInput());
+        CHECK(epochB2 > epochA2);
+        bool tabBKeyUpSentAfterCrossQueueStale = true;
+        {
+            QMutexLocker lock(&SendInputTask::s_SendInputTaskControllerMapMutex);
+            auto it = SendInputTask::s_SendInputTaskControllerMap.constFind(origW);
+            if (it != SendInputTask::s_SendInputTaskControllerMap.cend()) {
+                tabBKeyUpSentAfterCrossQueueStale = it->task_keyup_sent;
+            }
+        }
+        CHECK(!tabBKeyUpSentAfterCrossQueueStale);
+        CHECK(QKeyMapper_Worker::s_Key2Mouse_Up.loadAcquire());
+        CHECK(sampleCycleMoves() == QList<QPoint>{QPoint(0, -10)});
+
+        // Release Tab B row 0 with epochB2 -> cleanly stops.
+        worker->emit_sendInputKeysSignal_Wrapper(0, keysUp, KEY_UP, origW, SENDMODE_NORMAL,
+            SENDVIRTUALKEY_STATE_NORMAL, &tabB, {}, epochB2);
+        CHECK(drainSendInput());
+        CHECK(!QKeyMapper_Worker::s_Key2Mouse_Up.loadAcquire());
+        CHECK(sampleCycleMoves().isEmpty());
+    }
+
+    // 2. Same-direction two rows W(Y=2) & Num8(Y=10): both release orders + single-row sequence cancellation.
+    {
+        QList<MAP_KEYDATA> rows{
+            makeRow(QStringLiteral("W"), {QString::fromLatin1(KEY2MOUSE_UP_STR)}, 0, 2),
+            makeRow(QStringLiteral("Num8"), {QString::fromLatin1(KEY2MOUSE_UP_STR)}, 0, 10),
+        };
+        const quint64 epoch = startTableOnWorker(rows, 3, 3);
+        QString origW = rows[0].Original_Key;
+        QString origNum8 = rows[1].Original_Key;
+        QStringList keysUp = rows[0].Mapping_Keys;
+
+        // Order A: press W(2) -> press Num8(10) -> release W first -> stays 10 -> release Num8 -> stops.
+        QkmNativeOutputProbe::reset();
+        worker->emit_sendInputKeysSignal_Wrapper(0, keysUp, KEY_DOWN, origW, SENDMODE_NORMAL,
+            SENDVIRTUALKEY_STATE_NORMAL, &rows, {}, epoch);
+        CHECK(drainSendInput());
+        CHECK(QkmNativeOutputProbe::sendInputDownCount(VK_KEY2MOUSE_UP) == 1);
+        CHECK(QkmNativeOutputProbe::sendInputUpCount(VK_KEY2MOUSE_UP) == 0);
+        CHECK(sampleCycleMoves() == QList<QPoint>{QPoint(0, -2)});
+
+        QkmNativeOutputProbe::reset();
+        worker->emit_sendInputKeysSignal_Wrapper(1, keysUp, KEY_DOWN, origNum8, SENDMODE_NORMAL,
+            SENDVIRTUALKEY_STATE_NORMAL, &rows, {}, epoch);
+        CHECK(drainSendInput());
+        CHECK(QkmNativeOutputProbe::sendInputDownCount(VK_KEY2MOUSE_UP) == 0); // 1->2 emits no duplicate native DOWN
+        CHECK(sampleCycleMoves() == QList<QPoint>{QPoint(0, -10)});
+
+        QkmNativeOutputProbe::reset();
+        worker->emit_sendInputKeysSignal_Wrapper(0, keysUp, KEY_UP, origW, SENDMODE_NORMAL,
+            SENDVIRTUALKEY_STATE_NORMAL, &rows, {}, epoch);
+        CHECK(drainSendInput());
+        CHECK(QkmNativeOutputProbe::sendInputUpCount(VK_KEY2MOUSE_UP) == 0);
+        CHECK(QKeyMapper_Worker::s_Key2Mouse_Up.loadAcquire());
+        CHECK(sampleCycleMoves() == QList<QPoint>{QPoint(0, -10)});
+
+        QkmNativeOutputProbe::reset();
+        worker->emit_sendInputKeysSignal_Wrapper(1, keysUp, KEY_UP, origNum8, SENDMODE_NORMAL,
+            SENDVIRTUALKEY_STATE_NORMAL, &rows, {}, epoch);
+        CHECK(drainSendInput());
+        CHECK(QkmNativeOutputProbe::sendInputUpCount(VK_KEY2MOUSE_UP) == 1);
+        CHECK(!QKeyMapper_Worker::s_Key2Mouse_Up.loadAcquire());
+        CHECK(sampleCycleMoves().isEmpty());
+
+        // Order B: press W(2) -> press Num8(10) -> release Num8 first -> restores 2 -> release W -> stops.
+        worker->emit_sendInputKeysSignal_Wrapper(0, keysUp, KEY_DOWN, origW, SENDMODE_NORMAL,
+            SENDVIRTUALKEY_STATE_NORMAL, &rows, {}, epoch);
+        worker->emit_sendInputKeysSignal_Wrapper(1, keysUp, KEY_DOWN, origNum8, SENDMODE_NORMAL,
+            SENDVIRTUALKEY_STATE_NORMAL, &rows, {}, epoch);
+        CHECK(drainSendInput());
+        CHECK(sampleCycleMoves() == QList<QPoint>{QPoint(0, -10)});
+
+        QkmNativeOutputProbe::reset();
+        worker->emit_sendInputKeysSignal_Wrapper(1, keysUp, KEY_UP, origNum8, SENDMODE_NORMAL,
+            SENDVIRTUALKEY_STATE_NORMAL, &rows, {}, epoch);
+        CHECK(drainSendInput());
+        CHECK(QkmNativeOutputProbe::sendInputUpCount(VK_KEY2MOUSE_UP) == 0);
+        CHECK(sampleCycleMoves() == QList<QPoint>{QPoint(0, -2)});
+
+        QkmNativeOutputProbe::reset();
+        worker->emit_sendInputKeysSignal_Wrapper(0, keysUp, KEY_UP, origW, SENDMODE_NORMAL,
+            SENDVIRTUALKEY_STATE_NORMAL, &rows, {}, epoch);
+        CHECK(drainSendInput());
+        CHECK(QkmNativeOutputProbe::sendInputUpCount(VK_KEY2MOUSE_UP) == 1);
+        CHECK(sampleCycleMoves().isEmpty());
+
+        // Sequence cancellation on row 1 (even though row 1 took 1->2 without native DOWN) must only release row 1,
+        // leaving row 0 moving at Y=2 until row 0 releases.
+        worker->emit_sendInputKeysSignal_Wrapper(0, keysUp, KEY_DOWN, origW, SENDMODE_NORMAL,
+            SENDVIRTUALKEY_STATE_NORMAL, &rows, {}, epoch);
+        CHECK(drainSendInput());
+        CHECK(sampleCycleMoves() == QList<QPoint>{QPoint(0, -2)});
+
+        QMetaObject::invokeMethod(worker, [&]() {
+            QSharedPointer<KeySequenceContext> seq = QSharedPointer<KeySequenceContext>::create();
+            seq->row = 1;
+            seq->source = &rows;
+            seq->key2MouseSessionEpoch = epoch;
+            SendInputTaskController seqCtrl = SendInputTask::s_GlobalSendInputTaskController;
+            seqCtrl.task_rowindex = 1;
+            seqCtrl.activeSequence = seq;
+            QkmNativeOutputProbe::reset();
+            worker->sendInputKeys(1, QStringList{QString::fromLatin1(KEY2MOUSE_UP_STR)}, KEY_DOWN,
+                QStringLiteral("Num8:KeySequence1"), SENDMODE_KEYSEQ_NORMAL, seqCtrl, &rows, 0, epoch);
+            CHECK(QkmNativeOutputProbe::sendInputDownCount(VK_KEY2MOUSE_UP) == 0);
+            CHECK(seq->heldKeys.contains(QString::fromLatin1(KEY2MOUSE_UP_STR)));
+            QkmNativeOutputProbe::reset();
+            worker->onKey2MouseCycleTimeout();
+            CHECK(QkmNativeOutputProbe::sendInputRelativeMouseMoves() == QList<QPoint>{QPoint(0, -10)});
+
+            // Cancel row 1 sequence -> only row 1 removed, row 0 continues at Y=2 with 0 native UPs!
+            QkmNativeOutputProbe::reset();
+            worker->cleanupInterruptedKeySequenceState(QStringLiteral("Num8"), 1, &rows, 0, seq);
+            CHECK(seq->heldKeys.isEmpty());
+            CHECK(QkmNativeOutputProbe::sendInputUpCount(VK_KEY2MOUSE_UP) == 0);
+            CHECK(QKeyMapper_Worker::s_Key2Mouse_Up.loadAcquire());
+            QkmNativeOutputProbe::reset();
+            worker->onKey2MouseCycleTimeout();
+            CHECK(QkmNativeOutputProbe::sendInputRelativeMouseMoves() == QList<QPoint>{QPoint(0, -2)});
+        }, Qt::BlockingQueuedConnection);
+
+        QkmNativeOutputProbe::reset();
+        worker->emit_sendInputKeysSignal_Wrapper(0, keysUp, KEY_UP, origW, SENDMODE_NORMAL,
+            SENDVIRTUALKEY_STATE_NORMAL, &rows, {}, epoch);
+        CHECK(drainSendInput());
+        CHECK(QkmNativeOutputProbe::sendInputUpCount(VK_KEY2MOUSE_UP) == 1);
+        CHECK(!QKeyMapper_Worker::s_Key2Mouse_Up.loadAcquire());
+    }
+
+    // 3. Cross-axis W(Y=2) + D(X=8), single-row diagonal (6,4), and single-axis inherit (9,0 -> 9, profileY=5).
+    {
+        QList<MAP_KEYDATA> rows{
+            makeRow(QStringLiteral("W"), {QString::fromLatin1(KEY2MOUSE_UP_STR)}, 0, 2),
+            makeRow(QStringLiteral("D"), {QString::fromLatin1(KEY2MOUSE_RIGHT_STR)}, 8, 0),
+            makeRow(QStringLiteral("E"), {QStringLiteral("Key2Mouse-Up+Key2Mouse-Right")}, 6, 4),
+            makeRow(QStringLiteral("R"), {QStringLiteral("Key2Mouse-Up+Key2Mouse-Right")}, 9, 0),
+        };
+        const quint64 epoch = startTableOnWorker(rows, 3, 5);
+
+        worker->emit_sendInputKeysSignal_Wrapper(0, rows[0].Mapping_Keys, KEY_DOWN, rows[0].Original_Key,
+            SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, &rows, {}, epoch);
+        worker->emit_sendInputKeysSignal_Wrapper(1, rows[1].Mapping_Keys, KEY_DOWN, rows[1].Original_Key,
+            SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, &rows, {}, epoch);
+        CHECK(drainSendInput());
+        CHECK(sampleCycleMoves() == QList<QPoint>{QPoint(8, -2)});
+        worker->emit_sendInputKeysSignal_Wrapper(0, rows[0].Mapping_Keys, KEY_UP, rows[0].Original_Key,
+            SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, &rows, {}, epoch);
+        worker->emit_sendInputKeysSignal_Wrapper(1, rows[1].Mapping_Keys, KEY_UP, rows[1].Original_Key,
+            SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, &rows, {}, epoch);
+        CHECK(drainSendInput());
+        CHECK(sampleCycleMoves().isEmpty());
+
+        worker->emit_sendInputKeysSignal_Wrapper(2, rows[2].Mapping_Keys, KEY_DOWN, rows[2].Original_Key,
+            SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, &rows, {}, epoch);
+        CHECK(drainSendInput());
+        CHECK(sampleCycleMoves() == QList<QPoint>{QPoint(6, -4)});
+        worker->emit_sendInputKeysSignal_Wrapper(2, rows[2].Mapping_Keys, KEY_UP, rows[2].Original_Key,
+            SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, &rows, {}, epoch);
+        CHECK(drainSendInput());
+
+        worker->emit_sendInputKeysSignal_Wrapper(3, rows[3].Mapping_Keys, KEY_DOWN, rows[3].Original_Key,
+            SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, &rows, {}, epoch);
+        CHECK(drainSendInput());
+        CHECK(sampleCycleMoves() == QList<QPoint>{QPoint(9, -5)});
+        worker->emit_sendInputKeysSignal_Wrapper(3, rows[3].Mapping_Keys, KEY_UP, rows[3].Original_Key,
+            SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, &rows, {}, epoch);
+        CHECK(drainSendInput());
+    }
+
+    // 4. Plain SendInput where Key2Mouse-* ONLY appears inside Macro(...) + false-match guard on macro name.
+    {
+        QKeyMapper::s_MappingMacroList.clear();
+        QKeyMapper::s_MappingMacroList.insert(QStringLiteral("MacroMoveUp"),
+            MappingMacroData{QString::fromLatin1(KEY2MOUSE_UP_STR), QString(), QString(), {}});
+        QKeyMapper::s_MappingMacroList.insert(QString::fromLatin1(KEY2MOUSE_RIGHT_STR),
+            MappingMacroData{QStringLiteral("A"), QString(), QString(), {}});
+
+        QList<MAP_KEYDATA> macroRows{
+            makeRow(QStringLiteral("F"), {QStringLiteral("Macro(MacroMoveUp)")}, 0, 11, SENDMAPPINGKEY_METHOD_SENDINPUT),
+            makeRow(QStringLiteral("G"), {QStringLiteral("Macro(Key2Mouse-Right)")}, 7, 7, SENDMAPPINGKEY_METHOD_SENDINPUT),
+        };
+        CHECK(QKeyMapper_Worker::rowSupportsMouseMoveSpeedOverride(macroRows[0]));
+        CHECK(!QKeyMapper_Worker::rowContainsKey2MouseDirection(macroRows[1]));
+        CHECK(!QKeyMapper_Worker::rowSupportsMouseMoveSpeedOverride(macroRows[1]));
+
+        const quint64 epoch = startTableOnWorker(macroRows, 3, 3);
+        CHECK(QKeyMapper_Worker::s_Key2Mouse_EnableState);
+        QkmNativeOutputProbe::reset();
+        worker->emit_sendInputKeysSignal_Wrapper(0, macroRows[0].Mapping_Keys, KEY_DOWN, macroRows[0].Original_Key,
+            SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, &macroRows, {}, epoch);
+        CHECK(drainSendInput());
+        CHECK(QkmNativeOutputProbe::sendInputDownCount(VK_KEY2MOUSE_UP) == 1);
+        CHECK(sampleCycleMoves() == QList<QPoint>{QPoint(0, -11)});
+
+        QkmNativeOutputProbe::reset();
+        worker->emit_sendInputKeysSignal_Wrapper(0, macroRows[0].Mapping_Keys, KEY_UP, macroRows[0].Original_Key,
+            SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, &macroRows, {}, epoch);
+        CHECK(drainSendInput());
+        CHECK(QkmNativeOutputProbe::sendInputUpCount(VK_KEY2MOUSE_UP) == 1);
+        CHECK(sampleCycleMoves().isEmpty());
+    }
+
+    // 5. Joy2Mouse independent LS/RS speeds, @0/@1, preserved wildcard-first selection, 0=profile, Disabled skipped.
+    {
+        // (a) Independent LS(2,4) & RS(12,16) overrides under profile (6,8).
+        QList<MAP_KEYDATA> joyRows{
+            makeRow(QString::fromLatin1(JOY_LS2MOUSE_STR), {QString::fromLatin1(JOY_LS2MOUSE_STR)}, 2, 4),
+            makeRow(QString::fromLatin1(JOY_RS2MOUSE_STR), {QString::fromLatin1(JOY_RS2MOUSE_STR)}, 12, 16),
+        };
+        CHECK(QKeyMapper_Worker::rowSupportsMouseMoveSpeedOverride(joyRows[0]));
+        CHECK(QKeyMapper_Worker::rowSupportsMouseMoveSpeedOverride(joyRows[1]));
+        startTableOnWorker(joyRows, 6, 8);
+        QMetaObject::invokeMethod(worker, [&]() {
+            Joystick_AxisState axis{};
+            axis.left_x = 1.0;
+            axis.left_y = -1.0;
+            axis.right_x = 0.0;
+            axis.right_y = 0.0;
+            QKeyMapper_Worker::s_JoyAxisStateMap[INITIAL_PLAYER_INDEX] = axis;
+            QkmNativeOutputProbe::reset();
+            worker->onKey2MouseCycleTimeout();
+            const QList<QPoint> lsOnly = QkmNativeOutputProbe::sendInputRelativeMouseMoves();
+            CHECK(lsOnly.size() == 1 && lsOnly.first() == QPoint(2, -4));
+
+            axis.left_x = 0.0;
+            axis.left_y = 0.0;
+            axis.right_x = 1.0;
+            axis.right_y = 1.0;
+            QKeyMapper_Worker::s_JoyAxisStateMap[INITIAL_PLAYER_INDEX] = axis;
+            QkmNativeOutputProbe::reset();
+            worker->onKey2MouseCycleTimeout();
+            const QList<QPoint> rsOnly = QkmNativeOutputProbe::sendInputRelativeMouseMoves();
+            CHECK(rsOnly.size() == 1 && rsOnly.first() == QPoint(12, 16));
+        }, Qt::BlockingQueuedConnection);
+
+        // (b) Preserved wildcard-first selection: wildcard LS + @0 RS -> wildcard slot wins, @0 RS does NOT activate.
+        QList<MAP_KEYDATA> wildcardAndP0{
+            makeRow(QString::fromLatin1(JOY_LS2MOUSE_STR), {QString::fromLatin1(JOY_LS2MOUSE_STR)}, 4, 4),
+            makeRow(QStringLiteral("Joy-RS2Mouse@0"), {QString::fromLatin1(JOY_RS2MOUSE_STR)}, 15, 15),
+        };
+        startTableOnWorker(wildcardAndP0, 6, 8);
+        QMetaObject::invokeMethod(worker, [&]() {
+            Joystick_AxisState wildAxis{};
+            wildAxis.right_x = 1.0; // Only RS deflected on wildcard slot, which only has JOY2MOUSE_LEFT enabled.
+            Joystick_AxisState p0Axis{};
+            p0Axis.right_x = 1.0;
+            QKeyMapper_Worker::s_LastJoyAxisPlayerIndex = 0;
+            QKeyMapper_Worker::s_JoyAxisStateMap[INITIAL_PLAYER_INDEX] = wildAxis;
+            QKeyMapper_Worker::s_JoyAxisStateMap[0] = p0Axis;
+            QkmNativeOutputProbe::reset();
+            worker->onKey2MouseCycleTimeout();
+            CHECK(QkmNativeOutputProbe::sendInputRelativeMouseMoves().isEmpty());
+        }, Qt::BlockingQueuedConnection);
+
+        // (c) Explicit players @0 vs @1 + Disabled row skipped.
+        MAP_KEYDATA disabledP0 = makeRow(QStringLiteral("Joy-LS2Mouse@0"), {QString::fromLatin1(JOY_LS2MOUSE_STR)}, 99, 99);
+        disabledP0.Disabled = true;
+        QList<MAP_KEYDATA> multiPlayer{
+            disabledP0,
+            makeRow(QStringLiteral("Joy-LS2Mouse@0"), {QString::fromLatin1(JOY_LS2MOUSE_STR)}, 5, 0),
+            makeRow(QStringLiteral("Joy-LS2Mouse@1"), {QString::fromLatin1(JOY_LS2MOUSE_STR)}, 14, 15),
+        };
+        startTableOnWorker(multiPlayer, 6, 8);
+        QMetaObject::invokeMethod(worker, [&]() {
+            Joystick_AxisState axis{};
+            axis.left_x = 1.0;
+            axis.left_y = 1.0;
+            QKeyMapper_Worker::s_JoyAxisStateMap[0] = axis;
+            QKeyMapper_Worker::s_JoyAxisStateMap[1] = axis;
+
+            QKeyMapper_Worker::s_LastJoyAxisPlayerIndex = 0;
+            QkmNativeOutputProbe::reset();
+            worker->onKey2MouseCycleTimeout();
+            CHECK(QkmNativeOutputProbe::sendInputRelativeMouseMoves() == QList<QPoint>{QPoint(5, 8)});
+
+            QKeyMapper_Worker::s_LastJoyAxisPlayerIndex = 1;
+            QkmNativeOutputProbe::reset();
+            worker->onKey2MouseCycleTimeout();
+            CHECK(QkmNativeOutputProbe::sendInputRelativeMouseMoves() == QList<QPoint>{QPoint(14, 15)});
+        }, Qt::BlockingQueuedConnection);
+
+        // (d) Old config with (0, 0) override matches profile speed (6, 8) identically.
+        QList<MAP_KEYDATA> inheritRows{
+            makeRow(QString::fromLatin1(JOY_LS2MOUSE_STR), {QString::fromLatin1(JOY_LS2MOUSE_STR)}, 0, 0),
+        };
+        startTableOnWorker(inheritRows, 6, 8);
+        QMetaObject::invokeMethod(worker, [&]() {
+            Joystick_AxisState axis{};
+            axis.left_x = 1.0;
+            axis.left_y = -1.0;
+            QKeyMapper_Worker::s_JoyAxisStateMap[INITIAL_PLAYER_INDEX] = axis;
+            QkmNativeOutputProbe::reset();
+            worker->onKey2MouseCycleTimeout();
+            CHECK(QkmNativeOutputProbe::sendInputRelativeMouseMoves() == QList<QPoint>{QPoint(6, -8)});
+        }, Qt::BlockingQueuedConnection);
+    }
+
+    // Restore worker & global state cleanly.
+    QMetaObject::invokeMethod(worker, [&]() {
+        SendInputTask::clearSendInputTaskControllerMap();
+        {
+            QMutexLocker lock(&QKeyMapper_Worker::s_PressedMappingKeysMapMutex);
+            QKeyMapper_Worker::pressedMappingKeysMap.clear();
+        }
+        QKeyMapper_Worker::clearPressedVirtualKeysList();
+        QKeyMapper_Worker::advanceKey2MouseSessionEpoch(true);
+        QKeyMapper_Worker::s_Key2Mouse_EnableState = false;
+        QKeyMapper_Worker::s_Joy2Mouse_EnableStateMap.clear();
+        QKeyMapper_Worker::s_JoyAxisStateMap.clear();
+        QKeyMapper_Worker::s_AtomicHookProcState.storeRelease(prevHookState);
+        QKeyMapper::KeyMappingDataList = prevList;
+        worker->moveToThread(mainThread);
+    }, Qt::BlockingQueuedConnection);
+
+    workerThread.quit();
+    workerThread.wait();
+
+    QKeyMapper::s_MappingMacroList = prevMacros;
+    worker->updateGamepadRuntimeConfig(prevCfg);
+    QKeyMapper::setSameTitleWindowSyncSnapshot(false, QList<HWND>());
+    QkmNativeOutputProbe::reset();
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -3194,6 +3688,7 @@ int main(int argc, char *argv[])
     testKey2MouseAndJoy2MouseCoexistence();
     testKey2MouseWorkerThreadConcurrencyAndStopRestart();
     testSetWorkerKeyHookSeamlessSwitchStopsCycleTimer();
+    testKey2MouseAndJoy2MouseItemSpeedOverride();
 
     // Shut down worker input tasks while QApplication is still alive (mirrors main.cpp).
     QKeyMapper_Worker *worker = QKeyMapper_Worker::getInstance();

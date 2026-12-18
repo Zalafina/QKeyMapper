@@ -10200,6 +10200,8 @@ constexpr char FLOATINGBUTTON_STYLE_KEY_LOCKED_OPACITY[] = "lo";
     X(KEYMAPDATA_BURSTRELEASE_TIME, BurstReleaseTime) \
     X(KEYMAPDATA_SENDMAPPINGKEYMETHOD, SendMappingKeyMethod) \
     X(KEYMAPDATA_FIXEDVKEYCODE, FixedVKeyCode) \
+    X(KEYMAPDATA_KEY2MOUSE_XSPEED, Key2Mouse_XSpeed) \
+    X(KEYMAPDATA_KEY2MOUSE_YSPEED, Key2Mouse_YSpeed) \
     X(KEYMAPDATA_SENDTIMING, SendTiming) \
     X(KEYMAPDATA_PASTETEXTMODE, PasteTextMode) \
     X(KEYMAPDATA_REPEATMODE, RepeatMode) \
@@ -10491,6 +10493,11 @@ QKeyMapper::MappingCodeApplyResult parseAndApplyMappingCode(const QString &mappi
 #define PARSE_MAPPINGCODE_INT_FIELD(keyConst, field) \
         if (key == QString::fromLatin1(keyConst)) { \
             if (!parseMappingCodeIntegerValue(value, integerValue)) { \
+                result.errorMessage = QKeyMapper::tr("Invalid integer value for mapping code field %1: %2").arg(key, value); \
+                return result; \
+            } \
+            if ((key == QLatin1String(KEYMAPDATA_KEY2MOUSE_XSPEED) || key == QLatin1String(KEYMAPDATA_KEY2MOUSE_YSPEED)) \
+                && (integerValue < MOUSE_SPEED_INHERIT || integerValue > MOUSE_SPEED_MAX)) { \
                 result.errorMessage = QKeyMapper::tr("Invalid integer value for mapping code field %1: %2").arg(key, value); \
                 return result; \
             } \
@@ -13175,12 +13182,20 @@ int QKeyMapper::getBurstReleaseTime()
 
 int QKeyMapper::getJoystick2MouseSpeedX()
 {
-    return getInstance()->m_MappingAdvancedDialog->getMouseXSpeed();
+    QKeyMapper *instance = getInstance();
+    if (instance == Q_NULLPTR || instance->m_MappingAdvancedDialog == Q_NULLPTR) {
+        return MOUSE_SPEED_DEFAULT;
+    }
+    return instance->m_MappingAdvancedDialog->getMouseXSpeed();
 }
 
 int QKeyMapper::getJoystick2MouseSpeedY()
 {
-    return getInstance()->m_MappingAdvancedDialog->getMouseYSpeed();
+    QKeyMapper *instance = getInstance();
+    if (instance == Q_NULLPTR || instance->m_MappingAdvancedDialog == Q_NULLPTR) {
+        return MOUSE_SPEED_DEFAULT;
+    }
+    return instance->m_MappingAdvancedDialog->getMouseYSpeed();
 }
 
 int QKeyMapper::getMouseMovePollingInterval()
@@ -13750,6 +13765,8 @@ static OrderedMap<QString, QVariant> collectMappingTableExportValues(const QList
     QStringList disablefnkeyswitchList;
     QStringList sendmappingkeymethodList;
     QStringList fixedvkeycodeList;
+    QStringList key2mouse_xspeedList;
+    QStringList key2mouse_yspeedList;
     QStringList checkcombkeyorderList;
     QStringList unbreakableList;
     QStringList passthroughList;
@@ -13897,6 +13914,18 @@ static OrderedMap<QString, QVariant> collectMappingTableExportValues(const QList
         }
         else {
             fixedvkeycodeList.append(QString::number(FIXED_VIRTUAL_KEY_CODE_NONE, 16));
+        }
+        if (MOUSE_SPEED_MIN <= keymapdata.Key2Mouse_XSpeed && keymapdata.Key2Mouse_XSpeed <= MOUSE_SPEED_MAX) {
+            key2mouse_xspeedList.append(QString::number(keymapdata.Key2Mouse_XSpeed));
+        }
+        else {
+            key2mouse_xspeedList.append(QString::number(MOUSE_SPEED_INHERIT));
+        }
+        if (MOUSE_SPEED_MIN <= keymapdata.Key2Mouse_YSpeed && keymapdata.Key2Mouse_YSpeed <= MOUSE_SPEED_MAX) {
+            key2mouse_yspeedList.append(QString::number(keymapdata.Key2Mouse_YSpeed));
+        }
+        else {
+            key2mouse_yspeedList.append(QString::number(MOUSE_SPEED_INHERIT));
         }
         if (true == keymapdata.CheckCombKeyOrder) {
             checkcombkeyorderList.append("ON");
@@ -14199,6 +14228,8 @@ static OrderedMap<QString, QVariant> collectMappingTableExportValues(const QList
     values.insert(QLatin1String(KEYMAPDATA_DISABLEFNKEYSWITCH), disablefnkeyswitchList);
     values.insert(QLatin1String(KEYMAPDATA_SENDMAPPINGKEYMETHOD), sendmappingkeymethodList);
     values.insert(QLatin1String(KEYMAPDATA_FIXEDVKEYCODE), fixedvkeycodeList);
+    values.insert(QLatin1String(KEYMAPDATA_KEY2MOUSE_XSPEED), key2mouse_xspeedList);
+    values.insert(QLatin1String(KEYMAPDATA_KEY2MOUSE_YSPEED), key2mouse_yspeedList);
     values.insert(QLatin1String(KEYMAPDATA_CHECKCOMBKEYORDER), checkcombkeyorderList);
     values.insert(QLatin1String(KEYMAPDATA_UNBREAKABLE), unbreakableList);
     values.insert(QLatin1String(KEYMAPDATA_PASSTHROUGH), passthroughList);
@@ -14322,6 +14353,8 @@ static MappingTableImportRows decodeMappingTableRows(const QVariantMap &keyMappi
     QStringList disablefnkeyswitchStringList;
     QStringList sendmappingkeymethodStringList;
     QStringList fixedvkeycodeStringList;
+    QStringList key2mouse_xspeedStringList;
+    QStringList key2mouse_yspeedStringList;
     QStringList checkcombkeyorderStringList;
     QStringList unbreakableStringList;
     QStringList passthroughStringList;
@@ -14393,6 +14426,8 @@ static MappingTableImportRows decodeMappingTableRows(const QVariantMap &keyMappi
     QList<bool> disablefnkeyswitchList;
     QList<int> sendmappingkeymethodList;
     QList<int> fixedvkeycodeList;
+    QList<int> key2mouse_xspeedList;
+    QList<int> key2mouse_yspeedList;
     QList<bool> checkcombkeyorderList;
     QList<bool> unbreakableList;
     QList<bool> passthroughList;
@@ -14554,6 +14589,8 @@ static MappingTableImportRows decodeMappingTableRows(const QVariantMap &keyMappi
         disablefnkeyswitchStringList = stringListAllOFF;
         sendmappingkeymethodStringList = stringListAllZERO;
         fixedvkeycodeStringList = fixedvkeycodeStringListDefault;
+        key2mouse_xspeedStringList = stringListAllZERO;
+        key2mouse_yspeedStringList = stringListAllZERO;
         checkcombkeyorderStringList = stringListAllON;
         unbreakableStringList = stringListAllOFF;
         passthroughStringList = stringListAllOFF;
@@ -14676,6 +14713,12 @@ static MappingTableImportRows decodeMappingTableRows(const QVariantMap &keyMappi
         }
         if (true == keyMappingDataFile.contains(KEYMAPDATA_FIXEDVKEYCODE)) {
             fixedvkeycodeStringList = keyMappingDataFile.value(KEYMAPDATA_FIXEDVKEYCODE).toStringList();
+        }
+        if (true == keyMappingDataFile.contains(KEYMAPDATA_KEY2MOUSE_XSPEED)) {
+            key2mouse_xspeedStringList = keyMappingDataFile.value(KEYMAPDATA_KEY2MOUSE_XSPEED).toStringList();
+        }
+        if (true == keyMappingDataFile.contains(KEYMAPDATA_KEY2MOUSE_YSPEED)) {
+            key2mouse_yspeedStringList = keyMappingDataFile.value(KEYMAPDATA_KEY2MOUSE_YSPEED).toStringList();
         }
         if (true == keyMappingDataFile.contains(KEYMAPDATA_CHECKCOMBKEYORDER)) {
             checkcombkeyorderStringList = keyMappingDataFile.value(KEYMAPDATA_CHECKCOMBKEYORDER).toStringList();
@@ -14971,6 +15014,23 @@ static MappingTableImportRows decodeMappingTableRows(const QVariantMap &keyMappi
                     fixedvkeycode = FIXED_VIRTUAL_KEY_CODE_NONE;
                 }
                 fixedvkeycodeList.append(fixedvkeycode);
+            }
+
+            for (int i = 0; i < original_keys.size(); i++) {
+                const QString &xspeedStr = (i < key2mouse_xspeedStringList.size()) ? key2mouse_xspeedStringList.at(i) : QString::number(MOUSE_SPEED_INHERIT);
+                bool ok;
+                int xspeed = xspeedStr.toInt(&ok);
+                if (!ok || xspeed < MOUSE_SPEED_MIN || xspeed > MOUSE_SPEED_MAX) {
+                    xspeed = MOUSE_SPEED_INHERIT;
+                }
+                key2mouse_xspeedList.append(xspeed);
+
+                const QString &yspeedStr = (i < key2mouse_yspeedStringList.size()) ? key2mouse_yspeedStringList.at(i) : QString::number(MOUSE_SPEED_INHERIT);
+                int yspeed = yspeedStr.toInt(&ok);
+                if (!ok || yspeed < MOUSE_SPEED_MIN || yspeed > MOUSE_SPEED_MAX) {
+                    yspeed = MOUSE_SPEED_INHERIT;
+                }
+                key2mouse_yspeedList.append(yspeed);
             }
 
             for (int i = 0; i < original_keys.size(); i++) {
@@ -15524,6 +15584,8 @@ static MappingTableImportRows decodeMappingTableRows(const QVariantMap &keyMappi
                                                       ));
 
                     MAP_KEYDATA &loadedData = loadkeymapdata.last();
+                    loadedData.Key2Mouse_XSpeed = key2mouse_xspeedList.at(loadindex);
+                    loadedData.Key2Mouse_YSpeed = key2mouse_yspeedList.at(loadindex);
                     loadedData.FloatingButton_Enable = floatingbutton_enableList.at(loadindex);
                     loadedData.FloatingButton_Label = floatingbutton_labelList.at(loadindex);
                     loadedData.FloatingButton_ButtonColor = floatingbutton_buttoncolorList.at(loadindex);
@@ -19213,23 +19275,30 @@ bool QKeyMapper::setMappingSourceRowInputOptions(int tabIndex, int row, std::opt
 }
 
 static void updateMappingRowAdvancedOptions(MAP_KEYDATA &row, std::optional<int> fixedVKeyCode,
-                                            std::optional<int> pasteTextMode, std::optional<bool> disableFnKeySwitch)
+                                            std::optional<int> pasteTextMode, std::optional<bool> disableFnKeySwitch,
+                                            std::optional<int> key2MouseXSpeed = std::nullopt,
+                                            std::optional<int> key2MouseYSpeed = std::nullopt)
 {
     row.FixedVKeyCode = fixedVKeyCode.value_or(row.FixedVKeyCode);
     row.PasteTextMode = pasteTextMode.value_or(row.PasteTextMode);
     row.DisableFnKeySwitch = disableFnKeySwitch.value_or(row.DisableFnKeySwitch);
+    row.Key2Mouse_XSpeed = key2MouseXSpeed.value_or(row.Key2Mouse_XSpeed);
+    row.Key2Mouse_YSpeed = key2MouseYSpeed.value_or(row.Key2Mouse_YSpeed);
 }
 
 bool QKeyMapper::setMappingSourceRowAdvancedOptions(int row, std::optional<int> fixedVKeyCode,
-                                                   std::optional<int> pasteTextMode, std::optional<bool> disableFnKeySwitch)
+                                                   std::optional<int> pasteTextMode, std::optional<bool> disableFnKeySwitch,
+                                                   std::optional<int> key2MouseXSpeed, std::optional<int> key2MouseYSpeed)
 {
     if (!KeyMappingDataList || row < 0 || row >= KeyMappingDataList->size()
         || (fixedVKeyCode && (*fixedVKeyCode < FIXED_VIRTUAL_KEY_CODE_MIN || *fixedVKeyCode > FIXED_VIRTUAL_KEY_CODE_MAX))
-        || (pasteTextMode && *pasteTextMode != PASTETEXT_MODE_SHIFTINSERT && *pasteTextMode != PASTETEXT_MODE_CTRLV)) return false;
+        || (pasteTextMode && *pasteTextMode != PASTETEXT_MODE_SHIFTINSERT && *pasteTextMode != PASTETEXT_MODE_CTRLV)
+        || (key2MouseXSpeed && (*key2MouseXSpeed < MOUSE_SPEED_INHERIT || *key2MouseXSpeed > MOUSE_SPEED_MAX))
+        || (key2MouseYSpeed && (*key2MouseYSpeed < MOUSE_SPEED_INHERIT || *key2MouseYSpeed > MOUSE_SPEED_MAX))) return false;
 
     auto &data = (*KeyMappingDataList)[row];
     auto candidate = data;
-    updateMappingRowAdvancedOptions(candidate, fixedVKeyCode, pasteTextMode, disableFnKeySwitch);
+    updateMappingRowAdvancedOptions(candidate, fixedVKeyCode, pasteTextMode, disableFnKeySwitch, key2MouseXSpeed, key2MouseYSpeed);
     if (candidate == data) return false;
     data = candidate;
     ++m_AutomationSourceEpoch;
@@ -23958,6 +24027,8 @@ OrderedMap<QString, QVariant> QKeyMapper::collectMappingTableSaveValues(bool pro
     QString disablefnkeyswitchList_forsave;
     QString sendmappingkeymethodList_forsave;
     QString fixedvkeycodeList_forsave;
+    QString key2mouse_xspeedList_forsave;
+    QString key2mouse_yspeedList_forsave;
     QString checkcombkeyorderList_forsave;
     QString unbreakableList_forsave;
     QString passthroughList_forsave;
@@ -24094,6 +24165,8 @@ OrderedMap<QString, QVariant> QKeyMapper::collectMappingTableSaveValues(bool pro
             disablefnkeyswitchList_forsave.append(SEPARATOR_KEYMAPDATA_LEVEL2);
             sendmappingkeymethodList_forsave.append(SEPARATOR_KEYMAPDATA_LEVEL2);
             fixedvkeycodeList_forsave.append(SEPARATOR_KEYMAPDATA_LEVEL2);
+            key2mouse_xspeedList_forsave.append(SEPARATOR_KEYMAPDATA_LEVEL2);
+            key2mouse_yspeedList_forsave.append(SEPARATOR_KEYMAPDATA_LEVEL2);
             checkcombkeyorderList_forsave.append(SEPARATOR_KEYMAPDATA_LEVEL2);
             unbreakableList_forsave.append(SEPARATOR_KEYMAPDATA_LEVEL2);
             passthroughList_forsave.append(SEPARATOR_KEYMAPDATA_LEVEL2);
@@ -24169,6 +24242,8 @@ OrderedMap<QString, QVariant> QKeyMapper::collectMappingTableSaveValues(bool pro
         QStringList disablefnkeyswitchList;
         QStringList sendmappingkeymethodList;
         QStringList fixedvkeycodeList;
+        QStringList key2mouse_xspeedList;
+        QStringList key2mouse_yspeedList;
         QStringList checkcombkeyorderList;
         QStringList unbreakableList;
         QStringList passthroughList;
@@ -24328,6 +24403,18 @@ OrderedMap<QString, QVariant> QKeyMapper::collectMappingTableSaveValues(bool pro
                 }
                 else {
                     fixedvkeycodeList.append(QString::number(FIXED_VIRTUAL_KEY_CODE_NONE, 16));
+                }
+                if (MOUSE_SPEED_MIN <= keymapdata.Key2Mouse_XSpeed && keymapdata.Key2Mouse_XSpeed <= MOUSE_SPEED_MAX) {
+                    key2mouse_xspeedList.append(QString::number(keymapdata.Key2Mouse_XSpeed));
+                }
+                else {
+                    key2mouse_xspeedList.append(QString::number(MOUSE_SPEED_INHERIT));
+                }
+                if (MOUSE_SPEED_MIN <= keymapdata.Key2Mouse_YSpeed && keymapdata.Key2Mouse_YSpeed <= MOUSE_SPEED_MAX) {
+                    key2mouse_yspeedList.append(QString::number(keymapdata.Key2Mouse_YSpeed));
+                }
+                else {
+                    key2mouse_yspeedList.append(QString::number(MOUSE_SPEED_INHERIT));
                 }
                 if (true == keymapdata.CheckCombKeyOrder) {
                     checkcombkeyorderList.append("ON");
@@ -24623,6 +24710,8 @@ OrderedMap<QString, QVariant> QKeyMapper::collectMappingTableSaveValues(bool pro
         QString disablefnkeyswitchList_str = disablefnkeyswitchList.join(SEPARATOR_KEYMAPDATA_LEVEL1);
         QString sendmappingkeymethodList_str = sendmappingkeymethodList.join(SEPARATOR_KEYMAPDATA_LEVEL1);
         QString fixedvkeycodeList_str = fixedvkeycodeList.join(SEPARATOR_KEYMAPDATA_LEVEL1);
+        QString key2mouse_xspeedList_str = key2mouse_xspeedList.join(SEPARATOR_KEYMAPDATA_LEVEL1);
+        QString key2mouse_yspeedList_str = key2mouse_yspeedList.join(SEPARATOR_KEYMAPDATA_LEVEL1);
         QString checkcombkeyorderList_str = checkcombkeyorderList.join(SEPARATOR_KEYMAPDATA_LEVEL1);
         QString unbreakableList_str = unbreakableList.join(SEPARATOR_KEYMAPDATA_LEVEL1);
         QString passthroughList_str = passthroughList.join(SEPARATOR_KEYMAPDATA_LEVEL1);
@@ -24698,6 +24787,8 @@ OrderedMap<QString, QVariant> QKeyMapper::collectMappingTableSaveValues(bool pro
         disablefnkeyswitchList_forsave.append(disablefnkeyswitchList_str);
         sendmappingkeymethodList_forsave.append(sendmappingkeymethodList_str);
         fixedvkeycodeList_forsave.append(fixedvkeycodeList_str);
+        key2mouse_xspeedList_forsave.append(key2mouse_xspeedList_str);
+        key2mouse_yspeedList_forsave.append(key2mouse_yspeedList_str);
         checkcombkeyorderList_forsave.append(checkcombkeyorderList_str);
         unbreakableList_forsave.append(unbreakableList_str);
         passthroughList_forsave.append(passthroughList_str);
@@ -24797,6 +24888,8 @@ OrderedMap<QString, QVariant> QKeyMapper::collectMappingTableSaveValues(bool pro
     values.insert(QString::fromLatin1(KEYMAPDATA_DISABLEFNKEYSWITCH), disablefnkeyswitchList_forsave);
     values.insert(QString::fromLatin1(KEYMAPDATA_SENDMAPPINGKEYMETHOD), sendmappingkeymethodList_forsave);
     values.insert(QString::fromLatin1(KEYMAPDATA_FIXEDVKEYCODE), fixedvkeycodeList_forsave);
+    values.insert(QString::fromLatin1(KEYMAPDATA_KEY2MOUSE_XSPEED), key2mouse_xspeedList_forsave);
+    values.insert(QString::fromLatin1(KEYMAPDATA_KEY2MOUSE_YSPEED), key2mouse_yspeedList_forsave);
     values.insert(QString::fromLatin1(KEYMAPDATA_CHECKCOMBKEYORDER), checkcombkeyorderList_forsave);
     values.insert(QString::fromLatin1(KEYMAPDATA_UNBREAKABLE), unbreakableList_forsave);
     values.insert(QString::fromLatin1(KEYMAPDATA_PASSTHROUGH), passthroughList_forsave);
@@ -24963,6 +25056,8 @@ QVariantList QKeyMapper::serializeCommonMappingData(const QList<MAP_KEYDATA> &da
             m[KEYMAPDATA_DISABLEFNKEYSWITCH] = d.DisableFnKeySwitch;
             m[KEYMAPDATA_SENDMAPPINGKEYMETHOD] = d.SendMappingKeyMethod;
             m[KEYMAPDATA_FIXEDVKEYCODE] = d.FixedVKeyCode;
+            m[KEYMAPDATA_KEY2MOUSE_XSPEED] = (MOUSE_SPEED_MIN <= d.Key2Mouse_XSpeed && d.Key2Mouse_XSpeed <= MOUSE_SPEED_MAX) ? d.Key2Mouse_XSpeed : MOUSE_SPEED_INHERIT;
+            m[KEYMAPDATA_KEY2MOUSE_YSPEED] = (MOUSE_SPEED_MIN <= d.Key2Mouse_YSpeed && d.Key2Mouse_YSpeed <= MOUSE_SPEED_MAX) ? d.Key2Mouse_YSpeed : MOUSE_SPEED_INHERIT;
             m[KEYMAPDATA_CHECKCOMBKEYORDER] = d.CheckCombKeyOrder;
             m[KEYMAPDATA_UNBREAKABLE] = d.Unbreakable;
             m[KEYMAPDATA_PASSTHROUGH] = d.PassThrough;
@@ -28076,6 +28171,8 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
         QString disablefnkeyswitchData_loaded;
         QString sendmappingkeymethodData_loaded;
         QString fixedvkeycodeData_loaded;
+        QString key2mouse_xspeedData_loaded;
+        QString key2mouse_yspeedData_loaded;
         QString checkcombkeyorderData_loaded;
         QString unbreakableData_loaded;
         QString passthroughData_loaded;
@@ -28150,6 +28247,8 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
         QStringList disableoriginalkeyunlockData_split;
         QStringList disablefnkeyswitchData_split;
         QStringList fixedvkeycodeData_split;
+        QStringList key2mouse_xspeedData_split;
+        QStringList key2mouse_yspeedData_split;
         QStringList sendmappingkeymethodData_split;
         QStringList checkcombkeyorderData_split;
         QStringList unbreakableData_split;
@@ -28460,6 +28559,14 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
                 fixedvkeycodeData_loaded = settingFile.value(settingSelectStr+KEYMAPDATA_FIXEDVKEYCODE).toString();
                 fixedvkeycodeData_split = fixedvkeycodeData_loaded.split(SEPARATOR_KEYMAPDATA_LEVEL2);
             }
+            if (true == settingFile.contains(settingSelectStr+KEYMAPDATA_KEY2MOUSE_XSPEED)) {
+                key2mouse_xspeedData_loaded = settingFile.value(settingSelectStr+KEYMAPDATA_KEY2MOUSE_XSPEED).toString();
+                key2mouse_xspeedData_split = key2mouse_xspeedData_loaded.split(SEPARATOR_KEYMAPDATA_LEVEL2);
+            }
+            if (true == settingFile.contains(settingSelectStr+KEYMAPDATA_KEY2MOUSE_YSPEED)) {
+                key2mouse_yspeedData_loaded = settingFile.value(settingSelectStr+KEYMAPDATA_KEY2MOUSE_YSPEED).toString();
+                key2mouse_yspeedData_split = key2mouse_yspeedData_loaded.split(SEPARATOR_KEYMAPDATA_LEVEL2);
+            }
             if (true == settingFile.contains(settingSelectStr+KEYMAPDATA_CHECKCOMBKEYORDER)) {
                 checkcombkeyorderData_loaded = settingFile.value(settingSelectStr+KEYMAPDATA_CHECKCOMBKEYORDER).toString();
                 checkcombkeyorderData_split = checkcombkeyorderData_loaded.split(SEPARATOR_KEYMAPDATA_LEVEL2);
@@ -28758,6 +28865,8 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
                     QStringList disablefnkeyswitchStringList;
                     QStringList sendmappingkeymethodStringList;
                     QStringList fixedvkeycodeStringList;
+                    QStringList key2mouse_xspeedStringList;
+                    QStringList key2mouse_yspeedStringList;
                     QStringList checkcombkeyorderStringList;
                     QStringList unbreakableStringList;
                     QStringList passthroughStringList;
@@ -28828,6 +28937,8 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
                     QList<bool> disablefnkeyswitchList;
                     QList<int> sendmappingkeymethodList;
                     QList<int> fixedvkeycodeList;
+                    QList<int> key2mouse_xspeedList;
+                    QList<int> key2mouse_yspeedList;
                     QList<bool> checkcombkeyorderList;
                     QList<bool> unbreakableList;
                     QList<bool> passthroughList;
@@ -28984,6 +29095,8 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
                     disablefnkeyswitchStringList = stringListAllOFF;
                     sendmappingkeymethodStringList = stringListAllZERO;
                     fixedvkeycodeStringList = fixedvkeycodeStringListDefault;
+                    key2mouse_xspeedStringList = stringListAllZERO;
+                    key2mouse_yspeedStringList = stringListAllZERO;
                     checkcombkeyorderStringList = stringListAllON;
                     unbreakableStringList   = stringListAllOFF;
                     passthroughStringList   = stringListAllOFF;
@@ -29092,6 +29205,12 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
                     }
                     if (fixedvkeycodeData_split.size() == table_count) {
                         fixedvkeycodeStringList = fixedvkeycodeData_split.at(index).split(SEPARATOR_KEYMAPDATA_LEVEL1);
+                    }
+                    if (key2mouse_xspeedData_split.size() == table_count) {
+                        key2mouse_xspeedStringList = key2mouse_xspeedData_split.at(index).split(SEPARATOR_KEYMAPDATA_LEVEL1);
+                    }
+                    if (key2mouse_yspeedData_split.size() == table_count) {
+                        key2mouse_yspeedStringList = key2mouse_yspeedData_split.at(index).split(SEPARATOR_KEYMAPDATA_LEVEL1);
                     }
                     if (checkcombkeyorderData_split.size() == table_count) {
                         checkcombkeyorderStringList = checkcombkeyorderData_split.at(index).split(SEPARATOR_KEYMAPDATA_LEVEL1);
@@ -29377,6 +29496,23 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
                                 fixedvkeycode = FIXED_VIRTUAL_KEY_CODE_NONE;
                             }
                             fixedvkeycodeList.append(fixedvkeycode);
+                        }
+
+                        for (int i = 0; i < original_keys.size(); i++) {
+                            const QString &xspeedStr = (i < key2mouse_xspeedStringList.size()) ? key2mouse_xspeedStringList.at(i) : QString::number(MOUSE_SPEED_INHERIT);
+                            bool ok;
+                            int xspeed = xspeedStr.toInt(&ok);
+                            if (!ok || xspeed < MOUSE_SPEED_MIN || xspeed > MOUSE_SPEED_MAX) {
+                                xspeed = MOUSE_SPEED_INHERIT;
+                            }
+                            key2mouse_xspeedList.append(xspeed);
+
+                            const QString &yspeedStr = (i < key2mouse_yspeedStringList.size()) ? key2mouse_yspeedStringList.at(i) : QString::number(MOUSE_SPEED_INHERIT);
+                            int yspeed = yspeedStr.toInt(&ok);
+                            if (!ok || yspeed < MOUSE_SPEED_MIN || yspeed > MOUSE_SPEED_MAX) {
+                                yspeed = MOUSE_SPEED_INHERIT;
+                            }
+                            key2mouse_yspeedList.append(yspeed);
                         }
 
                         for (int i = 0; i < original_keys.size(); i++) {
@@ -29945,6 +30081,8 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
                                                                   ));
 
                                 MAP_KEYDATA &loadedData = loadkeymapdata.last();
+                                loadedData.Key2Mouse_XSpeed = key2mouse_xspeedList.at(loadindex);
+                                loadedData.Key2Mouse_YSpeed = key2mouse_yspeedList.at(loadindex);
                                 loadedData.FloatingButton_Enable = floatingbutton_enableList.at(loadindex);
                                 loadedData.FloatingButton_Label = floatingbutton_labelList.at(loadindex);
                                 loadedData.FloatingButton_ButtonColor = floatingbutton_buttoncolorList.at(loadindex);
@@ -31062,6 +31200,12 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
                 d.DisableFnKeySwitch = m.value(KEYMAPDATA_DISABLEFNKEYSWITCH).toBool();
                 d.SendMappingKeyMethod = m.value(KEYMAPDATA_SENDMAPPINGKEYMETHOD).toInt();
                 d.FixedVKeyCode = m.value(KEYMAPDATA_FIXEDVKEYCODE).toInt();
+                {
+                    const int loadedXSpeed = m.value(KEYMAPDATA_KEY2MOUSE_XSPEED, MOUSE_SPEED_INHERIT).toInt();
+                    const int loadedYSpeed = m.value(KEYMAPDATA_KEY2MOUSE_YSPEED, MOUSE_SPEED_INHERIT).toInt();
+                    d.Key2Mouse_XSpeed = (MOUSE_SPEED_MIN <= loadedXSpeed && loadedXSpeed <= MOUSE_SPEED_MAX) ? loadedXSpeed : MOUSE_SPEED_INHERIT;
+                    d.Key2Mouse_YSpeed = (MOUSE_SPEED_MIN <= loadedYSpeed && loadedYSpeed <= MOUSE_SPEED_MAX) ? loadedYSpeed : MOUSE_SPEED_INHERIT;
+                }
                 d.CheckCombKeyOrder = m.value(KEYMAPDATA_CHECKCOMBKEYORDER).toBool();
                 d.Unbreakable = m.value(KEYMAPDATA_UNBREAKABLE).toBool();
                 d.PassThrough = m.value(KEYMAPDATA_PASSTHROUGH).toBool();
@@ -45178,6 +45322,8 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         std::optional<int> fixedVKeyCode;
         std::optional<int> pasteTextMode;
         std::optional<bool> disableFnKeySwitch;
+        std::optional<int> key2MouseXSpeed;
+        std::optional<int> key2MouseYSpeed;
         OriginalKeyTriggerType triggerType = OriginalKeyTriggerType::Normal;
         int triggerTime = 0;
         int rowAfter = update.sourceRow;
@@ -46593,6 +46739,8 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 || !intInRange(after.BurstReleaseTime, before.BurstReleaseTime, BURST_TIME_MIN, BURST_TIME_MAX)
                 || !intInRange(after.SendMappingKeyMethod, before.SendMappingKeyMethod, SENDMAPPINGKEY_METHOD_SENDINPUT, SENDMAPPINGKEY_METHOD_IBINPUT)
                 || !intInRange(after.FixedVKeyCode, before.FixedVKeyCode, FIXED_VIRTUAL_KEY_CODE_MIN, FIXED_VIRTUAL_KEY_CODE_MAX)
+                || !intInRange(after.Key2Mouse_XSpeed, before.Key2Mouse_XSpeed, MOUSE_SPEED_INHERIT, MOUSE_SPEED_MAX)
+                || !intInRange(after.Key2Mouse_YSpeed, before.Key2Mouse_YSpeed, MOUSE_SPEED_INHERIT, MOUSE_SPEED_MAX)
                 || !intInRange(after.SendTiming, before.SendTiming, SENDTIMING_NORMAL, SENDTIMING_NORMAL_AND_KEYUP)
                 || !intInRange(after.PasteTextMode, before.PasteTextMode, PASTETEXT_MODE_SHIFTINSERT, PASTETEXT_MODE_CTRLV)
                 || !intInRange(after.RepeatMode, before.RepeatMode, REPEAT_MODE_NONE, REPEAT_MODE_BYTIMES)
@@ -46883,10 +47031,14 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 const auto fixed = update.rowModes.value(QStringLiteral("fixed_vkey_code"));
                 const auto paste = update.rowModes.value(QStringLiteral("paste_text_mode"));
                 const auto fn = update.rowModes.value(QStringLiteral("disable_fn_key_switch"));
+                const auto xSpeed = update.rowModes.value(QStringLiteral("key2mouse_x_speed"));
+                const auto ySpeed = update.rowModes.value(QStringLiteral("key2mouse_y_speed"));
                 if (!fixed.isUndefined()) fixedVKeyCode = fixed.toInt();
                 if (!paste.isUndefined()) pasteTextMode = paste.toInt();
                 if (fn.isBool()) disableFnKeySwitch = fn.toBool();
-                updateMappingRowAdvancedOptions(after, fixedVKeyCode, pasteTextMode, disableFnKeySwitch);
+                if (!xSpeed.isUndefined()) key2MouseXSpeed = xSpeed.toInt();
+                if (!ySpeed.isUndefined()) key2MouseYSpeed = ySpeed.toInt();
+                updateMappingRowAdvancedOptions(after, fixedVKeyCode, pasteTextMode, disableFnKeySwitch, key2MouseXSpeed, key2MouseYSpeed);
             }
             if (update.disabled.has_value()) {
                 after.Disabled = *update.disabled;
@@ -47727,8 +47879,8 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 if (passThrough || checkComboOrder || unbreakable) {
                     setMappingSourceRowInputOptions(tab, update.sourceRow, passThrough, checkComboOrder, unbreakable);
                 }
-                if (fixedVKeyCode || pasteTextMode || disableFnKeySwitch) {
-                    setMappingSourceRowAdvancedOptions(update.sourceRow, fixedVKeyCode, pasteTextMode, disableFnKeySwitch);
+                if (fixedVKeyCode || pasteTextMode || disableFnKeySwitch || key2MouseXSpeed || key2MouseYSpeed) {
+                    setMappingSourceRowAdvancedOptions(update.sourceRow, fixedVKeyCode, pasteTextMode, disableFnKeySwitch, key2MouseXSpeed, key2MouseYSpeed);
                 }
             } else if (updating) {
                 (*KeyMappingDataList)[update.sourceRow] = *updatedRow;

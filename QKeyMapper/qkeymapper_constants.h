@@ -555,6 +555,7 @@ namespace QKeyMapperConstants {
     inline constexpr double GRIP_THRESHOLD_ACCEL_DEFAULT = 7.00000;
     inline constexpr double GRIP_THRESHOLD_SINGLE_STEP = 0.01;
 
+    inline constexpr int MOUSE_SPEED_INHERIT = 0;
     inline constexpr int MOUSE_SPEED_MIN = 1;
     inline constexpr int MOUSE_SPEED_MAX = 99;
     inline constexpr int MOUSE_SPEED_DEFAULT = 3;
@@ -1227,6 +1228,8 @@ namespace QKeyMapperConstants {
     // inline constexpr const char KEYMAPDATA_POSTMAPPINGKEY[] = "KeyMapData_PostMappingKey";
     inline constexpr const char KEYMAPDATA_SENDMAPPINGKEYMETHOD[] = "KeyMapData_SendMappingKeyMethod";
     inline constexpr const char KEYMAPDATA_FIXEDVKEYCODE[] = "KeyMapData_FixedVirtualKeyCode";
+    inline constexpr const char KEYMAPDATA_KEY2MOUSE_XSPEED[] = "KeyMapData_Key2Mouse_XSpeed";
+    inline constexpr const char KEYMAPDATA_KEY2MOUSE_YSPEED[] = "KeyMapData_Key2Mouse_YSpeed";
     inline constexpr const char KEYMAPDATA_CHECKCOMBKEYORDER[] = "KeyMapData_CheckCombKeyOrder";
     inline constexpr const char KEYMAPDATA_UNBREAKABLE[] = "KeyMapData_Unbreakable";
     inline constexpr const char KEYMAPDATA_PASSTHROUGH[] = "KeyMapData_PassThrough";

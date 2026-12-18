@@ -51,6 +51,206 @@ QList<MAP_KEYDATA> expandedRows(const QList<MAP_KEYDATA> &source) {
 }
 
 namespace {
+struct Key2MouseRuntimeState
+{
+    quint64 sessionEpoch = 1;
+    QHash<int, QKeyMapper_Worker::MouseMoveSpeedOverride> rowSpeedMap;
+    QList<QKeyMapper_Worker::Key2MouseActiveEntry> activeDirs[QKeyMapper_Worker::KEY2MOUSE_DIR_COUNT];
+    QHash<int, QKeyMapper_Worker::Joy2MousePlayerSpeedConfig> joy2MouseSpeedMap;
+};
+
+Q_GLOBAL_STATIC(Key2MouseRuntimeState, s_Key2MouseRuntimeState)
+
+inline int sanitizeMouseMoveSpeedValue(int value)
+{
+    return (value >= MOUSE_SPEED_MIN && value <= MOUSE_SPEED_MAX) ? value : MOUSE_SPEED_INHERIT;
+}
+
+inline QKeyMapper_Worker::MouseMoveSpeedOverride sanitizeMouseMoveSpeedOverride(int xSpeed, int ySpeed)
+{
+    return {sanitizeMouseMoveSpeedValue(xSpeed), sanitizeMouseMoveSpeedValue(ySpeed)};
+}
+
+inline QAtomicBool &key2MouseDirectionFlag(int dir)
+{
+    switch (dir) {
+    case QKeyMapper_Worker::KEY2MOUSE_DIR_UP:    return QKeyMapper_Worker::s_Key2Mouse_Up;
+    case QKeyMapper_Worker::KEY2MOUSE_DIR_DOWN:  return QKeyMapper_Worker::s_Key2Mouse_Down;
+    case QKeyMapper_Worker::KEY2MOUSE_DIR_LEFT:  return QKeyMapper_Worker::s_Key2Mouse_Left;
+    case QKeyMapper_Worker::KEY2MOUSE_DIR_RIGHT: return QKeyMapper_Worker::s_Key2Mouse_Right;
+    default:                                     return QKeyMapper_Worker::s_Key2Mouse_Up;
+    }
+}
+
+QStringList collectExpandedPureKeysList(const QStringList &keys, int depth = 0)
+{
+    if (keys.isEmpty()) {
+        return {};
+    }
+    const QStringList pure = splitMappingKeyString(keys.join(QString::fromUtf8(SEPARATOR_NEXTARROW)), SPLIT_WITH_PLUSANDNEXT, true);
+    QStringList result;
+    for (const QString &key : pure) {
+        if (key.contains(QStringLiteral("Macro(")) && depth <= WRAPPER_NESTING_LEVEL_MAX) {
+            const QStringList expanded = expandMacroKeys(QStringList{key}, depth, nullptr, false, true);
+            if (expanded != QStringList{key}) {
+                result.append(collectExpandedPureKeysList(expanded, depth + 1));
+                continue;
+            }
+        }
+        result.append(key);
+    }
+    result.removeDuplicates();
+    return result;
+}
+
+QStringList collectExpandedPureKeysForRow(const MAP_KEYDATA &row)
+{
+    QStringList result = collectExpandedPureKeysList(row.Mapping_Keys);
+    if (!row.MappingKeys_KeyUp.isEmpty()) {
+        result.append(collectExpandedPureKeysList(row.MappingKeys_KeyUp));
+        result.removeDuplicates();
+    }
+    return result;
+}
+
+bool activateKey2MouseDirection(
+    int dir,
+    quint64 dispatchEpoch,
+    int rowIndex,
+    const QKeyMapper_Worker::MouseMoveSpeedOverride &fallbackOverride,
+    bool hasFallbackOverride,
+    bool *emitNativeDownOut)
+{
+    if (emitNativeDownOut != nullptr) {
+        *emitNativeDownOut = false;
+    }
+    if (dir < 0 || dir >= QKeyMapper_Worker::KEY2MOUSE_DIR_COUNT) {
+        return false;
+    }
+
+    QMutexLocker lock(&QKeyMapper_Worker::s_Key2MouseStateMutex);
+    auto &state = *s_Key2MouseRuntimeState();
+    if (dispatchEpoch != 0 && dispatchEpoch != state.sessionEpoch) {
+        return false;
+    }
+
+    const quint64 effectiveEpoch = state.sessionEpoch;
+    QKeyMapper_Worker::MouseMoveSpeedOverride rowOverride{};
+    const auto speedIt = state.rowSpeedMap.constFind(rowIndex);
+    if (speedIt != state.rowSpeedMap.cend()) {
+        rowOverride = speedIt.value();
+    }
+    else if (hasFallbackOverride) {
+        rowOverride = fallbackOverride;
+    }
+
+    auto &entries = state.activeDirs[dir];
+    QAtomicBool &flag = key2MouseDirectionFlag(dir);
+    const bool wasActive = !entries.isEmpty() || flag.loadAcquire();
+
+    for (int i = entries.size() - 1; i >= 0; --i) {
+        if (entries.at(i).epoch == effectiveEpoch && entries.at(i).rowIndex == rowIndex) {
+            entries.removeAt(i);
+        }
+    }
+    entries.append({effectiveEpoch, rowIndex, rowOverride.xSpeed, rowOverride.ySpeed});
+    flag.storeRelease(true);
+
+    if (emitNativeDownOut != nullptr) {
+        *emitNativeDownOut = !wasActive;
+    }
+    return true;
+}
+
+bool deactivateKey2MouseDirection(
+    int dir,
+    quint64 dispatchEpoch,
+    int rowIndex,
+    bool clearAll,
+    bool allowCrossRowFallback,
+    bool *emitNativeUpOut)
+{
+    if (emitNativeUpOut != nullptr) {
+        *emitNativeUpOut = false;
+    }
+    if (dir < 0 || dir >= QKeyMapper_Worker::KEY2MOUSE_DIR_COUNT) {
+        return false;
+    }
+
+    QMutexLocker lock(&QKeyMapper_Worker::s_Key2MouseStateMutex);
+    auto &state = *s_Key2MouseRuntimeState();
+    if (dispatchEpoch != 0 && dispatchEpoch != state.sessionEpoch) {
+        return false;
+    }
+
+    const quint64 effectiveEpoch = state.sessionEpoch;
+    auto &entries = state.activeDirs[dir];
+    QAtomicBool &flag = key2MouseDirectionFlag(dir);
+    const bool wasActive = !entries.isEmpty() || flag.loadAcquire();
+    bool removed = false;
+
+    if (clearAll) {
+        removed = wasActive;
+        entries.clear();
+    }
+    else {
+        for (int i = entries.size() - 1; i >= 0; --i) {
+            if (entries.at(i).epoch == effectiveEpoch && entries.at(i).rowIndex == rowIndex) {
+                entries.removeAt(i);
+                removed = true;
+                break;
+            }
+        }
+        if (!removed && allowCrossRowFallback) {
+            if (!entries.isEmpty()) {
+                entries.removeLast();
+                removed = true;
+            }
+            else if (flag.loadAcquire()) {
+                removed = true;
+            }
+        }
+    }
+
+    const bool nowActive = !entries.isEmpty();
+    if (!nowActive && (removed || clearAll)) {
+        flag.storeRelease(false);
+    }
+    if (emitNativeUpOut != nullptr) {
+        *emitNativeUpOut = (wasActive && !nowActive && removed);
+    }
+    return removed;
+}
+
+bool isKey2MouseDirectionActiveForRow(
+    int dir,
+    quint64 dispatchEpoch,
+    int rowIndex,
+    bool allowCrossRowFallback)
+{
+    if (dir < 0 || dir >= QKeyMapper_Worker::KEY2MOUSE_DIR_COUNT) {
+        return false;
+    }
+
+    QMutexLocker lock(&QKeyMapper_Worker::s_Key2MouseStateMutex);
+    const auto &state = *s_Key2MouseRuntimeState();
+    if (dispatchEpoch != 0 && dispatchEpoch != state.sessionEpoch) {
+        return false;
+    }
+
+    const quint64 effectiveEpoch = state.sessionEpoch;
+    const auto &entries = state.activeDirs[dir];
+    for (int i = entries.size() - 1; i >= 0; --i) {
+        if (entries.at(i).epoch == effectiveEpoch && entries.at(i).rowIndex == rowIndex) {
+            return true;
+        }
+    }
+    if (allowCrossRowFallback) {
+        return !entries.isEmpty() || key2MouseDirectionFlag(dir).loadAcquire();
+    }
+    return false;
+}
+
 bool isNativeControlKey(WORD keyCode)
 {
     return VK_MOUSE2VJOY_HOLD == keyCode
@@ -426,6 +626,8 @@ QAtomicBool QKeyMapper_Worker::s_Key2Mouse_Up;
 QAtomicBool QKeyMapper_Worker::s_Key2Mouse_Down;
 QAtomicBool QKeyMapper_Worker::s_Key2Mouse_Left;
 QAtomicBool QKeyMapper_Worker::s_Key2Mouse_Right;
+QAtomicInteger<quint64> QKeyMapper_Worker::s_Key2MouseSessionEpoch(1);
+QMutex QKeyMapper_Worker::s_Key2MouseStateMutex;
 QAtomicBool QKeyMapper_Worker::s_KeyRecording;
 qint32 QKeyMapper_Worker::s_LastCarOrdinal = 0;
 QHash<QString, V_KEYCODE> QKeyMapper_Worker::VirtualKeyCodeMap = QHash<QString, V_KEYCODE>();
@@ -1048,11 +1250,12 @@ SendInputTaskController &ensureSendInputTaskController(const QString &key)
     return controllers.insert(key, controller).value();
 }
 
-QSharedPointer<KeySequenceContext> sequenceContext(int row, QList<MAP_KEYDATA> *source, quint64 generation)
+QSharedPointer<KeySequenceContext> sequenceContext(int row, QList<MAP_KEYDATA> *source, quint64 generation, quint64 key2MouseSessionEpoch = 0)
 {
     auto context = QSharedPointer<KeySequenceContext>::create();
     context->row = row;
     context->ibGeneration = generation;
+    context->key2MouseSessionEpoch = key2MouseSessionEpoch;
     if (generation) { QMutexLocker lock(ibInputSnapshotMutex()); context->snapshot = *ibInputSnapshot(); }
     context->source = context->snapshot ? context->snapshot.data() : source;
     return context;
@@ -3273,6 +3476,86 @@ void QKeyMapper_Worker::onMouse2vJoyResetTimeoutForMap(int mouse_index)
 #endif
 }
 
+quint64 QKeyMapper_Worker::advanceKey2MouseSessionEpoch(bool clearSnapshots)
+{
+    QMutexLocker lock(&s_Key2MouseStateMutex);
+    auto &state = *s_Key2MouseRuntimeState();
+    ++state.sessionEpoch;
+    if (state.sessionEpoch == 0) {
+        state.sessionEpoch = 1;
+    }
+    for (int d = 0; d < KEY2MOUSE_DIR_COUNT; ++d) {
+        state.activeDirs[d].clear();
+    }
+    if (clearSnapshots) {
+        state.rowSpeedMap.clear();
+        state.joy2MouseSpeedMap.clear();
+    }
+    s_Key2Mouse_Up.storeRelease(false);
+    s_Key2Mouse_Down.storeRelease(false);
+    s_Key2Mouse_Left.storeRelease(false);
+    s_Key2Mouse_Right.storeRelease(false);
+    s_Key2MouseSessionEpoch.storeRelease(state.sessionEpoch);
+    return state.sessionEpoch;
+}
+
+void QKeyMapper_Worker::clearKey2MouseActiveState()
+{
+    QMutexLocker lock(&s_Key2MouseStateMutex);
+    auto &state = *s_Key2MouseRuntimeState();
+    for (int d = 0; d < KEY2MOUSE_DIR_COUNT; ++d) {
+        state.activeDirs[d].clear();
+    }
+    s_Key2Mouse_Up.storeRelease(false);
+    s_Key2Mouse_Down.storeRelease(false);
+    s_Key2Mouse_Left.storeRelease(false);
+    s_Key2Mouse_Right.storeRelease(false);
+}
+
+int QKeyMapper_Worker::key2MouseDirectionFromKey(const QString &key)
+{
+    if (key == QLatin1String(KEY2MOUSE_UP_STR)) {
+        return KEY2MOUSE_DIR_UP;
+    }
+    if (key == QLatin1String(KEY2MOUSE_DOWN_STR)) {
+        return KEY2MOUSE_DIR_DOWN;
+    }
+    if (key == QLatin1String(KEY2MOUSE_LEFT_STR)) {
+        return KEY2MOUSE_DIR_LEFT;
+    }
+    if (key == QLatin1String(KEY2MOUSE_RIGHT_STR)) {
+        return KEY2MOUSE_DIR_RIGHT;
+    }
+    return -1;
+}
+
+bool QKeyMapper_Worker::isKey2MouseDirectionKey(const QString &key)
+{
+    return key2MouseDirectionFromKey(key) >= 0;
+}
+
+bool QKeyMapper_Worker::isJoy2MouseOriginalKey(const QString &originalKey)
+{
+    static const QRegularExpression joy2mouse_regex(QStringLiteral(R"(^(Joy-(LS|RS)2Mouse)(?:@([0-9]))?$)"));
+    return joy2mouse_regex.match(originalKey).hasMatch();
+}
+
+bool QKeyMapper_Worker::rowContainsKey2MouseDirection(const MAP_KEYDATA &row)
+{
+    const QStringList expandedKeys = collectExpandedPureKeysForRow(row);
+    for (const QString &pureKey : expandedKeys) {
+        if (key2MouseDirectionFromKey(pureKey) >= 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool QKeyMapper_Worker::rowSupportsMouseMoveSpeedOverride(const MAP_KEYDATA &row)
+{
+    return isJoy2MouseOriginalKey(row.Original_Key) || rowContainsKey2MouseDirection(row);
+}
+
 void QKeyMapper_Worker::onKey2MouseCycleTimeout()
 {
     if (s_MappingInputClosed.loadAcquire()) { return; }
@@ -3281,6 +3564,7 @@ void QKeyMapper_Worker::onKey2MouseCycleTimeout()
     bool joyActive = false;
     bool checkLeftJoystick = false;
     bool checkRightJoystick = false;
+    int matchedJoyPlayerIndex = INITIAL_PLAYER_INDEX;
     Joystick_AxisState joyAxisState{};
     if (false == s_Joy2Mouse_EnableStateMap.isEmpty() && false == s_JoyAxisStateMap.isEmpty()) {
         int player_index = s_LastJoyAxisPlayerIndex;
@@ -3304,6 +3588,7 @@ void QKeyMapper_Worker::onKey2MouseCycleTimeout()
                     && (isJoystick2MouseAxisActive(axisIt->right_x) || isJoystick2MouseAxisActive(axisIt->right_y));
                 if (leftActive || rightActive) {
                     joyAxisState = axisIt.value();
+                    matchedJoyPlayerIndex = player_index;
                     joyActive = true;
                 }
             }
@@ -3311,26 +3596,54 @@ void QKeyMapper_Worker::onKey2MouseCycleTimeout()
     }
 
     // Single-pass sample for Key2Mouse (read each atomic direction flag at most once)
-    const bool keyUp = s_Key2Mouse_EnableState && s_Key2Mouse_Up;
-    const bool keyDown = s_Key2Mouse_EnableState && s_Key2Mouse_Down;
-    const bool keyLeft = s_Key2Mouse_EnableState && s_Key2Mouse_Left;
-    const bool keyRight = s_Key2Mouse_EnableState && s_Key2Mouse_Right;
-    const int keyDirX = (keyRight ? 1 : 0) - (keyLeft ? 1 : 0);
-    const int keyDirY = (keyDown ? 1 : 0) - (keyUp ? 1 : 0);
-    const bool keyActive = (keyDirX != 0 || keyDirY != 0);
+    const bool keyUp = s_Key2Mouse_EnableState && s_Key2Mouse_Up.loadAcquire();
+    const bool keyDown = s_Key2Mouse_EnableState && s_Key2Mouse_Down.loadAcquire();
+    const bool keyLeft = s_Key2Mouse_EnableState && s_Key2Mouse_Left.loadAcquire();
+    const bool keyRight = s_Key2Mouse_EnableState && s_Key2Mouse_Right.loadAcquire();
+    const bool keyActive = (keyUp || keyDown || keyLeft || keyRight);
 
-    // Idle fast-path: skip config snapshot mutex lock when neither source produces movement
+    // Idle fast-path: skip config and speed snapshot mutex locks when neither source produces movement
     if (!joyActive && !keyActive) {
         return;
     }
 
+    Joy2MousePlayerSpeedConfig joySpeedConfig{};
+    MouseMoveSpeedOverride keyDirOverrides[KEY2MOUSE_DIR_COUNT];
+    {
+        QMutexLocker lock(&s_Key2MouseStateMutex);
+        const auto &state = *s_Key2MouseRuntimeState();
+        if (joyActive) {
+            joySpeedConfig = state.joy2MouseSpeedMap.value(matchedJoyPlayerIndex);
+        }
+        if (keyActive) {
+            for (int d = 0; d < KEY2MOUSE_DIR_COUNT; ++d) {
+                if (!state.activeDirs[d].isEmpty()) {
+                    const auto &top = state.activeDirs[d].constLast();
+                    keyDirOverrides[d] = {top.overrideX, top.overrideY};
+                }
+            }
+        }
+    }
+
     const GamepadRuntimeConfig runtimeConfig = gamepadRuntimeConfigSnapshot();
     const QPoint joyDelta = joyActive
-        ? calculateJoystick2MouseDelta(joyAxisState, checkLeftJoystick, checkRightJoystick, runtimeConfig)
+        ? calculateJoystick2MouseDelta(joyAxisState, checkLeftJoystick, checkRightJoystick, runtimeConfig,
+                                       joySpeedConfig.leftOverride, joySpeedConfig.rightOverride)
         : QPoint();
-    const QPoint keyDelta = keyActive
-        ? QPoint(keyDirX * runtimeConfig.mouseXSpeed, keyDirY * runtimeConfig.mouseYSpeed)
-        : QPoint();
+
+    QPoint keyDelta;
+    if (keyActive) {
+        const auto resolveSpeed = [](int overrideVal, int profileVal) -> int {
+            return (overrideVal > MOUSE_SPEED_INHERIT) ? overrideVal : profileVal;
+        };
+        const int leftSpeedX = resolveSpeed(keyDirOverrides[KEY2MOUSE_DIR_LEFT].xSpeed, runtimeConfig.mouseXSpeed);
+        const int rightSpeedX = resolveSpeed(keyDirOverrides[KEY2MOUSE_DIR_RIGHT].xSpeed, runtimeConfig.mouseXSpeed);
+        const int upSpeedY = resolveSpeed(keyDirOverrides[KEY2MOUSE_DIR_UP].ySpeed, runtimeConfig.mouseYSpeed);
+        const int downSpeedY = resolveSpeed(keyDirOverrides[KEY2MOUSE_DIR_DOWN].ySpeed, runtimeConfig.mouseYSpeed);
+        keyDelta = QPoint(
+            (keyRight ? rightSpeedX : 0) - (keyLeft ? leftSpeedX : 0),
+            (keyDown ? downSpeedY : 0) - (keyUp ? upSpeedY : 0));
+    }
 
 #ifdef MOUSE_VERBOSE_LOG
     if (!keyDelta.isNull()) {
@@ -3428,12 +3741,18 @@ void QKeyMapper_Worker::onSendInputKeys(int rowindex, QStringList inputKeys, int
                 && QkmIbInputClient::instance().stopActionAllowed(ibInputGeneration))) return;
     }
     QSharedPointer<KeySequenceContext> sequence = work ? work->sequence : QSharedPointer<KeySequenceContext>();
+    const quint64 workEpoch = (work && work->key2MouseSessionEpoch != 0)
+        ? work->key2MouseSessionEpoch
+        : (sequence ? sequence->key2MouseSessionEpoch : 0);
+    if (workEpoch != 0 && workEpoch != currentKey2MouseSessionEpoch()) {
+        return;
+    }
     if (sendmode == SENDMODE_KEYSEQ_REPEAT) {
         QMutexLocker lock(&SendInputTask::s_SendInputTaskControllerMapMutex);
         auto *current = findSendInputTaskController(original_key);
         if (!current || !sequence || sequence->cancelled.loadAcquire() || current->sequence != sequence) return;
     }
-    SendInputTask *sendInputTask = new SendInputTask(rowindex, inputKeys, keyupdown, original_key, sendmode, sendvirtualkey_state, keyMappingDataList, ibInputGeneration, sequence);
+    SendInputTask *sendInputTask = new SendInputTask(rowindex, inputKeys, keyupdown, original_key, sendmode, sendvirtualkey_state, keyMappingDataList, ibInputGeneration, sequence, workEpoch);
 
     SendInputTaskController *controller = Q_NULLPTR;
     controller = &SendInputTask::s_SendInputTaskControllerMap[sendInputTask->m_real_originalkey];
@@ -3445,7 +3764,7 @@ void QKeyMapper_Worker::onSendInputKeys(int rowindex, QStringList inputKeys, int
     controller->task_threadpool->start(sendInputTask);
 }
 
-void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int keyupdown, QString original_key, int sendmode, SendInputTaskController controller, QList<MAP_KEYDATA> *keyMappingDataList, quint64 ibInputGeneration)
+void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int keyupdown, QString original_key, int sendmode, SendInputTaskController controller, QList<MAP_KEYDATA> *keyMappingDataList, quint64 ibInputGeneration, quint64 key2MouseSessionEpoch)
 {
 #ifdef QKM_KEY_MATCHING_TESTING
     Q_UNUSED(rowindex);
@@ -3456,11 +3775,13 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
     Q_UNUSED(controller);
     Q_UNUSED(keyMappingDataList);
     Q_UNUSED(ibInputGeneration);
+    Q_UNUSED(key2MouseSessionEpoch);
     keyMatchingTestUnexpectedDirectSend();
     return;
 #endif
     if (QkmAutomation::denyDemoEffect()) return;
     if (ibInputGeneration!=qkmCurrentIbInputGeneration()) return;
+    if (key2MouseSessionEpoch != 0 && key2MouseSessionEpoch != currentKey2MouseSessionEpoch()) return;
     const bool ibStopAction=keyMappingDataList && rowindex>=0 && rowindex<keyMappingDataList->size()
         && keyMappingDataList->at(rowindex).Original_Key==QLatin1String(SENDON_MAPPINGSTOP_STR);
     if (ibInputGeneration && (ibInputGeneration!=QkmIbInputClient::instance().requestedGeneration()
@@ -3641,7 +3962,7 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
 #endif
                     QStringList mappingKeyList = QStringList() << inputKeys.last();
                     emit_sendInputKeysSignal_Wrapper(rowindex, mappingKeyList, KEY_UP, original_key_holddown, SENDMODE_NORMAL,
-                        SENDVIRTUALKEY_STATE_NORMAL, keyMappingDataList);
+                        SENDVIRTUALKEY_STATE_NORMAL, keyMappingDataList, {}, key2MouseSessionEpoch);
                 }
             }
             /* Add for KeySequenceHoldDown <<< */
@@ -3866,7 +4187,23 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                 continue;
             }
 
-            if (isPressedMappingKeysContains(key) && sendmode != SENDMODE_FORCE_STOP && sendtype != SENDTYPE_EXCLUSION) {
+            const int key2MouseDir = (sendtype != SENDTYPE_EXCLUSION) ? key2MouseDirectionFromKey(key) : -1;
+            bool key2MouseEmitNativeUp = false;
+            if (key2MouseDir >= 0) {
+                const int key2MouseRowIndex = (rowindex >= 0) ? rowindex : row_index;
+                const bool clearAllDirs = (key2MouseRowIndex < 0 && sendmode == SENDMODE_FORCE_STOP);
+                deactivateKey2MouseDirection(key2MouseDir, key2MouseSessionEpoch, key2MouseRowIndex,
+                    clearAllDirs, false, &key2MouseEmitNativeUp);
+                remainingKeyUps.removeAll(key);
+                if (controller.activeSequence) {
+                    controller.activeSequence->heldKeys.removeAll(key);
+                }
+                if (!key2MouseEmitNativeUp) {
+                    continue;
+                }
+            }
+
+            if (!key2MouseEmitNativeUp && isPressedMappingKeysContains(key) && sendmode != SENDMODE_FORCE_STOP && sendtype != SENDTYPE_EXCLUSION) {
 #ifdef DEBUG_LOGOUT_ON
                 {
                 QMutexLocker locker(&s_PressedMappingKeysMapMutex);
@@ -4084,7 +4421,8 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                 }
             }
             else if (true == QKeyMapper_Worker::VirtualKeyCodeMap.contains(key)) {
-                if (controller.sendvirtualkey_state != SENDVIRTUALKEY_STATE_MODIFIERS
+                if (!key2MouseEmitNativeUp
+                    && controller.sendvirtualkey_state != SENDVIRTUALKEY_STATE_MODIFIERS
                     && sendmode != SENDMODE_FORCE_STOP
                     && fixedvkeycode == FIXED_VIRTUAL_KEY_CODE_NONE
 #ifdef FAKERINPUT_EXTRAINFO
@@ -4407,8 +4745,8 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                         qDebug().nospace().noquote() << "[sendInputKeys] Repeat KeySequence by key -> OriginalKey:" << orikey_str << ", Index:" << findindex;
 #endif
                             real_finished = false;
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, repeat_mappingKeyList_filtered, KEY_DOWN, repeat_original_key, SENDMODE_KEYSEQ_REPEAT, SENDVIRTUALKEY_STATE_KEYSEQ_REPEAT, keyMappingDataList, controller.activeSequence);
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, repeat_mappingKeyList_filtered, KEY_UP, repeat_original_key, SENDMODE_KEYSEQ_REPEAT, SENDVIRTUALKEY_STATE_KEYSEQ_REPEAT, keyMappingDataList, controller.activeSequence);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, repeat_mappingKeyList_filtered, KEY_DOWN, repeat_original_key, SENDMODE_KEYSEQ_REPEAT, SENDVIRTUALKEY_STATE_KEYSEQ_REPEAT, keyMappingDataList, controller.activeSequence, key2MouseSessionEpoch);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, repeat_mappingKeyList_filtered, KEY_UP, repeat_original_key, SENDMODE_KEYSEQ_REPEAT, SENDVIRTUALKEY_STATE_KEYSEQ_REPEAT, keyMappingDataList, controller.activeSequence, key2MouseSessionEpoch);
                         }
                     }
                 }
@@ -4440,8 +4778,8 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                             }
                             else {
                                 real_finished = false;
-                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, repeat_mappingKeyList_filtered, KEY_DOWN, repeat_original_key, SENDMODE_KEYSEQ_REPEAT, SENDVIRTUALKEY_STATE_KEYSEQ_REPEAT, keyMappingDataList, controller.activeSequence);
-                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, repeat_mappingKeyList_filtered, KEY_UP, repeat_original_key, SENDMODE_KEYSEQ_REPEAT, SENDVIRTUALKEY_STATE_KEYSEQ_REPEAT, keyMappingDataList, controller.activeSequence);
+                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, repeat_mappingKeyList_filtered, KEY_DOWN, repeat_original_key, SENDMODE_KEYSEQ_REPEAT, SENDVIRTUALKEY_STATE_KEYSEQ_REPEAT, keyMappingDataList, controller.activeSequence, key2MouseSessionEpoch);
+                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, repeat_mappingKeyList_filtered, KEY_UP, repeat_original_key, SENDMODE_KEYSEQ_REPEAT, SENDVIRTUALKEY_STATE_KEYSEQ_REPEAT, keyMappingDataList, controller.activeSequence, key2MouseSessionEpoch);
                             }
                         }
                     }
@@ -4805,7 +5143,7 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                                 QStringList mappingKeyList = keyMappingDataList->at(locked_rowindex).Mapping_Keys;
                                 QString original_key = keyMappingDataList->at(locked_rowindex).Original_Key;
                                 emit_sendInputKeysSignal_Wrapper(locked_rowindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL,
-                                    SENDVIRTUALKEY_STATE_NORMAL, keyMappingDataList);
+                                    SENDVIRTUALKEY_STATE_NORMAL, keyMappingDataList, {}, key2MouseSessionEpoch);
                             }
 
                             // Notify VButton panel if the unlocked key is a VButton key
@@ -5209,7 +5547,9 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                     }
                 }
                 else if (true == QKeyMapper_Worker::VirtualKeyCodeMap.contains(key)) {
-                    if (SENDTYPE_NORMAL == sendtype && true == isPressedVirtualKeysContains(key)) {
+                    const int key2MouseDir = (sendtype != SENDTYPE_EXCLUSION) ? key2MouseDirectionFromKey(key) : -1;
+                    const int key2MouseRowIndex = (rowindex >= 0) ? rowindex : row_index;
+                    if (key2MouseDir < 0 && SENDTYPE_NORMAL == sendtype && true == isPressedVirtualKeysContains(key)) {
                         if (controller.activeSequence && !controller.activeSequence->heldKeys.contains(key))
                             controller.activeSequence->heldKeys.append(key);
 #ifdef DEBUG_LOGOUT_ON
@@ -5220,6 +5560,7 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
 
                     int send_keyupdown = KEY_DOWN;
                     bool outputAccepted = false;
+                    bool key2MouseSkipNativeEmit = false;
                     bool toggle_supported = (sendtype == SENDTYPE_TOGGLE || sendtype == SENDTYPE_FORCE_TOGGLE);
                     if (toggle_supported
                         && (key.startsWith(FUNC_PREFIX))) {
@@ -5229,7 +5570,9 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                         send_keyupdown = KEY_UP;
                     }
                     else if ((sendtype == SENDTYPE_TOGGLE || sendtype == SENDTYPE_FORCE_TOGGLE) && toggle_supported) {
-                        bool is_pressed = isPressedVirtualKeysContains(key);
+                        bool is_pressed = (key2MouseDir >= 0)
+                            ? isKey2MouseDirectionActiveForRow(key2MouseDir, key2MouseSessionEpoch, key2MouseRowIndex, true)
+                            : isPressedVirtualKeysContains(key);
                         send_keyupdown = is_pressed ? KEY_UP : KEY_DOWN;
 #ifdef DEBUG_LOGOUT_ON
                         qDebug().nospace().noquote() << "[sendInputKeys] Key Toggle -> " << key
@@ -5258,6 +5601,30 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                         }
                         else {
                             continue;
+                        }
+                    }
+
+                    if (key2MouseDir >= 0) {
+                        if (send_keyupdown == KEY_DOWN) {
+                            MouseMoveSpeedOverride fallbackOverride{};
+                            bool hasFallbackOverride = false;
+                            if (keyMappingDataList != Q_NULLPTR && key2MouseRowIndex >= 0 && key2MouseRowIndex < keyMappingDataList->size()) {
+                                const MAP_KEYDATA &rowData = keyMappingDataList->at(key2MouseRowIndex);
+                                fallbackOverride = sanitizeMouseMoveSpeedOverride(rowData.Key2Mouse_XSpeed, rowData.Key2Mouse_YSpeed);
+                                hasFallbackOverride = true;
+                            }
+                            bool emitNativeDown = false;
+                            if (!activateKey2MouseDirection(key2MouseDir, key2MouseSessionEpoch, key2MouseRowIndex, fallbackOverride, hasFallbackOverride, &emitNativeDown)) {
+                                continue;
+                            }
+                            key2MouseSkipNativeEmit = !emitNativeDown;
+                        }
+                        else {
+                            bool emitNativeUp = false;
+                            const bool allowCrossRow = (sendtype == SENDTYPE_UP || sendtype == SENDTYPE_FORCE_UP
+                                || sendtype == SENDTYPE_TOGGLE || sendtype == SENDTYPE_FORCE_TOGGLE);
+                            deactivateKey2MouseDirection(key2MouseDir, key2MouseSessionEpoch, key2MouseRowIndex, false, allowCrossRow, &emitNativeUp);
+                            key2MouseSkipNativeEmit = !emitNativeUp;
                         }
                     }
                     INPUT input = { 0 };
@@ -5310,7 +5677,10 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                         input.ki.dwExtraInfo = VIRTUAL_KEY_OVERLAY;
                         force_sendinput = true;
                     }
-                    if (sendmappingkeymethod == SENDMAPPINGKEY_METHOD_FAKERINPUT && !force_sendinput) {
+                    if (key2MouseSkipNativeEmit) {
+                        outputAccepted = true;
+                    }
+                    else if (sendmappingkeymethod == SENDMAPPINGKEY_METHOD_FAKERINPUT && !force_sendinput) {
 #ifdef FAKERINPUT_SUPPORT
                         quint8 vk = vkeycode.KeyCode;
                         outputAccepted = FakerInputClient_sendKeyboardInput(vk, vkeycode.ExtenedFlag, send_keyupdown, input.ki.dwExtraInfo);
@@ -5376,7 +5746,15 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
 #endif
                         send_keyupdown = KEY_UP;
                         input.ki.dwFlags = extenedkeyflag | KEYEVENTF_KEYUP;
-                        if (sendmappingkeymethod == SENDMAPPINGKEY_METHOD_FAKERINPUT && !force_sendinput) {
+                        bool bothEmitNativeUp = true;
+                        if (key2MouseDir >= 0) {
+                            bothEmitNativeUp = false;
+                            deactivateKey2MouseDirection(key2MouseDir, key2MouseSessionEpoch, key2MouseRowIndex, false, false, &bothEmitNativeUp);
+                        }
+                        if (!bothEmitNativeUp) {
+                            /* Another row still holds this Key2Mouse direction. */
+                        }
+                        else if (sendmappingkeymethod == SENDMAPPINGKEY_METHOD_FAKERINPUT && !force_sendinput) {
 #ifdef FAKERINPUT_SUPPORT
                             quint8 vk = vkeycode.KeyCode;
                             FakerInputClient_sendKeyboardInput(vk, vkeycode.ExtenedFlag, send_keyupdown, input.ki.dwExtraInfo);
@@ -5626,7 +6004,7 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
 #endif
                 return;
             }
-            sendKeySequenceList(inputKeys, original_key, sendmode, sendvirtualkey_state, keyMappingDataList, controller.activeSequence);
+            sendKeySequenceList(inputKeys, original_key, sendmode, sendvirtualkey_state, keyMappingDataList, controller.activeSequence, key2MouseSessionEpoch);
         }
     }
 }
@@ -5933,10 +6311,16 @@ void QKeyMapper_Worker::restoreMousePosition(int sendmappingkeymethod,bool ibSto
     }
 }
 
-void QKeyMapper_Worker::emit_sendInputKeysSignal_Wrapper(int rowindex, QStringList &inputKeys, int keyupdown, QString &original_key_unchanged, int sendmode, int sendvirtualkey_state, QList<MAP_KEYDATA> *keyMappingDataList, const QSharedPointer<KeySequenceContext> &sequence)
+void QKeyMapper_Worker::emit_sendInputKeysSignal_Wrapper(int rowindex, QStringList &inputKeys, int keyupdown, QString &original_key_unchanged, int sendmode, int sendvirtualkey_state, QList<MAP_KEYDATA> *keyMappingDataList, const QSharedPointer<KeySequenceContext> &sequence, quint64 key2MouseSessionEpoch)
 {
     if (QkmAutomation::denyDemoEffect()) return;
     if (inputKeys.isEmpty()) {
+        return;
+    }
+    const quint64 boundEpoch = (key2MouseSessionEpoch != 0)
+        ? key2MouseSessionEpoch
+        : (sequence ? sequence->key2MouseSessionEpoch : 0);
+    if (boundEpoch != 0 && boundEpoch != currentKey2MouseSessionEpoch()) {
         return;
     }
     const InputProducerWorkItem inputWork;
@@ -6194,6 +6578,9 @@ void QKeyMapper_Worker::emit_sendInputKeysSignal_Wrapper(int rowindex, QStringLi
     }
 
     if (false == skip_emitsignal) {
+        if (boundEpoch != 0 && boundEpoch != currentKey2MouseSessionEpoch()) {
+            return;
+        }
         auto owner = sequence;
         const bool isSequenceStep = original_key.contains(":" + QString(KEYSEQUENCE_STR));
         const bool rootSequence = isKeySequence(inputKeys) && !isSequenceStep;
@@ -6202,11 +6589,11 @@ void QKeyMapper_Worker::emit_sendInputKeysSignal_Wrapper(int rowindex, QStringLi
         if (!owner && rootSequence && keyupdown == KEY_DOWN && sendmode != SENDMODE_KEYSEQ_REPEAT) {
             if (!controller) controller = &ensureSendInputTaskController(original_key);
             if (controller->sequence) controller->sequence->cancelled.storeRelease(1);
-            owner = sequenceContext(rowindex, keyMappingDataList, qkmCurrentIbInputGeneration());
+            owner = sequenceContext(rowindex, keyMappingDataList, qkmCurrentIbInputGeneration(), boundEpoch);
             controller->sequence = owner;
         } else if (!owner && isSequenceTask && controller) owner = controller->sequence;
         emit sendInputKeys_Signal(rowindex, inputKeys, keyupdown, original_key, sendmode, sendvirtualkey_state, keyMappingDataList, qkmCurrentIbInputGeneration(),
-            QSharedPointer<SendInputWorkItem>::create(owner));
+            QSharedPointer<SendInputWorkItem>::create(owner, boundEpoch));
 #ifdef DEBUG_LOGOUT_ON
         QAtomicInt task_stop_flag(INPUTSTOP_NONE);
         if (controller != Q_NULLPTR) {
@@ -6252,6 +6639,7 @@ void QKeyMapper_Worker::send_WINplusD()
 
 void QKeyMapper_Worker::sendBurstKeyDown(const QString &burstKey, bool start)
 {
+    const quint64 sessionEpoch = QKeyMapper_Worker::currentKey2MouseSessionEpoch();
     int findindex = QKeyMapper::findOriKeyInKeyMappingDataList(burstKey);
 
     if (findindex >=0){
@@ -6263,12 +6651,13 @@ void QKeyMapper_Worker::sendBurstKeyDown(const QString &burstKey, bool start)
             sendmode = SENDMODE_BURSTKEY_START;
             sendvirtualkey_state = SENDVIRTUALKEY_STATE_NORMAL;
         }
-        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, sendmode, sendvirtualkey_state);
+        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, sendmode, sendvirtualkey_state, Q_NULLPTR, {}, sessionEpoch);
     }
 }
 
 void QKeyMapper_Worker::sendBurstKeyUp(const QString &burstKey, bool stop)
 {
+    const quint64 sessionEpoch = QKeyMapper_Worker::currentKey2MouseSessionEpoch();
     int findindex = QKeyMapper::findOriKeyInKeyMappingDataList(burstKey);
 
     if (findindex >=0){
@@ -6280,12 +6669,13 @@ void QKeyMapper_Worker::sendBurstKeyUp(const QString &burstKey, bool stop)
             sendmode = SENDMODE_BURSTKEY_STOP;
             sendvirtualkey_state = SENDVIRTUALKEY_STATE_BURST_STOP;
         }
-        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, sendmode, sendvirtualkey_state);
+        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, sendmode, sendvirtualkey_state, Q_NULLPTR, {}, sessionEpoch);
     }
 }
 
 void QKeyMapper_Worker::sendBurstKeyDown(int findindex, bool start, QList<MAP_KEYDATA> *keyMappingDataList)
 {
+    const quint64 sessionEpoch = QKeyMapper_Worker::currentKey2MouseSessionEpoch();
     if (findindex >= 0 && keyMappingDataList != Q_NULLPTR && findindex < keyMappingDataList->size()){
         QStringList mappingKeyList = keyMappingDataList->at(findindex).Mapping_Keys;
         QString original_key = keyMappingDataList->at(findindex).Original_Key;
@@ -6295,12 +6685,13 @@ void QKeyMapper_Worker::sendBurstKeyDown(int findindex, bool start, QList<MAP_KE
             sendmode = SENDMODE_BURSTKEY_START;
             sendvirtualkey_state = SENDVIRTUALKEY_STATE_NORMAL;
         }
-        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, sendmode, sendvirtualkey_state, keyMappingDataList);
+        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, sendmode, sendvirtualkey_state, keyMappingDataList, {}, sessionEpoch);
     }
 }
 
 void QKeyMapper_Worker::sendBurstKeyUp(int findindex, bool stop, QList<MAP_KEYDATA> *keyMappingDataList)
 {
+    const quint64 sessionEpoch = QKeyMapper_Worker::currentKey2MouseSessionEpoch();
     if (findindex >= 0 && keyMappingDataList != Q_NULLPTR && findindex < keyMappingDataList->size()){
         QStringList mappingKeyList = keyMappingDataList->at(findindex).Mapping_Keys;
         QString original_key = keyMappingDataList->at(findindex).Original_Key;
@@ -6324,16 +6715,17 @@ void QKeyMapper_Worker::sendBurstKeyUp(int findindex, bool stop, QList<MAP_KEYDA
             }
             sendvirtualkey_state = SENDVIRTUALKEY_STATE_BURST_STOP;
         }
-        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, sendmode, sendvirtualkey_state, keyMappingDataList);
+        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, sendmode, sendvirtualkey_state, keyMappingDataList, {}, sessionEpoch);
     }
 }
 
 void QKeyMapper_Worker::sendBurstKeyUpForce(int findindex)
 {
+    const quint64 sessionEpoch = QKeyMapper_Worker::currentKey2MouseSessionEpoch();
     if (findindex >= 0){
         QStringList mappingKeyList = QKeyMapper::KeyMappingDataList->at(findindex).Mapping_Keys;
         QString original_key = QKeyMapper::KeyMappingDataList->at(findindex).Original_Key;
-        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_FORCE_STOP, SENDVIRTUALKEY_STATE_FORCE);
+        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_FORCE_STOP, SENDVIRTUALKEY_STATE_FORCE, Q_NULLPTR, {}, sessionEpoch);
     }
 }
 
@@ -11090,6 +11482,7 @@ void QKeyMapper_Worker::setWorkerKeyHook(quint64 generation)
     s_Mouse2vJoy_EnableStateMap = ViGEmClient_checkMouse2JoystickEnableStateMap();
 #endif
 
+    advanceKey2MouseSessionEpoch(true);
     s_Key2Mouse_EnableState = checkKey2MouseEnableState(s_Key2Mouse_SendMethod);
     // s_Joy2Mouse_EnableState = checkJoystick2MouseEnableState();
     s_Joy2Mouse_EnableStateMap = checkJoy2MouseEnableStateMap(s_Joy2Mouse_SendMethod);
@@ -11406,6 +11799,7 @@ void QKeyMapper_Worker::setWorkerKeyUnHook(quint64 cancelGeneration)
 
     if (!s_isWorkerDestructing) {
         clearCustomKeyFlags();
+        advanceKey2MouseSessionEpoch(true);
     }
 
     {
@@ -11624,6 +12018,7 @@ void QKeyMapper_Worker::setKeyMappingRestart(quint64 generation)
     SendInputTask::clearSendInputTaskControllerMap();
     resetGlobalSendInputTaskController();
     clearCustomKeyFlags(true);
+    advanceKey2MouseSessionEpoch(true);
 
     {
         QMutexLocker locker(&s_FakerInputClient_Mutex);
@@ -11862,6 +12257,7 @@ void QKeyMapper_Worker::HotKeyHookProc(const QString &keycodeString, int keyupdo
 
     bool returnFlag = false;
     QString keycodeStringForSearch = QString(OLD_PREFIX_SHORTCUT) + keycodeString;
+    const quint64 sessionEpoch = QKeyMapper_Worker::currentKey2MouseSessionEpoch();
     int findindex = QKeyMapper::findOriKeyInKeyMappingDataList(keycodeStringForSearch);
     returnFlag = hookBurstAndLockProc(keycodeStringForSearch, keyupdown);
     updatePressedRealKeysList(keycodeStringForSearch, keyupdown);
@@ -11884,10 +12280,10 @@ void QKeyMapper_Worker::HotKeyHookProc(const QString &keycodeString, int keyupdo
                     const Qt::KeyboardModifiers modifiers_arg = Qt::ShiftModifier | Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier;
                     releaseKeyboardModifiers(modifiers_arg);
                 }
-                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL);
+                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
             }
             else { /* KEY_UP == keyupdown */
-                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
             }
         }
     }
@@ -13317,41 +13713,62 @@ QKeyMapper_Worker::Joy2MouseStates QKeyMapper_Worker::checkJoystick2MouseEnableS
 QHash<int, QKeyMapper_Worker::Joy2MouseStates> QKeyMapper_Worker::checkJoy2MouseEnableStateMap(int &sendMappingKeyMethod)
 {
     QHash<int, Joy2MouseStates> Joy2Mouse_EnableStateMap;
+    QHash<int, Joy2MousePlayerSpeedConfig> joy2MouseSpeedMap;
 
     sendMappingKeyMethod = SENDMAPPINGKEY_METHOD_SENDINPUT;
     static QRegularExpression joy2mouse_regex(R"(^(Joy-(LS|RS)2Mouse)(?:@([0-9]))?$)");
-    for (const MAP_KEYDATA &keymapdata : std::as_const(*QKeyMapper::KeyMappingDataList)) {
-        QRegularExpressionMatch joy2mouse_match = joy2mouse_regex.match(keymapdata.Original_Key);
-
-        if (joy2mouse_match.hasMatch()) {
-            QString originalkey_withoutindex = joy2mouse_match.captured(1);
-            QString controlType = joy2mouse_match.captured(2);
-            QString playerIndexStr = joy2mouse_match.captured(3);
-            int playerIndex = playerIndexStr.isEmpty() ? INITIAL_PLAYER_INDEX : playerIndexStr.toInt();
-
-            Joy2MouseStates &joy2mouse_enablestate = Joy2Mouse_EnableStateMap[playerIndex];
-
-            if (controlType == "LS") {
-                joy2mouse_enablestate |= JOY2MOUSE_LEFT;
+    if (QKeyMapper::KeyMappingDataList != Q_NULLPTR) {
+        for (const MAP_KEYDATA &keymapdata : std::as_const(*QKeyMapper::KeyMappingDataList)) {
+            if (keymapdata.Disabled) {
+                continue;
             }
-            else if (controlType == "RS") {
-                joy2mouse_enablestate |= JOY2MOUSE_RIGHT;
-            }
+            QRegularExpressionMatch joy2mouse_match = joy2mouse_regex.match(keymapdata.Original_Key);
 
-            if (keymapdata.SendMappingKeyMethod == SENDMAPPINGKEY_METHOD_FAKERINPUT
-                && sendMappingKeyMethod != SENDMAPPINGKEY_METHOD_FAKERINPUT) {
-                sendMappingKeyMethod = SENDMAPPINGKEY_METHOD_FAKERINPUT;
-            }
-            else if (keymapdata.SendMappingKeyMethod==SENDMAPPINGKEY_METHOD_IBINPUT) sendMappingKeyMethod=SENDMAPPINGKEY_METHOD_IBINPUT;
+            if (joy2mouse_match.hasMatch()) {
+                QString originalkey_withoutindex = joy2mouse_match.captured(1);
+                QString controlType = joy2mouse_match.captured(2);
+                QString playerIndexStr = joy2mouse_match.captured(3);
+                int playerIndex = playerIndexStr.isEmpty() ? INITIAL_PLAYER_INDEX : playerIndexStr.toInt();
 
-            Q_UNUSED(originalkey_withoutindex);
+                Joy2MouseStates &joy2mouse_enablestate = Joy2Mouse_EnableStateMap[playerIndex];
+                Joy2MousePlayerSpeedConfig &speedConfig = joy2MouseSpeedMap[playerIndex];
+                const MouseMoveSpeedOverride rowOverride = sanitizeMouseMoveSpeedOverride(keymapdata.Key2Mouse_XSpeed, keymapdata.Key2Mouse_YSpeed);
+
+                if (controlType == "LS") {
+                    if ((joy2mouse_enablestate & JOY2MOUSE_LEFT) == 0) {
+                        speedConfig.leftOverride = rowOverride;
+                    }
+                    joy2mouse_enablestate |= JOY2MOUSE_LEFT;
+                }
+                else if (controlType == "RS") {
+                    if ((joy2mouse_enablestate & JOY2MOUSE_RIGHT) == 0) {
+                        speedConfig.rightOverride = rowOverride;
+                    }
+                    joy2mouse_enablestate |= JOY2MOUSE_RIGHT;
+                }
+
+                if (keymapdata.SendMappingKeyMethod == SENDMAPPINGKEY_METHOD_FAKERINPUT
+                    && sendMappingKeyMethod != SENDMAPPINGKEY_METHOD_FAKERINPUT) {
+                    sendMappingKeyMethod = SENDMAPPINGKEY_METHOD_FAKERINPUT;
+                }
+                else if (keymapdata.SendMappingKeyMethod==SENDMAPPINGKEY_METHOD_IBINPUT) sendMappingKeyMethod=SENDMAPPINGKEY_METHOD_IBINPUT;
+
+                Q_UNUSED(originalkey_withoutindex);
 #ifdef DEBUG_LOGOUT_ON
-            const QString mappingkey = keymapdata.Mapping_Keys.constFirst();
-            if (originalkey_withoutindex != mappingkey) {
-                qDebug() << "[checkJoy2MouseEnableStateMap]" << "OriginalKey and MappingKey unmatched! ->" << "OriKey: " << originalkey_withoutindex << "MapKey: " << mappingkey;
-            }
+                if (!keymapdata.Mapping_Keys.isEmpty()) {
+                    const QString mappingkey = keymapdata.Mapping_Keys.constFirst();
+                    if (originalkey_withoutindex != mappingkey) {
+                        qDebug() << "[checkJoy2MouseEnableStateMap]" << "OriginalKey and MappingKey unmatched! ->" << "OriKey: " << originalkey_withoutindex << "MapKey: " << mappingkey;
+                    }
+                }
 #endif
+            }
         }
+    }
+
+    {
+        QMutexLocker lock(&s_Key2MouseStateMutex);
+        s_Key2MouseRuntimeState()->joy2MouseSpeedMap = joy2MouseSpeedMap;
     }
 
 #ifdef DEBUG_LOGOUT_ON
@@ -13369,61 +13786,52 @@ bool QKeyMapper_Worker::checkKey2MouseEnableState(int &sendMappingKeyMethod)
     bool key2mouse_left = false;
     bool key2mouse_right = false;
     sendMappingKeyMethod = SENDMAPPINGKEY_METHOD_SENDINPUT;
+    QHash<int, MouseMoveSpeedOverride> rowSpeedMap;
 
-    const auto resolved=qkmCurrentIbInputGeneration()
-        ? QkmIbInputValidation::expandedRows(*QKeyMapper::KeyMappingDataList) : QList<MAP_KEYDATA>{};
-    const auto findKey=[&resolved](const QString &key) {
-        if (resolved.isEmpty()) return QKeyMapper::findMapKeyStringInKeyMappingDataList(key);
-        for (int index=0;index<resolved.size();++index) {
-            const auto &row=resolved.at(index);
-            if (row.Pure_MappingKeys.contains(key) || row.Pure_MappingKeys_KeyUp.contains(key)) return index;
+    if (QKeyMapper::KeyMappingDataList != Q_NULLPTR) {
+        const auto &rows = *QKeyMapper::KeyMappingDataList;
+        for (int index = 0; index < rows.size(); ++index) {
+            const MAP_KEYDATA &row = rows.at(index);
+            if (row.Disabled) {
+                continue;
+            }
+            const QStringList expandedKeys = collectExpandedPureKeysForRow(row);
+            bool rowHasKey2Mouse = false;
+            for (const QString &pureKey : expandedKeys) {
+                const int dir = key2MouseDirectionFromKey(pureKey);
+                if (dir < 0) {
+                    continue;
+                }
+                rowHasKey2Mouse = true;
+                if (dir == KEY2MOUSE_DIR_UP) {
+                    key2mouse_up = true;
+                }
+                else if (dir == KEY2MOUSE_DIR_DOWN) {
+                    key2mouse_down = true;
+                }
+                else if (dir == KEY2MOUSE_DIR_LEFT) {
+                    key2mouse_left = true;
+                }
+                else if (dir == KEY2MOUSE_DIR_RIGHT) {
+                    key2mouse_right = true;
+                }
+            }
+            if (rowHasKey2Mouse) {
+                rowSpeedMap.insert(index, sanitizeMouseMoveSpeedOverride(row.Key2Mouse_XSpeed, row.Key2Mouse_YSpeed));
+                if (row.SendMappingKeyMethod == SENDMAPPINGKEY_METHOD_FAKERINPUT
+                    && sendMappingKeyMethod != SENDMAPPINGKEY_METHOD_FAKERINPUT) {
+                    sendMappingKeyMethod = SENDMAPPINGKEY_METHOD_FAKERINPUT;
+                }
+                else if (row.SendMappingKeyMethod == SENDMAPPINGKEY_METHOD_IBINPUT) {
+                    sendMappingKeyMethod = SENDMAPPINGKEY_METHOD_IBINPUT;
+                }
+            }
         }
-        return -1;
-    };
-
-    int findKey2Mouse_index = -1;
-    findKey2Mouse_index = findKey(KEY2MOUSE_UP_STR);
-    if (findKey2Mouse_index >= 0){
-        key2mouse_up = true;
-        int SendMappingKeyMethod = QKeyMapper::KeyMappingDataList->at(findKey2Mouse_index).SendMappingKeyMethod;
-        if (SendMappingKeyMethod == SENDMAPPINGKEY_METHOD_FAKERINPUT
-            && sendMappingKeyMethod != SENDMAPPINGKEY_METHOD_FAKERINPUT) {
-            sendMappingKeyMethod = SENDMAPPINGKEY_METHOD_FAKERINPUT;
-        }
-        else if (SendMappingKeyMethod==SENDMAPPINGKEY_METHOD_IBINPUT) sendMappingKeyMethod=SENDMAPPINGKEY_METHOD_IBINPUT;
     }
 
-    findKey2Mouse_index = findKey(KEY2MOUSE_DOWN_STR);
-    if (findKey2Mouse_index >= 0){
-        key2mouse_down = true;
-        int SendMappingKeyMethod = QKeyMapper::KeyMappingDataList->at(findKey2Mouse_index).SendMappingKeyMethod;
-        if (SendMappingKeyMethod == SENDMAPPINGKEY_METHOD_FAKERINPUT
-            && sendMappingKeyMethod != SENDMAPPINGKEY_METHOD_FAKERINPUT) {
-            sendMappingKeyMethod = SENDMAPPINGKEY_METHOD_FAKERINPUT;
-        }
-        else if (SendMappingKeyMethod==SENDMAPPINGKEY_METHOD_IBINPUT) sendMappingKeyMethod=SENDMAPPINGKEY_METHOD_IBINPUT;
-    }
-
-    findKey2Mouse_index = findKey(KEY2MOUSE_LEFT_STR);
-    if (findKey2Mouse_index >= 0){
-        key2mouse_left = true;
-        int SendMappingKeyMethod = QKeyMapper::KeyMappingDataList->at(findKey2Mouse_index).SendMappingKeyMethod;
-        if (SendMappingKeyMethod == SENDMAPPINGKEY_METHOD_FAKERINPUT
-            && sendMappingKeyMethod != SENDMAPPINGKEY_METHOD_FAKERINPUT) {
-            sendMappingKeyMethod = SENDMAPPINGKEY_METHOD_FAKERINPUT;
-        }
-        else if (SendMappingKeyMethod==SENDMAPPINGKEY_METHOD_IBINPUT) sendMappingKeyMethod=SENDMAPPINGKEY_METHOD_IBINPUT;
-    }
-
-    findKey2Mouse_index = findKey(KEY2MOUSE_RIGHT_STR);
-    if (findKey2Mouse_index >= 0){
-        key2mouse_right = true;
-        int SendMappingKeyMethod = QKeyMapper::KeyMappingDataList->at(findKey2Mouse_index).SendMappingKeyMethod;
-        if (SendMappingKeyMethod == SENDMAPPINGKEY_METHOD_FAKERINPUT
-            && sendMappingKeyMethod != SENDMAPPINGKEY_METHOD_FAKERINPUT) {
-            sendMappingKeyMethod = SENDMAPPINGKEY_METHOD_FAKERINPUT;
-        }
-        else if (SendMappingKeyMethod==SENDMAPPINGKEY_METHOD_IBINPUT) sendMappingKeyMethod=SENDMAPPINGKEY_METHOD_IBINPUT;
+    {
+        QMutexLocker lock(&s_Key2MouseStateMutex);
+        s_Key2MouseRuntimeState()->rowSpeedMap = rowSpeedMap;
     }
 
     if (key2mouse_up || key2mouse_down || key2mouse_left || key2mouse_right) {
@@ -14417,14 +14825,16 @@ int QKeyMapper_Worker::joystickCalculateDelta(qreal axis_value, int Speed_Factor
     return delta;
 }
 
-QPoint QKeyMapper_Worker::calculateJoystick2MouseDelta(const Joystick_AxisState &axis_state, bool checkLeftJoystick, bool checkRightJoystick, const GamepadRuntimeConfig &runtimeConfig)
+QPoint QKeyMapper_Worker::calculateJoystick2MouseDelta(const Joystick_AxisState &axis_state, bool checkLeftJoystick, bool checkRightJoystick, const GamepadRuntimeConfig &runtimeConfig, const MouseMoveSpeedOverride &leftOverride, const MouseMoveSpeedOverride &rightOverride)
 {
-    const int Speed_Factor_X = runtimeConfig.mouseXSpeed;
-    const int Speed_Factor_Y = runtimeConfig.mouseYSpeed;
-    const int delta_x = joystickCalculateDelta(axis_state.left_x, Speed_Factor_X, checkLeftJoystick)
-                      + joystickCalculateDelta(axis_state.right_x, Speed_Factor_X, checkRightJoystick);
-    const int delta_y = joystickCalculateDelta(axis_state.left_y, Speed_Factor_Y, checkLeftJoystick)
-                      + joystickCalculateDelta(axis_state.right_y, Speed_Factor_Y, checkRightJoystick);
+    const int leftSpeedX = (leftOverride.xSpeed > MOUSE_SPEED_INHERIT) ? leftOverride.xSpeed : runtimeConfig.mouseXSpeed;
+    const int leftSpeedY = (leftOverride.ySpeed > MOUSE_SPEED_INHERIT) ? leftOverride.ySpeed : runtimeConfig.mouseYSpeed;
+    const int rightSpeedX = (rightOverride.xSpeed > MOUSE_SPEED_INHERIT) ? rightOverride.xSpeed : runtimeConfig.mouseXSpeed;
+    const int rightSpeedY = (rightOverride.ySpeed > MOUSE_SPEED_INHERIT) ? rightOverride.ySpeed : runtimeConfig.mouseYSpeed;
+    const int delta_x = joystickCalculateDelta(axis_state.left_x, leftSpeedX, checkLeftJoystick)
+                      + joystickCalculateDelta(axis_state.right_x, rightSpeedX, checkRightJoystick);
+    const int delta_y = joystickCalculateDelta(axis_state.left_y, leftSpeedY, checkLeftJoystick)
+                      + joystickCalculateDelta(axis_state.right_y, rightSpeedY, checkRightJoystick);
 
 #ifdef JOYSTICK_VERBOSE_LOG
     if (delta_x != 0 || delta_y != 0) {
@@ -15271,8 +15681,10 @@ int QKeyMapper_Worker::InterceptionKeyboardHookProc(UINT scan_code, int keyupdow
             keycodeString = QString("%1@%2").arg(keycodeString, QString::number(keyboard_index));
         }
 
+        quint64 sessionEpoch = 0;
         int findindex = -1;
         if (mappingInputEnabled()) {
+            sessionEpoch = QKeyMapper_Worker::currentKey2MouseSessionEpoch();
             returnFlag = (hookBurstAndLockProc(keycodeString, keyupdown) != KEY_PROC_NONE);
             findindex = QKeyMapper::findOriKeyInKeyMappingDataList(keycodeString);
         }
@@ -15385,26 +15797,26 @@ int QKeyMapper_Worker::InterceptionKeyboardHookProc(UINT scan_code, int keyupdow
                     bool KeySeqHoldDown = QKeyMapper::KeyMappingDataList->at(findindex).KeySeqHoldDown;
                     if (KEY_DOWN == keyupdown){
                         if (SENDTIMING_KEYDOWN == SendTiming) {
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL);
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                         }
                         else if (SENDTIMING_KEYUP == SendTiming) {
                             /* KEY_DOWN & SENDTIMING_KEYUP == SendTiming -> do nothing */
                         }
                         else if (SENDTIMING_KEYDOWN_AND_KEYUP == SendTiming) {
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL);
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                         }
                         else if (SENDTIMING_NORMAL_AND_KEYUP == SendTiming) {
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                         }
                         else { /* SENDTIMING_NORMAL == SendTiming */
                             /* Add for KeySequenceHoldDown >>> */
                             if (mappingkeylist_size > 1 && KeySeqHoldDown) {
-                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_KEYSEQ_HOLDDOWN);
+                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_KEYSEQ_HOLDDOWN, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                             }
                             else {
-                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL);
+                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                             }
                             /* Add for KeySequenceHoldDown <<< */
                         }
@@ -15415,26 +15827,26 @@ int QKeyMapper_Worker::InterceptionKeyboardHookProc(UINT scan_code, int keyupdow
                             /* KEY_UP & SENDTIMING_KEYDOWN == SendTiming -> do nothing */
                         }
                         else if (SENDTIMING_KEYUP == SendTiming) {
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL);
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                         }
                         else if (SENDTIMING_KEYDOWN_AND_KEYUP == SendTiming) {
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL);
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                         }
                         else if (SENDTIMING_NORMAL_AND_KEYUP == SendTiming) {
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
 
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL);
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                         }
                         else { /* SENDTIMING_NORMAL == SendTiming */
                             /* Add for KeySequenceHoldDown >>> */
                             if (mappingkeylist_size > 1 && KeySeqHoldDown) {
-                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_KEYSEQ_HOLDDOWN);
+                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_KEYSEQ_HOLDDOWN, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                             }
                             else {
-                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                             }
                             /* Add for KeySequenceHoldDown <<< */
                         }
@@ -15572,8 +15984,10 @@ int QKeyMapper_Worker::InterceptionMouseHookProc(MouseEvent mouse_event, int del
             keycodeString = QString("%1@%2").arg(keycodeString, QString::number(mouse_index));
         }
 
+        quint64 sessionEpoch = 0;
         int findindex = -1;
         if (mappingInputEnabled()) {
+            sessionEpoch = QKeyMapper_Worker::currentKey2MouseSessionEpoch();
             returnFlag = (hookBurstAndLockProc(keycodeString, keyupdown) != KEY_PROC_NONE);
             findindex = QKeyMapper::findOriKeyInKeyMappingDataList(keycodeString);
         }
@@ -15691,26 +16105,26 @@ int QKeyMapper_Worker::InterceptionMouseHookProc(MouseEvent mouse_event, int del
                     bool KeySeqHoldDown = QKeyMapper::KeyMappingDataList->at(findindex).KeySeqHoldDown;
                     if (KEY_DOWN == keyupdown){
                         if (SENDTIMING_KEYDOWN == SendTiming) {
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL);
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                         }
                         else if (SENDTIMING_KEYUP == SendTiming) {
                             /* KEY_DOWN & SENDTIMING_KEYUP == SendTiming -> do nothing */
                         }
                         else if (SENDTIMING_KEYDOWN_AND_KEYUP == SendTiming) {
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL);
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                         }
                         else if (SENDTIMING_NORMAL_AND_KEYUP == SendTiming) {
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                         }
                         else { /* SENDTIMING_NORMAL == SendTiming */
                             /* Add for KeySequenceHoldDown >>> */
                             if (mappingkeylist_size > 1 && KeySeqHoldDown) {
-                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_KEYSEQ_HOLDDOWN);
+                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_KEYSEQ_HOLDDOWN, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                             }
                             else {
-                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL);
+                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                             }
                             /* Add for KeySequenceHoldDown <<< */
                         }
@@ -15721,26 +16135,26 @@ int QKeyMapper_Worker::InterceptionMouseHookProc(MouseEvent mouse_event, int del
                             /* KEY_UP & SENDTIMING_KEYDOWN == SendTiming -> do nothing */
                         }
                         else if (SENDTIMING_KEYUP == SendTiming) {
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL);
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                         }
                         else if (SENDTIMING_KEYDOWN_AND_KEYUP == SendTiming) {
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL);
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                         }
                         else if (SENDTIMING_NORMAL_AND_KEYUP == SendTiming) {
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
 
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL);
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                         }
                         else { /* SENDTIMING_NORMAL == SendTiming */
                             /* Add for KeySequenceHoldDown >>> */
                             if (mappingkeylist_size > 1 && KeySeqHoldDown) {
-                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_KEYSEQ_HOLDDOWN);
+                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_KEYSEQ_HOLDDOWN, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                             }
                             else {
-                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                             }
                             /* Add for KeySequenceHoldDown <<< */
                         }
@@ -15878,6 +16292,7 @@ int QKeyMapper_Worker::InterceptionMouseHookProc(MouseEvent mouse_event, int del
                 keycodeString_WheelRight = QString("%1@%2").arg(keycodeString_WheelRight, QString::number(mouse_index));
             }
 
+            const quint64 sessionEpoch = QKeyMapper_Worker::currentKey2MouseSessionEpoch();
             int findindex = -1;
             int findWheelUpindex = QKeyMapper::findOriKeyInKeyMappingDataList(keycodeString_WheelUp);
             if (findWheelUpindex >=0){
@@ -15954,8 +16369,8 @@ int QKeyMapper_Worker::InterceptionMouseHookProc(MouseEvent mouse_event, int del
                     //     returnFlag = INTERCEPTION_RETURN_BLOCKEDBY_INTERCEPTION;
                     // }
                     else {
-                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL);
-                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
+                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                         returnFlag = INTERCEPTION_RETURN_BLOCKEDBY_INTERCEPTION;
                     }
 
@@ -16217,8 +16632,10 @@ LRESULT QKeyMapper_Worker::LowLevelKeyboardHookProc(int nCode, WPARAM wParam, LP
             }
             Q_UNUSED(multi_input);
 
+            quint64 sessionEpoch = 0;
             int findindex = -1;
             if (mappingInputEnabled()) {
+                sessionEpoch = QKeyMapper_Worker::currentKey2MouseSessionEpoch();
                 returnFlag = (hookBurstAndLockProc(keycodeString, keyupdown) != KEY_PROC_NONE);
                 findindex = QKeyMapper::findOriKeyInKeyMappingDataList(keycodeString);
             }
@@ -16336,26 +16753,26 @@ LRESULT QKeyMapper_Worker::LowLevelKeyboardHookProc(int nCode, WPARAM wParam, LP
                         bool KeySeqHoldDown = QKeyMapper::KeyMappingDataList->at(findindex).KeySeqHoldDown;
                         if (KEY_DOWN == keyupdown){
                             if (SENDTIMING_KEYDOWN == SendTiming) {
-                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL);
-                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
+                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                             }
                             else if (SENDTIMING_KEYUP == SendTiming) {
                                 /* KEY_DOWN & SENDTIMING_KEYUP == SendTiming -> do nothing */
                             }
                             else if (SENDTIMING_KEYDOWN_AND_KEYUP == SendTiming) {
-                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL);
-                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
+                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                             }
                             else if (SENDTIMING_NORMAL_AND_KEYUP == SendTiming) {
-                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL);
+                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                             }
                             else { /* SENDTIMING_NORMAL == SendTiming */
                                 /* Add for KeySequenceHoldDown >>> */
                                 if (mappingkeylist_size > 1 && KeySeqHoldDown) {
-                                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_KEYSEQ_HOLDDOWN);
+                                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_KEYSEQ_HOLDDOWN, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                                 }
                                 else {
-                                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL);
+                                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                                 }
                                 /* Add for KeySequenceHoldDown <<< */
                             }
@@ -16366,26 +16783,26 @@ LRESULT QKeyMapper_Worker::LowLevelKeyboardHookProc(int nCode, WPARAM wParam, LP
                                 /* KEY_UP & SENDTIMING_KEYDOWN == SendTiming -> do nothing */
                             }
                             else if (SENDTIMING_KEYUP == SendTiming) {
-                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL);
-                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL);
+                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
+                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                             }
                             else if (SENDTIMING_KEYDOWN_AND_KEYUP == SendTiming) {
-                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL);
-                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL);
+                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
+                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                             }
                             else if (SENDTIMING_NORMAL_AND_KEYUP == SendTiming) {
-                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
 
-                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL);
-                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL);
+                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
+                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                             }
                             else { /* SENDTIMING_NORMAL == SendTiming */
                                 /* Add for KeySequenceHoldDown >>> */
                                 if (mappingkeylist_size > 1 && KeySeqHoldDown) {
-                                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_KEYSEQ_HOLDDOWN);
+                                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_KEYSEQ_HOLDDOWN, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                                 }
                                 else {
-                                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                                 }
                                 /* Add for KeySequenceHoldDown <<< */
                             }
@@ -16449,20 +16866,7 @@ LRESULT QKeyMapper_Worker::LowLevelKeyboardHookProc(int nCode, WPARAM wParam, LP
                 }
 
                 if (appendPressedVirtualKeyIfAbsent(keycodeString)){
-
-                    if (keycodeString == KEY2MOUSE_UP_STR) {
-                        s_Key2Mouse_Up = true;
-                    }
-                    else if (keycodeString == KEY2MOUSE_DOWN_STR) {
-                        s_Key2Mouse_Down = true;
-                    }
-                    else if (keycodeString == KEY2MOUSE_LEFT_STR) {
-                        s_Key2Mouse_Left = true;
-                    }
-                    else if (keycodeString == KEY2MOUSE_RIGHT_STR) {
-                        s_Key2Mouse_Right = true;
-                    }
-                    else if (keycodeString == MOUSE2VJOY_HOLD_KEY_STR) {
+                    if (keycodeString == MOUSE2VJOY_HOLD_KEY_STR) {
                         s_Mouse2vJoy_Hold = true;
                     }
                     else if (keycodeString == GYRO2MOUSE_MOVE_KEY_STR) {
@@ -16513,19 +16917,7 @@ LRESULT QKeyMapper_Worker::LowLevelKeyboardHookProc(int nCode, WPARAM wParam, LP
 
                 removePressedVirtualKey(keycodeString);
 
-                if (keycodeString == KEY2MOUSE_UP_STR) {
-                    s_Key2Mouse_Up = false;
-                }
-                else if (keycodeString == KEY2MOUSE_DOWN_STR) {
-                    s_Key2Mouse_Down = false;
-                }
-                else if (keycodeString == KEY2MOUSE_LEFT_STR) {
-                    s_Key2Mouse_Left = false;
-                }
-                else if (keycodeString == KEY2MOUSE_RIGHT_STR) {
-                    s_Key2Mouse_Right = false;
-                }
-                else if (keycodeString == MOUSE2VJOY_HOLD_KEY_STR) {
+                if (keycodeString == MOUSE2VJOY_HOLD_KEY_STR) {
                     s_Mouse2vJoy_Hold = false;
                 }
                 else if (keycodeString == GYRO2MOUSE_MOVE_KEY_STR) {
@@ -16774,20 +17166,7 @@ LRESULT QKeyMapper_Worker::LowLevelMouseHookProc(int nCode, WPARAM wParam, LPARA
                     }
 
                     if (appendPressedVirtualKeyIfAbsent(keycodeString)){
-
-                        if (keycodeString == KEY2MOUSE_UP_STR) {
-                            s_Key2Mouse_Up = true;
-                        }
-                        else if (keycodeString == KEY2MOUSE_DOWN_STR) {
-                            s_Key2Mouse_Down = true;
-                        }
-                        else if (keycodeString == KEY2MOUSE_LEFT_STR) {
-                            s_Key2Mouse_Left = true;
-                        }
-                        else if (keycodeString == KEY2MOUSE_RIGHT_STR) {
-                            s_Key2Mouse_Right = true;
-                        }
-                        else if (keycodeString == MOUSE2VJOY_HOLD_KEY_STR) {
+                        if (keycodeString == MOUSE2VJOY_HOLD_KEY_STR) {
                             s_Mouse2vJoy_Hold = true;
                         }
                         else if (keycodeString == GYRO2MOUSE_MOVE_KEY_STR) {
@@ -16836,19 +17215,7 @@ LRESULT QKeyMapper_Worker::LowLevelMouseHookProc(int nCode, WPARAM wParam, LPARA
 
                     removePressedVirtualKey(keycodeString);
 
-                    if (keycodeString == KEY2MOUSE_UP_STR) {
-                        s_Key2Mouse_Up = false;
-                    }
-                    else if (keycodeString == KEY2MOUSE_DOWN_STR) {
-                        s_Key2Mouse_Down = false;
-                    }
-                    else if (keycodeString == KEY2MOUSE_LEFT_STR) {
-                        s_Key2Mouse_Left = false;
-                    }
-                    else if (keycodeString == KEY2MOUSE_RIGHT_STR) {
-                        s_Key2Mouse_Right = false;
-                    }
-                    else if (keycodeString == MOUSE2VJOY_HOLD_KEY_STR) {
+                    if (keycodeString == MOUSE2VJOY_HOLD_KEY_STR) {
                         s_Mouse2vJoy_Hold = false;
                     }
                     else if (keycodeString == GYRO2MOUSE_MOVE_KEY_STR) {
@@ -16958,8 +17325,10 @@ LRESULT QKeyMapper_Worker::LowLevelMouseHookProc(int nCode, WPARAM wParam, LPARA
                 }
                 Q_UNUSED(multi_input);
 
+                quint64 sessionEpoch = 0;
                 int findindex = -1;
                 if (mappingInputEnabled()) {
+                    sessionEpoch = QKeyMapper_Worker::currentKey2MouseSessionEpoch();
                     returnFlag = (hookBurstAndLockProc(keycodeString, keyupdown) != KEY_PROC_NONE);
                     findindex = QKeyMapper::findOriKeyInKeyMappingDataList(keycodeString);
                 }
@@ -17073,26 +17442,26 @@ LRESULT QKeyMapper_Worker::LowLevelMouseHookProc(int nCode, WPARAM wParam, LPARA
                             bool KeySeqHoldDown = QKeyMapper::KeyMappingDataList->at(findindex).KeySeqHoldDown;
                             if (KEY_DOWN == keyupdown){
                                 if (SENDTIMING_KEYDOWN == SendTiming) {
-                                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL);
-                                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
+                                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                                 }
                                 else if (SENDTIMING_KEYUP == SendTiming) {
                                     /* KEY_DOWN & SENDTIMING_KEYUP == SendTiming -> do nothing */
                                 }
                                 else if (SENDTIMING_KEYDOWN_AND_KEYUP == SendTiming) {
-                                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL);
-                                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
+                                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                                 }
                                 else if (SENDTIMING_NORMAL_AND_KEYUP == SendTiming) {
-                                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL);
+                                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                                 }
                                 else { /* SENDTIMING_NORMAL == SendTiming */
                                     /* Add for KeySequenceHoldDown >>> */
                                     if (mappingkeylist_size > 1 && KeySeqHoldDown) {
-                                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_KEYSEQ_HOLDDOWN);
+                                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_KEYSEQ_HOLDDOWN, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                                     }
                                     else {
-                                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL);
+                                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                                     }
                                     /* Add for KeySequenceHoldDown <<< */
                                 }
@@ -17103,26 +17472,26 @@ LRESULT QKeyMapper_Worker::LowLevelMouseHookProc(int nCode, WPARAM wParam, LPARA
                                     /* KEY_UP & SENDTIMING_KEYDOWN == SendTiming -> do nothing */
                                 }
                                 else if (SENDTIMING_KEYUP == SendTiming) {
-                                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL);
-                                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL);
+                                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
+                                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                                 }
                                 else if (SENDTIMING_KEYDOWN_AND_KEYUP == SendTiming) {
-                                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL);
-                                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL);
+                                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
+                                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                                 }
                                 else if (SENDTIMING_NORMAL_AND_KEYUP == SendTiming) {
-                                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
 
-                                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL);
-                                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL);
+                                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
+                                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                                 }
                                 else { /* SENDTIMING_NORMAL == SendTiming */
                                     /* Add for KeySequenceHoldDown >>> */
                                     if (mappingkeylist_size > 1 && KeySeqHoldDown) {
-                                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_KEYSEQ_HOLDDOWN);
+                                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_KEYSEQ_HOLDDOWN, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                                     }
                                     else {
-                                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                                     }
                                     /* Add for KeySequenceHoldDown <<< */
                                 }
@@ -17335,6 +17704,7 @@ LRESULT QKeyMapper_Worker::LowLevelMouseHookProc(int nCode, WPARAM wParam, LPARA
                     }
                 }
 
+                const quint64 sessionEpoch = QKeyMapper_Worker::currentKey2MouseSessionEpoch();
                 int findindex = -1;
                 int findWheelUpindex = QKeyMapper::findOriKeyInKeyMappingDataList(keycodeString_WheelUp);
                 if (findWheelUpindex >=0){
@@ -17411,8 +17781,8 @@ LRESULT QKeyMapper_Worker::LowLevelMouseHookProc(int nCode, WPARAM wParam, LPARA
                         //     returnFlag = true;
                         // }
                         else {
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL);
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                             returnFlag = true;
                         }
 
@@ -17670,9 +18040,10 @@ int QKeyMapper_Worker::hookBurstAndLockProc(const QString &keycodeString, int ke
 #endif
                             }
                             else {
+                                const quint64 sessionEpoch = QKeyMapper_Worker::currentKey2MouseSessionEpoch();
                                 QStringList mappingKeyList = QKeyMapper::KeyMappingDataList->at(rowindex).Mapping_Keys;
                                 QString original_key = QKeyMapper::KeyMappingDataList->at(rowindex).Original_Key;
-                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(rowindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(rowindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                             }
 
                             // Notify VButton panel if the unlocked key is a VButton key
@@ -18509,6 +18880,7 @@ int QKeyMapper_Worker::detectCombinationKeys(const QString &keycodeString, int k
             && matchesCombinationKeyToken(keys, keycodeString, keycodeString_RemoveMultiInput))
         {
             bool combinationkey_matched = true;
+            const quint64 sessionEpoch = QKeyMapper_Worker::currentKey2MouseSessionEpoch();
             int findindex = QKeyMapper::findOriKeyInKeyMappingDataList(combinationkey);
 
             // Check pressed order if index is valid before accessing the list
@@ -18533,7 +18905,7 @@ int QKeyMapper_Worker::detectCombinationKeys(const QString &keycodeString, int k
             }
 
             if (combinationkey_matched) {
-                CombinationKeyProc(findindex, combinationkey, KEY_DOWN);
+                CombinationKeyProc(findindex, combinationkey, KEY_DOWN, sessionEpoch);
                 if (findindex >= 0) {
                     PassThrough = QKeyMapper::KeyMappingDataList->at(findindex).PassThrough;
                     if (PassThrough) {
@@ -18563,8 +18935,9 @@ int QKeyMapper_Worker::detectCombinationKeys(const QString &keycodeString, int k
                     QString debugmessage = QString("[detectCombinationKeys] CombinationKey(\"%1\") KEY_UP detected").arg(combinationkey);
                     qDebug().nospace().noquote() << debugmessage;
 #endif
+                    const quint64 sessionEpoch = QKeyMapper_Worker::currentKey2MouseSessionEpoch();
                     int findindex = QKeyMapper::findOriKeyInKeyMappingDataList(combinationkey);
-                    CombinationKeyProc(findindex, combinationkey, KEY_UP);
+                    CombinationKeyProc(findindex, combinationkey, KEY_UP, sessionEpoch);
                     int candidateIntercept = KEY_INTERCEPT_NONE;
                     if (findindex >= 0) {
                         PassThrough = QKeyMapper::KeyMappingDataList->at(findindex).PassThrough;
@@ -18605,9 +18978,10 @@ bool QKeyMapper_Worker::isKeyOrderIncreasing(const QList<int> &keyorder)
     return true;
 }
 
-void QKeyMapper_Worker::CombinationKeyProc(int rowindex, const QString &keycodeString, int keyupdown)
+void QKeyMapper_Worker::CombinationKeyProc(int rowindex, const QString &keycodeString, int keyupdown, quint64 key2MouseSessionEpoch)
 {
     bool returnFlag = false;
+    const quint64 sessionEpoch = key2MouseSessionEpoch;
     int findindex = rowindex;
     returnFlag = (hookBurstAndLockProc(keycodeString, keyupdown) != KEY_PROC_NONE);
     int intercept = updatePressedRealKeysList(keycodeString, keyupdown);
@@ -18647,8 +19021,8 @@ void QKeyMapper_Worker::CombinationKeyProc(int rowindex, const QString &keycodeS
                     if (releasemodifier) {
                         sendvirtualkey_state = SENDVIRTUALKEY_STATE_MODIFIERS;
                     }
-                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state);
-                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state, Q_NULLPTR, {}, sessionEpoch);
+                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                 }
                 else if (SENDTIMING_KEYUP == SendTiming) {
                     /* KEY_DOWN & SENDTIMING_KEYUP == SendTiming -> do nothing */
@@ -18660,8 +19034,8 @@ void QKeyMapper_Worker::CombinationKeyProc(int rowindex, const QString &keycodeS
                     if (releasemodifier) {
                         sendvirtualkey_state = SENDVIRTUALKEY_STATE_MODIFIERS;
                     }
-                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state);
-                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state, Q_NULLPTR, {}, sessionEpoch);
+                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                 }
                 else if (SENDTIMING_NORMAL_AND_KEYUP == SendTiming) {
                     const Qt::KeyboardModifiers modifiers_arg = Qt::ShiftModifier | Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier;
@@ -18670,7 +19044,7 @@ void QKeyMapper_Worker::CombinationKeyProc(int rowindex, const QString &keycodeS
                     if (releasemodifier) {
                         sendvirtualkey_state = SENDVIRTUALKEY_STATE_MODIFIERS;
                     }
-                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state);
+                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state, Q_NULLPTR, {}, sessionEpoch);
                 }
                 else { /* SENDTIMING_NORMAL == SendTiming */
                     const Qt::KeyboardModifiers modifiers_arg = Qt::ShiftModifier | Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier;
@@ -18681,10 +19055,10 @@ void QKeyMapper_Worker::CombinationKeyProc(int rowindex, const QString &keycodeS
                     }
                     /* Add for KeySequenceHoldDown >>> */
                     if (mappingkeylist_size > 1 && KeySeqHoldDown) {
-                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_KEYSEQ_HOLDDOWN, sendvirtualkey_state);
+                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_KEYSEQ_HOLDDOWN, sendvirtualkey_state, Q_NULLPTR, {}, sessionEpoch);
                     }
                     else {
-                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state);
+                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state, Q_NULLPTR, {}, sessionEpoch);
                     }
                     /* Add for KeySequenceHoldDown <<< */
                 }
@@ -18700,8 +19074,8 @@ void QKeyMapper_Worker::CombinationKeyProc(int rowindex, const QString &keycodeS
                     if (releasemodifier) {
                         sendvirtualkey_state = SENDVIRTUALKEY_STATE_MODIFIERS;
                     }
-                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state);
-                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL);
+                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state, Q_NULLPTR, {}, sessionEpoch);
+                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                 }
                 else if (SENDTIMING_KEYDOWN_AND_KEYUP == SendTiming) {
                     const Qt::KeyboardModifiers modifiers_arg = Qt::ShiftModifier | Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier;
@@ -18710,11 +19084,11 @@ void QKeyMapper_Worker::CombinationKeyProc(int rowindex, const QString &keycodeS
                     if (releasemodifier) {
                         sendvirtualkey_state = SENDVIRTUALKEY_STATE_MODIFIERS;
                     }
-                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state);
-                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL);
+                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state, Q_NULLPTR, {}, sessionEpoch);
+                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                 }
                 else if (SENDTIMING_NORMAL_AND_KEYUP == SendTiming) {
-                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
 
                     const Qt::KeyboardModifiers modifiers_arg = Qt::ShiftModifier | Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier;
                     bool releasemodifier = releaseKeyboardModifiers(modifiers_arg, original_key, mappingKey_KeyUpList);
@@ -18722,16 +19096,16 @@ void QKeyMapper_Worker::CombinationKeyProc(int rowindex, const QString &keycodeS
                     if (releasemodifier) {
                         sendvirtualkey_state = SENDVIRTUALKEY_STATE_MODIFIERS;
                     }
-                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state);
-                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL);
+                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state, Q_NULLPTR, {}, sessionEpoch);
+                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                 }
                 else { /* SENDTIMING_NORMAL == SendTiming */
                     /* Add for KeySequenceHoldDown >>> */
                     if (mappingkeylist_size > 1 && KeySeqHoldDown) {
-                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_KEYSEQ_HOLDDOWN);
+                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_KEYSEQ_HOLDDOWN, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                     }
                     else {
-                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                     }
                     /* Add for KeySequenceHoldDown <<< */
                 }
@@ -19318,6 +19692,7 @@ int QKeyMapper_Worker::longPressKeyProc(const QString &keycodeString, int keyupd
     }
 
     if (KEY_DOWN == keyupdown) {
+        const quint64 sessionEpoch = QKeyMapper_Worker::currentKey2MouseSessionEpoch();
         int keyproc = hookBurstAndLockProc(keycodeString, keyupdown);
         int findindex = QKeyMapper::findOriKeyInKeyMappingDataList(keycodeString);
 
@@ -19358,8 +19733,8 @@ int QKeyMapper_Worker::longPressKeyProc(const QString &keycodeString, int keyupd
                                 sendvirtualkey_state = SENDVIRTUALKEY_STATE_MODIFIERS;
                             }
                         }
-                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state);
-                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state, Q_NULLPTR, {}, sessionEpoch);
+                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                     }
                     else if (SENDTIMING_KEYUP == SendTiming) {
                         /* KEY_DOWN & SENDTIMING_KEYUP == SendTiming -> do nothing */
@@ -19373,8 +19748,8 @@ int QKeyMapper_Worker::longPressKeyProc(const QString &keycodeString, int keyupd
                                 sendvirtualkey_state = SENDVIRTUALKEY_STATE_MODIFIERS;
                             }
                         }
-                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state);
-                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state, Q_NULLPTR, {}, sessionEpoch);
+                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                     }
                     else if (SENDTIMING_NORMAL_AND_KEYUP == SendTiming) {
                         int sendvirtualkey_state = SENDVIRTUALKEY_STATE_NORMAL;
@@ -19385,7 +19760,7 @@ int QKeyMapper_Worker::longPressKeyProc(const QString &keycodeString, int keyupd
                                 sendvirtualkey_state = SENDVIRTUALKEY_STATE_MODIFIERS;
                             }
                         }
-                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state);
+                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state, Q_NULLPTR, {}, sessionEpoch);
                     }
                     else { /* SENDTIMING_NORMAL == SendTiming */
                         int sendvirtualkey_state = SENDVIRTUALKEY_STATE_NORMAL;
@@ -19398,10 +19773,10 @@ int QKeyMapper_Worker::longPressKeyProc(const QString &keycodeString, int keyupd
                         }
                         /* Add for KeySequenceHoldDown >>> */
                         if (mappingkeylist_size > 1 && KeySeqHoldDown) {
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_KEYSEQ_HOLDDOWN, sendvirtualkey_state);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_KEYSEQ_HOLDDOWN, sendvirtualkey_state, Q_NULLPTR, {}, sessionEpoch);
                         }
                         else {
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state, Q_NULLPTR, {}, sessionEpoch);
                         }
                         /* Add for KeySequenceHoldDown <<< */
                     }
@@ -19435,6 +19810,7 @@ int QKeyMapper_Worker::longPressKeyProc(const QString &keycodeString, int keyupd
         const QString keycodeString_RemoveMultiInput = QKeyMapper_Worker::getKeycodeStringRemoveMultiInput(keycodeString);
         for (const QString &key : std::as_const(pressedLongPressKeysSnapshot)) {
             if (matchesLongPressOriginalKey(key, keycodeString, keycodeString_RemoveMultiInput)) {
+                const quint64 sessionEpoch = QKeyMapper_Worker::currentKey2MouseSessionEpoch();
                 int keyproc = hookBurstAndLockProc(key, keyupdown);
                 int findindex = QKeyMapper::findOriKeyInKeyMappingDataList(key);
                 releaseKeys.append(key);
@@ -19464,8 +19840,8 @@ int QKeyMapper_Worker::longPressKeyProc(const QString &keycodeString, int keyupd
                                     sendvirtualkey_state = SENDVIRTUALKEY_STATE_MODIFIERS;
                                 }
                             }
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state);
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state, Q_NULLPTR, {}, sessionEpoch);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                         }
                         else if (SENDTIMING_KEYDOWN_AND_KEYUP == SendTiming) {
                             int sendvirtualkey_state = SENDVIRTUALKEY_STATE_NORMAL;
@@ -19476,11 +19852,11 @@ int QKeyMapper_Worker::longPressKeyProc(const QString &keycodeString, int keyupd
                                     sendvirtualkey_state = SENDVIRTUALKEY_STATE_MODIFIERS;
                                 }
                             }
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state);
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state, Q_NULLPTR, {}, sessionEpoch);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                         }
                         else if (SENDTIMING_NORMAL_AND_KEYUP == SendTiming) {
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
 
                             int sendvirtualkey_state = SENDVIRTUALKEY_STATE_NORMAL;
                             if (isCombinationKey) {
@@ -19490,16 +19866,16 @@ int QKeyMapper_Worker::longPressKeyProc(const QString &keycodeString, int keyupd
                                     sendvirtualkey_state = SENDVIRTUALKEY_STATE_MODIFIERS;
                                 }
                             }
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state);
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state, Q_NULLPTR, {}, sessionEpoch);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                         }
                         else { /* SENDTIMING_NORMAL == SendTiming */
                             /* Add for KeySequenceHoldDown >>> */
                             if (mappingkeylist_size > 1 && KeySeqHoldDown) {
-                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_KEYSEQ_HOLDDOWN);
+                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_KEYSEQ_HOLDDOWN, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                             }
                             else {
-                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                             }
                             /* Add for KeySequenceHoldDown <<< */
                         }
@@ -19773,6 +20149,7 @@ int QKeyMapper_Worker::doublePressKeyProc(const QString &keycodeString, int keyu
     int intercept = KEY_INTERCEPT_NONE;
 
     if (KEY_DOWN == keyupdown) {
+        const quint64 sessionEpoch = QKeyMapper_Worker::currentKey2MouseSessionEpoch();
         int keyproc = hookBurstAndLockProc(keycodeString, keyupdown);
         int findindex = doublePressOriginalKeysMap.value(keycodeString, -1);
         if (findindex >= 0) {
@@ -19812,8 +20189,8 @@ int QKeyMapper_Worker::doublePressKeyProc(const QString &keycodeString, int keyu
                                 sendvirtualkey_state = SENDVIRTUALKEY_STATE_MODIFIERS;
                             }
                         }
-                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state);
-                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state, Q_NULLPTR, {}, sessionEpoch);
+                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                     }
                     else if (SENDTIMING_KEYUP == SendTiming) {
                         /* KEY_DOWN & SENDTIMING_KEYUP == SendTiming -> do nothing */
@@ -19827,8 +20204,8 @@ int QKeyMapper_Worker::doublePressKeyProc(const QString &keycodeString, int keyu
                                 sendvirtualkey_state = SENDVIRTUALKEY_STATE_MODIFIERS;
                             }
                         }
-                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state);
-                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state, Q_NULLPTR, {}, sessionEpoch);
+                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                     }
                     else if (SENDTIMING_NORMAL_AND_KEYUP == SendTiming) {
                         int sendvirtualkey_state = SENDVIRTUALKEY_STATE_NORMAL;
@@ -19839,7 +20216,7 @@ int QKeyMapper_Worker::doublePressKeyProc(const QString &keycodeString, int keyu
                                 sendvirtualkey_state = SENDVIRTUALKEY_STATE_MODIFIERS;
                             }
                         }
-                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state);
+                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state, Q_NULLPTR, {}, sessionEpoch);
                     }
                     else { /* SENDTIMING_NORMAL == SendTiming */
                         int sendvirtualkey_state = SENDVIRTUALKEY_STATE_NORMAL;
@@ -19852,10 +20229,10 @@ int QKeyMapper_Worker::doublePressKeyProc(const QString &keycodeString, int keyu
                         }
                         /* Add for KeySequenceHoldDown >>> */
                         if (mappingkeylist_size > 1 && KeySeqHoldDown) {
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_KEYSEQ_HOLDDOWN, sendvirtualkey_state);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_KEYSEQ_HOLDDOWN, sendvirtualkey_state, Q_NULLPTR, {}, sessionEpoch);
                         }
                         else {
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state, Q_NULLPTR, {}, sessionEpoch);
                         }
                         /* Add for KeySequenceHoldDown <<< */
                     }
@@ -19889,6 +20266,7 @@ int QKeyMapper_Worker::doublePressKeyProc(const QString &keycodeString, int keyu
         const QString keycodeString_RemoveMultiInput = QKeyMapper_Worker::getKeycodeStringRemoveMultiInput(keycodeString);
         for (const QString &doublepress_key : std::as_const(pressedDoublePressKeysSnapshot)) {
             if (matchesDoublePressOriginalKey(doublepress_key, keycodeString, keycodeString_RemoveMultiInput)) {
+                const quint64 sessionEpoch = QKeyMapper_Worker::currentKey2MouseSessionEpoch();
                 int keyproc = hookBurstAndLockProc(doublepress_key, keyupdown);
                 int findindex = doublePressOriginalKeysMap.value(doublepress_key, -1);
                 releaseKeys.append(doublepress_key);
@@ -19918,8 +20296,8 @@ int QKeyMapper_Worker::doublePressKeyProc(const QString &keycodeString, int keyu
                                     sendvirtualkey_state = SENDVIRTUALKEY_STATE_MODIFIERS;
                                 }
                             }
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state);
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state, Q_NULLPTR, {}, sessionEpoch);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                         }
                         else if (SENDTIMING_KEYDOWN_AND_KEYUP == SendTiming) {
                             int sendvirtualkey_state = SENDVIRTUALKEY_STATE_NORMAL;
@@ -19930,11 +20308,11 @@ int QKeyMapper_Worker::doublePressKeyProc(const QString &keycodeString, int keyu
                                     sendvirtualkey_state = SENDVIRTUALKEY_STATE_MODIFIERS;
                                 }
                             }
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state);
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state, Q_NULLPTR, {}, sessionEpoch);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                         }
                         else if (SENDTIMING_NORMAL_AND_KEYUP == SendTiming) {
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
 
                             int sendvirtualkey_state = SENDVIRTUALKEY_STATE_NORMAL;
                             if (isCombinationKey) {
@@ -19944,16 +20322,16 @@ int QKeyMapper_Worker::doublePressKeyProc(const QString &keycodeString, int keyu
                                     sendvirtualkey_state = SENDVIRTUALKEY_STATE_MODIFIERS;
                                 }
                             }
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state);
-                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL, sendvirtualkey_state, Q_NULLPTR, {}, sessionEpoch);
+                            QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                         }
                         else { /* SENDTIMING_NORMAL == SendTiming */
                             /* Add for KeySequenceHoldDown >>> */
                             if (mappingkeylist_size > 1 && KeySeqHoldDown) {
-                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_KEYSEQ_HOLDDOWN);
+                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_KEYSEQ_HOLDDOWN, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                             }
                             else {
-                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                                QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                             }
                             /* Add for KeySequenceHoldDown <<< */
                         }
@@ -20491,6 +20869,7 @@ void QKeyMapper_Worker::triggerVButtonKey(const QString &keyName, bool isKeyDown
         return;
     }
 
+    const quint64 sessionEpoch = QKeyMapper_Worker::currentKey2MouseSessionEpoch();
     int findindex = QKeyMapper::findOriKeyInKeyMappingDataList(keyName);
     if (findindex < 0) {
         return;
@@ -20537,7 +20916,7 @@ void QKeyMapper_Worker::triggerVButtonKey(const QString &keyName, bool isKeyDown
                     }
                     else {
                         // Release the held key
-                        emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                        emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                     }
                 }
                 // If DisableOriginalKeyUnlock: do nothing (VButton press is ignored)
@@ -20563,7 +20942,7 @@ void QKeyMapper_Worker::triggerVButtonKey(const QString &keyName, bool isKeyDown
                 }
                 else {
                     // Press the key down
-                    emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL);
+                    emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                 }
             }
             return;  // Lock: all handling done in KEY_DOWN; nothing needed on KEY_UP
@@ -20607,25 +20986,25 @@ void QKeyMapper_Worker::triggerVButtonKey(const QString &keyName, bool isKeyDown
 
     if (isKeyDown) {
         if (SENDTIMING_KEYDOWN == SendTiming) {
-            emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL);
-            emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+            emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
+            emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
         }
         else if (SENDTIMING_KEYUP == SendTiming) {
             /* KEY_DOWN & SENDTIMING_KEYUP == SendTiming -> do nothing */
         }
         else if (SENDTIMING_KEYDOWN_AND_KEYUP == SendTiming) {
-            emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL);
-            emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+            emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
+            emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
         }
         else if (SENDTIMING_NORMAL_AND_KEYUP == SendTiming) {
-            emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL);
+            emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
         }
         else { /* SENDTIMING_NORMAL == SendTiming */
             if (mappingkeylist_size > 1 && KeySeqHoldDown) {
-                emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_KEYSEQ_HOLDDOWN);
+                emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_KEYSEQ_HOLDDOWN, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
             }
             else {
-                emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL);
+                emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
             }
         }
     }
@@ -20634,25 +21013,25 @@ void QKeyMapper_Worker::triggerVButtonKey(const QString &keyName, bool isKeyDown
             /* KEY_UP & SENDTIMING_KEYDOWN == SendTiming -> do nothing */
         }
         else if (SENDTIMING_KEYUP == SendTiming) {
-            emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL);
-            emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL);
+            emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
+            emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
         }
         else if (SENDTIMING_KEYDOWN_AND_KEYUP == SendTiming) {
-            emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL);
-            emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL);
+            emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
+            emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
         }
         else if (SENDTIMING_NORMAL_AND_KEYUP == SendTiming) {
-            emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+            emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
 
-            emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL);
-            emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL);
+            emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
+            emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
         }
         else { /* SENDTIMING_NORMAL == SendTiming */
             if (mappingkeylist_size > 1 && KeySeqHoldDown) {
-                emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_KEYSEQ_HOLDDOWN);
+                emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_KEYSEQ_HOLDDOWN, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
             }
             else {
-                emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
             }
         }
     }
@@ -20687,9 +21066,11 @@ bool QKeyMapper_Worker::JoyStickKeysProc(QString keycodeString, int keyupdown, c
     }
 
     bool returnFlag = false;
+    quint64 sessionEpoch = 0;
     int findindex = -1;
 
     if (m_JoystickCapture && !s_MappingInputClosed.loadAcquire()) {
+        sessionEpoch = QKeyMapper_Worker::currentKey2MouseSessionEpoch();
         returnFlag = (hookBurstAndLockProc(keycodeString, keyupdown) != KEY_PROC_NONE);
         findindex = QKeyMapper::findOriKeyInKeyMappingDataList(keycodeString);
     }
@@ -20759,26 +21140,26 @@ bool QKeyMapper_Worker::JoyStickKeysProc(QString keycodeString, int keyupdown, c
             bool KeySeqHoldDown = QKeyMapper::KeyMappingDataList->at(findindex).KeySeqHoldDown;
             if (KEY_DOWN == keyupdown){
                 if (SENDTIMING_KEYDOWN == SendTiming) {
-                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL);
-                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
+                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                 }
                 else if (SENDTIMING_KEYUP == SendTiming) {
                     /* KEY_DOWN & SENDTIMING_KEYUP == SendTiming -> do nothing */
                 }
                 else if (SENDTIMING_KEYDOWN_AND_KEYUP == SendTiming) {
-                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL);
-                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
+                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                 }
                 else if (SENDTIMING_NORMAL_AND_KEYUP == SendTiming) {
-                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL);
+                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                 }
                 else { /* SENDTIMING_NORMAL == SendTiming */
                     /* Add for KeySequenceHoldDown >>> */
                     if (mappingkeylist_size > 1 && KeySeqHoldDown) {
-                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_KEYSEQ_HOLDDOWN);
+                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_KEYSEQ_HOLDDOWN, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                     }
                     else {
-                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL);
+                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                     }
                     /* Add for KeySequenceHoldDown <<< */
                 }
@@ -20789,26 +21170,26 @@ bool QKeyMapper_Worker::JoyStickKeysProc(QString keycodeString, int keyupdown, c
                     /* KEY_UP & SENDTIMING_KEYDOWN == SendTiming -> do nothing */
                 }
                 else if (SENDTIMING_KEYUP == SendTiming) {
-                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL);
-                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL);
+                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
+                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                 }
                 else if (SENDTIMING_KEYDOWN_AND_KEYUP == SendTiming) {
-                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL);
-                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL);
+                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
+                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                 }
                 else if (SENDTIMING_NORMAL_AND_KEYUP == SendTiming) {
-                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
 
-                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL);
-                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL);
+                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
+                    QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKey_KeyUpList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                 }
                 else { /* SENDTIMING_NORMAL == SendTiming */
                     /* Add for KeySequenceHoldDown >>> */
                     if (mappingkeylist_size > 1 && KeySeqHoldDown) {
-                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_KEYSEQ_HOLDDOWN);
+                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_KEYSEQ_HOLDDOWN, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                     }
                     else {
-                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+                        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
                     }
                     /* Add for KeySequenceHoldDown <<< */
                 }
@@ -21962,6 +22343,33 @@ void QKeyMapper_Worker::clearPressedVirtualKeysOfMappingKeysImpl(const QString &
         return;
     }
 
+    const int effectiveRowIndex = (rowindex >= 0)
+        ? rowindex
+        : (rowController.activeSequence ? rowController.activeSequence->row : INITIAL_ROW_INDEX);
+    const quint64 seqEpoch = rowController.activeSequence
+        ? rowController.activeSequence->key2MouseSessionEpoch
+        : 0;
+    SendInputTaskController key2MouseController = SendInputTask::s_GlobalSendInputTaskController;
+    key2MouseController.activeSequence = rowController.activeSequence;
+    key2MouseController.sendvirtualkey_state = SENDVIRTUALKEY_STATE_FORCE;
+    QStringList nonKey2MouseMappingKeysToClear;
+    for (auto it = mappingKeyListToClear.crbegin(); it != mappingKeyListToClear.crend(); ++it) {
+        const QString &key = *it;
+        if (isKey2MouseDirectionKey(key)) {
+            if (!limitToPendingKeys || pendingPressedKeys.contains(key)) {
+                sendInputKeys(effectiveRowIndex, QStringList{key}, KEY_UP, QString(CLEAR_VIRTUALKEYS),
+                    SENDMODE_FORCE_STOP, key2MouseController, keyMappingDataList, ibInputGeneration, seqEpoch);
+            }
+        }
+        else {
+            nonKey2MouseMappingKeysToClear.prepend(key);
+        }
+    }
+    mappingKeyListToClear = nonKey2MouseMappingKeysToClear;
+    if (mappingKeyListToClear.isEmpty()) {
+        return;
+    }
+
     if (hasRowData && sendMethod == SENDMAPPINGKEY_METHOD_IBINPUT) {
         // A native KEY_UP cannot clear the selected driver's retained report,
         // and IBInput driver events bypass pressedVirtualKeysList (dwExtraInfo == 0).
@@ -22035,6 +22443,10 @@ void QKeyMapper_Worker::clearPressedVirtualKeysOfMappingKeysImpl(const QString &
 void QKeyMapper_Worker::cleanupInterruptedKeySequenceState(const QString &normalizedOriginalKey, int rowindex, QList<MAP_KEYDATA> *keyMappingDataList, quint64 ibInputGeneration, const QSharedPointer<KeySequenceContext> &sequence)
 {
     if (ibInputGeneration != qkmCurrentIbInputGeneration()) return;
+    if (sequence && sequence->key2MouseSessionEpoch != 0
+        && sequence->key2MouseSessionEpoch != currentKey2MouseSessionEpoch()) {
+        return;
+    }
     const QString canonicalOriginalKey = normalizeRunningKeySequenceOriginalKey(normalizedOriginalKey);
     if (canonicalOriginalKey.isEmpty()) {
         return;
@@ -22231,10 +22643,7 @@ void QKeyMapper_Worker::clearCustomKeyFlags(bool restart)
     s_Mouse2vJoy_Hold = false;
     s_Gyro2Mouse_MoveActive = false;
     s_GamepadTouchpad_Active = false;
-    s_Key2Mouse_Up = false;
-    s_Key2Mouse_Down = false;
-    s_Key2Mouse_Left = false;
-    s_Key2Mouse_Right = false;
+    clearKey2MouseActiveState();
     if (!restart) {
         s_Crosshair_Normal = false;
         s_Crosshair_TypeA = false;
@@ -22403,37 +22812,40 @@ void QKeyMapper_Worker::releasePressedRealKeysOfOriginalKeys(void)
 
 void QKeyMapper_Worker::emitSendOnMappingStartKeys()
 {
+    const quint64 sessionEpoch = QKeyMapper_Worker::currentKey2MouseSessionEpoch();
     int findindex = QKeyMapper::findOriKeyInKeyMappingDataList(SENDON_MAPPINGSTART_STR);
 
     if (findindex >= 0) {
         QStringList mappingKeyList = QKeyMapper::KeyMappingDataList->at(findindex).Mapping_Keys;
         QString original_key = QKeyMapper::KeyMappingDataList->at(findindex).Original_Key;
-        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL);
-        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
+        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
     }
 }
 
 void QKeyMapper_Worker::emitSendOnMappingStopKeys()
 {
+    const quint64 sessionEpoch = QKeyMapper_Worker::currentKey2MouseSessionEpoch();
     int findindex = QKeyMapper::findOriKeyInKeyMappingDataList(SENDON_MAPPINGSTOP_STR);
 
     if (findindex >= 0) {
         QStringList mappingKeyList = QKeyMapper::KeyMappingDataList->at(findindex).Mapping_Keys;
         QString original_key = QKeyMapper::KeyMappingDataList->at(findindex).Original_Key;
-        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, QKeyMapper::KeyMappingDataList);
-        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, QKeyMapper::KeyMappingDataList);
+        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, QKeyMapper::KeyMappingDataList, {}, sessionEpoch);
+        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, QKeyMapper::KeyMappingDataList, {}, sessionEpoch);
     }
 }
 
 void QKeyMapper_Worker::emitSendOnSwitchTabKeys()
 {
+    const quint64 sessionEpoch = QKeyMapper_Worker::currentKey2MouseSessionEpoch();
     int findindex = QKeyMapper::findOriKeyInKeyMappingDataList(SENDON_SWITCHTAB_STR);
 
     if (findindex >= 0) {
         QStringList mappingKeyList = QKeyMapper::KeyMappingDataList->at(findindex).Mapping_Keys;
         QString original_key = QKeyMapper::KeyMappingDataList->at(findindex).Original_Key;
-        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL);
-        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL);
+        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
+        QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
     }
 }
 
@@ -22552,9 +22964,13 @@ int QKeyMapper_Worker::makeKeySequenceInputarray(QStringList &keyseq_list, INPUT
 }
 #endif
 
-void QKeyMapper_Worker::sendKeySequenceList(QStringList &keyseq_list, QString &original_key, int sendmode, int sendvirtualkey_state, QList<MAP_KEYDATA> *keyMappingDataList, const QSharedPointer<KeySequenceContext> &sequence)
+void QKeyMapper_Worker::sendKeySequenceList(QStringList &keyseq_list, QString &original_key, int sendmode, int sendvirtualkey_state, QList<MAP_KEYDATA> *keyMappingDataList, const QSharedPointer<KeySequenceContext> &sequence, quint64 key2MouseSessionEpoch)
 {
     if (sequence && sequence->cancelled.loadAcquire()) return;
+    const quint64 seqEpoch = (key2MouseSessionEpoch != 0)
+        ? key2MouseSessionEpoch
+        : (sequence ? sequence->key2MouseSessionEpoch : 0);
+    if (seqEpoch != 0 && seqEpoch != currentKey2MouseSessionEpoch()) return;
 #ifdef DEBUG_LOGOUT_ON
     qDebug().nospace().noquote() << "[sendKeySequenceList]" << " original_key(" << original_key << "), sendmode(" << sendmode << ")";
 #endif
@@ -22589,8 +23005,8 @@ void QKeyMapper_Worker::sendKeySequenceList(QStringList &keyseq_list, QString &o
         /* Add for KeySequenceHoldDown >>> */
         if (sendmode == SENDMODE_KEYSEQ_HOLDDOWN && index == size) {
             QString original_key_forKeySeq = original_key + ":" + KEYSEQUENCE_STR + HOLDDOWN_STR;
-            emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key_forKeySeq, SENDMODE_KEYSEQ_HOLDDOWN, sendvirtualkey_state, keyMappingDataList, sequence);
-            emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key_forKeySeq, SENDMODE_KEYSEQ_HOLDDOWN, sendvirtualkey_state, keyMappingDataList, sequence);
+            emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key_forKeySeq, SENDMODE_KEYSEQ_HOLDDOWN, sendvirtualkey_state, keyMappingDataList, sequence, seqEpoch);
+            emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key_forKeySeq, SENDMODE_KEYSEQ_HOLDDOWN, sendvirtualkey_state, keyMappingDataList, sequence, seqEpoch);
         }
         else {
             QStringList runningKeysSnapshot;
@@ -22614,8 +23030,8 @@ void QKeyMapper_Worker::sendKeySequenceList(QStringList &keyseq_list, QString &o
             //     emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key_forKeySeq, SENDMODE_KEYSEQ_NORMAL, sendvirtualkey_state);
             //     emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key_forKeySeq, SENDMODE_KEYSEQ_NORMAL, sendvirtualkey_state);
             // }
-            emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key_forKeySeq, SENDMODE_KEYSEQ_NORMAL, sendvirtualkey_state, keyMappingDataList, sequence);
-            emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key_forKeySeq, SENDMODE_KEYSEQ_NORMAL, sendvirtualkey_state, keyMappingDataList, sequence);
+            emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_DOWN, original_key_forKeySeq, SENDMODE_KEYSEQ_NORMAL, sendvirtualkey_state, keyMappingDataList, sequence, seqEpoch);
+            emit_sendInputKeysSignal_Wrapper(findindex, mappingKeyList, KEY_UP, original_key_forKeySeq, SENDMODE_KEYSEQ_NORMAL, sendvirtualkey_state, keyMappingDataList, sequence, seqEpoch);
         }
         /* Add for KeySequenceHoldDown <<< */
 
@@ -23253,7 +23669,7 @@ QStringList expandMacroKeys(const QStringList &inputKeys, int nesting_level, QSe
     return result;
 }
 
-SendInputTask::SendInputTask(int rowindex, const QStringList &inputKeys, int keyupdown, const QString &original_key, int sendmode, int sendvirtualkey_state, QList<MAP_KEYDATA> *keyMappingDataList, quint64 ibInputGeneration, const QSharedPointer<KeySequenceContext> &sequence) :
+SendInputTask::SendInputTask(int rowindex, const QStringList &inputKeys, int keyupdown, const QString &original_key, int sendmode, int sendvirtualkey_state, QList<MAP_KEYDATA> *keyMappingDataList, quint64 ibInputGeneration, const QSharedPointer<KeySequenceContext> &sequence, quint64 key2MouseSessionEpoch) :
     m_rowindex(rowindex),
     m_inputKeys(inputKeys),
     m_keyupdown(keyupdown),
@@ -23262,6 +23678,7 @@ SendInputTask::SendInputTask(int rowindex, const QStringList &inputKeys, int key
     m_sendmode(sendmode),
     m_sendvirtualkey_state(sendvirtualkey_state),
     m_ibInputGeneration(ibInputGeneration),
+    m_key2MouseSessionEpoch(key2MouseSessionEpoch != 0 ? key2MouseSessionEpoch : (sequence ? sequence->key2MouseSessionEpoch : 0)),
     m_sequence(sequence)
 {
     QKeyMapper_Worker::s_SourceReadAccess.observeRuntimeLifecycle();
@@ -23288,7 +23705,7 @@ SendInputTask::SendInputTask(int rowindex, const QStringList &inputKeys, int key
         if (!m_sequence && keyupdown == KEY_DOWN && sendmode != SENDMODE_KEYSEQ_REPEAT
             && (root || isSequenceStep)) {
             if (root || !controller.sequence) {
-                m_sequence = sequenceContext(rowindex, m_keyMappingDataList, ibInputGeneration);
+                m_sequence = sequenceContext(rowindex, m_keyMappingDataList, ibInputGeneration, m_key2MouseSessionEpoch);
                 controller.sequence = m_sequence;
             }
         }
@@ -23299,12 +23716,14 @@ SendInputTask::SendInputTask(int rowindex, const QStringList &inputKeys, int key
 void SendInputTask::run()
 {
     if (QkmAutomation::denyDemoEffect()) return;
+    if (m_key2MouseSessionEpoch != 0 && m_key2MouseSessionEpoch != QKeyMapper_Worker::currentKey2MouseSessionEpoch()) return;
     SendInputTaskController *controller = nullptr;
     QSharedPointer<KeySequenceContext> previous;
     {
         QMutexLocker mapLocker(&s_SendInputTaskControllerMapMutex);
         controller = findSendInputTaskController(m_real_originalkey);
         if (!controller || m_ibInputGeneration != qkmCurrentIbInputGeneration()) return;
+        if (m_key2MouseSessionEpoch != 0 && m_key2MouseSessionEpoch != QKeyMapper_Worker::currentKey2MouseSessionEpoch()) return;
         if (m_sequence && m_keyupdown == KEY_DOWN
             && (m_sequence->cancelled.loadAcquire() || controller->sequence != m_sequence)) return;
         if (m_sequence && m_keyupdown == KEY_UP && controller->activeSequence != m_sequence) return;
@@ -23397,7 +23816,7 @@ void SendInputTask::run()
         context = *controller;
         context.activeSequence = m_sequence;
     }
-    QKeyMapper_Worker::getInstance()->sendInputKeys(m_rowindex, m_inputKeys, m_keyupdown, m_original_key, m_sendmode, context, m_keyMappingDataList, m_ibInputGeneration);
+    QKeyMapper_Worker::getInstance()->sendInputKeys(m_rowindex, m_inputKeys, m_keyupdown, m_original_key, m_sendmode, context, m_keyMappingDataList, m_ibInputGeneration, m_key2MouseSessionEpoch);
     controller->sendvirtualkey_state = SENDVIRTUALKEY_STATE_NORMAL;
     controller->task_rowindex = INITIAL_ROW_INDEX;
 

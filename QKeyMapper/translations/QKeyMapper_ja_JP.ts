@@ -2134,6 +2134,37 @@ Update</source>
         <source>Mapping item note update success</source>
         <translation>マッピング項目備考更新成功</translation>
     </message>
+    <message>
+        <location filename="../qitemsetupdialog.ui" line="1616"/>
+        <location filename="../qitemsetupdialog.cpp" line="259"/>
+        <source>Mouse Move Speed</source>
+        <translation>マウス移動速度</translation>
+    </message>
+    <message>
+        <location filename="../qitemsetupdialog.ui" line="1642"/>
+        <location filename="../qitemsetupdialog.cpp" line="260"/>
+        <source>X Speed</source>
+        <translation>水平速度</translation>
+    </message>
+    <message>
+        <location filename="../qitemsetupdialog.ui" line="1681"/>
+        <location filename="../qitemsetupdialog.cpp" line="261"/>
+        <source>Y Speed</source>
+        <translation>垂直速度</translation>
+    </message>
+    <message>
+        <location filename="../qitemsetupdialog.cpp" line="153"/>
+        <location filename="../qitemsetupdialog.cpp" line="154"/>
+        <location filename="../qitemsetupdialog.cpp" line="262"/>
+        <location filename="../qitemsetupdialog.cpp" line="263"/>
+        <source>Follow Profile</source>
+        <translation>設定に従う</translation>
+    </message>
+    <message>
+        <location filename="../qitemsetupdialog.cpp" line="4286"/>
+        <source>Follow Profile uses Mapping Advanced Setting (current: X=%1, Y=%2)</source>
+        <translation>「設定に従う」はマッピング詳細設定のマウス移動速度を使用します（現在：水平=%1、垂直=%2）</translation>
+    </message>
 </context>
 <context>
     <name>QKeyMapper</name>

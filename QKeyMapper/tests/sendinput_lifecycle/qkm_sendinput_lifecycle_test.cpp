@@ -118,6 +118,7 @@ public:
     static QJsonObject saveTarget(QKeyMapper *mapper, bool cold);
     static QJsonObject renameSettingsGui(QKeyMapper *mapper);
     static QJsonObject renameUiCapture(QKeyMapper *mapper);
+    static QJsonObject itemSetupMouseSpeedUiCapture(QKeyMapper *mapper);
     static QJsonObject mappingPreparation(QKeyMapper *mapper, bool cold);
     static QJsonObject hotKeyPreparation(QKeyMapper *mapper, bool cold);
     static QJsonObject fullSavePayload(QKeyMapper *mapper, bool cold);
@@ -2917,6 +2918,13 @@ void installLifecycleTest()
             });
             return;
         }
+        if (guiMode == QStringLiteral("item_setup_mouse_speed_ui_capture")) {
+            result->settingsGeneralEvidence = QkmMappingAdditionTestAccess::itemSetupMouseSpeedUiCapture(QKeyMapper::getInstance());
+            QTimer::singleShot(500, QCoreApplication::instance(), [] {
+                finish(result->settingsGeneralEvidence.value(QStringLiteral("passed")).toBool());
+            });
+            return;
+        }
         if (guiMode == QStringLiteral("settings_options_save") || guiMode == QStringLiteral("settings_options_cold")) {
             result->settingsGeneralEvidence = QkmMappingAdditionTestAccess::profileOptionSave(
                 QKeyMapper::getInstance(), guiMode.endsWith(QStringLiteral("_cold")));
@@ -3549,6 +3557,204 @@ QJsonObject QkmMappingAdditionTestAccess::equality(QKeyMapper *mapper)
     mapper->m_ItemSetupDialog->refreshFromCurrentItem();
     check(!mapper->m_SaveSettingDirty, "refreshing after group Apply/Revert does not invent another edit");
     mapper->closeItemSetupDialog();
+
+    // Stage 1A: per-mapping mouse move speed override (equality, KMC1, source-row options, snapshot, QItemSetupDialog, export/import, INI/Common).
+    {
+        MAP_KEYDATA speedRow = mapper->createDefaultKeyMappingData(QStringLiteral("W"), QString::fromLatin1(KEY2MOUSE_UP_STR), false);
+        speedRow.Key2Mouse_XSpeed = 8;
+        speedRow.Key2Mouse_YSpeed = 4;
+        MAP_KEYDATA speedRowDiff = speedRow;
+        speedRowDiff.Key2Mouse_YSpeed = 5;
+        check(!(speedRow == speedRowDiff), "Key2Mouse speed override change is detected by MAP_KEYDATA equality");
+
+        // KMC1 round-trip, legacy KMC1 missing-field preservation, explicit 0 reset, and out-of-range rejection.
+        const QString fullKmc = QKeyMapper::generateMappingCode(speedRow);
+        check(fullKmc.contains(QStringLiteral("KeyMapData_Key2Mouse_XSpeed=8"))
+            && fullKmc.contains(QStringLiteral("KeyMapData_Key2Mouse_YSpeed=4")),
+            "KMC1 serialization includes Key2Mouse speed overrides");
+        MAP_KEYDATA kmcTarget = mapper->createDefaultKeyMappingData(QStringLiteral("W"), QString::fromLatin1(KEY2MOUSE_UP_STR), false);
+        const auto fullApply = QKeyMapper::applyMappingCode(fullKmc, kmcTarget, kmcTarget);
+        check(fullApply.success && kmcTarget.Key2Mouse_XSpeed == 8 && kmcTarget.Key2Mouse_YSpeed == 4,
+            "KMC1 apply restores Key2Mouse speed overrides");
+
+        // Legacy KMC1 without speed fields preserves existing row overrides.
+        QStringList legacyParts = fullKmc.split(QLatin1Char(';'));
+        legacyParts.erase(std::remove_if(legacyParts.begin(), legacyParts.end(), [](const QString &part) {
+            return part.startsWith(QLatin1String(KEYMAPDATA_KEY2MOUSE_XSPEED) + QLatin1Char('='))
+                || part.startsWith(QLatin1String(KEYMAPDATA_KEY2MOUSE_YSPEED) + QLatin1Char('='));
+        }), legacyParts.end());
+        MAP_KEYDATA legacyTarget = speedRow;
+        const auto legacyApply = QKeyMapper::applyMappingCode(legacyParts.join(QLatin1Char(';')), legacyTarget, legacyTarget);
+        check(legacyApply.success && legacyTarget.Key2Mouse_XSpeed == 8 && legacyTarget.Key2Mouse_YSpeed == 4,
+            "legacy KMC1 missing speed fields preserves existing row overrides");
+
+        // Explicit 0 clears back to Follow Profile (0).
+        MAP_KEYDATA resetTarget = speedRow;
+        const auto resetApply = QKeyMapper::applyMappingCode(
+            QStringLiteral("KMC1;KeyMapData_Key2Mouse_XSpeed=0;KeyMapData_Key2Mouse_YSpeed=0"), resetTarget, resetTarget);
+        check(resetApply.success && resetTarget.Key2Mouse_XSpeed == 0 && resetTarget.Key2Mouse_YSpeed == 0,
+            "KMC1 explicit 0 resets speed override to follow profile");
+
+        // Out-of-range speed rejected without mutating target.
+        MAP_KEYDATA invalidTarget = speedRow;
+        const auto negApply = QKeyMapper::applyMappingCode(QStringLiteral("KMC1;KeyMapData_Key2Mouse_XSpeed=-1"), invalidTarget, invalidTarget);
+        const auto highApply = QKeyMapper::applyMappingCode(QStringLiteral("KMC1;KeyMapData_Key2Mouse_YSpeed=100"), invalidTarget, invalidTarget);
+        check(!negApply.success && !highApply.success && invalidTarget.Key2Mouse_XSpeed == 8 && invalidTarget.Key2Mouse_YSpeed == 4,
+            "KMC1 rejects out-of-range Key2Mouse speed values");
+
+        // setMappingSourceRowAdvancedOptions tri-state + automation source snapshot + QItemSetupDialog UI controls.
+        MAP_KEYDATA plainRow = mapper->createDefaultKeyMappingData(QStringLiteral("A"), QStringLiteral("B"), false);
+        MAP_KEYDATA joyRow = mapper->createDefaultKeyMappingData(QString::fromLatin1(JOY_LS2MOUSE_STR), QString::fromLatin1(JOY_LS2MOUSE_STR), false);
+        joyRow.Key2Mouse_XSpeed = 13;
+        joyRow.Key2Mouse_YSpeed = 17;
+        *QKeyMapper::KeyMappingDataList = QList<MAP_KEYDATA>{plainRow, speedRow, joyRow};
+        mapper->refreshTabsForSourceTabChange(normal);
+
+        check(mapper->setMappingSourceRowAdvancedOptions(1, std::nullopt, std::nullopt, std::nullopt, 15, std::nullopt)
+            && QKeyMapper::KeyMappingDataList->at(1).Key2Mouse_XSpeed == 15
+            && QKeyMapper::KeyMappingDataList->at(1).Key2Mouse_YSpeed == 4,
+            "setMappingSourceRowAdvancedOptions updates X while preserving omitted Y");
+        check(mapper->setMappingSourceRowAdvancedOptions(1, std::nullopt, std::nullopt, std::nullopt, 0, std::nullopt)
+            && QKeyMapper::KeyMappingDataList->at(1).Key2Mouse_XSpeed == 0
+            && QKeyMapper::KeyMappingDataList->at(1).Key2Mouse_YSpeed == 4,
+            "setMappingSourceRowAdvancedOptions explicit 0 resets X to follow profile while preserving Y");
+        check(!mapper->setMappingSourceRowAdvancedOptions(1, std::nullopt, std::nullopt, std::nullopt, -1, std::nullopt)
+            && !mapper->setMappingSourceRowAdvancedOptions(1, std::nullopt, std::nullopt, std::nullopt, std::nullopt, 100),
+            "setMappingSourceRowAdvancedOptions rejects out-of-range speed overrides");
+
+        QString snapError;
+        const QJsonObject snap = mapper->collectAutomationSourceSnapshot(snapError);
+        bool snapshotHasSpeedFields = false;
+        if (snapError.isEmpty()) {
+            for (const QJsonValue &srcVal : snap.value(QStringLiteral("sources")).toArray()) {
+                const QJsonArray rowsArr = srcVal.toObject().value(QStringLiteral("rows")).toArray();
+                if (rowsArr.size() == 3) {
+                    const QJsonObject f1 = rowsArr.at(1).toObject().value(QStringLiteral("fields")).toObject();
+                    const QJsonObject f2 = rowsArr.at(2).toObject().value(QStringLiteral("fields")).toObject();
+                    if (f1.value(QLatin1String(KEYMAPDATA_KEY2MOUSE_XSPEED)).toInt(-1) == 0
+                        && f1.value(QLatin1String(KEYMAPDATA_KEY2MOUSE_YSPEED)).toInt(-1) == 4
+                        && f2.value(QLatin1String(KEYMAPDATA_KEY2MOUSE_XSPEED)).toInt(-1) == 13
+                        && f2.value(QLatin1String(KEYMAPDATA_KEY2MOUSE_YSPEED)).toInt(-1) == 17) {
+                        snapshotHasSpeedFields = true;
+                        break;
+                    }
+                }
+            }
+        }
+        check(snapshotHasSpeedFields, "automation source snapshot exposes Key2Mouse_XSpeed and Key2Mouse_YSpeed");
+
+        // QItemSetupDialog enable/disable, no-dirty refresh, and spinbox editing.
+        auto *xSpin = mapper->m_ItemSetupDialog->findChild<QSpinBox *>(QStringLiteral("key2MouseXSpeedSpinBox"));
+        auto *ySpin = mapper->m_ItemSetupDialog->findChild<QSpinBox *>(QStringLiteral("key2MouseYSpeedSpinBox"));
+        check(xSpin != nullptr && ySpin != nullptr, "QItemSetupDialog exposes mouse speed spinboxes");
+        if (xSpin && ySpin) {
+            mapper->clearSaveSettingDirty();
+            mapper->showItemSetupDialog(normal, 0);
+            check(!xSpin->isEnabled() && !ySpin->isEnabled() && !mapper->m_SaveSettingDirty,
+                "ordinary A->B row disables mouse speed spinboxes without dirtying");
+            mapper->closeItemSetupDialog();
+
+            mapper->clearSaveSettingDirty();
+            mapper->showItemSetupDialog(normal, 1);
+            check(xSpin->isEnabled() && ySpin->isEnabled() && xSpin->value() == 0 && ySpin->value() == 4
+                && !xSpin->specialValueText().isEmpty() && !mapper->m_SaveSettingDirty,
+                "Key2Mouse row enables mouse speed spinboxes with values and Follow Profile special text without dirtying");
+            xSpin->setValue(19);
+            QCoreApplication::sendPostedEvents(mapper, QEvent::MetaCall);
+            check(QKeyMapper::KeyMappingDataList->at(1).Key2Mouse_XSpeed == 19 && mapper->m_SaveSettingDirty,
+                "editing X speed spinbox updates source row and marks dirty");
+            mapper->closeItemSetupDialog();
+
+            mapper->clearSaveSettingDirty();
+            mapper->showItemSetupDialog(normal, 2);
+            check(xSpin->isEnabled() && ySpin->isEnabled() && xSpin->value() == 13 && ySpin->value() == 17 && !mapper->m_SaveSettingDirty,
+                "Joy-LS2Mouse row enables mouse speed spinboxes with stored values without dirtying");
+            mapper->closeItemSetupDialog();
+        }
+
+        // Single-table export/import round-trip + legacy export without speed keys defaults to 0.
+        QTemporaryDir tempDir;
+        if (tempDir.isValid()) {
+            const QString exportPath = tempDir.filePath(QStringLiteral("stage1a_table.ini"));
+            check(QKeyMapper::exportKeyMappingDataToFile(normal, exportPath), "exportKeyMappingDataToFile writes speed overrides");
+            QSettings exportedIni(exportPath, QSettings::IniFormat);
+            QKeyMapperQtCompat::setIniCodecUtf8(exportedIni);
+            exportedIni.sync();
+            check(exportedIni.contains(QLatin1String(KEYMAPDATA_KEY2MOUSE_XSPEED))
+                && exportedIni.contains(QLatin1String(KEYMAPDATA_KEY2MOUSE_YSPEED)),
+                "exported table INI contains Key2Mouse speed fields");
+
+            QKeyMapper::KeyMappingDataList->clear();
+            check(QKeyMapper::importKeyMappingDataFromFile(normal, exportPath)
+                && QKeyMapper::KeyMappingDataList->size() == 3
+                && QKeyMapper::KeyMappingDataList->at(1).Key2Mouse_XSpeed == 19
+                && QKeyMapper::KeyMappingDataList->at(1).Key2Mouse_YSpeed == 4
+                && QKeyMapper::KeyMappingDataList->at(2).Key2Mouse_XSpeed == 13
+                && QKeyMapper::KeyMappingDataList->at(2).Key2Mouse_YSpeed == 17,
+                "importKeyMappingDataFromFile restores exported Key2Mouse speed overrides");
+
+            // Strip speed keys to simulate a legacy table export -> imports as 0 (Follow Profile).
+            exportedIni.remove(QLatin1String(KEYMAPDATA_KEY2MOUSE_XSPEED));
+            exportedIni.remove(QLatin1String(KEYMAPDATA_KEY2MOUSE_YSPEED));
+            exportedIni.sync();
+            QKeyMapper::KeyMappingDataList->clear();
+            check(QKeyMapper::importKeyMappingDataFromFile(normal, exportPath)
+                && QKeyMapper::KeyMappingDataList->size() == 3
+                && QKeyMapper::KeyMappingDataList->at(1).Key2Mouse_XSpeed == 0
+                && QKeyMapper::KeyMappingDataList->at(1).Key2Mouse_YSpeed == 0,
+                "legacy table export missing speed fields defaults to 0 (Follow Profile)");
+        }
+
+        // Common mapping table serialization round-trip.
+        const QVariantList commonPayload = QKeyMapper::serializeCommonMappingData(QList<MAP_KEYDATA>{speedRow});
+        check(commonPayload.size() == 1
+            && commonPayload.first().toMap().value(QLatin1String(KEYMAPDATA_KEY2MOUSE_XSPEED)).toInt() == 8
+            && commonPayload.first().toMap().value(QLatin1String(KEYMAPDATA_KEY2MOUSE_YSPEED)).toInt() == 4,
+            "common mapping serialization includes Key2Mouse speed overrides");
+
+        // INI save/load round-trip + legacy INI missing speed keys defaults to 0.
+        *QKeyMapper::KeyMappingDataList = QList<MAP_KEYDATA>{plainRow, speedRow, joyRow};
+        mapper->refreshTabsForSourceTabChange(normal);
+        const auto savedValues = mapper->collectMappingTableSaveValues();
+        check(savedValues.contains(QLatin1String(KEYMAPDATA_KEY2MOUSE_XSPEED))
+            && savedValues.contains(QLatin1String(KEYMAPDATA_KEY2MOUSE_YSPEED)),
+            "collectMappingTableSaveValues includes Key2Mouse speed fields");
+        const QString savedProfile = QStringLiteral("Stage1ASpeedRoundTrip");
+        QSettings profileIni(QString::fromLatin1(CONFIG_FILENAME), QSettings::IniFormat);
+        QKeyMapperQtCompat::setIniCodecUtf8(profileIni);
+        profileIni.beginGroup(savedProfile);
+        for (auto it = savedValues.begin(); it != savedValues.end(); ++it) {
+            profileIni.setValue(it.key(), it.value());
+        }
+        profileIni.endGroup();
+        profileIni.sync();
+
+        QKeyMapper::KeyMappingDataList->clear();
+        mapper->loadKeyMapSetting(savedProfile, false, true);
+        check(QKeyMapper::KeyMappingDataList != nullptr && QKeyMapper::KeyMappingDataList->size() == 3
+            && QKeyMapper::KeyMappingDataList->at(1).Key2Mouse_XSpeed == 8
+            && QKeyMapper::KeyMappingDataList->at(1).Key2Mouse_YSpeed == 4
+            && QKeyMapper::KeyMappingDataList->at(2).Key2Mouse_XSpeed == 13
+            && QKeyMapper::KeyMappingDataList->at(2).Key2Mouse_YSpeed == 17,
+            "INI loadKeyMapSetting restores Key2Mouse speed overrides");
+
+        // Legacy INI missing speed keys loads as 0.
+        profileIni.remove(savedProfile + QLatin1Char('/') + QLatin1String(KEYMAPDATA_KEY2MOUSE_XSPEED));
+        profileIni.remove(savedProfile + QLatin1Char('/') + QLatin1String(KEYMAPDATA_KEY2MOUSE_YSPEED));
+        profileIni.sync();
+        QKeyMapper::KeyMappingDataList->clear();
+        mapper->loadKeyMapSetting(savedProfile, false, true);
+        check(QKeyMapper::KeyMappingDataList != nullptr && QKeyMapper::KeyMappingDataList->size() == 3
+            && QKeyMapper::KeyMappingDataList->at(1).Key2Mouse_XSpeed == 0
+            && QKeyMapper::KeyMappingDataList->at(1).Key2Mouse_YSpeed == 0
+            && QKeyMapper::KeyMappingDataList->at(2).Key2Mouse_XSpeed == 0
+            && QKeyMapper::KeyMappingDataList->at(2).Key2Mouse_YSpeed == 0,
+            "legacy INI missing Key2Mouse speed fields defaults to 0 (Follow Profile)");
+        profileIni.remove(savedProfile);
+        profileIni.sync();
+        mapper->clearSaveSettingDirty();
+    }
+
     return {{QStringLiteral("passed"), passed}, {QStringLiteral("checks"), checks},
         {QStringLiteral("saved_fault_reproduced"), false}, {QStringLiteral("formal_mcp"), false},
         {QStringLiteral("system_input"), false}};
@@ -3929,7 +4135,7 @@ QJsonObject QkmMappingAdditionTestAccess::generalSave(QKeyMapper *mapper, bool r
         languagesMatch = languagesMatch && sameValues(mapper->collectGeneralSettingSaveValues(value), expected);
     }
     check(languagesMatch, "captured language follows the existing three-language and fallback save semantics");
-    check(mappingValues.size() == 97 && sameValues(mappingValues, repeatedMappingValues)
+    check(mappingValues.size() == 99 && sameValues(mappingValues, repeatedMappingValues)
         && sourceState() == beforeSources && mapper->m_SaveSettingDirty && mapper->m_MappingLoadGeneration == beforeLoad,
         "mapping payload has all ordered fields without changing source, derived lists, lock, dirty or load state");
     if (rich) {
@@ -10099,6 +10305,126 @@ QJsonObject QkmMappingAdditionTestAccess::renameUiCapture(QKeyMapper *mapper)
     return {{QStringLiteral("passed"), ok}};
 }
 
+QJsonObject QkmMappingAdditionTestAccess::itemSetupMouseSpeedUiCapture(QKeyMapper *mapper)
+{
+    using namespace QKeyMapperConstants;
+    const QString stateDir = qEnvironmentVariable("QKM_ITEMSETUP_CAPTURE_DIR");
+    if (stateDir.isEmpty() || !QDir::cleanPath(stateDir).contains(QStringLiteral("/out/"))
+        || !QDir::currentPath().contains(QStringLiteral("/out/"))
+        || QDir::currentPath() != QCoreApplication::applicationDirPath()) {
+        return {{QStringLiteral("passed"), false}};
+    }
+
+    auto *langCombo = mapper->findChild<QComboBox *>(QStringLiteral("languageComboBox"));
+    const int normal = QKeyMapper::firstNormalMappingTabIndex();
+    if (!langCombo || normal < 0 || !mapper->m_ItemSetupDialog) {
+        return {{QStringLiteral("passed"), false}};
+    }
+
+    mapper->forceSwitchKeyMappingTabWidgetIndex(normal);
+    MAP_KEYDATA k2mFollow = mapper->createDefaultKeyMappingData(QStringLiteral("W"), QString::fromLatin1(KEY2MOUSE_UP_STR), false);
+    k2mFollow.Key2Mouse_XSpeed = 0;
+    k2mFollow.Key2Mouse_YSpeed = 0;
+    MAP_KEYDATA k2mCustom = mapper->createDefaultKeyMappingData(QStringLiteral("D"), QString::fromLatin1(KEY2MOUSE_RIGHT_STR), false);
+    k2mCustom.Key2Mouse_XSpeed = 12;
+    k2mCustom.Key2Mouse_YSpeed = 8;
+    MAP_KEYDATA joyCustom = mapper->createDefaultKeyMappingData(QString::fromLatin1(JOY_LS2MOUSE_STR), QString::fromLatin1(JOY_LS2MOUSE_STR), false);
+    joyCustom.Key2Mouse_XSpeed = 6;
+    joyCustom.Key2Mouse_YSpeed = 4;
+    MAP_KEYDATA ordinary = mapper->createDefaultKeyMappingData(QStringLiteral("A"), QStringLiteral("B"), false);
+    *QKeyMapper::KeyMappingDataList = QList<MAP_KEYDATA>{k2mFollow, k2mCustom, joyCustom, ordinary};
+    mapper->refreshTabsForSourceTabChange(normal);
+
+    auto captureScene = [&](const QString &scene, int langIndex, int row) -> bool {
+        if (langCombo->currentIndex() == langIndex) {
+            mapper->reloadUILanguage();
+        } else {
+            langCombo->setCurrentIndex(langIndex);
+        }
+        QCoreApplication::processEvents();
+
+        mapper->showItemSetupDialog(normal, row);
+        QItemSetupDialog *dlg = mapper->m_ItemSetupDialog;
+        if (!dlg || !dlg->isVisible()) {
+            return false;
+        }
+        dlg->repaint();
+        QCoreApplication::processEvents();
+        Sleep(80);
+        QCoreApplication::processEvents();
+
+        auto *titleLbl = dlg->findChild<QLabel *>(QStringLiteral("mouseMoveSpeedLabel"));
+        auto *xLbl = dlg->findChild<QLabel *>(QStringLiteral("key2MouseXSpeedLabel"));
+        auto *yLbl = dlg->findChild<QLabel *>(QStringLiteral("key2MouseYSpeedLabel"));
+        auto *xSpin = dlg->findChild<QSpinBox *>(QStringLiteral("key2MouseXSpeedSpinBox"));
+        auto *ySpin = dlg->findChild<QSpinBox *>(QStringLiteral("key2MouseYSpeedSpinBox"));
+        auto rectJson = [&](QWidget *w) -> QJsonObject {
+            if (!w) return {};
+            const QPoint tl = w->mapTo(dlg, QPoint(0, 0));
+            return {
+                {QStringLiteral("x"), tl.x()},
+                {QStringLiteral("y"), tl.y()},
+                {QStringLiteral("w"), w->width()},
+                {QStringLiteral("h"), w->height()},
+                {QStringLiteral("enabled"), w->isEnabled()},
+            };
+        };
+
+        wchar_t desktop[256]{};
+        GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), UOI_NAME, desktop, sizeof(desktop), nullptr);
+        QJsonObject meta{
+            {QStringLiteral("scene"), scene},
+            {QStringLiteral("pid"), qint64(QCoreApplication::applicationPid())},
+            {QStringLiteral("hwnd"), QString::number(quintptr(dlg->winId()))},
+            {QStringLiteral("desktop"), QString::fromWCharArray(desktop)},
+            {QStringLiteral("width"), dlg->width()},
+            {QStringLiteral("height"), dlg->height()},
+            {QStringLiteral("dpr"), dlg->devicePixelRatioF()},
+            {QStringLiteral("title_text"), titleLbl ? titleLbl->text() : QString()},
+            {QStringLiteral("x_label_text"), xLbl ? xLbl->text() : QString()},
+            {QStringLiteral("y_label_text"), yLbl ? yLbl->text() : QString()},
+            {QStringLiteral("x_spin_text"), xSpin ? xSpin->text() : QString()},
+            {QStringLiteral("y_spin_text"), ySpin ? ySpin->text() : QString()},
+            {QStringLiteral("tooltip"), xSpin ? xSpin->toolTip() : QString()},
+            {QStringLiteral("title_rect"), rectJson(titleLbl)},
+            {QStringLiteral("x_label_rect"), rectJson(xLbl)},
+            {QStringLiteral("x_spin_rect"), rectJson(xSpin)},
+            {QStringLiteral("y_label_rect"), rectJson(yLbl)},
+            {QStringLiteral("y_spin_rect"), rectJson(ySpin)},
+        };
+        const QString readyPath = QDir(stateDir).filePath(scene + QStringLiteral("_ready.json"));
+        const QString donePath = readyPath + QStringLiteral(".done");
+        QFile::remove(donePath);
+        QSaveFile out(readyPath);
+        const QByteArray bytes = QJsonDocument(meta).toJson();
+        if (!out.open(QIODevice::WriteOnly) || out.write(bytes) != bytes.size() || !out.commit()) {
+            mapper->closeItemSetupDialog();
+            return false;
+        }
+        QElapsedTimer timer;
+        timer.start();
+        while (!QFileInfo::exists(donePath) && timer.elapsed() < 25000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            Sleep(15);
+        }
+        const bool done = QFileInfo::exists(donePath);
+        mapper->closeItemSetupDialog();
+        QCoreApplication::processEvents();
+        return done;
+    };
+
+    bool ok = true;
+    ok = ok && captureScene(QStringLiteral("01_zh_key2mouse_follow"), LANGUAGE_CHINESE, 0);
+    ok = ok && captureScene(QStringLiteral("02_zh_key2mouse_custom"), LANGUAGE_CHINESE, 1);
+    ok = ok && captureScene(QStringLiteral("03_zh_joy2mouse_custom"), LANGUAGE_CHINESE, 2);
+    ok = ok && captureScene(QStringLiteral("04_zh_disabled_ordinary"), LANGUAGE_CHINESE, 3);
+    ok = ok && captureScene(QStringLiteral("05_en_key2mouse_follow"), LANGUAGE_ENGLISH, 0);
+    ok = ok && captureScene(QStringLiteral("06_en_disabled_ordinary"), LANGUAGE_ENGLISH, 3);
+    ok = ok && captureScene(QStringLiteral("07_ja_key2mouse_follow"), LANGUAGE_JAPANESE, 0);
+    ok = ok && captureScene(QStringLiteral("08_ja_disabled_ordinary"), LANGUAGE_JAPANESE, 3);
+    return {{QStringLiteral("passed"), ok}};
+}
+
 QJsonObject QkmMappingAdditionTestAccess::tableState(QKeyMapper *mapper)
 {
     bool passed = true;
@@ -10501,6 +10827,7 @@ int main(int argc, char *argv[])
         QStringLiteral("settings_options_save"), QStringLiteral("settings_options_cold"),
         QStringLiteral("settings_target_save"), QStringLiteral("settings_target_cold"),
         QStringLiteral("settings_rename_gui"), QStringLiteral("settings_rename_ui_capture"),
+        QStringLiteral("item_setup_mouse_speed_ui_capture"),
         QStringLiteral("settings_prepare_save"), QStringLiteral("settings_prepare_cold"),
         QStringLiteral("settings_hotkey_save"), QStringLiteral("settings_hotkey_cold"),
         QStringLiteral("settings_payload_save"), QStringLiteral("settings_payload_cold"),

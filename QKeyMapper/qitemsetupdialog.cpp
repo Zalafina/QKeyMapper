@@ -146,6 +146,15 @@ QItemSetupDialog::QItemSetupDialog(QWidget *parent)
     ui->fixedVKeyCodeSpinBox->setDisplayIntegerBase(16);
     ui->fixedVKeyCodeSpinBox->setValue(FIXED_VIRTUAL_KEY_CODE_NONE);
 
+    ui->key2MouseXSpeedSpinBox->setFont(QFont(FONTNAME_ENGLISH, 9));
+    ui->key2MouseYSpeedSpinBox->setFont(QFont(FONTNAME_ENGLISH, 9));
+    ui->key2MouseXSpeedSpinBox->setRange(MOUSE_SPEED_INHERIT, MOUSE_SPEED_MAX);
+    ui->key2MouseYSpeedSpinBox->setRange(MOUSE_SPEED_INHERIT, MOUSE_SPEED_MAX);
+    ui->key2MouseXSpeedSpinBox->setSpecialValueText(tr("Follow Profile"));
+    ui->key2MouseYSpeedSpinBox->setSpecialValueText(tr("Follow Profile"));
+    ui->key2MouseXSpeedSpinBox->setValue(MOUSE_SPEED_INHERIT);
+    ui->key2MouseYSpeedSpinBox->setValue(MOUSE_SPEED_INHERIT);
+
     QStringList sendtiming_list = QStringList() \
                                   << tr("Normal")
                                   << tr("KeyDown")
@@ -247,6 +256,12 @@ void QItemSetupDialog::setUILanguage(int languageindex)
     ui->fixedVKeyCodeLabel->setText(tr("FixedVKeyCode"));
     ui->pasteTextModeLabel->setText(tr("PasteTextMode"));
     ui->repeatTimesSpinBox->setSpecialValueText(tr("Unlimited"));
+    ui->mouseMoveSpeedLabel->setText(tr("Mouse Move Speed"));
+    ui->key2MouseXSpeedLabel->setText(tr("X Speed"));
+    ui->key2MouseYSpeedLabel->setText(tr("Y Speed"));
+    ui->key2MouseXSpeedSpinBox->setSpecialValueText(tr("Follow Profile"));
+    ui->key2MouseYSpeedSpinBox->setSpecialValueText(tr("Follow Profile"));
+    refreshMouseMoveSpeedUI();
     if (m_MappingCodeLabel != Q_NULLPTR) {
         m_MappingCodeLabel->setText(tr("MappingCode"));
     }
@@ -352,6 +367,11 @@ void QItemSetupDialog::resetFontSize()
     ui->sendTimingComboBox->setFont(customFont);
     ui->pasteTextModeLabel->setFont(customFont);
     ui->pasteTextModeComboBox->setFont(customFont);
+    ui->mouseMoveSpeedLabel->setFont(customFont);
+    ui->key2MouseXSpeedLabel->setFont(customFont);
+    ui->key2MouseYSpeedLabel->setFont(customFont);
+    ui->key2MouseXSpeedSpinBox->setFont(customFont);
+    ui->key2MouseYSpeedSpinBox->setFont(customFont);
     if (m_MappingCodeLabel != Q_NULLPTR) {
         m_MappingCodeLabel->setFont(customFont);
     }
@@ -1862,6 +1882,9 @@ void QItemSetupDialog::showEvent(QShowEvent *event)
             ui->fixedVKeyCodeSpinBox->setValue(FIXED_VIRTUAL_KEY_CODE_NONE);
         }
 
+        /* Load Mouse Move Speed Override */
+        refreshMouseMoveSpeedUI();
+
         /* Load PasteTextMode State */
         if (PASTETEXT_MODE_CTRLV == keymapdata.PasteTextMode) {
             ui->pasteTextModeComboBox->setCurrentIndex(PASTETEXT_MODE_CTRLV);
@@ -2361,6 +2384,9 @@ void QItemSetupDialog::refreshOriginalKeyRelatedUI()
             ui->fixedVKeyCodeSpinBox->setValue(FIXED_VIRTUAL_KEY_CODE_NONE);
         }
 
+        /* Load Mouse Move Speed Override */
+        refreshMouseMoveSpeedUI();
+
         /* Load PasteTextMode State */
         if (PASTETEXT_MODE_CTRLV == keymapdata.PasteTextMode) {
             ui->pasteTextModeComboBox->setCurrentIndex(PASTETEXT_MODE_CTRLV);
@@ -2727,6 +2753,9 @@ bool QItemSetupDialog::refreshMappingKeyRelatedUI()
             ui->fixedVKeyCodeSpinBox->setValue(FIXED_VIRTUAL_KEY_CODE_NONE);
         }
 
+        /* Load Mouse Move Speed Override */
+        refreshMouseMoveSpeedUI();
+
         /* Load PasteTextMode State */
         if (PASTETEXT_MODE_CTRLV == keymapdata.PasteTextMode) {
             ui->pasteTextModeComboBox->setCurrentIndex(PASTETEXT_MODE_CTRLV);
@@ -3092,6 +3121,9 @@ void QItemSetupDialog::refreshAllRelatedUI()
     else {
         ui->fixedVKeyCodeSpinBox->setValue(FIXED_VIRTUAL_KEY_CODE_NONE);
     }
+
+    /* Load Mouse Move Speed Override */
+    refreshMouseMoveSpeedUI();
 
     /* Load PasteTextMode State */
     if (PASTETEXT_MODE_CTRLV == keymapdata.PasteTextMode) {
@@ -4239,6 +4271,99 @@ void QItemSetupDialog::on_fixedVKeyCodeSpinBox_valueChanged(int value)
 #ifdef DEBUG_LOGOUT_ON
         QString fixedvkeycodeStr = QString("0x%1").arg(QString::number(fixedvkeycode, 16).toUpper(), 2, '0');
         qDebug().nospace().noquote() << "[" << __func__ << "] Row[" << m_ItemRow << "]["<< (*QKeyMapper::KeyMappingDataList)[m_ItemRow].Original_Key << "] FixedVKeyCode -> " << fixedvkeycodeStr;
+#endif
+    }
+}
+
+void QItemSetupDialog::refreshMouseMoveSpeedUI()
+{
+    const int profileX = QKeyMapper::getJoystick2MouseSpeedX();
+    const int profileY = QKeyMapper::getJoystick2MouseSpeedY();
+    const QString tooltip = tr("Follow Profile uses Mapping Advanced Setting (current: X=%1, Y=%2)")
+                                .arg(profileX)
+                                .arg(profileY);
+    ui->mouseMoveSpeedLabel->setToolTip(tooltip);
+    ui->key2MouseXSpeedLabel->setToolTip(tooltip);
+    ui->key2MouseXSpeedSpinBox->setToolTip(tooltip);
+    ui->key2MouseYSpeedLabel->setToolTip(tooltip);
+    ui->key2MouseYSpeedSpinBox->setToolTip(tooltip);
+
+    bool supported = false;
+    int xSpeed = MOUSE_SPEED_INHERIT;
+    int ySpeed = MOUSE_SPEED_INHERIT;
+    if (QKeyMapper::KeyMappingDataList != Q_NULLPTR
+        && m_ItemRow >= 0
+        && m_ItemRow < QKeyMapper::KeyMappingDataList->size()) {
+        const MAP_KEYDATA &keymapdata = QKeyMapper::KeyMappingDataList->at(m_ItemRow);
+        supported = QKeyMapper_Worker::rowSupportsMouseMoveSpeedOverride(keymapdata);
+        if (MOUSE_SPEED_MIN <= keymapdata.Key2Mouse_XSpeed && keymapdata.Key2Mouse_XSpeed <= MOUSE_SPEED_MAX) {
+            xSpeed = keymapdata.Key2Mouse_XSpeed;
+        }
+        if (MOUSE_SPEED_MIN <= keymapdata.Key2Mouse_YSpeed && keymapdata.Key2Mouse_YSpeed <= MOUSE_SPEED_MAX) {
+            ySpeed = keymapdata.Key2Mouse_YSpeed;
+        }
+    }
+
+    {
+        const QSignalBlocker blockX(ui->key2MouseXSpeedSpinBox);
+        const QSignalBlocker blockY(ui->key2MouseYSpeedSpinBox);
+        ui->key2MouseXSpeedSpinBox->setValue(xSpeed);
+        ui->key2MouseYSpeedSpinBox->setValue(ySpeed);
+    }
+
+    ui->mouseMoveSpeedLabel->setEnabled(supported);
+    ui->key2MouseXSpeedLabel->setEnabled(supported);
+    ui->key2MouseXSpeedSpinBox->setEnabled(supported);
+    ui->key2MouseYSpeedLabel->setEnabled(supported);
+    ui->key2MouseYSpeedSpinBox->setEnabled(supported);
+}
+
+void QItemSetupDialog::on_key2MouseXSpeedSpinBox_valueChanged(int value)
+{
+    Q_UNUSED(value);
+    if (QKeyMapper::KeyMappingDataList == Q_NULLPTR
+        || m_ItemRow < 0
+        || m_ItemRow >= QKeyMapper::KeyMappingDataList->size()) {
+        return;
+    }
+
+    int speed = ui->key2MouseXSpeedSpinBox->value();
+    if (speed < MOUSE_SPEED_INHERIT || speed > MOUSE_SPEED_MAX) {
+        speed = MOUSE_SPEED_INHERIT;
+        const QSignalBlocker blocker(ui->key2MouseXSpeedSpinBox);
+        ui->key2MouseXSpeedSpinBox->setValue(speed);
+        return;
+    }
+    if (auto *mapper = QKeyMapper::getInstance();
+        mapper && mapper->setMappingSourceRowAdvancedOptions(m_ItemRow, std::nullopt, std::nullopt, std::nullopt, speed, std::nullopt)) {
+        notifySaveSettingDirty();
+#ifdef DEBUG_LOGOUT_ON
+        qDebug().nospace().noquote() << "[" << __func__ << "] Row[" << m_ItemRow << "][" << (*QKeyMapper::KeyMappingDataList)[m_ItemRow].Original_Key << "] Key2Mouse_XSpeed -> " << speed;
+#endif
+    }
+}
+
+void QItemSetupDialog::on_key2MouseYSpeedSpinBox_valueChanged(int value)
+{
+    Q_UNUSED(value);
+    if (QKeyMapper::KeyMappingDataList == Q_NULLPTR
+        || m_ItemRow < 0
+        || m_ItemRow >= QKeyMapper::KeyMappingDataList->size()) {
+        return;
+    }
+
+    int speed = ui->key2MouseYSpeedSpinBox->value();
+    if (speed < MOUSE_SPEED_INHERIT || speed > MOUSE_SPEED_MAX) {
+        speed = MOUSE_SPEED_INHERIT;
+        const QSignalBlocker blocker(ui->key2MouseYSpeedSpinBox);
+        ui->key2MouseYSpeedSpinBox->setValue(speed);
+        return;
+    }
+    if (auto *mapper = QKeyMapper::getInstance();
+        mapper && mapper->setMappingSourceRowAdvancedOptions(m_ItemRow, std::nullopt, std::nullopt, std::nullopt, std::nullopt, speed)) {
+        notifySaveSettingDirty();
+#ifdef DEBUG_LOGOUT_ON
+        qDebug().nospace().noquote() << "[" << __func__ << "] Row[" << m_ItemRow << "][" << (*QKeyMapper::KeyMappingDataList)[m_ItemRow].Original_Key << "] Key2Mouse_YSpeed -> " << speed;
 #endif
     }
 }

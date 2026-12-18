@@ -1660,6 +1660,9 @@ impl Preview {
                         | "unbreakable"
                         | "disable_fn_key_switch" => value.is_boolean(),
                         "fixed_vkey_code" => value.as_u64().is_some_and(|vk| vk <= 255),
+                        "key2mouse_x_speed" | "key2mouse_y_speed" => {
+                            value.as_u64().is_some_and(|speed| speed <= 99)
+                        }
                         "paste_text_mode" => value.as_u64().is_some_and(|mode| mode <= 1),
                         "burst_press_ms" | "burst_release_ms" => {
                             value.as_u64().is_some_and(|ms| (1..=99_999).contains(&ms))

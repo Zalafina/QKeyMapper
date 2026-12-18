@@ -141,9 +141,11 @@ as configured. Save separately.
 
 Use `mapping.update` with a current visible source row and a standalone
 `row_modes` object. `fixed_vkey_code` accepts integers 0 through 255. Use
-0 to leave the code unspecified. `paste_text_mode` selects Shift+Insert (0)
-or Ctrl+V (1). The `disable_fn_key_switch` option is a boolean. Preview and
-apply update the setting in memory. Save separately.
+0 to leave the code unspecified. `key2mouse_x_speed` and `key2mouse_y_speed`
+accept integers 0 through 99, where 0 follows the profile's Mapping Advanced
+Setting mouse speed and 1–99 override that axis for the row. `paste_text_mode`
+selects Shift+Insert (0) or Ctrl+V (1). The `disable_fn_key_switch` option is
+a boolean. Preview and apply update the setting in memory. Save separately.
 
 ## Configuring a row's trigger
 

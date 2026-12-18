@@ -2418,7 +2418,9 @@ public:
     bool setMappingSourceRowInputOptions(int tabIndex, int row, std::optional<bool> passThrough,
                                         std::optional<bool> checkComboOrder, std::optional<bool> unbreakable);
     bool setMappingSourceRowAdvancedOptions(int row, std::optional<int> fixedVKeyCode, std::optional<int> pasteTextMode,
-                                           std::optional<bool> disableFnKeySwitch);
+                                           std::optional<bool> disableFnKeySwitch,
+                                           std::optional<int> key2MouseXSpeed = std::nullopt,
+                                           std::optional<int> key2MouseYSpeed = std::nullopt);
     int applyOriginalKeyTriggerChange(KeyMappingDataTableWidget *mappingDataTable, const QList<int> &rows,
                                       OriginalKeyTriggerType triggerType, int pressTime, QString *errorMessage);
     bool setMappingSourceRowNote(int tabIndex, int row, const QString &note);

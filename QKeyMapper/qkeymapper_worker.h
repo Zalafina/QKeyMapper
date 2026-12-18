@@ -157,6 +157,8 @@ typedef struct MAP_KEYDATA
     int BurstReleaseTime;
     int SendMappingKeyMethod;
     int FixedVKeyCode;
+    int Key2Mouse_XSpeed;
+    int Key2Mouse_YSpeed;
     uint LockState;
     int SendTiming;
     int PasteTextMode;
@@ -235,6 +237,8 @@ typedef struct MAP_KEYDATA
     , BurstReleaseTime(QKeyMapperConstants::BURST_RELEASE_TIME_DEFAULT)
     , SendMappingKeyMethod(QKeyMapperConstants::SENDMAPPINGKEY_METHOD_SENDINPUT)
     , FixedVKeyCode(QKeyMapperConstants::FIXED_VIRTUAL_KEY_CODE_NONE)
+    , Key2Mouse_XSpeed(QKeyMapperConstants::MOUSE_SPEED_INHERIT)
+    , Key2Mouse_YSpeed(QKeyMapperConstants::MOUSE_SPEED_INHERIT)
     , LockState(QKeyMapperConstants::LOCK_STATE_LOCKOFF)
     , SendTiming(QKeyMapperConstants::SENDTIMING_NORMAL)
     , PasteTextMode(QKeyMapperConstants::PASTETEXT_MODE_SHIFTINSERT)
@@ -335,6 +339,8 @@ typedef struct MAP_KEYDATA
         DisableFnKeySwitch = disable_fnkeyswitch;
         SendMappingKeyMethod = sendmappingkeymethod;
         FixedVKeyCode = fixedvkeycode;
+        Key2Mouse_XSpeed = QKeyMapperConstants::MOUSE_SPEED_INHERIT;
+        Key2Mouse_YSpeed = QKeyMapperConstants::MOUSE_SPEED_INHERIT;
         LockState = QKeyMapperConstants::LOCK_STATE_LOCKOFF;
         CheckCombKeyOrder = checkcombkeyorder;
         Unbreakable = unbreakable;
@@ -416,6 +422,8 @@ typedef struct MAP_KEYDATA
                 && (DisableFnKeySwitch == other.DisableFnKeySwitch)
                 && (SendMappingKeyMethod == other.SendMappingKeyMethod)
                 && (FixedVKeyCode == other.FixedVKeyCode)
+                && (Key2Mouse_XSpeed == other.Key2Mouse_XSpeed)
+                && (Key2Mouse_YSpeed == other.Key2Mouse_YSpeed)
                 && (CheckCombKeyOrder == other.CheckCombKeyOrder)
                 && (Unbreakable == other.Unbreakable)
                 && (PassThrough == other.PassThrough)
@@ -498,6 +506,8 @@ typedef struct MAP_KEYDATA
                         << ", DisableFnKeySwitch:" << data.DisableFnKeySwitch
                         << ", SendMappingKeyMethod:" << data.SendMappingKeyMethod
                         << ", FixedVKeyCode:" << fixedvkeycodeStr
+                        << ", Key2Mouse_XSpeed:" << data.Key2Mouse_XSpeed
+                        << ", Key2Mouse_YSpeed:" << data.Key2Mouse_YSpeed
                         << ", LockState:" << data.LockState
                         << ", CheckCombKeyOrder:" << data.CheckCombKeyOrder
                         << ", Unbreakable:" << data.Unbreakable
@@ -801,6 +811,7 @@ struct KeySequenceContext {
     QList<MAP_KEYDATA> *source = nullptr;
     QSharedPointer<QList<MAP_KEYDATA>> snapshot;
     quint64 ibGeneration = 0;
+    quint64 key2MouseSessionEpoch = 0;
 };
 
 struct SendInputTaskController {
@@ -843,7 +854,7 @@ private:
     SendInputWorkItem m_work;
 
 public:
-    SendInputTask(int rowindex, const QStringList& inputKeys, int keyupdown, const QString& original_key, int sendmode, int sendvirtualkey_state, QList<MAP_KEYDATA> *keyMappingDataList = Q_NULLPTR, quint64 ibInputGeneration = qkmCurrentIbInputGeneration(), const QSharedPointer<KeySequenceContext> &sequence = {});
+    SendInputTask(int rowindex, const QStringList& inputKeys, int keyupdown, const QString& original_key, int sendmode, int sendvirtualkey_state, QList<MAP_KEYDATA> *keyMappingDataList = Q_NULLPTR, quint64 ibInputGeneration = qkmCurrentIbInputGeneration(), const QSharedPointer<KeySequenceContext> &sequence = {}, quint64 key2MouseSessionEpoch = 0);
 
     void run() override;
 
@@ -870,8 +881,29 @@ public:
     // Save mapping table pointer to avoid array bounds issues during tab switching
     QList<MAP_KEYDATA> *m_keyMappingDataList = Q_NULLPTR;
     quint64 m_ibInputGeneration = 0;
+    quint64 m_key2MouseSessionEpoch = 0;
     QSharedPointer<QList<MAP_KEYDATA>> m_ibInputSnapshot;
     QSharedPointer<KeySequenceContext> m_sequence;
+};
+
+struct MouseMoveSpeedOverride
+{
+    int xSpeed = QKeyMapperConstants::MOUSE_SPEED_INHERIT;
+    int ySpeed = QKeyMapperConstants::MOUSE_SPEED_INHERIT;
+};
+
+struct Key2MouseActiveEntry
+{
+    quint64 epoch = 0;
+    int rowIndex = QKeyMapperConstants::INITIAL_ROW_INDEX;
+    int overrideX = QKeyMapperConstants::MOUSE_SPEED_INHERIT;
+    int overrideY = QKeyMapperConstants::MOUSE_SPEED_INHERIT;
+};
+
+struct Joy2MousePlayerSpeedConfig
+{
+    MouseMoveSpeedOverride leftOverride;
+    MouseMoveSpeedOverride rightOverride;
 };
 
 class QKeyMapper_Worker : public QObject
@@ -1182,6 +1214,19 @@ public:
     Q_ENUM(Joy2MouseState)
     Q_DECLARE_FLAGS(Joy2MouseStates, Joy2MouseState)
 
+    enum Key2MouseDirection
+    {
+        KEY2MOUSE_DIR_UP    = 0,
+        KEY2MOUSE_DIR_DOWN  = 1,
+        KEY2MOUSE_DIR_LEFT  = 2,
+        KEY2MOUSE_DIR_RIGHT = 3,
+        KEY2MOUSE_DIR_COUNT = 4
+    };
+
+    using MouseMoveSpeedOverride = ::MouseMoveSpeedOverride;
+    using Key2MouseActiveEntry = ::Key2MouseActiveEntry;
+    using Joy2MousePlayerSpeedConfig = ::Joy2MousePlayerSpeedConfig;
+
 public slots:
     void sendKeyboardInput(V_KEYCODE vkeycode, int keyupdown);
     void sendMouseClick(V_MOUSECODE vmousecode, int keyupdown);
@@ -1224,7 +1269,7 @@ public slots:
     void onMouseWheel(int wheel_updown);
     void onSendInputKeys(int rowindex, QStringList inputKeys, int keyupdown, QString original_key, int sendmode, int sendvirtualkey_state, QList<MAP_KEYDATA> *keyMappingDataList, quint64 ibInputGeneration, QSharedPointer<SendInputWorkItem> work = {});
 public:
-    void sendInputKeys(int rowindex, QStringList inputKeys, int keyupdown, QString original_key, int sendmode, SendInputTaskController controller, QList<MAP_KEYDATA> *keyMappingDataList = Q_NULLPTR, quint64 ibInputGeneration = qkmCurrentIbInputGeneration());
+    void sendInputKeys(int rowindex, QStringList inputKeys, int keyupdown, QString original_key, int sendmode, SendInputTaskController controller, QList<MAP_KEYDATA> *keyMappingDataList = Q_NULLPTR, quint64 ibInputGeneration = qkmCurrentIbInputGeneration(), quint64 key2MouseSessionEpoch = 0);
     void cleanupInterruptedKeySequenceState(const QString &normalizedOriginalKey, int rowindex = QKeyMapperConstants::INITIAL_ROW_INDEX, QList<MAP_KEYDATA> *keyMappingDataList = Q_NULLPTR, quint64 ibInputGeneration = 0, const QSharedPointer<KeySequenceContext> &sequence = {});
     // void send_WINplusD(void);
     void sendMousePointClick(QString &mousepoint_str, int keyupdown, int sendmappingkeymethod = QKeyMapperConstants::SENDMAPPINGKEY_METHOD_SENDINPUT, bool ibStopAction=false, quint64 ibInputGeneration=qkmCurrentIbInputGeneration());
@@ -1239,7 +1284,19 @@ public:
             && s_AtomicHookProcState.loadAcquire() == QKeyMapperConstants::HOOKPROC_STATE_STARTED;
     }
 
-    void emit_sendInputKeysSignal_Wrapper(int rowindex, QStringList &inputKeys, int keyupdown, QString &original_key_unchanged, int sendmode, int sendvirtualkey_state = QKeyMapperConstants::SENDVIRTUALKEY_STATE_NORMAL, QList<MAP_KEYDATA> *keyMappingDataList = Q_NULLPTR, const QSharedPointer<KeySequenceContext> &sequence = {});
+    void emit_sendInputKeysSignal_Wrapper(int rowindex, QStringList &inputKeys, int keyupdown, QString &original_key_unchanged, int sendmode, int sendvirtualkey_state = QKeyMapperConstants::SENDVIRTUALKEY_STATE_NORMAL, QList<MAP_KEYDATA> *keyMappingDataList = Q_NULLPTR, const QSharedPointer<KeySequenceContext> &sequence = {}, quint64 key2MouseSessionEpoch = 0);
+
+    static quint64 currentKey2MouseSessionEpoch(void)
+    {
+        return s_Key2MouseSessionEpoch.loadAcquire();
+    }
+    static quint64 advanceKey2MouseSessionEpoch(bool clearSnapshots = false);
+    static void clearKey2MouseActiveState(void);
+    static int key2MouseDirectionFromKey(const QString &key);
+    static bool isKey2MouseDirectionKey(const QString &key);
+    static bool isJoy2MouseOriginalKey(const QString &originalKey);
+    static bool rowContainsKey2MouseDirection(const MAP_KEYDATA &row);
+    static bool rowSupportsMouseMoveSpeedOverride(const MAP_KEYDATA &row);
 
 public:
     static void sendBurstKeyDown(const QString &burstKey, bool start);
@@ -1532,7 +1589,7 @@ private:
     void joystickRSVerticalProc(const QkmGamepadAxisEvent &e);
     static bool isJoystick2MouseAxisActive(qreal axis_value);
     int  joystickCalculateDelta(qreal axis_value, int Speed_Factor, bool checkJoystick);
-    QPoint calculateJoystick2MouseDelta(const Joystick_AxisState &axis_state, bool checkLeftJoystick, bool checkRightJoystick, const GamepadRuntimeConfig &runtimeConfig);
+    QPoint calculateJoystick2MouseDelta(const Joystick_AxisState &axis_state, bool checkLeftJoystick, bool checkRightJoystick, const GamepadRuntimeConfig &runtimeConfig, const MouseMoveSpeedOverride &leftOverride = {}, const MouseMoveSpeedOverride &rightOverride = {});
     bool sendRelativeMouseMoveByMethod(int delta_x, int delta_y, int sendmappingkeymethod);
     void syncSameTitleWindowsMouseMove(int delta_x, int delta_y, const char *logTag);
     void gyro2MouseMoveProc(quint32 instanceId, const GameControllerSensorData &sensor_data, int sendmappingkeymethod);
@@ -1608,7 +1665,7 @@ public:
     static bool detectMappingTableTabHotkeys(const QString &keycodeString, int keyupdown);
     static int detectCombinationKeys(const QString &keycodeString, int keyupdown);
     static bool isKeyOrderIncreasing(const QList<int>& keyorder);
-    static void CombinationKeyProc(int rowindex, const QString &keycodeString, int keyupdown);
+    static void CombinationKeyProc(int rowindex, const QString &keycodeString, int keyupdown, quint64 key2MouseSessionEpoch = 0);
     static bool releaseKeyboardModifiers(const Qt::KeyboardModifiers modifiers, const QString &original_key = QKeyMapperConstants::KEYBOARD_MODIFIERS,const QStringList &mappingkeyslist = QStringList());
     static bool releaseKeyboardModifiersDirect(const Qt::KeyboardModifiers modifiers);
     static void startBurstKeyTimer(const QString &burstKey, int mappingIndex, QList<MAP_KEYDATA> *keyMappingDataList);
@@ -1718,7 +1775,7 @@ public:
 #if 0
     int makeKeySequenceInputarray(QStringList &keyseq_list, INPUT *input_array);
 #endif
-    void sendKeySequenceList(QStringList &keyseq_list, QString &original_key, int sendmode, int sendvirtualkey_state, QList<MAP_KEYDATA> *keyMappingDataList, const QSharedPointer<KeySequenceContext> &sequence);
+    void sendKeySequenceList(QStringList &keyseq_list, QString &original_key, int sendmode, int sendvirtualkey_state, QList<MAP_KEYDATA> *keyMappingDataList, const QSharedPointer<KeySequenceContext> &sequence, quint64 key2MouseSessionEpoch = 0);
 
 public:
     static ULONG_PTR VIRTUAL_KEY_SEND;
@@ -1752,6 +1809,8 @@ public:
     static QAtomicBool s_Key2Mouse_Down;
     static QAtomicBool s_Key2Mouse_Left;
     static QAtomicBool s_Key2Mouse_Right;
+    static QAtomicInteger<quint64> s_Key2MouseSessionEpoch;
+    static QMutex s_Key2MouseStateMutex;
     static QAtomicBool s_KeyRecording;
     static qint32 s_LastCarOrdinal;
     static QHash<QString, V_KEYCODE> VirtualKeyCodeMap;

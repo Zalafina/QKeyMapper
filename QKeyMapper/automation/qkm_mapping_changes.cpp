@@ -2659,6 +2659,12 @@ static bool validateRowUpdateMoveOrDuplicate(const QJsonObject &arguments, Mappi
                     const int maximum = fixed ? QKeyMapperConstants::FIXED_VIRTUAL_KEY_CODE_MAX : QKeyMapperConstants::PASTETEXT_MODE_CTRLV;
                     if (!value.isDouble() || value.toDouble() != number || number < minimum || number > maximum)
                         return failMsg("Fixed virtual key code and paste mode must be integers within the supported range.");
+                } else if (key == QStringLiteral("key2mouse_x_speed") || key == QStringLiteral("key2mouse_y_speed")) {
+                    const int speed = value.toInt(-1);
+                    if (!value.isDouble() || value.toDouble() != speed
+                        || speed < QKeyMapperConstants::MOUSE_SPEED_INHERIT
+                        || speed > QKeyMapperConstants::MOUSE_SPEED_MAX)
+                        return failMsg("Mouse move speed overrides must be integers from 0 (follow profile) to 99.");
                 } else if (key == QStringLiteral("original_trigger")) {
                     const auto trigger = value.toObject();
                     const QString type = trigger.value(QStringLiteral("type")).toString();
@@ -4727,6 +4733,10 @@ QJsonArray mappingChangeCapabilities(bool standardMode)
         {QStringLiteral("disable_fn_key_switch"), toggle}, {QStringLiteral("original_trigger"), triggerSchema},
         {QStringLiteral("fixed_vkey_code"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")},
             {QStringLiteral("minimum"), QKeyMapperConstants::FIXED_VIRTUAL_KEY_CODE_MIN}, {QStringLiteral("maximum"), QKeyMapperConstants::FIXED_VIRTUAL_KEY_CODE_MAX}}},
+        {QStringLiteral("key2mouse_x_speed"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")},
+            {QStringLiteral("minimum"), QKeyMapperConstants::MOUSE_SPEED_INHERIT}, {QStringLiteral("maximum"), QKeyMapperConstants::MOUSE_SPEED_MAX}}},
+        {QStringLiteral("key2mouse_y_speed"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")},
+            {QStringLiteral("minimum"), QKeyMapperConstants::MOUSE_SPEED_INHERIT}, {QStringLiteral("maximum"), QKeyMapperConstants::MOUSE_SPEED_MAX}}},
         {QStringLiteral("paste_text_mode"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")},
             {QStringLiteral("minimum"), QKeyMapperConstants::PASTETEXT_MODE_SHIFTINSERT}, {QStringLiteral("maximum"), QKeyMapperConstants::PASTETEXT_MODE_CTRLV}}},
         {QStringLiteral("repeat_mode"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")},

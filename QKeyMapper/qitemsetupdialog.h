@@ -107,6 +107,7 @@ private:
     void refreshOriginalKeyRelatedUI(void);
     bool refreshMappingKeyRelatedUI(void);
     void refreshAllRelatedUI(void);
+    void refreshMouseMoveSpeedUI(void);
     void updateKeyUpMappingEnabledState(void);
 
     // Unified update system helper methods
@@ -176,6 +177,8 @@ private slots:
     void on_crosshairSetupButton_clicked();
     void on_floatingButtonSetupButton_clicked();
     void on_fixedVKeyCodeSpinBox_valueChanged(int value);
+    void on_key2MouseXSpeedSpinBox_valueChanged(int value);
+    void on_key2MouseYSpeedSpinBox_valueChanged(int value);
     void on_keyRecordEditModeButton_clicked();
     void on_keyRecordCopyButton_clicked();
     void on_keyRecordLineEdit_textChanged(const QString &text);
