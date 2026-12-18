@@ -1,11 +1,11 @@
 ---
 name: qkeymapper-codex-dot-review
-description: QKeyMapper 仓库内 Gemini 与 Codex Dot（沿用 Dot 全局自定义指令默认强模型子代理）之间的本地未推送提交只读代码审查、复审与修复闭环专用技能。零改动复用 qkeymapper-codex-review 核心协议与 review_helper.py，补齐非绑定工作区场景下的绝对仓库路径、精确双文件写白名单、新批次隔离／同批次续聊切换与回传通道延续标记。
+description: QKeyMapper 仓库内 Gemini 与 Codex Dot（默认 GPT-6.3 Astra Max 子代理）之间的本地未推送提交只读代码审查、复审与修复闭环专用技能。零改动复用 qkeymapper-codex-review 核心协议与 review_helper.py，补齐非绑定工作区场景下的绝对仓库路径、精确双文件写白名单、新批次隔离／同批次续聊切换与回传通道延续标记。
 ---
 
 # QKeyMapper 本地未推送提交双端评审工作流（Codex Dot 专用通道）
 
-本技能是 [qkeymapper-codex-review](../qkeymapper-codex-review/SKILL.md) 面向 **Codex Dot**（不固定单一仓库工作区、具备本机全局权限、由 Dot 全局自定义指令统一管理强模型子代理与思考深度）的**独立薄封装入口**，用于在不触碰原有普通 Codex 评审技能的前提下，完成 QKeyMapper 本地未推送提交的只读评审、修复与复审闭环。
+本技能是 [qkeymapper-codex-review](../qkeymapper-codex-review/SKILL.md) 面向 **Codex Dot**（不固定单一仓库工作区、具备本机全局权限、默认由 `GPT-6.3 Astra / max` 子代理执行重活）的**独立薄封装入口**，用于在不触碰原有普通 Codex 评审技能的前提下，完成 QKeyMapper 本地未推送提交的只读评审、修复与复审闭环。
 
 ## 一、单一真相源继承（与原技能彻底隔离但零重复）
 
@@ -28,9 +28,8 @@ description: QKeyMapper 仓库内 Gemini 与 Codex Dot（沿用 Dot 全局自定
      `| \`review_channel\` | \`codex-dot\` |`
      （完全兼容未修改的 `review_helper.py check --strict-meta --check-latest`，仅用于在跨新会话、上下文压缩或 `NEEDS_USER_DECISION` 熔断恢复后回读识别本批为 Codex Dot 通道，不构成修复或本地提交授权）。
    - 运行 `review_helper.py check --batch <batch> --check-latest --strict-meta` 确认 `0 errors, 0 warnings`。
-2. **动态生成可复制发给 Codex Dot 的提示词（严禁硬编码个人盘符与具体模型版本号）**：
+2. **动态生成可复制发给 Codex Dot 的提示词（严禁硬编码个人盘符）**：
    - 发送前动态探测当前本机仓库真实绝对根路径 `<repo_root>`（如 `F:\work\code\mygit_hub\QKeyMapper`）与可用 Python 命令：若 `<repo_root>\out\mcp_bridge\venv\Scripts\python.exe` 存在则使用 `& out/mcp_bridge/venv/Scripts/python.exe`，否则使用 `python`。
-   - **模型解耦原则**：默认不在生成的提示词中写死具体模型版本号或思考深度，完全交由 Dot 全局自定义指令设定的默认强模型主子代理执行；仅当用户本次显式指定特定模型／档位时，才在提示词中附带该显式覆盖要求。
    - **新批次第 1 轮首审（`r1`）**：套用 [references/dot-templates.md](references/dot-templates.md)「模板 A」，开头**必须**包含 Dot 独立新任务隔离句，显式给出 `<repo_root>`、绝对协议/模板路径（若 `review_profile=handoff-plan` 追加 `mcp-handoff-checklist.md`）、2 文件绝对写入白名单、相对链接保持约束、收尾 `review_helper.py check` 与 `git status` 门禁，以及第 6 节回传格式要求。
    - **同批次复审（`r1` / `r2+`）——通道识别与修复授权严格分离**：
      - **通道识别（仅用于选择模板，绝不构成修复或提交授权）**：跨会话恢复、上下文压缩或熔断恢复时，通过回读 `01_gemini_submission.md` 中的 `review_channel=codex-dot`（或用户转发的 Dot 回传标记）确认本批走 Codex Dot 通道，从而在输出复审提示词时选用 [references/dot-templates.md](references/dot-templates.md)「模板 B」；`review_channel` 标记本身**不得**被视为修复或本地提交授权。
