@@ -54,6 +54,7 @@
 
 extern void qkmSetLifecycleTestForegroundHwnd(HWND hwnd);
 extern void qkmSetDirectSwitchCleanupBarrierHook(void (*hook)());
+extern void qkmSetFnSwitchBurstStopBarrierHook(void (*hook)(int));
 #include "../../qgeneraladvanceddialog.h"
 #include "../../qfloatingbuttonsetupdialog.h"
 #include "../../qmappingadvanceddialog.h"
@@ -2353,6 +2354,475 @@ void installBurstStopEpochReleaseTest(QKeyMapper_Worker *worker)
         }, Qt::QueuedConnection);
     }, Qt::QueuedConnection);
 }
+
+void installBurstStopReleaseIntervalTest(QKeyMapper_Worker *worker)
+{
+    using namespace QKeyMapperConstants;
+    if (!QKeyMapper_Worker::s_BurstKeyTimerMap.isEmpty() || !QKeyMapper_Worker::s_BurstKeyPressTimerMap.isEmpty()
+        || QKeyMapper_Worker::s_AtomicHookProcState.loadAcquire() != HOOKPROC_STATE_STOPPED) {
+        finish(false);
+        return;
+    }
+
+    auto *previousData = QKeyMapper::KeyMappingDataList;
+    auto *data = new QList<MAP_KEYDATA>{MAP_KEYDATA()};
+    auto &row = data->first();
+    row.Original_Key = QStringLiteral("W");
+    row.Mapping_Keys = QStringList{QStringLiteral("B")};
+    row.MappingKeys_KeyUp = row.Mapping_Keys;
+    row.Pure_OriginalKeys = QStringList{QStringLiteral("W")};
+    row.Pure_MappingKeys = QStringList{QStringLiteral("B")};
+    row.Pure_MappingKeys_KeyUp = QStringList{QStringLiteral("B")};
+    row.SendMappingKeyMethod = SENDMAPPINGKEY_METHOD_SENDINPUT;
+    row.PassThrough = false;
+    row.Burst = true;
+    row.BurstPressTime = 60;
+    row.BurstReleaseTime = 10000;
+
+    QKeyMapper::KeyMappingDataList = data;
+    QKeyMapper_Worker::s_AtomicHookProcState.storeRelease(HOOKPROC_STATE_STARTED);
+    const quint64 epoch1 = QKeyMapper_Worker::advanceKey2MouseSessionEpoch(true);
+    QKeyMapper_Worker::clearPressedVirtualKeysList();
+    QkmNativeOutputProbe::reset();
+
+    // Hold physical W throughout the burst press + release interval.
+    QKeyMapper_Worker::pressedRealKeysList = QStringList{QStringLiteral("W")};
+    QKeyMapper_Worker::pressedRealKeysListRemoveMultiInput = QStringList{QStringLiteral("W")};
+    QKeyMapper_Worker::startBurstKeyTimer(QStringLiteral("W"), 0, data, epoch1);
+
+    auto *pollTimer = new QTimer(worker);
+    QObject::connect(pollTimer, &QTimer::timeout, worker,
+        [worker, pollTimer, previousData, data, epoch1, attempts = 0, virtualKeySeeded = false, virtualKeyCleared = false]() mutable {
+            ++attempts;
+            const bool bDownSeen = (QkmNativeOutputProbe::sendInputDownCount('B') == 1);
+            if (bDownSeen && !virtualKeySeeded) {
+                // Mirror LowLevelKeyboardProc tracking the injected VIRTUAL_KEY_SEND KEY_DOWN so
+                // onBurstKeyPressTimeOut's SendInput KEY_UP (SENDVIRTUALKEY_STATE_BURST_TIMEOUT) executes.
+                QKeyMapper_Worker::appendPressedVirtualKeyIfAbsent(QStringLiteral("B"));
+                virtualKeySeeded = true;
+            }
+            const bool bUpSeen = (QkmNativeOutputProbe::sendInputUpCount('B') == 1);
+            if (bUpSeen && !virtualKeyCleared) {
+                // Mirror LowLevelKeyboardProc releasing B from pressedVirtualKeysList on injected KEY_UP.
+                QKeyMapper_Worker::removePressedVirtualKey(QStringLiteral("B"));
+                virtualKeyCleared = true;
+            }
+            bool mappingMapEmpty = false;
+            {
+                QMutexLocker lock(&QKeyMapper_Worker::s_PressedMappingKeysMapMutex);
+                mappingMapEmpty = QKeyMapper_Worker::pressedMappingKeysMap.isEmpty();
+            }
+            const bool pressTimerCleared = !QKeyMapper_Worker::s_BurstKeyPressTimerMap.contains(QStringLiteral("W"));
+            const bool cycleTimerActive = QKeyMapper_Worker::s_BurstKeyTimerMap.contains(QStringLiteral("W"));
+
+            if (!(bDownSeen && bUpSeen && mappingMapEmpty && pressTimerCleared && cycleTimerActive)) {
+                if (attempts < 400) {
+                    return;
+                }
+            }
+            pollTimer->stop();
+            pollTimer->deleteLater();
+
+            const bool releaseIntervalObserved = bDownSeen && bUpSeen && mappingMapEmpty
+                && pressTimerCleared && cycleTimerActive;
+
+            // MSO-01-R1: stop mapping during the release interval (after B already lifted, while W is held).
+            worker->setWorkerKeyUnHook();
+            const quint64 epoch2 = QKeyMapper_Worker::currentKey2MouseSessionEpoch();
+            const bool timersClearedOnStop = QKeyMapper_Worker::s_BurstKeyTimerMap.isEmpty()
+                && QKeyMapper_Worker::s_BurstKeyPressTimerMap.isEmpty()
+                && (epoch2 > epoch1);
+
+            QMetaObject::invokeMethod(worker, [worker, previousData, data, epoch1, releaseIntervalObserved, timersClearedOnStop] {
+                {
+                    QList<QThreadPool *> pools;
+                    {
+                        QMutexLocker lock(&SendInputTask::s_SendInputTaskControllerMapMutex);
+                        for (const auto &ctrl : std::as_const(SendInputTask::s_SendInputTaskControllerMap)) {
+                            if (ctrl.task_threadpool != Q_NULLPTR) {
+                                pools.append(ctrl.task_threadpool);
+                            }
+                        }
+                    }
+                    for (QThreadPool *pool : pools) {
+                        pool->waitForDone(3000);
+                    }
+                }
+
+                const int downBAfterStop = QkmNativeOutputProbe::sendInputDownCount('B');
+                const int upBAfterStop = QkmNativeOutputProbe::sendInputUpCount('B');
+                const int downWAfterStop = QkmNativeOutputProbe::sendInputDownCount('W');
+                const bool realKeyRestoredOnReleaseIntervalStop = (downWAfterStop == 1);
+                const bool noSpuriousExtraBUp = (downBAfterStop == 1 && upBAfterStop == 1);
+                const QStringList traceAfterStop = QkmNativeOutputProbe::eventTrace();
+
+                // Start a fresh session (epoch3) with row 0 = W->C and replay stale epoch1 events.
+                (*data)[0].Mapping_Keys = QStringList{QStringLiteral("C")};
+                (*data)[0].MappingKeys_KeyUp = QStringList{QStringLiteral("C")};
+                (*data)[0].Pure_MappingKeys = QStringList{QStringLiteral("C")};
+                (*data)[0].Pure_MappingKeys_KeyUp = QStringList{QStringLiteral("C")};
+                QKeyMapper::KeyMappingDataList = data;
+                QKeyMapper_Worker::s_AtomicHookProcState.storeRelease(HOOKPROC_STATE_STARTED);
+                const quint64 epoch3 = QKeyMapper_Worker::advanceKey2MouseSessionEpoch(true);
+                QStringList staleKeys{QStringLiteral("C")};
+                QString staleOri = QStringLiteral("W");
+                worker->emit_sendInputKeysSignal_Wrapper(0, staleKeys, KEY_DOWN, staleOri,
+                    SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, data, {}, epoch1);
+                worker->emit_sendInputKeysSignal_Wrapper(0, staleKeys, KEY_UP, staleOri,
+                    SENDMODE_BURSTKEY_STOP_ON_HOOKSTOPPED, SENDVIRTUALKEY_STATE_BURST_STOP, data, {}, epoch1);
+                emit worker->sendInputKeys_Signal(0, staleKeys, KEY_UP, staleOri,
+                    SENDMODE_BURSTKEY_STOP_ON_HOOKSTOPPED, SENDVIRTUALKEY_STATE_BURST_STOP, data,
+                    qkmCurrentIbInputGeneration(), QSharedPointer<SendInputWorkItem>::create(QSharedPointer<KeySequenceContext>(), epoch1));
+
+                QMetaObject::invokeMethod(worker, [previousData, data, epoch1, epoch3, releaseIntervalObserved, timersClearedOnStop,
+                    realKeyRestoredOnReleaseIntervalStop, noSpuriousExtraBUp, downWAfterStop, traceAfterStop] {
+                    {
+                        QList<QThreadPool *> pools;
+                        {
+                            QMutexLocker lock(&SendInputTask::s_SendInputTaskControllerMapMutex);
+                            for (const auto &ctrl : std::as_const(SendInputTask::s_SendInputTaskControllerMap)) {
+                                if (ctrl.task_threadpool != Q_NULLPTR) {
+                                    pools.append(ctrl.task_threadpool);
+                                }
+                            }
+                        }
+                        for (QThreadPool *pool : pools) {
+                            pool->waitForDone(3000);
+                        }
+                    }
+
+                    const int downBFinal = QkmNativeOutputProbe::sendInputDownCount('B');
+                    const int upBFinal = QkmNativeOutputProbe::sendInputUpCount('B');
+                    const int downWFinal = QkmNativeOutputProbe::sendInputDownCount('W');
+                    const int downCFinal = QkmNativeOutputProbe::sendInputDownCount('C');
+                    const int upCFinal = QkmNativeOutputProbe::sendInputUpCount('C');
+                    const quint64 outstandingWork = SendInputWorkItem::outstanding();
+                    const bool noNewSessionLeak = (epoch3 > epoch1)
+                        && (downBFinal == 1)
+                        && (upBFinal == 1)
+                        && (downWFinal == downWAfterStop)
+                        && (downCFinal == 0)
+                        && (upCFinal == 0);
+                    bool bookkeepingCleared = false;
+                    {
+                        QMutexLocker lock(&QKeyMapper_Worker::s_PressedMappingKeysMapMutex);
+                        bookkeepingCleared = QKeyMapper_Worker::pressedMappingKeysMap.isEmpty();
+                    }
+
+                    QKeyMapper_Worker::pressedRealKeysList.clear();
+                    QKeyMapper_Worker::pressedRealKeysListRemoveMultiInput.clear();
+                    QKeyMapper_Worker::clearPressedVirtualKeysList();
+                    SendInputTask::clearSendInputTaskControllerMap();
+                    QKeyMapper_Worker::s_AtomicHookProcState.storeRelease(HOOKPROC_STATE_STOPPED);
+                    QKeyMapper::KeyMappingDataList = previousData;
+                    delete data;
+                    QkmNativeOutputProbe::reset();
+
+                    const bool ok = releaseIntervalObserved && timersClearedOnStop
+                        && realKeyRestoredOnReleaseIntervalStop && noSpuriousExtraBUp
+                        && bookkeepingCleared && noNewSessionLeak && outstandingWork == 0;
+                    result->ibInputLifecycleEvidence = QJsonObject{
+                        {QStringLiteral("releaseIntervalObserved"), releaseIntervalObserved},
+                        {QStringLiteral("timersClearedOnStop"), timersClearedOnStop},
+                        {QStringLiteral("realKeyRestoredOnReleaseIntervalStop"), realKeyRestoredOnReleaseIntervalStop},
+                        {QStringLiteral("noSpuriousExtraBUp"), noSpuriousExtraBUp},
+                        {QStringLiteral("bookkeepingCleared"), bookkeepingCleared},
+                        {QStringLiteral("noNewSessionLeak"), noNewSessionLeak},
+                        {QStringLiteral("downBFinal"), downBFinal},
+                        {QStringLiteral("upBFinal"), upBFinal},
+                        {QStringLiteral("downWFinal"), downWFinal},
+                        {QStringLiteral("downCFinal"), downCFinal},
+                        {QStringLiteral("upCFinal"), upCFinal},
+                        {QStringLiteral("traceAfterStop"), QJsonArray::fromStringList(traceAfterStop)},
+                        {QStringLiteral("outstandingWork"), QString::number(outstandingWork)},
+                    };
+                    result->passed = ok;
+                    finish(ok);
+                }, Qt::QueuedConnection);
+            }, Qt::QueuedConnection);
+        });
+    pollTimer->start(5);
+}
+
+namespace {
+struct FnSwitchBarrierState {
+    int targetStage = 0;
+    bool triggered = false;
+    std::function<void()> action;
+};
+
+FnSwitchBarrierState &fnSwitchBarrierState()
+{
+    static FnSwitchBarrierState state;
+    return state;
+}
+
+void fnSwitchBurstStopBarrierCallback(int stage)
+{
+    auto &state = fnSwitchBarrierState();
+    if (stage == state.targetStage && !state.triggered && state.action) {
+        state.triggered = true;
+        state.action();
+    }
+}
+} // namespace
+
+void runFnBurstStopEpochGuardTest(QKeyMapper *mapper)
+{
+    using namespace QKeyMapperConstants;
+    auto *worker = QKeyMapper_Worker::getInstance();
+    auto *previousData = QKeyMapper::KeyMappingDataList;
+    const HWND previousHwnd = QKeyMapper::s_CurrentMappingHWND;
+    const int previousHookState = QKeyMapper_Worker::s_AtomicHookProcState.loadAcquire();
+    const int normalTab = 0;
+    QList<MAP_KEYDATA> savedTabRows;
+    if (normalTab >= 0 && normalTab < QKeyMapper::s_KeyMappingTabInfoList.size()
+        && QKeyMapper::s_KeyMappingTabInfoList.at(normalTab).KeyMappingData != Q_NULLPTR) {
+        savedTabRows = *QKeyMapper::s_KeyMappingTabInfoList.at(normalTab).KeyMappingData;
+    }
+
+    const HWND liveHwnd = reinterpret_cast<HWND>(mapper->winId());
+    auto drainWorkerAndPools = [worker]() {
+        for (int pass = 0; pass < 2; ++pass) {
+            QMetaObject::invokeMethod(worker, [] {
+                QList<QThreadPool *> pools;
+                {
+                    QMutexLocker lock(&SendInputTask::s_SendInputTaskControllerMapMutex);
+                    for (const auto &ctrl : std::as_const(SendInputTask::s_SendInputTaskControllerMap)) {
+                        if (ctrl.task_threadpool != Q_NULLPTR) {
+                            pools.append(ctrl.task_threadpool);
+                        }
+                    }
+                }
+                for (QThreadPool *pool : pools) {
+                    pool->waitForDone(3000);
+                }
+            }, Qt::BlockingQueuedConnection);
+        }
+    };
+
+    auto makeRowW = []() {
+        MAP_KEYDATA row;
+        row.Original_Key = QStringLiteral("W");
+        row.Mapping_Keys = QStringList{QStringLiteral("B")};
+        row.MappingKeys_KeyUp = row.Mapping_Keys;
+        row.Pure_OriginalKeys = QStringList{QStringLiteral("W")};
+        row.Pure_MappingKeys = QStringList{QStringLiteral("B")};
+        row.Pure_MappingKeys_KeyUp = QStringList{QStringLiteral("B")};
+        row.Burst = true;
+        row.Lock = true;
+        row.BurstPressTime = 10000;
+        row.BurstReleaseTime = 10000;
+        row.SendMappingKeyMethod = SENDMAPPINGKEY_METHOD_SENDINPUT;
+        return row;
+    };
+    auto makeRowESendMessage = []() {
+        MAP_KEYDATA row;
+        row.Original_Key = QStringLiteral("E");
+        row.Mapping_Keys = QStringList{QStringLiteral("C")};
+        row.MappingKeys_KeyUp = row.Mapping_Keys;
+        row.Pure_OriginalKeys = QStringList{QStringLiteral("E")};
+        row.Pure_MappingKeys = QStringList{QStringLiteral("C")};
+        row.Pure_MappingKeys_KeyUp = QStringList{QStringLiteral("C")};
+        row.Burst = true;
+        row.Lock = true;
+        row.BurstPressTime = 10000;
+        row.BurstReleaseTime = 10000;
+        row.SendMappingKeyMethod = SENDMAPPINGKEY_METHOD_SENDMESSAGE;
+        return row;
+    };
+
+    auto setupActiveRowW = [&](quint64 &epochOut) {
+        QKeyMapper::s_CurrentMappingHWND = NULL;
+        *QKeyMapper::s_KeyMappingTabInfoList[normalTab].KeyMappingData = QList<MAP_KEYDATA>{makeRowW()};
+        QKeyMapper::KeyMappingDataList = QKeyMapper::s_KeyMappingTabInfoList[normalTab].KeyMappingData;
+        mapper->refreshTabsForSourceTabChange(normalTab);
+        QKeyMapper::buildActiveKeyMappingDataList();
+        QMetaObject::invokeMethod(worker, [&epochOut] {
+            QKeyMapper_Worker::s_AtomicHookProcState.storeRelease(HOOKPROC_STATE_STARTED);
+            QKeyMapper_Worker::pressedLockKeysMap.clear();
+            epochOut = QKeyMapper_Worker::advanceKey2MouseSessionEpoch(true);
+            QKeyMapper::s_ActiveKeyMappingDataList[0].LockState = LOCK_STATE_LOCKON;
+            QKeyMapper_Worker::pressedLockKeysMap.insert(QStringLiteral("W"), 0);
+            QKeyMapper_Worker::startBurstKeyTimer(QStringLiteral("W"), 0, &QKeyMapper::s_ActiveKeyMappingDataList, epochOut);
+        }, Qt::BlockingQueuedConnection);
+        drainWorkerAndPools();
+    };
+
+    auto switchActiveTableInPlaceToE = [&](quint64 &epochOut) {
+        // Simulate setKeyMappingRestart clearing epoch1 outputs/timers on the worker thread
+        // and reusing s_ActiveKeyMappingDataList[0] for E->C (SendMessage).
+        auto runOnWorker = [&]() {
+            QKeyMapper_Worker::pressedLockKeysMap.clear();
+            {
+                QMutexLocker locker(&QKeyMapper_Worker::s_BurstKeyTimerMutex);
+                qDeleteAll(QKeyMapper_Worker::s_BurstKeyPressTimerMap);
+                QKeyMapper_Worker::s_BurstKeyPressTimerMap.clear();
+                qDeleteAll(QKeyMapper_Worker::s_BurstKeyTimerMap);
+                QKeyMapper_Worker::s_BurstKeyTimerMap.clear();
+            }
+            {
+                QMutexLocker locker(&QKeyMapper_Worker::s_PressedMappingKeysMapMutex);
+                QKeyMapper_Worker::pressedMappingKeysMap.clear();
+            }
+            QKeyMapper::s_ActiveKeyMappingDataList[0] = makeRowESendMessage();
+            QKeyMapper::KeyMappingDataList = &QKeyMapper::s_ActiveKeyMappingDataList;
+            QKeyMapper::s_CurrentMappingHWND = liveHwnd;
+            epochOut = QKeyMapper_Worker::advanceKey2MouseSessionEpoch(true);
+        };
+        if (QThread::currentThread() == worker->thread()) {
+            runOnWorker();
+        } else {
+            QMetaObject::invokeMethod(worker, runOnWorker, Qt::BlockingQueuedConnection);
+        }
+    };
+
+    // Phase 0: Positive control — verify probe observes genuine SendMessage WM_KEYUP for E->C.
+    QkmNativeOutputProbe::reset();
+    QList<MAP_KEYDATA> controlList{makeRowESendMessage()};
+    QKeyMapper::s_CurrentMappingHWND = liveHwnd;
+    QMetaObject::invokeMethod(worker, [worker, &controlList] {
+        const quint64 ctrlEpoch = QKeyMapper_Worker::advanceKey2MouseSessionEpoch(true);
+        worker->sendInputKeys(0, controlList.at(0).Mapping_Keys, KEY_UP, QStringLiteral("E"),
+            SENDMODE_BURSTKEY_STOP, SendInputTask::s_GlobalSendInputTaskController, &controlList, 0, ctrlEpoch);
+    }, Qt::BlockingQueuedConnection);
+    const bool positiveControlObserved = (QkmNativeOutputProbe::postedKeyUpCount('C') == 1);
+
+    // Observe stopBurstKeyTimer_Signal emissions with DirectConnection to verify emitted epoch tags.
+    QList<quint64> emittedEpochs;
+    const QMetaObject::Connection spyConn = QObject::connect(worker, &QKeyMapper_Worker::stopBurstKeyTimer_Signal,
+        mapper, [&emittedEpochs](const QString &, int, QList<MAP_KEYDATA> *, quint64 ep) {
+            emittedEpochs.append(ep);
+        }, Qt::DirectConnection);
+
+    // Phase 1 (Window C): Production Fn switchBurstAndLockState emits stopBurstKeyTimer_Signal in epoch1,
+    // then active table switches in place to E->C (SendMessage, liveHwnd, epoch2) BEFORE Worker consumes the queued slot.
+    quint64 phase1Epoch1 = 0;
+    quint64 phase1Epoch2 = 0;
+    setupActiveRowW(phase1Epoch1);
+    QkmNativeOutputProbe::reset();
+    emittedEpochs.clear();
+    {
+        QSemaphore workerPaused;
+        QSemaphore resumeWorker;
+        QMetaObject::invokeMethod(worker, [&]() {
+            workerPaused.release();
+            resumeWorker.acquire();
+            switchActiveTableInPlaceToE(phase1Epoch2);
+        }, Qt::QueuedConnection);
+        workerPaused.acquire();
+        // Production Fn emit site: queues stopBurstKeyTimer_Signal("W", 0, &s_ActiveKeyMappingDataList, phase1Epoch1)
+        // behind the currently paused Worker lambda.
+        QKeyMapper::switchBurstAndLockState(0, phase1Epoch1, &QKeyMapper::s_ActiveKeyMappingDataList, QStringLiteral("W"));
+        resumeWorker.release();
+    }
+    drainWorkerAndPools();
+    const bool phase1Ok = (emittedEpochs == QList<quint64>{phase1Epoch1})
+        && (phase1Epoch2 > phase1Epoch1)
+        && (QkmNativeOutputProbe::postedKeyUpCount('C') == 0)
+        && (QkmNativeOutputProbe::sendInputUpCount('C') == 0)
+        && (QKeyMapper::s_ActiveKeyMappingDataList.at(0).Original_Key == QStringLiteral("E"))
+        && QKeyMapper::s_ActiveKeyMappingDataList.at(0).Burst
+        && QKeyMapper::s_ActiveKeyMappingDataList.at(0).Lock;
+
+    // Phase 2 (Window B): Exact mid-function race — tab switches in place to E->C (epoch2) AFTER switchBurstAndLockState
+    // reads old row W and BEFORE it mutates row 0 or emits stopBurstKeyTimer_Signal.
+    quint64 phase2Epoch1 = 0;
+    quint64 phase2Epoch2 = 0;
+    setupActiveRowW(phase2Epoch1);
+    QkmNativeOutputProbe::reset();
+    emittedEpochs.clear();
+    fnSwitchBarrierState() = FnSwitchBarrierState{1, false, [&]() {
+        switchActiveTableInPlaceToE(phase2Epoch2);
+    }};
+    qkmSetFnSwitchBurstStopBarrierHook(&fnSwitchBurstStopBarrierCallback);
+    QKeyMapper::switchBurstAndLockState(0, phase2Epoch1, &QKeyMapper::s_ActiveKeyMappingDataList, QStringLiteral("W"));
+    qkmSetFnSwitchBurstStopBarrierHook(nullptr);
+    const bool phase2BarrierHit = fnSwitchBarrierState().triggered;
+    drainWorkerAndPools();
+    const bool phase2Ok = phase2BarrierHit
+        && (phase2Epoch2 > phase2Epoch1)
+        && emittedEpochs.isEmpty()
+        && (QkmNativeOutputProbe::postedKeyUpCount('C') == 0)
+        && (QkmNativeOutputProbe::sendInputUpCount('C') == 0)
+        && (QKeyMapper::s_ActiveKeyMappingDataList.at(0).Original_Key == QStringLiteral("E"))
+        && QKeyMapper::s_ActiveKeyMappingDataList.at(0).Burst
+        && QKeyMapper::s_ActiveKeyMappingDataList.at(0).Lock;
+
+    // Phase 3 (Window D): Tab switches in place to E->C (epoch2) RIGHT BEFORE stopBurstKeyTimer_Signal emit line.
+    quint64 phase3Epoch1 = 0;
+    quint64 phase3Epoch2 = 0;
+    setupActiveRowW(phase3Epoch1);
+    QkmNativeOutputProbe::reset();
+    emittedEpochs.clear();
+    fnSwitchBarrierState() = FnSwitchBarrierState{2, false, [&]() {
+        switchActiveTableInPlaceToE(phase3Epoch2);
+    }};
+    qkmSetFnSwitchBurstStopBarrierHook(&fnSwitchBurstStopBarrierCallback);
+    QKeyMapper::switchBurstAndLockState(0, phase3Epoch1, &QKeyMapper::s_ActiveKeyMappingDataList, QStringLiteral("W"));
+    qkmSetFnSwitchBurstStopBarrierHook(nullptr);
+    const bool phase3BarrierHit = fnSwitchBarrierState().triggered;
+    drainWorkerAndPools();
+    const bool phase3Ok = phase3BarrierHit
+        && (phase3Epoch2 > phase3Epoch1)
+        && emittedEpochs.isEmpty()
+        && (QkmNativeOutputProbe::postedKeyUpCount('C') == 0)
+        && (QkmNativeOutputProbe::sendInputUpCount('C') == 0)
+        && (QKeyMapper::s_ActiveKeyMappingDataList.at(0).Original_Key == QStringLiteral("E"))
+        && QKeyMapper::s_ActiveKeyMappingDataList.at(0).Burst
+        && QKeyMapper::s_ActiveKeyMappingDataList.at(0).Lock;
+
+    // Phase 4 (Row-identity defense-in-depth): Direct stopBurstKeyTimer("W", 0, &s_ActiveKeyMappingDataList, currentEpoch)
+    // when index 0 belongs to E->C (SendMessage) must NOT touch timers or post WM_KEYUP for C.
+    QkmNativeOutputProbe::reset();
+    QMetaObject::invokeMethod(worker, [phase3Epoch2] {
+        QKeyMapper_Worker::stopBurstKeyTimer(QStringLiteral("W"), 0, &QKeyMapper::s_ActiveKeyMappingDataList, phase3Epoch2);
+    }, Qt::BlockingQueuedConnection);
+    drainWorkerAndPools();
+    const bool phase4Ok = (QkmNativeOutputProbe::postedKeyUpCount('C') == 0)
+        && (QkmNativeOutputProbe::sendInputUpCount('C') == 0);
+
+    QObject::disconnect(spyConn);
+    fnSwitchBarrierState() = FnSwitchBarrierState{};
+    QMetaObject::invokeMethod(worker, [previousHookState] {
+        {
+            QMutexLocker locker(&QKeyMapper_Worker::s_BurstKeyTimerMutex);
+            qDeleteAll(QKeyMapper_Worker::s_BurstKeyPressTimerMap);
+            QKeyMapper_Worker::s_BurstKeyPressTimerMap.clear();
+            qDeleteAll(QKeyMapper_Worker::s_BurstKeyTimerMap);
+            QKeyMapper_Worker::s_BurstKeyTimerMap.clear();
+        }
+        {
+            QMutexLocker locker(&QKeyMapper_Worker::s_PressedMappingKeysMapMutex);
+            QKeyMapper_Worker::pressedMappingKeysMap.clear();
+        }
+        QKeyMapper_Worker::pressedLockKeysMap.clear();
+        SendInputTask::clearSendInputTaskControllerMap();
+        QKeyMapper_Worker::s_AtomicHookProcState.storeRelease(previousHookState);
+    }, Qt::BlockingQueuedConnection);
+    QKeyMapper::s_CurrentMappingHWND = previousHwnd;
+    if (normalTab >= 0 && normalTab < QKeyMapper::s_KeyMappingTabInfoList.size()
+        && QKeyMapper::s_KeyMappingTabInfoList.at(normalTab).KeyMappingData != Q_NULLPTR) {
+        *QKeyMapper::s_KeyMappingTabInfoList[normalTab].KeyMappingData = savedTabRows;
+        mapper->refreshTabsForSourceTabChange(normalTab);
+    }
+    QKeyMapper::KeyMappingDataList = previousData;
+    QkmNativeOutputProbe::reset();
+
+    const bool ok = positiveControlObserved && phase1Ok && phase2Ok && phase3Ok && phase4Ok
+        && SendInputWorkItem::outstanding() == 0;
+    result->ibInputLifecycleEvidence = QJsonObject{
+        {QStringLiteral("positiveControlObserved"), positiveControlObserved},
+        {QStringLiteral("phase1Ok"), phase1Ok},
+        {QStringLiteral("phase2Ok"), phase2Ok},
+        {QStringLiteral("phase3Ok"), phase3Ok},
+        {QStringLiteral("phase4Ok"), phase4Ok},
+        {QStringLiteral("phase2BarrierHit"), phase2BarrierHit},
+        {QStringLiteral("phase3BarrierHit"), phase3BarrierHit},
+    };
+    result->passed = ok;
+    finish(ok);
+}
 #endif
 
 void installQueuedStopActionTest(QKeyMapper_Worker *worker, const QString &mode)
@@ -3180,6 +3650,12 @@ void installLifecycleTest()
             finish(result->mappingEqualityEvidence.value(QStringLiteral("passed")).toBool());
             return;
         }
+#ifdef QKM_IBINPUT_OUTPUT_PROBE
+        if (guiMode == QStringLiteral("fn_burst_stop_epoch_guard")) {
+            runFnBurstStopEpochGuardTest(QKeyMapper::getInstance());
+            return;
+        }
+#endif
         if (guiMode.startsWith(QStringLiteral("mapping_add_"))) {
             result->mappingAdditionEvidence = QkmMappingAdditionTestAccess::run(QKeyMapper::getInstance(), guiMode);
             finish(result->mappingAdditionEvidence.value(QStringLiteral("passed")).toBool());
@@ -3207,6 +3683,10 @@ void installLifecycleTest()
 #ifdef QKM_IBINPUT_OUTPUT_PROBE
             if (mode == QStringLiteral("burst_stop_epoch_release")) {
                 installBurstStopEpochReleaseTest(worker);
+                return;
+            }
+            if (mode == QStringLiteral("burst_stop_release_interval")) {
+                installBurstStopReleaseIntervalTest(worker);
                 return;
             }
             if (mode == QStringLiteral("ibinput_abc_switch_preserves_old_source")) {
@@ -11424,6 +11904,8 @@ int main(int argc, char *argv[])
         QStringLiteral("demo_management_probe"),
 #ifdef QKM_IBINPUT_OUTPUT_PROBE
         QStringLiteral("burst_stop_epoch_release"),
+        QStringLiteral("burst_stop_release_interval"),
+        QStringLiteral("fn_burst_stop_epoch_guard"),
         QStringLiteral("ibinput_direct_switch_deadlock"),
         QStringLiteral("ibinput_restart_stop_deadlock"),
         QStringLiteral("ibinput_seamless_to_sendinput_leak"),

@@ -22,6 +22,8 @@ struct SendInputProbeState {
     QList<QPoint> sendInputRelMoves;
     QList<QPoint> ibInputRelMoves;
     QList<QkmNativeOutputProbe::PostedMouseMove> postedMoves;
+    QList<WORD> postedDownVks;
+    QList<WORD> postedUpVks;
     std::function<void(QPoint)> sendInputMouseMoveObserver;
     QStringList trace;
     WORD breakKey = 0;
@@ -164,7 +166,6 @@ UINT WINAPI qkmProbeSendInput(UINT count, LPINPUT inputs, int) {
 BOOL WINAPI qkmProbeSetCursorPos(int, int) { ++cursorCalls; return TRUE; }
 LRESULT WINAPI qkmProbeSendMessageTimeout(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam, UINT, UINT, PDWORD_PTR lpdwResult)
 {
-    Q_UNUSED(wParam);
     if (lpdwResult != nullptr) {
         *lpdwResult = 0;
     }
@@ -175,6 +176,17 @@ LRESULT WINAPI qkmProbeSendMessageTimeout(HWND hWnd, UINT uMsg, WPARAM wParam, L
             hWnd,
             QPoint(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam))
         });
+    } else if (uMsg == WM_KEYDOWN || uMsg == WM_KEYUP) {
+        auto &state = sendInputState();
+        QMutexLocker locker(&state.mutex);
+        const WORD vk = static_cast<WORD>(wParam);
+        if (uMsg == WM_KEYUP) {
+            state.postedUpVks.append(vk);
+        } else {
+            state.postedDownVks.append(vk);
+        }
+        state.trace.append(QStringLiteral("SendMessage:%1:%2")
+            .arg(uMsg == WM_KEYUP ? QStringLiteral("UP") : QStringLiteral("DOWN"), probeVkTag(vk)));
     }
     return 1;
 }
@@ -368,6 +380,20 @@ QList<PostedMouseMove> postedMouseMoves()
     return state.postedMoves;
 }
 
+int postedKeyDownCount(WORD virtualKey)
+{
+    auto &state = sendInputState();
+    QMutexLocker locker(&state.mutex);
+    return static_cast<int>(state.postedDownVks.count(virtualKey));
+}
+
+int postedKeyUpCount(WORD virtualKey)
+{
+    auto &state = sendInputState();
+    QMutexLocker locker(&state.mutex);
+    return static_cast<int>(state.postedUpVks.count(virtualKey));
+}
+
 void setSendInputMouseMoveObserver(std::function<void(QPoint)> observer)
 {
     auto &state = sendInputState();
@@ -409,6 +435,8 @@ void reset()
         state.sendInputRelMoves.clear();
         state.ibInputRelMoves.clear();
         state.postedMoves.clear();
+        state.postedDownVks.clear();
+        state.postedUpVks.clear();
         state.sendInputMouseMoveObserver = nullptr;
         state.trace.clear();
     }

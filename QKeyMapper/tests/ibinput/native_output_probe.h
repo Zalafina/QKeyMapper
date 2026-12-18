@@ -29,6 +29,8 @@ struct PostedMouseMove {
 QList<QPoint> sendInputRelativeMouseMoves();
 QList<QPoint> ibInputRelativeMouseMoves();
 QList<PostedMouseMove> postedMouseMoves();
+int postedKeyDownCount(WORD virtualKey);
+int postedKeyUpCount(WORD virtualKey);
 void setSendInputMouseMoveObserver(std::function<void(QPoint)> observer);
 void seedIbInputClient(bool connected, bool fallback = false, bool ghub = false);
 void clearIbInputClient();

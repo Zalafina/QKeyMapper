@@ -64,6 +64,7 @@ Q_GLOBAL_STATIC(Key2MouseRuntimeState, s_Key2MouseRuntimeState)
 
 using PressedMappingKeysEpochMap = QHash<QString, quint64>;
 Q_GLOBAL_STATIC(PressedMappingKeysEpochMap, s_PressedMappingKeysEpochMap)
+Q_GLOBAL_STATIC(PressedMappingKeysEpochMap, s_PendingBurstStopRestoreEpochMap)
 
 inline void recordPressedMappingKeyEpochLocked(const QString &originalKey, quint64 eventEpoch)
 {
@@ -79,11 +80,54 @@ inline void removePressedMappingKeyEpochLocked(const QString &originalKey)
     }
 }
 
+inline void recordPendingBurstStopRestoreLocked(const QString &originalKey, quint64 eventEpoch)
+{
+    if (auto *restoreMap = s_PendingBurstStopRestoreEpochMap()) {
+        restoreMap->insert(originalKey, eventEpoch);
+    }
+}
+
+inline bool takePendingBurstStopRestoreLocked(const QString &originalKey, quint64 eventEpoch)
+{
+    auto *restoreMap = s_PendingBurstStopRestoreEpochMap();
+    if (restoreMap == Q_NULLPTR) {
+        return false;
+    }
+    const auto it = restoreMap->find(originalKey);
+    if (it == restoreMap->end()) {
+        return false;
+    }
+    const bool matched = (eventEpoch == 0 || it.value() == 0 || it.value() == eventEpoch);
+    if (matched) {
+        restoreMap->erase(it);
+    }
+    return matched;
+}
+
 inline void clearPressedMappingKeyEpochsLocked()
 {
     if (auto *epochMap = s_PressedMappingKeysEpochMap()) {
         epochMap->clear();
     }
+    if (auto *restoreMap = s_PendingBurstStopRestoreEpochMap()) {
+        restoreMap->clear();
+    }
+}
+
+bool burstKeyMatchesMappingRow(const QString &burstKey, const MAP_KEYDATA &row)
+{
+    if (burstKey.isEmpty()) {
+        return true;
+    }
+    const QString burstKeyRemoveMultiInput = QKeyMapper_Worker::getKeycodeStringRemoveMultiInput(burstKey);
+    if (row.Original_Key == burstKey || row.Original_Key == burstKeyRemoveMultiInput) {
+        return true;
+    }
+    if (burstKey.endsWith(SEPARATOR_DOUBLEPRESS)
+        && (row.Original_Key.startsWith(burstKey) || row.Original_Key.startsWith(burstKeyRemoveMultiInput))) {
+        return true;
+    }
+    return false;
 }
 
 bool isStaleEpochAllowedForOwnedKeyUp(quint64 eventEpoch, int keyupdown, const QString &originalKey)
@@ -4414,11 +4458,13 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
 
         bool pressedMappingKeysContains = false;
         bool pressedMappingKeysEmpty = false;
+        bool burstStopRestoreClaimed = false;
         {
         QMutexLocker locker(&s_PressedMappingKeysMapMutex);
         if (pressedMappingKeysMap.contains(original_key)) {
             pressedMappingKeysMap.remove(original_key);
             removePressedMappingKeyEpochLocked(original_key);
+            burstStopRestoreClaimed = takePendingBurstStopRestoreLocked(original_key, key2MouseSessionEpoch);
             pressedMappingKeysContains = true;
 
             if (pressedMappingKeysMap.isEmpty()) {
@@ -4999,6 +5045,13 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
             qDebug().nospace().noquote() << "\033[1;34m" << debugmessage << "\033[0m";
 #endif
             resendRealKeyCodeOnStop(rowindex, true, keyMappingDataList);
+        }
+        else if (burstStopRestoreClaimed
+                 && sendvirtualkey_state == SENDVIRTUALKEY_STATE_BURST_TIMEOUT
+                 && rowindex >= 0) {
+            // An in-flight burst press-timeout KEY_UP raced with mapping stop and removed
+            // original_key before the queued SENDMODE_BURSTKEY_STOP_ON_HOOKSTOPPED task ran.
+            resendRealKeyCodeOnStop(rowindex, false, keyMappingDataList);
         }
 
         if (*controller.task_stop_flag == INPUTSTOP_SINGLE) {
@@ -11704,7 +11757,10 @@ void QKeyMapper_Worker::setWorkerKeyHook(quint64 generation)
         }
 #endif
         s_AtomicHookProcState = hasPriorActiveRows ? HOOKPROC_STATE_RESTART_STOPPING : HOOKPROC_STATE_STOPPING;
-        clearAllBurstKeyTimersAndLockKeys(&QKeyMapper::s_LastActiveKeyMappingDataList);
+        QList<int> directSwitchPressPhaseBurstRows;
+        clearAllBurstKeyTimersAndLockKeys(&QKeyMapper::s_LastActiveKeyMappingDataList,
+            hasPriorActiveRows ? &newActiveMappingDataList : Q_NULLPTR,
+            &directSwitchPressPhaseBurstRows);
         breakAllRunningKeySequence();
         if (hasPriorActiveRows) {
             clearAllNormalPressedMappingKeys(true, &newActiveMappingDataList, &QKeyMapper::s_LastActiveKeyMappingDataList);
@@ -11742,6 +11798,12 @@ void QKeyMapper_Worker::setWorkerKeyHook(quint64 generation)
 #endif
         clearAllPressedVirtualKeys();
         clearPressedVirtualKeysList();
+        if (!s_isWorkerDestructing) {
+            for (const int rowindex : std::as_const(directSwitchPressPhaseBurstRows)) {
+                resendRealKeyCodeOnStop(rowindex, hasPriorActiveRows, &QKeyMapper::s_LastActiveKeyMappingDataList,
+                    hasPriorActiveRows ? &newActiveMappingDataList : Q_NULLPTR);
+            }
+        }
         SendInputTask::clearSendInputTaskControllerMap();
         resetGlobalSendInputTaskController();
         if (!s_isWorkerDestructing) {
@@ -12337,7 +12399,8 @@ void QKeyMapper_Worker::setKeyMappingRestart(quint64 generation)
     s_AtomicHookProcState = HOOKPROC_STATE_RESTART_STOPPING;
 
     /* Stop Key Mapping Process */
-    clearAllBurstKeyTimersAndLockKeys(&QKeyMapper::s_LastActiveKeyMappingDataList);
+    QList<int> restartPressPhaseBurstRows;
+    clearAllBurstKeyTimersAndLockKeys(&QKeyMapper::s_LastActiveKeyMappingDataList, &backup_KeyMappingDataList, &restartPressPhaseBurstRows);
     breakAllRunningKeySequence();
     clearAllNormalPressedMappingKeys(true, &backup_KeyMappingDataList, &QKeyMapper::s_LastActiveKeyMappingDataList);
     // clearAllPressedVirtualKeys();
@@ -12449,6 +12512,11 @@ void QKeyMapper_Worker::setKeyMappingRestart(quint64 generation)
     }
     clearAllPressedVirtualKeys();
     clearPressedVirtualKeysList();
+    if (!s_isWorkerDestructing) {
+        for (const int rowindex : std::as_const(restartPressPhaseBurstRows)) {
+            resendRealKeyCodeOnStop(rowindex, true, &QKeyMapper::s_LastActiveKeyMappingDataList, &backup_KeyMappingDataList);
+        }
+    }
     {
     QMutexLocker locker(&s_PressedMappingKeysMapMutex);
     pressedMappingKeysMap.clear();
@@ -18351,15 +18419,16 @@ int QKeyMapper_Worker::hookBurstAndLockProc(const QString &keycodeString, int ke
 {
     int keyproc = KEY_PROC_NONE;
     const quint64 sessionEpoch = QKeyMapper_Worker::currentKey2MouseSessionEpoch();
-    int findindex = QKeyMapper::findOriKeyInKeyMappingDataList(keycodeString);
+    QList<MAP_KEYDATA> *const mappingDataList = QKeyMapper::KeyMappingDataList;
+    int findindex = QKeyMapper::findOriKeyInKeyMappingDataList(keycodeString, mappingDataList);
     bool update_lockstatus = false;
 
     if (KEY_DOWN == keyupdown){
         if (false == QKeyMapper_Worker::isPressedRealKeysContains(keycodeString)){
-            if (findindex >= 0) {
-                bool disablefnkeyswitch = QKeyMapper::KeyMappingDataList->at(findindex).DisableFnKeySwitch;
+            if (findindex >= 0 && mappingDataList != Q_NULLPTR && findindex < mappingDataList->size()) {
+                bool disablefnkeyswitch = mappingDataList->at(findindex).DisableFnKeySwitch;
                 if (!disablefnkeyswitch && (GetAsyncKeyState(VK_QKEYMAPPER_FN) & 0x8000) != 0) {
-                    QKeyMapper::switchBurstAndLockState(findindex);
+                    QKeyMapper::switchBurstAndLockState(findindex, sessionEpoch, mappingDataList, keycodeString);
                     return KEY_PROC_LOCK;
                 }
             }
@@ -19716,6 +19785,9 @@ void QKeyMapper_Worker::startBurstKeyTimer(const QString &burstKey, int mappingI
     if (mappingIndex < 0 || keyMappingDataList == Q_NULLPTR || mappingIndex >= keyMappingDataList->size()) {
         return;
     }
+    if (!burstKeyMatchesMappingRow(burstKey, keyMappingDataList->at(mappingIndex))) {
+        return;
+    }
 
     const quint64 effectiveEpoch = (key2MouseSessionEpoch != 0)
         ? key2MouseSessionEpoch
@@ -19765,10 +19837,16 @@ void QKeyMapper_Worker::stopBurstKeyTimer(const QString &burstKey, int mappingIn
         return;
     }
 
+    const bool rowMatches = (keyMappingDataList != Q_NULLPTR
+        && mappingIndex >= 0
+        && mappingIndex < keyMappingDataList->size()
+        && burstKeyMatchesMappingRow(burstKey, keyMappingDataList->at(mappingIndex)));
+    if (!rowMatches) {
+        return;
+    }
+
     const bool isCurrentSession = (key2MouseSessionEpoch == 0 || key2MouseSessionEpoch == currentKey2MouseSessionEpoch());
     QMutexLocker locker(&s_BurstKeyTimerMutex);
-    Q_UNUSED(mappingIndex);
-    Q_UNUSED(keyMappingDataList);
 
 #ifdef DEBUG_LOGOUT_ON
     qDebug().nospace().noquote() << "[stopBurstKeyTimer] Key [" << burstKey << "], MappingIndex =" << mappingIndex;
@@ -21252,7 +21330,11 @@ void QKeyMapper_Worker::onBurstKeyPressTimeOut(const QString burstKey, int mappi
         timer->stop();
         delete timer;
         s_BurstKeyPressTimerMap.remove(burstKey);
-        if (allowRelease) {
+        const bool rowMatches = (keyMappingDataList != Q_NULLPTR
+            && mappingIndex >= 0
+            && mappingIndex < keyMappingDataList->size()
+            && burstKeyMatchesMappingRow(burstKey, keyMappingDataList->at(mappingIndex)));
+        if (allowRelease && rowMatches) {
             sendBurstKeyUp(mappingIndex, false, keyMappingDataList, key2MouseSessionEpoch);
         }
     }
@@ -21275,6 +21357,9 @@ void QKeyMapper_Worker::onBurstKeyTimeOut(const QString burstKey, int mappingInd
 #ifdef DEBUG_LOGOUT_ON
         qWarning().nospace().noquote() << "[QKeyMapper_Worker::onBurstKeyTimeOut]" << " Invalid keyMappingDataList pointer or mappingIndex out of bounds!!! Key [" << burstKey << "], MappingIndex = " << mappingIndex;
 #endif
+        return;
+    }
+    if (!burstKeyMatchesMappingRow(burstKey, keyMappingDataList->at(mappingIndex))) {
         return;
     }
 
@@ -22712,7 +22797,9 @@ bool QKeyMapper_Worker::isCursorAtBottomRight()
 }
 #endif
 
-void QKeyMapper_Worker::clearAllBurstKeyTimersAndLockKeys(QList<MAP_KEYDATA> *keyMappingDataListToClear)
+void QKeyMapper_Worker::clearAllBurstKeyTimersAndLockKeys(QList<MAP_KEYDATA> *keyMappingDataListToClear,
+                                                          QList<MAP_KEYDATA> *keyMappingDataListToCheck,
+                                                          QList<int> *restartPressPhaseBurstRows)
 {
     QList<MAP_KEYDATA> *const targetKeyMappingDataList = (keyMappingDataListToClear != Q_NULLPTR)
         ? keyMappingDataListToClear
@@ -22723,6 +22810,9 @@ void QKeyMapper_Worker::clearAllBurstKeyTimersAndLockKeys(QList<MAP_KEYDATA> *ke
     burstKeys = s_BurstKeyTimerMap.keys();
     }
     const quint64 sessionEpoch = currentKey2MouseSessionEpoch();
+    const bool isStopping = (HOOKPROC_STATE_STOPPING == s_AtomicHookProcState);
+    const bool isRestartStopping = (HOOKPROC_STATE_RESTART_STOPPING == s_AtomicHookProcState);
+    QList<int> releaseIntervalResendRows;
     if (targetKeyMappingDataList != Q_NULLPTR) {
         for (const QString &burstKey : std::as_const(burstKeys)) {
             int findindex = QKeyMapper::findOriKeyInKeyMappingDataList(burstKey, targetKeyMappingDataList);
@@ -22737,8 +22827,44 @@ void QKeyMapper_Worker::clearAllBurstKeyTimersAndLockKeys(QList<MAP_KEYDATA> *ke
                     }
                 }
 
-                // stopBurstKeyTimerForce(burstKey, findindex);
-                stopBurstKeyTimer(burstKey, findindex, targetKeyMappingDataList, sessionEpoch);
+                bool hasOwnedPressedMappingKey = false;
+                {
+                    QMutexLocker locker(&s_PressedMappingKeysMapMutex);
+                    hasOwnedPressedMappingKey = pressedMappingKeysMap.contains(burstKey);
+                    if (hasOwnedPressedMappingKey && isStopping) {
+                        recordPendingBurstStopRestoreLocked(burstKey, sessionEpoch);
+                    }
+                }
+
+                if ((isStopping || isRestartStopping) && !hasOwnedPressedMappingKey) {
+                    // Release-interval burst stop: the mapped virtual key was already released
+                    // by onBurstKeyPressTimeOut, so no paired KEY_UP is owed. Stop its timers
+                    // directly without queuing a stale KEY_UP and restore any held real key below.
+                    QMutexLocker locker(&s_BurstKeyTimerMutex);
+                    if (s_BurstKeyPressTimerMap.contains(burstKey)) {
+                        QTimer* timer = s_BurstKeyPressTimerMap.value(burstKey);
+                        timer->stop();
+                        delete timer;
+                        s_BurstKeyPressTimerMap.remove(burstKey);
+                    }
+                    if (s_BurstKeyTimerMap.contains(burstKey)) {
+                        QTimer* timer = s_BurstKeyTimerMap.value(burstKey);
+                        timer->stop();
+                        delete timer;
+                        s_BurstKeyTimerMap.remove(burstKey);
+                    }
+                    if (!releaseIntervalResendRows.contains(findindex)) {
+                        releaseIntervalResendRows.append(findindex);
+                    }
+                }
+                else {
+                    // stopBurstKeyTimerForce(burstKey, findindex);
+                    stopBurstKeyTimer(burstKey, findindex, targetKeyMappingDataList, sessionEpoch);
+                    if (isRestartStopping && hasOwnedPressedMappingKey && restartPressPhaseBurstRows != Q_NULLPTR
+                        && !restartPressPhaseBurstRows->contains(findindex)) {
+                        restartPressPhaseBurstRows->append(findindex);
+                    }
+                }
             }
         }
     }
@@ -22762,6 +22888,9 @@ void QKeyMapper_Worker::clearAllBurstKeyTimersAndLockKeys(QList<MAP_KEYDATA> *ke
     if (!s_isWorkerDestructing && targetKeyMappingDataList != Q_NULLPTR) {
         for (int index = 0; index < targetKeyMappingDataList->size(); index++) {
             (*targetKeyMappingDataList)[index].LockState = LOCK_STATE_LOCKOFF;
+        }
+        for (const int rowindex : std::as_const(releaseIntervalResendRows)) {
+            resendRealKeyCodeOnStop(rowindex, isRestartStopping, targetKeyMappingDataList, keyMappingDataListToCheck);
         }
     }
 }

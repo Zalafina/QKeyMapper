@@ -1771,7 +1771,9 @@ private:
     void initViGEmKeyMap(void);
     bool isCursorAtBottomRight(void);
 #endif
-    void clearAllBurstKeyTimersAndLockKeys(QList<MAP_KEYDATA> *keyMappingDataListToClear = Q_NULLPTR);
+    void clearAllBurstKeyTimersAndLockKeys(QList<MAP_KEYDATA> *keyMappingDataListToClear = Q_NULLPTR,
+                                           QList<MAP_KEYDATA> *keyMappingDataListToCheck = Q_NULLPTR,
+                                           QList<int> *restartPressPhaseBurstRows = Q_NULLPTR);
     void clearAllPressedVirtualKeys(void);
     void clearPressedVirtualKeysOfMappingKeys(const QString &mappingkeys, int rowindex,
         SendInputTaskController rowController, QList<MAP_KEYDATA> *keyMappingDataList, quint64 ibInputGeneration);

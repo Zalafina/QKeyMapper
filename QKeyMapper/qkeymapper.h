@@ -1654,7 +1654,10 @@ public:
     static QString generateFloatingButtonStyleCode(const MAP_KEYDATA &keymapdata);
     static FloatingButtonStyleCodeApplyResult applyFloatingButtonStyleCode(const QString &styleCode, MAP_KEYDATA &keymapdata);
     static QString floatingButtonStyleCodeApplySuccessMessage(const FloatingButtonStyleCodeApplyResult &result);
-    static void switchBurstAndLockState(int rowindex);
+    static void switchBurstAndLockState(int rowindex,
+                                        quint64 sessionEpoch = 0,
+                                        QList<MAP_KEYDATA> *mappingDataList = Q_NULLPTR,
+                                        const QString &expectedOriginalKey = QString());
     static void buildActiveKeyMappingDataList(void);
     static void restoreKeyMappingDataListPointer(void);
 

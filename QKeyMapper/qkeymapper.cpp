@@ -11416,9 +11416,53 @@ QString QKeyMapper::floatingButtonStyleCodeApplySuccessMessage(const FloatingBut
         : tr("Floating button style updated successfully.");
 }
 
-void QKeyMapper::switchBurstAndLockState(int rowindex)
+#ifdef QKM_LIFECYCLE_TESTING
+namespace {
+std::atomic<void (*)(int)> s_FnSwitchBurstStopBarrierHook{nullptr};
+}
+void qkmSetFnSwitchBurstStopBarrierHook(void (*hook)(int));
+void qkmSetFnSwitchBurstStopBarrierHook(void (*hook)(int))
 {
-    if (rowindex < 0 || rowindex >= QKeyMapper::KeyMappingDataList->size()) {
+    s_FnSwitchBurstStopBarrierHook.store(hook, std::memory_order_release);
+}
+#endif
+
+void QKeyMapper::switchBurstAndLockState(int rowindex,
+                                         quint64 sessionEpoch,
+                                         QList<MAP_KEYDATA> *mappingDataList,
+                                         const QString &expectedOriginalKey)
+{
+    const quint64 effectiveEpoch = (sessionEpoch != 0)
+        ? sessionEpoch
+        : QKeyMapper_Worker::currentKey2MouseSessionEpoch();
+    QList<MAP_KEYDATA> *const targetDataList = (mappingDataList != Q_NULLPTR)
+        ? mappingDataList
+        : QKeyMapper::KeyMappingDataList;
+
+    auto isTargetRowStillCurrent = [&](const QString &expectedKey) -> bool {
+        if (effectiveEpoch != 0 && effectiveEpoch != QKeyMapper_Worker::currentKey2MouseSessionEpoch()) {
+            return false;
+        }
+        if (targetDataList == Q_NULLPTR || targetDataList != QKeyMapper::KeyMappingDataList) {
+            return false;
+        }
+        if (rowindex < 0 || rowindex >= targetDataList->size()) {
+            return false;
+        }
+        if (!expectedKey.isEmpty()) {
+            const QString expectedRemoveMultiInput = QKeyMapper_Worker::getKeycodeStringRemoveMultiInput(expectedKey);
+            const QString &actualOriginalKey = targetDataList->at(rowindex).Original_Key;
+            const bool exactMatch = (actualOriginalKey == expectedKey || actualOriginalKey == expectedRemoveMultiInput);
+            const bool doublePressMatch = expectedKey.endsWith(SEPARATOR_DOUBLEPRESS)
+                && (actualOriginalKey.startsWith(expectedKey) || actualOriginalKey.startsWith(expectedRemoveMultiInput));
+            if (!exactMatch && !doublePressMatch) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    if (!isTargetRowStillCurrent(expectedOriginalKey)) {
         return;
     }
 
@@ -11429,9 +11473,9 @@ void QKeyMapper::switchBurstAndLockState(int rowindex)
         return;
     }
 
-    QString original_key = QKeyMapper::KeyMappingDataList->at(rowindex).Original_Key;
-    bool currentBurst = QKeyMapper::KeyMappingDataList->at(rowindex).Burst;
-    bool currentLock = QKeyMapper::KeyMappingDataList->at(rowindex).Lock;
+    QString original_key = targetDataList->at(rowindex).Original_Key;
+    bool currentBurst = targetDataList->at(rowindex).Burst;
+    bool currentLock = targetDataList->at(rowindex).Lock;
     bool lockKeyActive = QKeyMapper_Worker::pressedLockKeysMap.contains(original_key);
 
 #ifdef DEBUG_LOGOUT_ON
@@ -11484,22 +11528,43 @@ void QKeyMapper::switchBurstAndLockState(int rowindex)
 
     // Update the state only if there's a change
     if (newBurst != currentBurst || newLock != currentLock) {
-        (*QKeyMapper::KeyMappingDataList)[rowindex].Burst = newBurst;
-        (*QKeyMapper::KeyMappingDataList)[rowindex].Lock = newLock;
+#ifdef QKM_LIFECYCLE_TESTING
+        if (auto *barrierHook = s_FnSwitchBurstStopBarrierHook.load(std::memory_order_acquire)) {
+            barrierHook(1);
+        }
+#endif
+        if (!isTargetRowStillCurrent(original_key)) {
+            return;
+        }
+
+        (*targetDataList)[rowindex].Burst = newBurst;
+        (*targetDataList)[rowindex].Lock = newLock;
 
         // Reset lock state if lock is turned off
         if (currentLock && !newLock) {
             if (true == lockKeyActive){
-                (*QKeyMapper::KeyMappingDataList)[rowindex].LockState = LOCK_STATE_LOCKOFF;
+                (*targetDataList)[rowindex].LockState = LOCK_STATE_LOCKOFF;
                 QKeyMapper_Worker::pressedLockKeysMap.remove(original_key);
                 emit QKeyMapper_Worker::getInstance()->updateFloatingButtonLockState_Signal(rowindex, false);
             }
         }
 
+#ifdef QKM_LIFECYCLE_TESTING
+        if (auto *barrierHook = s_FnSwitchBurstStopBarrierHook.load(std::memory_order_acquire)) {
+            barrierHook(2);
+        }
+#endif
         // Stop active burst output immediately when Fn switches back to normal state.
+        // Preserve the session epoch and mapping table bound at row resolution; never re-read current epoch here.
         if (currentBurst && !newBurst && lockKeyActive) {
-            const quint64 sessionEpoch = QKeyMapper_Worker::currentKey2MouseSessionEpoch();
-            emit QKeyMapper_Worker::getInstance()->stopBurstKeyTimer_Signal(original_key, rowindex, QKeyMapper::KeyMappingDataList, sessionEpoch);
+            if (!isTargetRowStillCurrent(original_key)) {
+                return;
+            }
+            emit QKeyMapper_Worker::getInstance()->stopBurstKeyTimer_Signal(original_key, rowindex, targetDataList, effectiveEpoch);
+        }
+
+        if (!isTargetRowStillCurrent(original_key)) {
+            return;
         }
 
         if (QKeyMapper *keyMapper = QKeyMapper::getInstance()) {
