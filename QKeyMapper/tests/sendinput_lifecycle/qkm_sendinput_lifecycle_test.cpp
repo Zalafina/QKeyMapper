@@ -3753,6 +3753,63 @@ QJsonObject QkmMappingAdditionTestAccess::equality(QKeyMapper *mapper)
         profileIni.remove(savedProfile);
         profileIni.sync();
         mapper->clearSaveSettingDirty();
+
+        // Stage 1B: Key2Mouse-Speed[...] validation, Lock/Burst eligibility, and QItemSetupDialog guard.
+        const QStringList validSpeedKeys{
+            QStringLiteral("Key2Mouse-Speed[5]"),
+            QStringLiteral("Key2Mouse-Speed[8,4]"),
+            QStringLiteral("Key2Mouse-Speed[X=8,Y=4]"),
+            QStringLiteral("Key2Mouse-Speed[X=8]"),
+            QStringLiteral("Key2Mouse-Speed[Y=4]"),
+            QStringLiteral("↓Key2Mouse-Speed[1,1]"),
+            QStringLiteral("↑Key2Mouse-Speed[1,1]"),
+            QStringLiteral("⇧Key2Mouse-Speed[1,1]"),
+            QStringLiteral("↕Key2Mouse-Speed[1,1]"),
+            QStringLiteral("⇳Key2Mouse-Speed[1,1]"),
+            QStringLiteral("Mouse-R+Key2Mouse-Speed[1,1]"),
+        };
+        bool allValidSpeedOk = true;
+        for (QString keyStr : validSpeedKeys) {
+            allValidSpeedOk = allValidSpeedOk && QKeyMapper::validateMappingKeyString(keyStr).isValid;
+        }
+        check(allValidSpeedOk, "validateMappingKeyString accepts valid Key2Mouse-Speed[...] forms");
+
+        const QStringList invalidSpeedKeys{
+            QStringLiteral("Key2Mouse-Speed"),
+            QStringLiteral("↑Key2Mouse-Speed"),
+            QStringLiteral("⇧Key2Mouse-Speed"),
+            QStringLiteral("Key2Mouse-Speed[]"),
+            QStringLiteral("Key2Mouse-Speed[0]"),
+            QStringLiteral("Key2Mouse-Speed[100]"),
+            QStringLiteral("Key2Mouse-Speed[50%]"),
+            QStringLiteral("Key2Mouse-Speed[05]"),
+            QStringLiteral("Key2Mouse-Speed[X=5,X=6]"),
+            QStringLiteral("Key2Mouse-Speed[5,Y=4]"),
+        };
+        bool allInvalidSpeedRejected = true;
+        for (QString keyStr : invalidSpeedKeys) {
+            const ValidationResult vr = QKeyMapper::validateMappingKeyString(keyStr);
+            allInvalidSpeedRejected = allInvalidSpeedRejected && !vr.isValid && !vr.errorMessage.isEmpty();
+        }
+        check(allInvalidSpeedRejected, "validateMappingKeyString rejects bare and malformed Key2Mouse-Speed forms");
+
+        MAP_KEYDATA dynSpeedRow = mapper->createDefaultKeyMappingData(QStringLiteral("L-Shift"), QStringLiteral("Key2Mouse-Speed[1,1]"), false);
+        MAP_KEYDATA dynComboRow = mapper->createDefaultKeyMappingData(QStringLiteral("Mouse-X1"), QStringLiteral("Mouse-R+Key2Mouse-Speed[1,1]"), false);
+        bool burstOk = true, lockOk = false, comboBurstOk = true, comboLockOk = false;
+        QKeyMapper::computeBurstAndLockEligibility(dynSpeedRow, burstOk, lockOk);
+        QKeyMapper::computeBurstAndLockEligibility(dynComboRow, comboBurstOk, comboLockOk);
+        check(!burstOk && lockOk && !comboBurstOk && comboLockOk,
+            "Key2Mouse-Speed[...] disables Burst while preserving Lock eligibility");
+
+        *QKeyMapper::KeyMappingDataList = QList<MAP_KEYDATA>{dynSpeedRow};
+        mapper->refreshTabsForSourceTabChange(normal);
+        if (xSpin && ySpin) {
+            mapper->clearSaveSettingDirty();
+            mapper->showItemSetupDialog(normal, 0);
+            check(!xSpin->isEnabled() && !ySpin->isEnabled() && !mapper->m_SaveSettingDirty,
+                "pure Key2Mouse-Speed[...] row keeps Stage 1A per-item speed spinboxes disabled");
+            mapper->closeItemSetupDialog();
+        }
     }
 
     return {{QStringLiteral("passed"), passed}, {QStringLiteral("checks"), checks},

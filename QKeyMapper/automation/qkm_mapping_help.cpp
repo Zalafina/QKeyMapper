@@ -207,6 +207,19 @@ QJsonArray extendedSyntaxHelp()
             {QStringLiteral("key2mouse_keys"), QJsonArray{
                 QString::fromLatin1(KEY2MOUSE_UP_STR), QString::fromLatin1(KEY2MOUSE_DOWN_STR),
                 QString::fromLatin1(KEY2MOUSE_LEFT_STR), QString::fromLatin1(KEY2MOUSE_RIGHT_STR)}},
+            {QStringLiteral("key2mouse_speed_override"), QJsonObject{
+                {QStringLiteral("key"), QString::fromLatin1(KEY2MOUSE_SPEED_STR)},
+                {QStringLiteral("range"), QJsonArray{MOUSE_SPEED_MIN, MOUSE_SPEED_MAX}},
+                {QStringLiteral("templates"), QJsonArray{
+                    QString::fromLatin1(KEY2MOUSE_SPEED_STR) + QStringLiteral("[speed]"),
+                    QString::fromLatin1(KEY2MOUSE_SPEED_STR) + QStringLiteral("[x,y]"),
+                    QString::fromLatin1(KEY2MOUSE_SPEED_STR) + QStringLiteral("[X=x,Y=y]"),
+                    QString::fromLatin1(KEY2MOUSE_SPEED_STR) + QStringLiteral("[X=x]"),
+                    QString::fromLatin1(KEY2MOUSE_SPEED_STR) + QStringLiteral("[Y=y]")}},
+                {QStringLiteral("examples"), QJsonArray{
+                    QString::fromLatin1(KEY2MOUSE_SPEED_STR) + QStringLiteral("[5]"),
+                    QString::fromLatin1(KEY2MOUSE_SPEED_STR) + QStringLiteral("[8,4]"),
+                    QString::fromLatin1(KEY2MOUSE_SPEED_STR) + QStringLiteral("[X=1]")}}}},
             {QStringLiteral("gyro2mouse_prefix"), QString::fromLatin1(GYRO2MOUSE_PREFIX)},
             {QStringLiteral("gyro2mouse_keys"), QJsonArray{
                 QString::fromLatin1(GYRO2MOUSE_HOLD_KEY_STR), QString::fromLatin1(GYRO2MOUSE_MOVE_KEY_STR)}},

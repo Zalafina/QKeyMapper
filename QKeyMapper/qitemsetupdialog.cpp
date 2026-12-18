@@ -2266,6 +2266,7 @@ void QItemSetupDialog::initKeyListComboBoxes()
     s_valiedMappingKeyList.removeOne(MOUSE_X2_SCREENPOINT_STR);
     s_valiedMappingKeyList.removeOne(MOUSE_MOVE_SCREENPOINT_STR);
     s_valiedMappingKeyList.removeOne(MOUSE_MOVE_RELATIVE_STR);
+    s_valiedMappingKeyList.removeOne(KEY2MOUSE_SPEED_STR);
 
 }
 

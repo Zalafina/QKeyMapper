@@ -4524,6 +4524,10 @@ void McpControlTest::mappingHelpReference()
         .value(QStringLiteral("templates")).toArray().contains(QStringLiteral("Mouse-L(x,y)")));
     QVERIFY(mouseInfo.value(QStringLiteral("mouse_move")).toObject()
         .value(QStringLiteral("templates")).toArray().contains(QStringLiteral("Mouse-Move:R(dx,dy)")));
+    const auto speedHelp = mouseInfo.value(QStringLiteral("key2mouse_speed_override")).toObject();
+    QCOMPARE(speedHelp.value(QStringLiteral("key")).toString(), QStringLiteral("Key2Mouse-Speed"));
+    QCOMPARE(speedHelp.value(QStringLiteral("range")).toArray(), (QJsonArray{1, 99}));
+    QVERIFY(speedHelp.value(QStringLiteral("templates")).toArray().contains(QStringLiteral("Key2Mouse-Speed[X=x,Y=y]")));
     const auto sendInfo = findById(extItems, QStringLiteral("send_methods_and_triggers"));
     QCOMPARE(sendInfo.value(QStringLiteral("trigger_duration_ms_range")).toArray(), (QJsonArray{1, 9999}));
     QCOMPARE(sendInfo.value(QStringLiteral("trigger_duration_default_ms")).toInt(), 500);

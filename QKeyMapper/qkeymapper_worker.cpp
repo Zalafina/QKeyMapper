@@ -56,6 +56,7 @@ struct Key2MouseRuntimeState
     quint64 sessionEpoch = 1;
     QHash<int, QKeyMapper_Worker::MouseMoveSpeedOverride> rowSpeedMap;
     QList<QKeyMapper_Worker::Key2MouseActiveEntry> activeDirs[QKeyMapper_Worker::KEY2MOUSE_DIR_COUNT];
+    QList<QKeyMapper_Worker::Key2MouseSpeedOverrideEntry> speedOverrides;
     QHash<int, QKeyMapper_Worker::Joy2MousePlayerSpeedConfig> joy2MouseSpeedMap;
 };
 
@@ -251,6 +252,150 @@ bool isKey2MouseDirectionActiveForRow(
     return false;
 }
 
+void removeKey2MouseSpeedKeysByCanonical(QStringList &keyList, const QString &canonicalKey)
+{
+    if (canonicalKey.isEmpty()) {
+        return;
+    }
+    for (int i = keyList.size() - 1; i >= 0; --i) {
+        Key2MouseSpeedSpec parsed;
+        if (QKeyMapper_Worker::parseKey2MouseSpeedSpec(keyList.at(i), &parsed)
+            && parsed.canonicalKey == canonicalKey) {
+            keyList.removeAt(i);
+        }
+    }
+}
+
+bool activateKey2MouseSpeedOverride(
+    const Key2MouseSpeedSpec &spec,
+    quint64 dispatchEpoch,
+    int rowIndex,
+    bool persistentHold)
+{
+    if (spec.canonicalKey.isEmpty()
+        || (spec.xSpeed <= MOUSE_SPEED_INHERIT && spec.ySpeed <= MOUSE_SPEED_INHERIT)) {
+        return false;
+    }
+
+    QMutexLocker lock(&QKeyMapper_Worker::s_Key2MouseStateMutex);
+    auto &state = *s_Key2MouseRuntimeState();
+    if (dispatchEpoch != 0 && dispatchEpoch != state.sessionEpoch) {
+        return false;
+    }
+
+    const quint64 effectiveEpoch = state.sessionEpoch;
+    auto &overrides = state.speedOverrides;
+    for (int i = overrides.size() - 1; i >= 0; --i) {
+        const auto &entry = overrides.at(i);
+        if (entry.epoch == effectiveEpoch
+            && entry.rowIndex == rowIndex
+            && entry.canonicalKey == spec.canonicalKey) {
+            overrides.removeAt(i);
+        }
+    }
+    overrides.append({effectiveEpoch, rowIndex, spec.canonicalKey, spec.xSpeed, spec.ySpeed, persistentHold});
+    return true;
+}
+
+bool deactivateKey2MouseSpeedOverride(
+    const Key2MouseSpeedSpec &spec,
+    quint64 dispatchEpoch,
+    int rowIndex,
+    bool clearAll,
+    bool allowCrossRowPersistent)
+{
+    QMutexLocker lock(&QKeyMapper_Worker::s_Key2MouseStateMutex);
+    auto &state = *s_Key2MouseRuntimeState();
+    if (dispatchEpoch != 0 && dispatchEpoch != state.sessionEpoch) {
+        return false;
+    }
+
+    const quint64 effectiveEpoch = state.sessionEpoch;
+    auto &overrides = state.speedOverrides;
+    if (clearAll) {
+        const bool hadEntries = !overrides.isEmpty();
+        overrides.clear();
+        return hadEntries;
+    }
+    if (spec.canonicalKey.isEmpty()) {
+        return false;
+    }
+
+    // Priority 1: remove the matching entry owned by this row.
+    for (int i = overrides.size() - 1; i >= 0; --i) {
+        const auto &entry = overrides.at(i);
+        if (entry.epoch == effectiveEpoch
+            && entry.rowIndex == rowIndex
+            && entry.canonicalKey == spec.canonicalKey) {
+            overrides.removeAt(i);
+            return true;
+        }
+    }
+
+    // Priority 2: cross-row explicit release matches ONLY explicit persistent holds (↓ / ↕ / ⇳),
+    // never another row's physical hold or Lock entry (persistentHold == false).
+    if (allowCrossRowPersistent) {
+        for (int i = overrides.size() - 1; i >= 0; --i) {
+            const auto &entry = overrides.at(i);
+            if (entry.epoch == effectiveEpoch
+                && entry.persistentHold
+                && entry.canonicalKey == spec.canonicalKey) {
+                overrides.removeAt(i);
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool toggleKey2MouseSpeedOverride(
+    const Key2MouseSpeedSpec &spec,
+    quint64 dispatchEpoch,
+    int rowIndex,
+    bool *activatedOut = nullptr)
+{
+    if (activatedOut != nullptr) {
+        *activatedOut = false;
+    }
+    if (spec.canonicalKey.isEmpty()
+        || (spec.xSpeed <= MOUSE_SPEED_INHERIT && spec.ySpeed <= MOUSE_SPEED_INHERIT)) {
+        return false;
+    }
+
+    QMutexLocker lock(&QKeyMapper_Worker::s_Key2MouseStateMutex);
+    auto &state = *s_Key2MouseRuntimeState();
+    if (dispatchEpoch != 0 && dispatchEpoch != state.sessionEpoch) {
+        return false;
+    }
+
+    const quint64 effectiveEpoch = state.sessionEpoch;
+    auto &overrides = state.speedOverrides;
+    for (int i = overrides.size() - 1; i >= 0; --i) {
+        const auto &entry = overrides.at(i);
+        if (entry.epoch == effectiveEpoch
+            && entry.rowIndex == rowIndex
+            && entry.canonicalKey == spec.canonicalKey) {
+            overrides.removeAt(i);
+            return true;
+        }
+    }
+    for (int i = overrides.size() - 1; i >= 0; --i) {
+        const auto &entry = overrides.at(i);
+        if (entry.epoch == effectiveEpoch
+            && entry.persistentHold
+            && entry.canonicalKey == spec.canonicalKey) {
+            overrides.removeAt(i);
+            return true;
+        }
+    }
+
+    overrides.append({effectiveEpoch, rowIndex, spec.canonicalKey, spec.xSpeed, spec.ySpeed, true});
+    if (activatedOut != nullptr) {
+        *activatedOut = true;
+    }
+    return true;
+}
+
 bool isNativeControlKey(WORD keyCode)
 {
     return VK_MOUSE2VJOY_HOLD == keyCode
@@ -325,7 +470,7 @@ QkmIbInputClient::Requirements ibRequirements(const QList<MAP_KEYDATA> &source) 
                 key=point.captured(1);
             }
             if (!QkmIbInputValidation::isMovementControlKey(key) && originalKeys.contains(pureIbKey(key))) required.rejection=QCoreApplication::translate("QkmIbInputClient","IbInput output will trigger an original key and cannot be used for this mapping: %1").arg(location);
-            if (key.startsWith(QStringLiteral("Key2Mouse-"))) { required.capabilities|=QkmIbInputClient::RelativeMove; continue; }
+            if (QKeyMapper_Worker::isKey2MouseDirectionKey(key)) { required.capabilities|=QkmIbInputClient::RelativeMove; continue; }
             if (key==QLatin1String(MOUSE_POS_RESTORE_STR)) { required.capabilities|=QkmIbInputClient::AbsoluteMove; continue; }
             if (key.startsWith(QLatin1String(MOUSE_MOVE_RELATIVE_STR))) { required.capabilities|=QkmIbInputClient::RelativeMove; continue; }
             if (key==QLatin1String(MOUSE_WHEEL_UP_STR) || key==QLatin1String(MOUSE_WHEEL_DOWN_STR)) { required.capabilities|=QkmIbInputClient::VerticalWheel; continue; }
@@ -3487,6 +3632,7 @@ quint64 QKeyMapper_Worker::advanceKey2MouseSessionEpoch(bool clearSnapshots)
     for (int d = 0; d < KEY2MOUSE_DIR_COUNT; ++d) {
         state.activeDirs[d].clear();
     }
+    state.speedOverrides.clear();
     if (clearSnapshots) {
         state.rowSpeedMap.clear();
         state.joy2MouseSpeedMap.clear();
@@ -3506,6 +3652,7 @@ void QKeyMapper_Worker::clearKey2MouseActiveState()
     for (int d = 0; d < KEY2MOUSE_DIR_COUNT; ++d) {
         state.activeDirs[d].clear();
     }
+    state.speedOverrides.clear();
     s_Key2Mouse_Up.storeRelease(false);
     s_Key2Mouse_Down.storeRelease(false);
     s_Key2Mouse_Left.storeRelease(false);
@@ -3532,6 +3679,133 @@ int QKeyMapper_Worker::key2MouseDirectionFromKey(const QString &key)
 bool QKeyMapper_Worker::isKey2MouseDirectionKey(const QString &key)
 {
     return key2MouseDirectionFromKey(key) >= 0;
+}
+
+bool QKeyMapper_Worker::parseKey2MouseSpeedParams(const QString &rawParams, Key2MouseSpeedSpec *outSpec)
+{
+    const QString trimmed = rawParams.trimmed();
+    if (trimmed.isEmpty()) {
+        return false;
+    }
+
+    static const QRegularExpression speedValueRegex(QStringLiteral(R"(^[1-9]\d?$)"));
+    const auto parseSpeedValue = [](const QString &valueText, int &value) -> bool {
+        if (!speedValueRegex.match(valueText).hasMatch()) {
+            return false;
+        }
+        bool ok = false;
+        const int parsed = valueText.toInt(&ok);
+        if (!ok || parsed < MOUSE_SPEED_MIN || parsed > MOUSE_SPEED_MAX) {
+            return false;
+        }
+        value = parsed;
+        return true;
+    };
+
+    const QStringList tokens = trimmed.split(QLatin1Char(','), QKeyMapperQtCompat::KeepEmptyParts);
+    if (tokens.isEmpty() || tokens.size() > 2) {
+        return false;
+    }
+
+    int namedCount = 0;
+    for (const QString &tokenRaw : tokens) {
+        const QString token = tokenRaw.trimmed();
+        if (token.isEmpty()) {
+            return false;
+        }
+        if (token.contains(QLatin1Char('='))) {
+            ++namedCount;
+        }
+    }
+    if (namedCount > 0 && namedCount != tokens.size()) {
+        return false;
+    }
+
+    int xSpeed = MOUSE_SPEED_INHERIT;
+    int ySpeed = MOUSE_SPEED_INHERIT;
+    if (namedCount == 0) {
+        if (tokens.size() == 1) {
+            int uniformSpeed = 0;
+            if (!parseSpeedValue(tokens.at(0).trimmed(), uniformSpeed)) {
+                return false;
+            }
+            xSpeed = uniformSpeed;
+            ySpeed = uniformSpeed;
+        }
+        else {
+            if (!parseSpeedValue(tokens.at(0).trimmed(), xSpeed)
+                || !parseSpeedValue(tokens.at(1).trimmed(), ySpeed)) {
+                return false;
+            }
+        }
+    }
+    else {
+        bool hasX = false;
+        bool hasY = false;
+        for (const QString &tokenRaw : tokens) {
+            const QString token = tokenRaw.trimmed();
+            const int eqPos = token.indexOf(QLatin1Char('='));
+            if (eqPos <= 0 || token.indexOf(QLatin1Char('='), eqPos + 1) >= 0) {
+                return false;
+            }
+            const QString axisText = token.left(eqPos).trimmed().toUpper();
+            const QString valueText = token.mid(eqPos + 1).trimmed();
+            int parsed = 0;
+            if (!parseSpeedValue(valueText, parsed)) {
+                return false;
+            }
+            if (axisText == QLatin1String("X")) {
+                if (hasX) {
+                    return false;
+                }
+                xSpeed = parsed;
+                hasX = true;
+            }
+            else if (axisText == QLatin1String("Y")) {
+                if (hasY) {
+                    return false;
+                }
+                ySpeed = parsed;
+                hasY = true;
+            }
+            else {
+                return false;
+            }
+        }
+        if (!hasX && !hasY) {
+            return false;
+        }
+    }
+
+    if (outSpec != Q_NULLPTR) {
+        outSpec->xSpeed = xSpeed;
+        outSpec->ySpeed = ySpeed;
+        if (xSpeed > MOUSE_SPEED_INHERIT && ySpeed > MOUSE_SPEED_INHERIT) {
+            outSpec->canonicalKey = QStringLiteral("X=%1,Y=%2").arg(xSpeed).arg(ySpeed);
+        }
+        else if (xSpeed > MOUSE_SPEED_INHERIT) {
+            outSpec->canonicalKey = QStringLiteral("X=%1").arg(xSpeed);
+        }
+        else {
+            outSpec->canonicalKey = QStringLiteral("Y=%1").arg(ySpeed);
+        }
+    }
+    return true;
+}
+
+bool QKeyMapper_Worker::parseKey2MouseSpeedSpec(const QString &key, Key2MouseSpeedSpec *outSpec)
+{
+    static const QRegularExpression speedKeyRegex(QString::fromLatin1(REGEX_PATTERN_KEY2MOUSE_SPEED_KEYS));
+    const QRegularExpressionMatch match = speedKeyRegex.match(key);
+    if (!match.hasMatch()) {
+        return false;
+    }
+    return parseKey2MouseSpeedParams(match.captured(1), outSpec);
+}
+
+bool QKeyMapper_Worker::isKey2MouseSpeedKey(const QString &key)
+{
+    return parseKey2MouseSpeedSpec(key, Q_NULLPTR);
 }
 
 bool QKeyMapper_Worker::isJoy2MouseOriginalKey(const QString &originalKey)
@@ -3609,9 +3883,22 @@ void QKeyMapper_Worker::onKey2MouseCycleTimeout()
 
     Joy2MousePlayerSpeedConfig joySpeedConfig{};
     MouseMoveSpeedOverride keyDirOverrides[KEY2MOUSE_DIR_COUNT];
+    MouseMoveSpeedOverride dynamicSpeedOverride{};
     {
         QMutexLocker lock(&s_Key2MouseStateMutex);
         const auto &state = *s_Key2MouseRuntimeState();
+        for (int i = state.speedOverrides.size() - 1; i >= 0; --i) {
+            const auto &entry = state.speedOverrides.at(i);
+            if (dynamicSpeedOverride.xSpeed == MOUSE_SPEED_INHERIT && entry.overrideX > MOUSE_SPEED_INHERIT) {
+                dynamicSpeedOverride.xSpeed = entry.overrideX;
+            }
+            if (dynamicSpeedOverride.ySpeed == MOUSE_SPEED_INHERIT && entry.overrideY > MOUSE_SPEED_INHERIT) {
+                dynamicSpeedOverride.ySpeed = entry.overrideY;
+            }
+            if (dynamicSpeedOverride.xSpeed > MOUSE_SPEED_INHERIT && dynamicSpeedOverride.ySpeed > MOUSE_SPEED_INHERIT) {
+                break;
+            }
+        }
         if (joyActive) {
             joySpeedConfig = state.joy2MouseSpeedMap.value(matchedJoyPlayerIndex);
         }
@@ -3625,21 +3912,36 @@ void QKeyMapper_Worker::onKey2MouseCycleTimeout()
         }
     }
 
+    const auto resolveAxisSpeed = [](int dynVal, int rowVal, int profileVal) -> int {
+        if (dynVal > MOUSE_SPEED_INHERIT) {
+            return dynVal;
+        }
+        if (rowVal > MOUSE_SPEED_INHERIT) {
+            return rowVal;
+        }
+        return profileVal;
+    };
+
     const GamepadRuntimeConfig runtimeConfig = gamepadRuntimeConfigSnapshot();
+    const MouseMoveSpeedOverride effectiveJoyLeft{
+        (dynamicSpeedOverride.xSpeed > MOUSE_SPEED_INHERIT) ? dynamicSpeedOverride.xSpeed : joySpeedConfig.leftOverride.xSpeed,
+        (dynamicSpeedOverride.ySpeed > MOUSE_SPEED_INHERIT) ? dynamicSpeedOverride.ySpeed : joySpeedConfig.leftOverride.ySpeed
+    };
+    const MouseMoveSpeedOverride effectiveJoyRight{
+        (dynamicSpeedOverride.xSpeed > MOUSE_SPEED_INHERIT) ? dynamicSpeedOverride.xSpeed : joySpeedConfig.rightOverride.xSpeed,
+        (dynamicSpeedOverride.ySpeed > MOUSE_SPEED_INHERIT) ? dynamicSpeedOverride.ySpeed : joySpeedConfig.rightOverride.ySpeed
+    };
     const QPoint joyDelta = joyActive
         ? calculateJoystick2MouseDelta(joyAxisState, checkLeftJoystick, checkRightJoystick, runtimeConfig,
-                                       joySpeedConfig.leftOverride, joySpeedConfig.rightOverride)
+                                       effectiveJoyLeft, effectiveJoyRight)
         : QPoint();
 
     QPoint keyDelta;
     if (keyActive) {
-        const auto resolveSpeed = [](int overrideVal, int profileVal) -> int {
-            return (overrideVal > MOUSE_SPEED_INHERIT) ? overrideVal : profileVal;
-        };
-        const int leftSpeedX = resolveSpeed(keyDirOverrides[KEY2MOUSE_DIR_LEFT].xSpeed, runtimeConfig.mouseXSpeed);
-        const int rightSpeedX = resolveSpeed(keyDirOverrides[KEY2MOUSE_DIR_RIGHT].xSpeed, runtimeConfig.mouseXSpeed);
-        const int upSpeedY = resolveSpeed(keyDirOverrides[KEY2MOUSE_DIR_UP].ySpeed, runtimeConfig.mouseYSpeed);
-        const int downSpeedY = resolveSpeed(keyDirOverrides[KEY2MOUSE_DIR_DOWN].ySpeed, runtimeConfig.mouseYSpeed);
+        const int leftSpeedX = resolveAxisSpeed(dynamicSpeedOverride.xSpeed, keyDirOverrides[KEY2MOUSE_DIR_LEFT].xSpeed, runtimeConfig.mouseXSpeed);
+        const int rightSpeedX = resolveAxisSpeed(dynamicSpeedOverride.xSpeed, keyDirOverrides[KEY2MOUSE_DIR_RIGHT].xSpeed, runtimeConfig.mouseXSpeed);
+        const int upSpeedY = resolveAxisSpeed(dynamicSpeedOverride.ySpeed, keyDirOverrides[KEY2MOUSE_DIR_UP].ySpeed, runtimeConfig.mouseYSpeed);
+        const int downSpeedY = resolveAxisSpeed(dynamicSpeedOverride.ySpeed, keyDirOverrides[KEY2MOUSE_DIR_DOWN].ySpeed, runtimeConfig.mouseYSpeed);
         keyDelta = QPoint(
             (keyRight ? rightSpeedX : 0) - (keyLeft ? leftSpeedX : 0),
             (keyDown ? downSpeedY : 0) - (keyUp ? upSpeedY : 0));
@@ -4156,6 +4458,9 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                         toggle_supported = true;
                     }
                 }
+                else if (isKey2MouseSpeedKey(key)) {
+                    toggle_supported = true;
+                }
 
                 if (!toggle_supported) {
                     sendtype = SENDTYPE_NORMAL;
@@ -4201,6 +4506,19 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                 if (!key2MouseEmitNativeUp) {
                     continue;
                 }
+            }
+
+            Key2MouseSpeedSpec key2MouseSpeedSpec;
+            if (sendtype != SENDTYPE_EXCLUSION && parseKey2MouseSpeedSpec(key, &key2MouseSpeedSpec)) {
+                const int key2MouseRowIndex = (rowindex >= 0) ? rowindex : row_index;
+                const bool clearAllOverrides = (key2MouseRowIndex < 0 && sendmode == SENDMODE_FORCE_STOP);
+                deactivateKey2MouseSpeedOverride(key2MouseSpeedSpec, key2MouseSessionEpoch, key2MouseRowIndex,
+                    clearAllOverrides, false);
+                removeKey2MouseSpeedKeysByCanonical(remainingKeyUps, key2MouseSpeedSpec.canonicalKey);
+                if (controller.activeSequence) {
+                    removeKey2MouseSpeedKeysByCanonical(controller.activeSequence->heldKeys, key2MouseSpeedSpec.canonicalKey);
+                }
+                continue;
             }
 
             if (!key2MouseEmitNativeUp && isPressedMappingKeysContains(key) && sendmode != SENDMODE_FORCE_STOP && sendtype != SENDTYPE_EXCLUSION) {
@@ -4968,10 +5286,60 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                 QString baseKeyResult;
                 bool showNotificationResult = false;
                 int deviceIndexResult = INITIAL_DEVICE_INDEX;
+                Key2MouseSpeedSpec key2MouseSpeedSpec;
                 if (key.isEmpty() || key == KEY_NONE_STR) {
 #ifdef DEBUG_LOGOUT_ON
                     qDebug().nospace().noquote() << "[sendInputKeys] KeySequence KeyDown only wait time ->" << waitTime;
 #endif
+                }
+                else if (parseKey2MouseSpeedSpec(key, &key2MouseSpeedSpec)) {
+                    if (sendtype != SENDTYPE_EXCLUSION) {
+                        const int key2MouseRowIndex = (rowindex >= 0) ? rowindex : row_index;
+                        if (sendtype == SENDTYPE_NORMAL || sendtype == SENDTYPE_DOWN) {
+                            const bool persistentHold = (sendtype == SENDTYPE_DOWN);
+                            if (activateKey2MouseSpeedOverride(key2MouseSpeedSpec, key2MouseSessionEpoch, key2MouseRowIndex, persistentHold)) {
+                                if (!sentKeyDownVirtualKeys.contains(key)) {
+                                    sentKeyDownVirtualKeys.append(key);
+                                }
+                                if (controller.activeSequence && !controller.activeSequence->heldKeys.contains(key)) {
+                                    controller.activeSequence->heldKeys.append(key);
+                                }
+                            }
+                        }
+                        else if (sendtype == SENDTYPE_UP || sendtype == SENDTYPE_FORCE_UP) {
+                            deactivateKey2MouseSpeedOverride(key2MouseSpeedSpec, key2MouseSessionEpoch, key2MouseRowIndex,
+                                false, true);
+                            removeKey2MouseSpeedKeysByCanonical(sentKeyDownVirtualKeys, key2MouseSpeedSpec.canonicalKey);
+                            if (controller.activeSequence) {
+                                removeKey2MouseSpeedKeysByCanonical(controller.activeSequence->heldKeys, key2MouseSpeedSpec.canonicalKey);
+                            }
+                        }
+                        else if (sendtype == SENDTYPE_TOGGLE || sendtype == SENDTYPE_FORCE_TOGGLE) {
+                            bool activated = false;
+                            if (toggleKey2MouseSpeedOverride(key2MouseSpeedSpec, key2MouseSessionEpoch, key2MouseRowIndex, &activated)) {
+                                if (activated) {
+                                    if (!sentKeyDownVirtualKeys.contains(key)) {
+                                        sentKeyDownVirtualKeys.append(key);
+                                    }
+                                    if (controller.activeSequence && !controller.activeSequence->heldKeys.contains(key)) {
+                                        controller.activeSequence->heldKeys.append(key);
+                                    }
+                                }
+                                else {
+                                    removeKey2MouseSpeedKeysByCanonical(sentKeyDownVirtualKeys, key2MouseSpeedSpec.canonicalKey);
+                                    if (controller.activeSequence) {
+                                        removeKey2MouseSpeedKeysByCanonical(controller.activeSequence->heldKeys, key2MouseSpeedSpec.canonicalKey);
+                                    }
+                                }
+                            }
+                        }
+                        else if (sendtype == SENDTYPE_BOTH) {
+                            if (activateKey2MouseSpeedOverride(key2MouseSpeedSpec, key2MouseSessionEpoch, key2MouseRowIndex, false)) {
+                                QThread::msleep(SENDTYPE_BOTH_WAITTIME);
+                                deactivateKey2MouseSpeedOverride(key2MouseSpeedSpec, key2MouseSessionEpoch, key2MouseRowIndex, false, false);
+                            }
+                        }
+                    }
                 }
                 else if (key == KEYSEQUENCEBREAK_STR) {
                     // KeySequenceBreak: break all running key sequences.
@@ -22337,7 +22705,6 @@ void QKeyMapper_Worker::clearPressedVirtualKeysOfMappingKeysImpl(const QString &
 {
     const bool hasRowData = (keyMappingDataList && rowindex >= 0 && rowindex < keyMappingDataList->size());
     const int sendMethod = hasRowData ? keyMappingDataList->at(rowindex).SendMappingKeyMethod : SENDMAPPINGKEY_METHOD_SENDINPUT;
-    if (hasRowData && sendMethod == SENDMAPPINGKEY_METHOD_SENDMESSAGE) return;
     QStringList mappingKeyListToClear = splitMappingKeyString(mappingkeys, SPLIT_WITH_PLUS, true);
     if (mappingKeyListToClear.isEmpty()) {
         return;
@@ -22349,6 +22716,20 @@ void QKeyMapper_Worker::clearPressedVirtualKeysOfMappingKeysImpl(const QString &
     const quint64 seqEpoch = rowController.activeSequence
         ? rowController.activeSequence->key2MouseSessionEpoch
         : 0;
+    const auto pendingContainsKey2MouseSpeed = [&](const QString &candidateKey) -> bool {
+        Key2MouseSpeedSpec candidateSpec;
+        if (!parseKey2MouseSpeedSpec(candidateKey, &candidateSpec)) {
+            return false;
+        }
+        for (const QString &pendingKey : pendingPressedKeys) {
+            Key2MouseSpeedSpec pendingSpec;
+            if (parseKey2MouseSpeedSpec(pendingKey, &pendingSpec)
+                && pendingSpec.canonicalKey == candidateSpec.canonicalKey) {
+                return true;
+            }
+        }
+        return false;
+    };
     SendInputTaskController key2MouseController = SendInputTask::s_GlobalSendInputTaskController;
     key2MouseController.activeSequence = rowController.activeSequence;
     key2MouseController.sendvirtualkey_state = SENDVIRTUALKEY_STATE_FORCE;
@@ -22361,6 +22742,12 @@ void QKeyMapper_Worker::clearPressedVirtualKeysOfMappingKeysImpl(const QString &
                     SENDMODE_FORCE_STOP, key2MouseController, keyMappingDataList, ibInputGeneration, seqEpoch);
             }
         }
+        else if (isKey2MouseSpeedKey(key)) {
+            if (!limitToPendingKeys || pendingContainsKey2MouseSpeed(key)) {
+                sendInputKeys(effectiveRowIndex, QStringList{key}, KEY_UP, QString(CLEAR_VIRTUALKEYS),
+                    SENDMODE_FORCE_STOP, key2MouseController, keyMappingDataList, ibInputGeneration, seqEpoch);
+            }
+        }
         else {
             nonKey2MouseMappingKeysToClear.prepend(key);
         }
@@ -22369,6 +22756,8 @@ void QKeyMapper_Worker::clearPressedVirtualKeysOfMappingKeysImpl(const QString &
     if (mappingKeyListToClear.isEmpty()) {
         return;
     }
+
+    if (hasRowData && sendMethod == SENDMAPPINGKEY_METHOD_SENDMESSAGE) return;
 
     if (hasRowData && sendMethod == SENDMAPPINGKEY_METHOD_IBINPUT) {
         // A native KEY_UP cannot clear the selected driver's retained report,
@@ -22518,6 +22907,38 @@ void QKeyMapper_Worker::cleanupInterruptedKeySequenceState(const QString &normal
                 }
             }
 #endif
+        }
+    }
+
+    if (sequence && !sequence->heldKeys.isEmpty()) {
+        QStringList remainingKey2MouseHeld;
+        for (const QString &heldKey : std::as_const(sequence->heldKeys)) {
+            if (isKey2MouseDirectionKey(heldKey) || isKey2MouseSpeedKey(heldKey)) {
+                if (!remainingKey2MouseHeld.contains(heldKey)) {
+                    remainingKey2MouseHeld.append(heldKey);
+                }
+            }
+        }
+        if (!remainingKey2MouseHeld.isEmpty()) {
+            QList<MAP_KEYDATA> *targetKeyMappingDataList = (keyMappingDataList != Q_NULLPTR)
+                ? keyMappingDataList
+                : QKeyMapper::KeyMappingDataList;
+            int resolvedRowIndex = rowindex;
+            if (resolvedRowIndex < 0 && sequence->row >= 0) {
+                resolvedRowIndex = sequence->row;
+            }
+            if (resolvedRowIndex < 0 && targetKeyMappingDataList != Q_NULLPTR) {
+                resolvedRowIndex = QKeyMapper::findOriKeyInKeyMappingDataList(canonicalOriginalKey, targetKeyMappingDataList);
+            }
+            SendInputTaskController cleanupController = SendInputTask::s_GlobalSendInputTaskController;
+            cleanupController.activeSequence = sequence;
+            clearPressedVirtualKeysOfMappingKeysWithPendingKeys(
+                remainingKey2MouseHeld.join(SEPARATOR_PLUS),
+                sequence->heldKeys,
+                resolvedRowIndex,
+                cleanupController,
+                targetKeyMappingDataList,
+                ibInputGeneration);
         }
     }
 
@@ -23404,9 +23825,16 @@ QStringList splitMappingKeyString(const QString &mappingkeystr, int split_type, 
                 }
                 else {
                     // Normal key, extract pure key name using mapkey_regex
-                    QRegularExpressionMatch mapkey_match = mapkey_regex.match(keystr);
-                    if (mapkey_match.hasMatch()) {
-                        keystr = mapkey_match.captured(2);
+                    static const QRegularExpression raw_mapkey_regex(QKeyMapperConstants::REGEX_PATTERN_MAPKEY);
+                    const QRegularExpressionMatch raw_match = raw_mapkey_regex.match(keystr);
+                    if (raw_match.hasMatch() && QKeyMapper_Worker::isKey2MouseSpeedKey(raw_match.captured(2))) {
+                        keystr = raw_match.captured(2);
+                    }
+                    else {
+                        QRegularExpressionMatch mapkey_match = mapkey_regex.match(keystr);
+                        if (mapkey_match.hasMatch()) {
+                            keystr = mapkey_match.captured(2);
+                        }
                     }
                     splitted_mappingkeys.append(keystr);
                 }

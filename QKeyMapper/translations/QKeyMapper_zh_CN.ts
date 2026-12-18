@@ -3866,6 +3866,13 @@ Valid range is -255~255, and format like [X=-60,Y=100] or [RX=6,RY=10].</source>
 数值必须在 -255～255 范围内。有效格式示例：[X=-60,Y=100] 或 [RX=6,RY=10]。</translation>
     </message>
     <message>
+        <location filename="../qkeymapper.cpp" line="8909"/>
+        <source>Invalid Key2Mouse-Speed spec &quot;%1&quot;.
+Valid range is 1~99, and format like [5], [8,4], or [X=8,Y=4].</source>
+        <translation>无效的 Key2Mouse-Speed 参数 &quot;%1&quot;。
+有效范围为 1~99，格式如 [5]、[8,4] 或 [X=8,Y=4]。</translation>
+    </message>
+    <message>
         <location filename="../qkeymapper.cpp" line="8536"/>
         <source>Invalid Forza vJoy spec &quot;%1&quot;.
 Use a format like [INIT=100,THR=1.5], where INIT is 0~255 and THR is 0.00001~1000.</source>
@@ -4123,6 +4130,11 @@ Continue?</source>
         <location filename="../qkeymapper.cpp" line="40077"/>
         <source>Please input the vJoy-Move parameters in the format &quot;X=-60,Y=100&quot; or &quot;RX=6,RY=10&quot;, value range -255~255.</source>
         <translation>请输入 vJoy-Move 参数，格式如 &quot;X=-60,Y=100&quot; 或 &quot;RX=6,RY=10&quot;，数值范围 -255～255。</translation>
+    </message>
+    <message>
+        <location filename="../qkeymapper.cpp" line="52262"/>
+        <source>Please input the Key2Mouse-Speed parameters in the format &quot;5&quot;, &quot;8,4&quot;, or &quot;X=8,Y=4&quot;, value range 1~99.</source>
+        <translation>请输入 Key2Mouse-Speed 速度参数，格式如 &quot;5&quot;、&quot;8,4&quot; 或 &quot;X=8,Y=4&quot;，取值范围 1~99。</translation>
     </message>
     <message>
         <location filename="../qkeymapper.cpp" line="40204"/>

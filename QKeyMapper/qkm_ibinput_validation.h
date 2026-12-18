@@ -31,9 +31,16 @@ inline quint16 keyboardSourceCode(const V_KEYCODE &key) {
 
 QList<MAP_KEYDATA> expandedRows(const QList<MAP_KEYDATA> &source);
 
+inline bool isKey2MouseDirectionKey(const QString &key) {
+    return key == QLatin1String(QKeyMapperConstants::KEY2MOUSE_UP_STR)
+        || key == QLatin1String(QKeyMapperConstants::KEY2MOUSE_DOWN_STR)
+        || key == QLatin1String(QKeyMapperConstants::KEY2MOUSE_LEFT_STR)
+        || key == QLatin1String(QKeyMapperConstants::KEY2MOUSE_RIGHT_STR);
+}
+
 inline int movementGroup(const MAP_KEYDATA &row) {
     for (const QString &key:row.Pure_MappingKeys+row.Pure_MappingKeys_KeyUp)
-        if (key.startsWith(QStringLiteral("Key2Mouse-"))) return 0;
+        if (isKey2MouseDirectionKey(key)) return 0;
     if (row.Original_Key.startsWith(QStringLiteral("Joy-LS2Mouse"))
         || row.Original_Key.startsWith(QStringLiteral("Joy-RS2Mouse"))) return 1;
     if (row.Original_Key.contains(QLatin1String(QKeyMapperConstants::JOY_GYRO2MOUSE_STR))) return 2;

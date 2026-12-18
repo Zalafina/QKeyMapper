@@ -900,6 +900,23 @@ struct Key2MouseActiveEntry
     int overrideY = QKeyMapperConstants::MOUSE_SPEED_INHERIT;
 };
 
+struct Key2MouseSpeedSpec
+{
+    int xSpeed = QKeyMapperConstants::MOUSE_SPEED_INHERIT;
+    int ySpeed = QKeyMapperConstants::MOUSE_SPEED_INHERIT;
+    QString canonicalKey;
+};
+
+struct Key2MouseSpeedOverrideEntry
+{
+    quint64 epoch = 0;
+    int rowIndex = QKeyMapperConstants::INITIAL_ROW_INDEX;
+    QString canonicalKey;
+    int overrideX = QKeyMapperConstants::MOUSE_SPEED_INHERIT;
+    int overrideY = QKeyMapperConstants::MOUSE_SPEED_INHERIT;
+    bool persistentHold = false;
+};
+
 struct Joy2MousePlayerSpeedConfig
 {
     MouseMoveSpeedOverride leftOverride;
@@ -1225,6 +1242,8 @@ public:
 
     using MouseMoveSpeedOverride = ::MouseMoveSpeedOverride;
     using Key2MouseActiveEntry = ::Key2MouseActiveEntry;
+    using Key2MouseSpeedSpec = ::Key2MouseSpeedSpec;
+    using Key2MouseSpeedOverrideEntry = ::Key2MouseSpeedOverrideEntry;
     using Joy2MousePlayerSpeedConfig = ::Joy2MousePlayerSpeedConfig;
 
 public slots:
@@ -1294,6 +1313,9 @@ public:
     static void clearKey2MouseActiveState(void);
     static int key2MouseDirectionFromKey(const QString &key);
     static bool isKey2MouseDirectionKey(const QString &key);
+    static bool parseKey2MouseSpeedParams(const QString &rawParams, Key2MouseSpeedSpec *outSpec = Q_NULLPTR);
+    static bool parseKey2MouseSpeedSpec(const QString &key, Key2MouseSpeedSpec *outSpec = Q_NULLPTR);
+    static bool isKey2MouseSpeedKey(const QString &key);
     static bool isJoy2MouseOriginalKey(const QString &originalKey);
     static bool rowContainsKey2MouseDirection(const MAP_KEYDATA &row);
     static bool rowSupportsMouseMoveSpeedOverride(const MAP_KEYDATA &row);

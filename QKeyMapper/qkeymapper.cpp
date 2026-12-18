@@ -8902,6 +8902,13 @@ ValidationResult QKeyMapper::validateSingleMappingKey(const QString &mapkey, int
                     }
                 }
             }
+            else if (mapping_key == QLatin1String(KEY2MOUSE_SPEED_STR)
+                || mapping_key.startsWith(QLatin1String(KEY2MOUSE_SPEED_STR) + QLatin1Char('['))) {
+                if (!QKeyMapper_Worker::parseKey2MouseSpeedSpec(mapping_key)) {
+                    result.isValid = false;
+                    result.errorMessage = tr("Invalid Key2Mouse-Speed spec \"%1\".\nValid range is 1~99, and format like [5], [8,4], or [X=8,Y=4].").arg(mapping_key);
+                }
+            }
             else if (mousepoint_match.hasMatch()
                 || mousemove_relative_match.hasMatch()
                 || sendtext_match.hasMatch()
@@ -9525,6 +9532,15 @@ void QKeyMapper::computeBurstAndLockEligibility(const MAP_KEYDATA &keymapdata, b
             || firstMappingKey.startsWith(VJOY_LT_MAX_STR)
             || firstMappingKey.startsWith(VJOY_RT_MAX_STR)) {
             disable_burst = true;
+        }
+        else if (firstMappingKey.contains(QLatin1String(KEY2MOUSE_SPEED_STR) + QLatin1Char('['))) {
+            const QStringList pureKeys = splitMappingKeyString(firstMappingKey, SPLIT_WITH_PLUS, true);
+            for (const QString &pureKey : pureKeys) {
+                if (QKeyMapper_Worker::isKey2MouseSpeedKey(pureKey)) {
+                    disable_burst = true;
+                    break;
+                }
+            }
         }
     }
 
@@ -37917,6 +37933,7 @@ void QKeyMapper::initKeysCategoryMap()
         << KEY2MOUSE_DOWN_STR
         << KEY2MOUSE_LEFT_STR
         << KEY2MOUSE_RIGHT_STR
+        << KEY2MOUSE_SPEED_STR
         << MOUSE_L_WINDOWPOINT_STR
         << MOUSE_R_WINDOWPOINT_STR
         << MOUSE_M_WINDOWPOINT_STR
@@ -39319,6 +39336,16 @@ void QKeyMapper::updateKeyMappingDataTableItem(KeyMappingDataTableWidget *mappin
         || keymapdata.Mapping_Keys.constFirst().contains(VJOY_RT_ACCEL_STR)) {
         disable_burst = true;
         disable_lock = true;
+    }
+    else if (keymapdata.Mapping_Keys.constFirst().contains(QLatin1String(KEY2MOUSE_SPEED_STR) + QLatin1Char('['))) {
+        const QStringList pureKeys = splitMappingKeyString(keymapdata.Mapping_Keys.constFirst(), SPLIT_WITH_PLUS, true);
+        for (const QString &pureKey : pureKeys) {
+            if (QKeyMapper_Worker::isKey2MouseSpeedKey(pureKey)) {
+                disable_burst = true;
+                // disable_lock = true;
+                break;
+            }
+        }
     }
 #if 0
     else if (keymapdata.Mapping_Keys.constFirst().startsWith(BLOCK_INPUT_PREFIX)) {
@@ -52228,6 +52255,16 @@ void QKeyMapper::on_addmapdataButton_clicked()
                 currentMapKeyText = currentMapKeyText.remove(MOUSE_MOVE_RELATIVE_POSTFIX) + QString(":R(%1,%2)").arg(delta_x).arg(delta_y);
             }
         }
+        else if (currentMapKeyText == KEY2MOUSE_SPEED_STR) {
+            QString speedSpec = ui->sendTextPlainTextEdit->toPlainText().simplified();
+            speedSpec.remove(whitespace_reg);
+            if (!QKeyMapper_Worker::parseKey2MouseSpeedParams(speedSpec)) {
+                QString message = tr("Please input the Key2Mouse-Speed parameters in the format \"5\", \"8,4\", or \"X=8,Y=4\", value range 1~99.");
+                showFailurePopup(message);
+                return;
+            }
+            currentMapKeyText = QString("%1[%2]").arg(currentMapKeyText, speedSpec);
+        }
         else if (currentMapKeyText == UNLOCK_STR) {
             QString unlock_key = ui->sendTextPlainTextEdit->toPlainText().simplified();
             unlock_key.remove(whitespace_reg);
@@ -55580,6 +55617,9 @@ static QString normalizeSetupDialogMappingAppendSource(QString currentMapKeyList
             currentMapKeyListText = currentMapKeyListText.remove(MOUSE_MOVE_RELATIVE_POSTFIX) + QString(":R(,)");
         }
     }
+    else if (currentMapKeyListText == KEY2MOUSE_SPEED_STR) {
+        currentMapKeyListText += QStringLiteral("[]");
+    }
 
     return currentMapKeyListText;
 }
@@ -56173,6 +56213,9 @@ QString QKeyMapper::normalizeMappingKeyCopyText(const QString &mappingKeyText)
         || copyText == VJOY_LT_ACCEL_TEMPLATE_STR
         || copyText == VJOY_RT_ACCEL_TEMPLATE_STR) {
         copyText = buildForzaAutoDefaultMapping(copyText);
+    }
+    else if (copyText == KEY2MOUSE_SPEED_STR) {
+        copyText += QStringLiteral("[]");
     }
 
     return copyText;
@@ -57408,6 +57451,9 @@ void KeyListComboBox::mousePressEvent(QMouseEvent *event)
                         currentMapKeyListText = currentMapKeyListText.remove(MOUSE_MOVE_RELATIVE_POSTFIX) + QString(":R(,)");
                     }
                 }
+                else if (currentMapKeyListText == KEY2MOUSE_SPEED_STR) {
+                    currentMapKeyListText += QStringLiteral("[]");
+                }
 
                 QString newMapKeyText;
                 if (currentMapKeyText.isEmpty()) {
@@ -57522,6 +57568,9 @@ void KeyListComboBox::mousePressEvent(QMouseEvent *event)
                     else if (currentMapKeyListText.endsWith(MOUSE_MOVE_RELATIVE_POSTFIX)) {
                         currentMapKeyListText = currentMapKeyListText.remove(MOUSE_MOVE_RELATIVE_POSTFIX) + QString(":R(,)");
                     }
+                }
+                else if (currentMapKeyListText == KEY2MOUSE_SPEED_STR) {
+                    currentMapKeyListText += QStringLiteral("[]");
                 }
 
                 QString newMapKeyText;

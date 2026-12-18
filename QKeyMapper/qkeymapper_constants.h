@@ -1675,6 +1675,7 @@ namespace QKeyMapperConstants {
     inline constexpr const char REGEX_PATTERN_VJOY_PUSHLEVEL_KEYS[] = R"(^vJoy-(Key11\(LT\)|Key12\(RT\)|LT-Max|RT-Max|(?:LS|RS)-(?:Up|Down|Left|Right))(?:\[(\d{1,3})\])?$)";
     inline constexpr const char REGEX_PATTERN_VJOY_RADIUS_KEYS[] = R"(^vJoy-(LS|RS)-Radius(?:\[(.+)\])?$)";
     inline constexpr const char REGEX_PATTERN_VJOY_MOVE_KEYS[] = R"(^vJoy-(LS|RS)-Move\[(.+)\]$)";
+    inline constexpr const char REGEX_PATTERN_KEY2MOUSE_SPEED_KEYS[] = R"(^Key2Mouse-Speed\[(.+)\]$)";
     inline constexpr const char REGEX_PATTERN_VJOY_FORZA_AUTO_KEYS[] = R"(^vJoy-(Key11\(LT\)|Key12\(RT\))_(BRAKE|ACCEL)\[(.*)\]$)";
     inline constexpr const char REGEX_PATTERN_VJOY_KEYS_NO_PUSHLEVEL[] = R"(^vJoy-(Key11\(LT\)|Key12\(RT\)|LT-Max|RT-Max|(?:LS|RS)-(?:Up|Down|Left|Right|Radius))$)";
 
@@ -1940,6 +1941,7 @@ namespace QKeyMapperConstants {
     inline constexpr const char KEY2MOUSE_DOWN_STR[]   = "Key2Mouse-Down";
     inline constexpr const char KEY2MOUSE_LEFT_STR[]   = "Key2Mouse-Left";
     inline constexpr const char KEY2MOUSE_RIGHT_STR[]  = "Key2Mouse-Right";
+    inline constexpr const char KEY2MOUSE_SPEED_STR[]  = "Key2Mouse-Speed";
 
     inline constexpr const char CROSSHAIR_PREFIX[]        = "Crosshair-";
     inline constexpr const char CROSSHAIR_NORMAL_STR[]    = "Crosshair-Normal";

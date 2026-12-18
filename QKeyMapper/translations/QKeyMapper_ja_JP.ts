@@ -4115,6 +4115,11 @@ Right click the MappingKeyList to copy it to the clipboard.</source>
         <translation>vJoy-Moveパラメータを入力してください。形式は &quot;X=-60,Y=100&quot; または &quot;RX=6,RY=10&quot;、値の範囲は -255～255 です。</translation>
     </message>
     <message>
+        <location filename="../qkeymapper.cpp" line="52262"/>
+        <source>Please input the Key2Mouse-Speed parameters in the format &quot;5&quot;, &quot;8,4&quot;, or &quot;X=8,Y=4&quot;, value range 1~99.</source>
+        <translation>Key2Mouse-Speed のパラメータを &quot;5&quot;、&quot;8,4&quot; または &quot;X=8,Y=4&quot; 形式で入力してください（範囲 1~99）。</translation>
+    </message>
+    <message>
         <location filename="../qkeymapper.cpp" line="40588"/>
         <location filename="../qkeymapper.cpp" line="40668"/>
         <location filename="../qkeymapper.cpp" line="40758"/>
@@ -4588,6 +4593,13 @@ Right-click to cancel.</source>
 Valid range is -255~255, and format like [X=-60,Y=100] or [RX=6,RY=10].</source>
         <translation>無効な vJoy-Move 仕様 &quot;%1&quot;。
 値は -255～255 の範囲である必要があります。形式例：[X=-60,Y=100] または [RX=6,RY=10]。</translation>
+    </message>
+    <message>
+        <location filename="../qkeymapper.cpp" line="8909"/>
+        <source>Invalid Key2Mouse-Speed spec &quot;%1&quot;.
+Valid range is 1~99, and format like [5], [8,4], or [X=8,Y=4].</source>
+        <translation>無効な Key2Mouse-Speed パラメータ &quot;%1&quot;。
+有効範囲は 1~99、形式は [5]、[8,4] または [X=8,Y=4] です。</translation>
     </message>
     <message>
         <location filename="../qkeymapper.cpp" line="8536"/>

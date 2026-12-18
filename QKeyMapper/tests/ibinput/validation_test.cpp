@@ -75,6 +75,9 @@ int main(int argc,char **argv) {
         check(mixedMovementError({ib,stick},{}).isEmpty(),"Independent movement groups were combined");
         auto keyboard=movement(QStringLiteral("A"),SENDMAPPINGKEY_METHOD_SENDINPUT,QStringLiteral("B"));
         check(mixedMovementError({ib,keyboard},{}).isEmpty(),"Unrelated keyboard mapping was rejected");
+        auto dynamicSpeed=movement(QStringLiteral("L-Shift"),SENDMAPPINGKEY_METHOD_SENDINPUT,QStringLiteral("Key2Mouse-Speed[1,1]"));
+        check(QkmIbInputValidation::movementGroup(dynamicSpeed)==-1,"Key2Mouse-Speed was misclassified as a movement group");
+        check(mixedMovementError({ib,dynamicSpeed},{}).isEmpty(),"Key2Mouse-Speed triggered a false mixed movement error with IbInput Key2Mouse");
         keyboard.SendMappingKeyMethod=SENDMAPPINGKEY_METHOD_IBINPUT;
         check(mixedMovementError({keyboard},{}).isEmpty(),"Runtime capability policy leaked into structural validation");
         std::cout<<"PASS mixed movement validation: sources, disabled, uniform, legacy, four groups and independent outputs.\n"
