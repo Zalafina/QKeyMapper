@@ -43,8 +43,10 @@ QAtomicInt *sendInputBreakFlag = nullptr;
 
 SendInputProbeState &sendInputState()
 {
-    static SendInputProbeState state;
-    return state;
+    // Intentionally immortal for process lifetime so late teardown hooks (e.g. ~QKeyMapper_Worker)
+    // never touch a destroyed static QList/QMutex during CRT exit().
+    static auto *state = new SendInputProbeState;
+    return *state;
 }
 
 #ifdef FAKERINPUT_SUPPORT
@@ -64,8 +66,10 @@ struct FakerInputProbeState {
 
 FakerInputProbeState &fakerInputState()
 {
-    static FakerInputProbeState state;
-    return state;
+    // Intentionally immortal for process lifetime so ~QKeyMapper_Worker::FakerInputClient_Disconnect()
+    // cannot trigger heap UAF after static teardown.
+    static auto *state = new FakerInputProbeState;
+    return *state;
 }
 #endif
 }

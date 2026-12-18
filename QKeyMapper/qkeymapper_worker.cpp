@@ -62,6 +62,54 @@ struct Key2MouseRuntimeState
 
 Q_GLOBAL_STATIC(Key2MouseRuntimeState, s_Key2MouseRuntimeState)
 
+using PressedMappingKeysEpochMap = QHash<QString, quint64>;
+Q_GLOBAL_STATIC(PressedMappingKeysEpochMap, s_PressedMappingKeysEpochMap)
+
+inline void recordPressedMappingKeyEpochLocked(const QString &originalKey, quint64 eventEpoch)
+{
+    if (auto *epochMap = s_PressedMappingKeysEpochMap()) {
+        epochMap->insert(originalKey, eventEpoch);
+    }
+}
+
+inline void removePressedMappingKeyEpochLocked(const QString &originalKey)
+{
+    if (auto *epochMap = s_PressedMappingKeysEpochMap()) {
+        epochMap->remove(originalKey);
+    }
+}
+
+inline void clearPressedMappingKeyEpochsLocked()
+{
+    if (auto *epochMap = s_PressedMappingKeysEpochMap()) {
+        epochMap->clear();
+    }
+}
+
+bool isStaleEpochAllowedForOwnedKeyUp(quint64 eventEpoch, int keyupdown, const QString &originalKey)
+{
+    if (eventEpoch == 0 || keyupdown != KEY_UP) {
+        return false;
+    }
+    QMutexLocker locker(&QKeyMapper_Worker::s_PressedMappingKeysMapMutex);
+    const auto *epochMap = s_PressedMappingKeysEpochMap();
+    if (epochMap == Q_NULLPTR) {
+        return false;
+    }
+    const auto it = epochMap->constFind(originalKey);
+    return it != epochMap->constEnd()
+        && it.value() == eventEpoch
+        && QKeyMapper_Worker::pressedMappingKeysMap.contains(originalKey);
+}
+
+bool isSessionEpochAllowed(quint64 eventEpoch, int keyupdown, const QString &originalKey)
+{
+    if (eventEpoch == 0 || eventEpoch == QKeyMapper_Worker::currentKey2MouseSessionEpoch()) {
+        return true;
+    }
+    return isStaleEpochAllowedForOwnedKeyUp(eventEpoch, keyupdown, originalKey);
+}
+
 inline int sanitizeMouseMoveSpeedValue(int value)
 {
     return (value >= MOUSE_SPEED_MIN && value <= MOUSE_SPEED_MAX) ? value : MOUSE_SPEED_INHERIT;
@@ -4046,7 +4094,7 @@ void QKeyMapper_Worker::onSendInputKeys(int rowindex, QStringList inputKeys, int
     const quint64 workEpoch = (work && work->key2MouseSessionEpoch != 0)
         ? work->key2MouseSessionEpoch
         : (sequence ? sequence->key2MouseSessionEpoch : 0);
-    if (workEpoch != 0 && workEpoch != currentKey2MouseSessionEpoch()) {
+    if (!isSessionEpochAllowed(workEpoch, keyupdown, original_key)) {
         return;
     }
     if (sendmode == SENDMODE_KEYSEQ_REPEAT) {
@@ -4083,7 +4131,7 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
 #endif
     if (QkmAutomation::denyDemoEffect()) return;
     if (ibInputGeneration!=qkmCurrentIbInputGeneration()) return;
-    if (key2MouseSessionEpoch != 0 && key2MouseSessionEpoch != currentKey2MouseSessionEpoch()) return;
+    if (!isSessionEpochAllowed(key2MouseSessionEpoch, keyupdown, original_key)) return;
     const bool ibStopAction=keyMappingDataList && rowindex>=0 && rowindex<keyMappingDataList->size()
         && keyMappingDataList->at(rowindex).Original_Key==QLatin1String(SENDON_MAPPINGSTOP_STR);
     if (ibInputGeneration && (ibInputGeneration!=QkmIbInputClient::instance().requestedGeneration()
@@ -4370,6 +4418,7 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
         QMutexLocker locker(&s_PressedMappingKeysMapMutex);
         if (pressedMappingKeysMap.contains(original_key)) {
             pressedMappingKeysMap.remove(original_key);
+            removePressedMappingKeyEpochLocked(original_key);
             pressedMappingKeysContains = true;
 
             if (pressedMappingKeysMap.isEmpty()) {
@@ -4492,7 +4541,9 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                 continue;
             }
 
-            const int key2MouseDir = (sendtype != SENDTYPE_EXCLUSION) ? key2MouseDirectionFromKey(key) : -1;
+            const int key2MouseDir = (sendtype != SENDTYPE_EXCLUSION && sendmappingkeymethod != SENDMAPPINGKEY_METHOD_SENDMESSAGE)
+                ? key2MouseDirectionFromKey(key)
+                : -1;
             bool key2MouseEmitNativeUp = false;
             if (key2MouseDir >= 0) {
                 const int key2MouseRowIndex = (rowindex >= 0) ? rowindex : row_index;
@@ -5182,6 +5233,7 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
             {
             QMutexLocker locker(&s_PressedMappingKeysMapMutex);
             pressedMappingKeysMap.insert(original_key, mappingKeys);
+            recordPressedMappingKeyEpochLocked(original_key, key2MouseSessionEpoch);
 #ifdef DEBUG_LOGOUT_ON
             qDebug().nospace().noquote() << "[sendInputKeys] pressedMappingKeys KeyDown -> original_key[" << original_key << "], " << "mappingKeys[" << mappingkeys_str << "]" << " : pressedMappingKeysMap -> " << pressedMappingKeysMap;
 #endif
@@ -5501,7 +5553,7 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                             bool burst = keyMappingDataList->at(locked_rowindex).Burst;
                             bool lock = keyMappingDataList->at(locked_rowindex).Lock;
                             if (burst && lock) {
-                                emit stopBurstKeyTimer_Signal(lockMapKey, locked_rowindex, keyMappingDataList);
+                                emit stopBurstKeyTimer_Signal(lockMapKey, locked_rowindex, keyMappingDataList, key2MouseSessionEpoch);
 #ifdef DEBUG_LOGOUT_ON
                                 QString burstmessage = QString("[sendInputKeys] Stop burst timer for unlocked key \"%1\"").arg(lockMapKey);
                                 qDebug().nospace().noquote() << "\033[1;32m" << burstmessage << "\033[0m";
@@ -5915,7 +5967,9 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                     }
                 }
                 else if (true == QKeyMapper_Worker::VirtualKeyCodeMap.contains(key)) {
-                    const int key2MouseDir = (sendtype != SENDTYPE_EXCLUSION) ? key2MouseDirectionFromKey(key) : -1;
+                    const int key2MouseDir = (sendtype != SENDTYPE_EXCLUSION && sendmappingkeymethod != SENDMAPPINGKEY_METHOD_SENDMESSAGE)
+                        ? key2MouseDirectionFromKey(key)
+                        : -1;
                     const int key2MouseRowIndex = (rowindex >= 0) ? rowindex : row_index;
                     if (key2MouseDir < 0 && SENDTYPE_NORMAL == sendtype && true == isPressedVirtualKeysContains(key)) {
                         if (controller.activeSequence && !controller.activeSequence->heldKeys.contains(key))
@@ -6326,6 +6380,7 @@ void QKeyMapper_Worker::sendInputKeys(int rowindex, QStringList inputKeys, int k
                 {
                 QMutexLocker locker(&s_PressedMappingKeysMapMutex);
                 pressedMappingKeysMap.remove(original_key);
+                removePressedMappingKeyEpochLocked(original_key);
 #ifdef DEBUG_LOGOUT_ON
                 qDebug().nospace().noquote() << "[sendInputKeys] pressedMappingKeys KeySequence break -> original_key[" << original_key << "], " << "mappingKeys[" << mappingkeys_str << "]" << " : pressedMappingKeysMap -> " << pressedMappingKeysMap;
 #endif
@@ -6688,7 +6743,7 @@ void QKeyMapper_Worker::emit_sendInputKeysSignal_Wrapper(int rowindex, QStringLi
     const quint64 boundEpoch = (key2MouseSessionEpoch != 0)
         ? key2MouseSessionEpoch
         : (sequence ? sequence->key2MouseSessionEpoch : 0);
-    if (boundEpoch != 0 && boundEpoch != currentKey2MouseSessionEpoch()) {
+    if (!isSessionEpochAllowed(boundEpoch, keyupdown, original_key_unchanged)) {
         return;
     }
     const InputProducerWorkItem inputWork;
@@ -6946,7 +7001,7 @@ void QKeyMapper_Worker::emit_sendInputKeysSignal_Wrapper(int rowindex, QStringLi
     }
 
     if (false == skip_emitsignal) {
-        if (boundEpoch != 0 && boundEpoch != currentKey2MouseSessionEpoch()) {
+        if (!isSessionEpochAllowed(boundEpoch, keyupdown, original_key)) {
             return;
         }
         auto owner = sequence;
@@ -7041,9 +7096,14 @@ void QKeyMapper_Worker::sendBurstKeyUp(const QString &burstKey, bool stop)
     }
 }
 
-void QKeyMapper_Worker::sendBurstKeyDown(int findindex, bool start, QList<MAP_KEYDATA> *keyMappingDataList)
+void QKeyMapper_Worker::sendBurstKeyDown(int findindex, bool start, QList<MAP_KEYDATA> *keyMappingDataList, quint64 key2MouseSessionEpoch)
 {
-    const quint64 sessionEpoch = QKeyMapper_Worker::currentKey2MouseSessionEpoch();
+    const quint64 sessionEpoch = (key2MouseSessionEpoch != 0)
+        ? key2MouseSessionEpoch
+        : QKeyMapper_Worker::currentKey2MouseSessionEpoch();
+    if (key2MouseSessionEpoch != 0 && key2MouseSessionEpoch != QKeyMapper_Worker::currentKey2MouseSessionEpoch()) {
+        return;
+    }
     if (findindex >= 0 && keyMappingDataList != Q_NULLPTR && findindex < keyMappingDataList->size()){
         QStringList mappingKeyList = keyMappingDataList->at(findindex).Mapping_Keys;
         QString original_key = keyMappingDataList->at(findindex).Original_Key;
@@ -7057,12 +7117,17 @@ void QKeyMapper_Worker::sendBurstKeyDown(int findindex, bool start, QList<MAP_KE
     }
 }
 
-void QKeyMapper_Worker::sendBurstKeyUp(int findindex, bool stop, QList<MAP_KEYDATA> *keyMappingDataList)
+void QKeyMapper_Worker::sendBurstKeyUp(int findindex, bool stop, QList<MAP_KEYDATA> *keyMappingDataList, quint64 key2MouseSessionEpoch)
 {
-    const quint64 sessionEpoch = QKeyMapper_Worker::currentKey2MouseSessionEpoch();
+    const quint64 sessionEpoch = (key2MouseSessionEpoch != 0)
+        ? key2MouseSessionEpoch
+        : QKeyMapper_Worker::currentKey2MouseSessionEpoch();
     if (findindex >= 0 && keyMappingDataList != Q_NULLPTR && findindex < keyMappingDataList->size()){
         QStringList mappingKeyList = keyMappingDataList->at(findindex).Mapping_Keys;
         QString original_key = keyMappingDataList->at(findindex).Original_Key;
+        if (key2MouseSessionEpoch != 0 && !isSessionEpochAllowed(key2MouseSessionEpoch, KEY_UP, original_key)) {
+            return;
+        }
         int sendmode = SENDMODE_NORMAL;
         int sendvirtualkey_state = SENDVIRTUALKEY_STATE_BURST_TIMEOUT;
         if (true == stop) {
@@ -11776,6 +11841,7 @@ void QKeyMapper_Worker::setWorkerKeyHook(quint64 generation)
     {
     QMutexLocker locker(&s_PressedMappingKeysMapMutex);
     pressedMappingKeysMap.clear();
+    clearPressedMappingKeyEpochsLocked();
     }
     SendInputTask::clearSendInputTaskControllerMap();
     resetGlobalSendInputTaskController();
@@ -12383,6 +12449,11 @@ void QKeyMapper_Worker::setKeyMappingRestart(quint64 generation)
     }
     clearAllPressedVirtualKeys();
     clearPressedVirtualKeysList();
+    {
+    QMutexLocker locker(&s_PressedMappingKeysMapMutex);
+    pressedMappingKeysMap.clear();
+    clearPressedMappingKeyEpochsLocked();
+    }
     SendInputTask::clearSendInputTaskControllerMap();
     resetGlobalSendInputTaskController();
     clearCustomKeyFlags(true);
@@ -12417,6 +12488,7 @@ void QKeyMapper_Worker::setKeyMappingRestart(quint64 generation)
     {
     QMutexLocker locker(&s_PressedMappingKeysMapMutex);
     pressedMappingKeysMap.clear();
+    clearPressedMappingKeyEpochsLocked();
     }
     collectLongPressOriginalKeysMap();
     collectDoublePressOriginalKeysMap();
@@ -14160,7 +14232,7 @@ bool QKeyMapper_Worker::checkKey2MouseEnableState(int &sendMappingKeyMethod)
         const auto &rows = *QKeyMapper::KeyMappingDataList;
         for (int index = 0; index < rows.size(); ++index) {
             const MAP_KEYDATA &row = rows.at(index);
-            if (row.Disabled) {
+            if (row.Disabled || row.SendMappingKeyMethod == SENDMAPPINGKEY_METHOD_SENDMESSAGE) {
                 continue;
             }
             const QStringList expandedKeys = collectExpandedPureKeysForRow(row);
@@ -18278,6 +18350,7 @@ LRESULT QKeyMapper_Worker::LowLevelMouseHookProc(int nCode, WPARAM wParam, LPARA
 int QKeyMapper_Worker::hookBurstAndLockProc(const QString &keycodeString, int keyupdown)
 {
     int keyproc = KEY_PROC_NONE;
+    const quint64 sessionEpoch = QKeyMapper_Worker::currentKey2MouseSessionEpoch();
     int findindex = QKeyMapper::findOriKeyInKeyMappingDataList(keycodeString);
     bool update_lockstatus = false;
 
@@ -18301,7 +18374,7 @@ int QKeyMapper_Worker::hookBurstAndLockProc(const QString &keycodeString, int ke
 #endif
                     }
                     else {
-                        emit QKeyMapper_Worker::getInstance()->startBurstKeyTimer_Signal(keycodeString, findindex, QKeyMapper::KeyMappingDataList);
+                        emit QKeyMapper_Worker::getInstance()->startBurstKeyTimer_Signal(keycodeString, findindex, QKeyMapper::KeyMappingDataList, sessionEpoch);
                         if (QKeyMapper::KeyMappingDataList->at(findindex).PassThrough) {
                             keyproc = KEY_PROC_NONE;
                         }
@@ -18311,7 +18384,7 @@ int QKeyMapper_Worker::hookBurstAndLockProc(const QString &keycodeString, int ke
                     }
                 }
                 else {
-                    emit QKeyMapper_Worker::getInstance()->startBurstKeyTimer_Signal(keycodeString, findindex, QKeyMapper::KeyMappingDataList);
+                    emit QKeyMapper_Worker::getInstance()->startBurstKeyTimer_Signal(keycodeString, findindex, QKeyMapper::KeyMappingDataList, sessionEpoch);
                     if (QKeyMapper::KeyMappingDataList->at(findindex).PassThrough) {
                         keyproc = KEY_PROC_NONE;
                     }
@@ -18401,14 +18474,13 @@ int QKeyMapper_Worker::hookBurstAndLockProc(const QString &keycodeString, int ke
 
                             // Stop burst timer if Lock+Burst is enabled
                             if (QKeyMapper::KeyMappingDataList->at(rowindex).Burst) {
-                                emit QKeyMapper_Worker::getInstance()->stopBurstKeyTimer_Signal(locked_orikey, rowindex, QKeyMapper::KeyMappingDataList);
+                                emit QKeyMapper_Worker::getInstance()->stopBurstKeyTimer_Signal(locked_orikey, rowindex, QKeyMapper::KeyMappingDataList, sessionEpoch);
 #ifdef DEBUG_LOGOUT_ON
                                 QString burstmessage = QString("[hookBurstAndLockProc] Stop burst timer for unlocked key \"%1\"").arg(locked_orikey);
                                 qDebug().nospace().noquote() << "\033[1;32m" << burstmessage << "\033[0m";
 #endif
                             }
                             else {
-                                const quint64 sessionEpoch = QKeyMapper_Worker::currentKey2MouseSessionEpoch();
                                 QStringList mappingKeyList = QKeyMapper::KeyMappingDataList->at(rowindex).Mapping_Keys;
                                 QString original_key = QKeyMapper::KeyMappingDataList->at(rowindex).Original_Key;
                                 QKeyMapper_Worker::getInstance()->emit_sendInputKeysSignal_Wrapper(rowindex, mappingKeyList, KEY_UP, original_key, SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, Q_NULLPTR, {}, sessionEpoch);
@@ -18442,7 +18514,7 @@ int QKeyMapper_Worker::hookBurstAndLockProc(const QString &keycodeString, int ke
 #endif
                         }
                         else {
-                            emit QKeyMapper_Worker::getInstance()->stopBurstKeyTimer_Signal(keycodeString, findindex, QKeyMapper::KeyMappingDataList);
+                            emit QKeyMapper_Worker::getInstance()->stopBurstKeyTimer_Signal(keycodeString, findindex, QKeyMapper::KeyMappingDataList, sessionEpoch);
                             if (QKeyMapper::KeyMappingDataList->at(findindex).PassThrough) {
                                 keyproc = KEY_PROC_NONE;
                             }
@@ -18501,7 +18573,7 @@ int QKeyMapper_Worker::hookBurstAndLockProc(const QString &keycodeString, int ke
                 else {
                     /* Lock OFF &  Burst ON */
                     if (true == QKeyMapper::KeyMappingDataList->at(findindex).Burst) {
-                        emit QKeyMapper_Worker::getInstance()->stopBurstKeyTimer_Signal(keycodeString, findindex, QKeyMapper::KeyMappingDataList);
+                        emit QKeyMapper_Worker::getInstance()->stopBurstKeyTimer_Signal(keycodeString, findindex, QKeyMapper::KeyMappingDataList, sessionEpoch);
                         if (QKeyMapper::KeyMappingDataList->at(findindex).PassThrough) {
                             keyproc = KEY_PROC_NONE;
                         }
@@ -19635,13 +19707,19 @@ bool QKeyMapper_Worker::releaseKeyboardModifiersDirect(const Qt::KeyboardModifie
     return releasemodifier;
 }
 
-void QKeyMapper_Worker::startBurstKeyTimer(const QString &burstKey, int mappingIndex, QList<MAP_KEYDATA> *keyMappingDataList)
+void QKeyMapper_Worker::startBurstKeyTimer(const QString &burstKey, int mappingIndex, QList<MAP_KEYDATA> *keyMappingDataList, quint64 key2MouseSessionEpoch)
 {
     if (s_MappingInputClosed.loadAcquire()) { return; }
+    if (key2MouseSessionEpoch != 0 && key2MouseSessionEpoch != currentKey2MouseSessionEpoch()) {
+        return;
+    }
     if (mappingIndex < 0 || keyMappingDataList == Q_NULLPTR || mappingIndex >= keyMappingDataList->size()) {
         return;
     }
 
+    const quint64 effectiveEpoch = (key2MouseSessionEpoch != 0)
+        ? key2MouseSessionEpoch
+        : currentKey2MouseSessionEpoch();
     QMutexLocker locker(&s_BurstKeyTimerMutex);
 
     int burstpressTime = keyMappingDataList->at(mappingIndex).BurstPressTime;
@@ -19657,13 +19735,13 @@ void QKeyMapper_Worker::startBurstKeyTimer(const QString &burstKey, int mappingI
         burstkeypressTimer = new QTimer();
         burstkeypressTimer->setTimerType(Qt::PreciseTimer);
         burstkeypressTimer->setSingleShot(true);
-        QObject::connect(burstkeypressTimer, &QTimer::timeout, instance, [burstKey, mappingIndex, keyMappingDataList]() {
-            onBurstKeyPressTimeOut(burstKey, mappingIndex, keyMappingDataList);
+        QObject::connect(burstkeypressTimer, &QTimer::timeout, instance, [burstKey, mappingIndex, keyMappingDataList, effectiveEpoch]() {
+            onBurstKeyPressTimeOut(burstKey, mappingIndex, keyMappingDataList, effectiveEpoch);
         });
         s_BurstKeyPressTimerMap.insert(burstKey, burstkeypressTimer);
     }
     /* First mappingkey need to send on startBurstKeyTimer */
-    sendBurstKeyDown(mappingIndex, true, keyMappingDataList);
+    sendBurstKeyDown(mappingIndex, true, keyMappingDataList, effectiveEpoch);
     burstkeypressTimer->start(burstpressTime);
 
     QTimer* burstkeyTimer;
@@ -19673,16 +19751,21 @@ void QKeyMapper_Worker::startBurstKeyTimer(const QString &burstKey, int mappingI
     else {
         burstkeyTimer = new QTimer();
         burstkeyTimer->setTimerType(Qt::PreciseTimer);
-        QObject::connect(burstkeyTimer, &QTimer::timeout, instance, [burstKey, mappingIndex, keyMappingDataList]() {
-            onBurstKeyTimeOut(burstKey, mappingIndex, keyMappingDataList);
+        QObject::connect(burstkeyTimer, &QTimer::timeout, instance, [burstKey, mappingIndex, keyMappingDataList, effectiveEpoch]() {
+            onBurstKeyTimeOut(burstKey, mappingIndex, keyMappingDataList, effectiveEpoch);
         });
         s_BurstKeyTimerMap.insert(burstKey, burstkeyTimer);
     }
     burstkeyTimer->start(burstTime);
 }
 
-void QKeyMapper_Worker::stopBurstKeyTimer(const QString &burstKey, int mappingIndex, QList<MAP_KEYDATA> *keyMappingDataList)
+void QKeyMapper_Worker::stopBurstKeyTimer(const QString &burstKey, int mappingIndex, QList<MAP_KEYDATA> *keyMappingDataList, quint64 key2MouseSessionEpoch)
 {
+    if (key2MouseSessionEpoch != 0 && !isSessionEpochAllowed(key2MouseSessionEpoch, KEY_UP, burstKey)) {
+        return;
+    }
+
+    const bool isCurrentSession = (key2MouseSessionEpoch == 0 || key2MouseSessionEpoch == currentKey2MouseSessionEpoch());
     QMutexLocker locker(&s_BurstKeyTimerMutex);
     Q_UNUSED(mappingIndex);
     Q_UNUSED(keyMappingDataList);
@@ -19691,27 +19774,29 @@ void QKeyMapper_Worker::stopBurstKeyTimer(const QString &burstKey, int mappingIn
     qDebug().nospace().noquote() << "[stopBurstKeyTimer] Key [" << burstKey << "], MappingIndex =" << mappingIndex;
 #endif
 
-    if (s_BurstKeyPressTimerMap.contains(burstKey)) {
-        QTimer* timer = s_BurstKeyPressTimerMap.value(burstKey);
-        timer->stop();
-        delete timer;
-        s_BurstKeyPressTimerMap.remove(burstKey);
+    if (isCurrentSession) {
+        if (s_BurstKeyPressTimerMap.contains(burstKey)) {
+            QTimer* timer = s_BurstKeyPressTimerMap.value(burstKey);
+            timer->stop();
+            delete timer;
+            s_BurstKeyPressTimerMap.remove(burstKey);
 #ifdef DEBUG_LOGOUT_ON
-        qDebug().nospace().noquote() << "[stopBurstKeyTimer] s_BurstKeyPressTimerMap contains [" << burstKey << "], BurstKeyPressTimer stopped & removed.";
+            qDebug().nospace().noquote() << "[stopBurstKeyTimer] s_BurstKeyPressTimerMap contains [" << burstKey << "], BurstKeyPressTimer stopped & removed.";
 #endif
+        }
+
+        if (s_BurstKeyTimerMap.contains(burstKey)) {
+            QTimer* timer = s_BurstKeyTimerMap.value(burstKey);
+            timer->stop();
+            delete timer;
+            s_BurstKeyTimerMap.remove(burstKey);
+#ifdef DEBUG_LOGOUT_ON
+            qDebug().nospace().noquote() << "[stopBurstKeyTimer] Key [" << burstKey << "], BurstKeyTimer stopped & removed.";
+#endif
+        }
     }
 
-    if (s_BurstKeyTimerMap.contains(burstKey)) {
-        QTimer* timer = s_BurstKeyTimerMap.value(burstKey);
-        timer->stop();
-        delete timer;
-        s_BurstKeyTimerMap.remove(burstKey);
-#ifdef DEBUG_LOGOUT_ON
-        qDebug().nospace().noquote() << "[stopBurstKeyTimer] Key [" << burstKey << "], BurstKeyTimer stopped & removed.";
-#endif
-    }
-
-    sendBurstKeyUp(mappingIndex, true, keyMappingDataList);
+    sendBurstKeyUp(mappingIndex, true, keyMappingDataList, key2MouseSessionEpoch);
 }
 
 void QKeyMapper_Worker::stopBurstKeyTimerForce(const QString &burstKey, int mappingIndex)
@@ -21154,18 +21239,25 @@ void QKeyMapper_Worker::onDoublePressTimeOut(const QString keycodeString)
     Q_UNUSED(keycodeString);
 }
 
-void QKeyMapper_Worker::onBurstKeyPressTimeOut(const QString burstKey, int mappingIndex, QList<MAP_KEYDATA> *keyMappingDataList)
+void QKeyMapper_Worker::onBurstKeyPressTimeOut(const QString burstKey, int mappingIndex, QList<MAP_KEYDATA> *keyMappingDataList, quint64 key2MouseSessionEpoch)
 {
 #ifdef DEBUG_LOGOUT_ON
     qDebug().nospace().noquote() << "[onBurstKeyPressTimeOut] Key [" << burstKey << "], MappingIndex =" << mappingIndex;
 #endif
+    const bool allowRelease = isSessionEpochAllowed(key2MouseSessionEpoch, KEY_UP, burstKey);
+    const bool isCurrentSession = (key2MouseSessionEpoch == 0 || key2MouseSessionEpoch == currentKey2MouseSessionEpoch());
     QMutexLocker locker(&s_BurstKeyTimerMutex);
-    if (s_BurstKeyPressTimerMap.contains(burstKey)) {
+    if (isCurrentSession && s_BurstKeyPressTimerMap.contains(burstKey)) {
         QTimer* timer = s_BurstKeyPressTimerMap.value(burstKey);
         timer->stop();
         delete timer;
         s_BurstKeyPressTimerMap.remove(burstKey);
-        sendBurstKeyUp(mappingIndex, false, keyMappingDataList);
+        if (allowRelease) {
+            sendBurstKeyUp(mappingIndex, false, keyMappingDataList, key2MouseSessionEpoch);
+        }
+    }
+    else if (!isCurrentSession) {
+        return;
     }
     else {
 #ifdef DEBUG_LOGOUT_ON
@@ -21174,8 +21266,11 @@ void QKeyMapper_Worker::onBurstKeyPressTimeOut(const QString burstKey, int mappi
     }
 }
 
-void QKeyMapper_Worker::onBurstKeyTimeOut(const QString burstKey, int mappingIndex, QList<MAP_KEYDATA> *keyMappingDataList)
+void QKeyMapper_Worker::onBurstKeyTimeOut(const QString burstKey, int mappingIndex, QList<MAP_KEYDATA> *keyMappingDataList, quint64 key2MouseSessionEpoch)
 {
+    if (key2MouseSessionEpoch != 0 && key2MouseSessionEpoch != currentKey2MouseSessionEpoch()) {
+        return;
+    }
     if (keyMappingDataList == Q_NULLPTR || mappingIndex < 0 || mappingIndex >= keyMappingDataList->size()) {
 #ifdef DEBUG_LOGOUT_ON
         qWarning().nospace().noquote() << "[QKeyMapper_Worker::onBurstKeyTimeOut]" << " Invalid keyMappingDataList pointer or mappingIndex out of bounds!!! Key [" << burstKey << "], MappingIndex = " << mappingIndex;
@@ -21187,6 +21282,9 @@ void QKeyMapper_Worker::onBurstKeyTimeOut(const QString burstKey, int mappingInd
     qDebug().nospace().noquote() << "[onBurstKeyTimeOut] Key [" << burstKey << "], MappingIndex =" << mappingIndex;
 #endif
 
+    const quint64 effectiveEpoch = (key2MouseSessionEpoch != 0)
+        ? key2MouseSessionEpoch
+        : currentKey2MouseSessionEpoch();
     QMutexLocker locker(&s_BurstKeyTimerMutex);
     if (s_BurstKeyTimerMap.contains(burstKey)) {
         int burstpressTime = keyMappingDataList->at(mappingIndex).BurstPressTime;
@@ -21199,13 +21297,13 @@ void QKeyMapper_Worker::onBurstKeyTimeOut(const QString burstKey, int mappingInd
             burstkeypressTimer = new QTimer();
             burstkeypressTimer->setTimerType(Qt::PreciseTimer);
             burstkeypressTimer->setSingleShot(true);
-            QObject::connect(burstkeypressTimer, &QTimer::timeout, instance, [burstKey, mappingIndex, keyMappingDataList]() {
-                onBurstKeyPressTimeOut(burstKey, mappingIndex, keyMappingDataList);
+            QObject::connect(burstkeypressTimer, &QTimer::timeout, instance, [burstKey, mappingIndex, keyMappingDataList, effectiveEpoch]() {
+                onBurstKeyPressTimeOut(burstKey, mappingIndex, keyMappingDataList, effectiveEpoch);
             });
             s_BurstKeyPressTimerMap.insert(burstKey, burstkeypressTimer);
         }
         burstkeypressTimer->start(burstpressTime);
-        sendBurstKeyDown(mappingIndex, false, keyMappingDataList);
+        sendBurstKeyDown(mappingIndex, false, keyMappingDataList, effectiveEpoch);
     }
     else {
 #ifdef DEBUG_LOGOUT_ON
@@ -21280,7 +21378,7 @@ void QKeyMapper_Worker::triggerVButtonKey(const QString &keyName, bool isKeyDown
                     }
                     if (entry.Burst) {
                         // Stop burst timer; the timer handles the final key release internally
-                        emit stopBurstKeyTimer_Signal(keyName, findindex, QKeyMapper::KeyMappingDataList);
+                        emit stopBurstKeyTimer_Signal(keyName, findindex, QKeyMapper::KeyMappingDataList, sessionEpoch);
                     }
                     else {
                         // Release the held key
@@ -21306,7 +21404,7 @@ void QKeyMapper_Worker::triggerVButtonKey(const QString &keyName, bool isKeyDown
                 }
                 if (entry.Burst) {
                     // Start burst timer; handles repetitive key presses while locked
-                    emit startBurstKeyTimer_Signal(keyName, findindex, QKeyMapper::KeyMappingDataList);
+                    emit startBurstKeyTimer_Signal(keyName, findindex, QKeyMapper::KeyMappingDataList, sessionEpoch);
                 }
                 else {
                     // Press the key down
@@ -21333,10 +21431,10 @@ void QKeyMapper_Worker::triggerVButtonKey(const QString &keyName, bool isKeyDown
     // pressedRealKeysList, which would prevent the Burst stop path from executing.
     if (entry.Burst) {
         if (isKeyDown) {
-            emit startBurstKeyTimer_Signal(keyName, findindex, QKeyMapper::KeyMappingDataList);
+            emit startBurstKeyTimer_Signal(keyName, findindex, QKeyMapper::KeyMappingDataList, sessionEpoch);
         }
         else {
-            emit stopBurstKeyTimer_Signal(keyName, findindex, QKeyMapper::KeyMappingDataList);
+            emit stopBurstKeyTimer_Signal(keyName, findindex, QKeyMapper::KeyMappingDataList, sessionEpoch);
         }
         return;
     }
@@ -22624,6 +22722,7 @@ void QKeyMapper_Worker::clearAllBurstKeyTimersAndLockKeys(QList<MAP_KEYDATA> *ke
     QMutexLocker locker(&s_BurstKeyTimerMutex);
     burstKeys = s_BurstKeyTimerMap.keys();
     }
+    const quint64 sessionEpoch = currentKey2MouseSessionEpoch();
     if (targetKeyMappingDataList != Q_NULLPTR) {
         for (const QString &burstKey : std::as_const(burstKeys)) {
             int findindex = QKeyMapper::findOriKeyInKeyMappingDataList(burstKey, targetKeyMappingDataList);
@@ -22639,7 +22738,7 @@ void QKeyMapper_Worker::clearAllBurstKeyTimersAndLockKeys(QList<MAP_KEYDATA> *ke
                 }
 
                 // stopBurstKeyTimerForce(burstKey, findindex);
-                stopBurstKeyTimer(burstKey, findindex, targetKeyMappingDataList);
+                stopBurstKeyTimer(burstKey, findindex, targetKeyMappingDataList, sessionEpoch);
             }
         }
     }
@@ -22736,7 +22835,7 @@ void QKeyMapper_Worker::clearPressedVirtualKeysOfMappingKeysImpl(const QString &
     QStringList nonKey2MouseMappingKeysToClear;
     for (auto it = mappingKeyListToClear.crbegin(); it != mappingKeyListToClear.crend(); ++it) {
         const QString &key = *it;
-        if (isKey2MouseDirectionKey(key)) {
+        if (isKey2MouseDirectionKey(key) && !(hasRowData && sendMethod == SENDMAPPINGKEY_METHOD_SENDMESSAGE)) {
             if (!limitToPendingKeys || pendingPressedKeys.contains(key)) {
                 sendInputKeys(effectiveRowIndex, QStringList{key}, KEY_UP, QString(CLEAR_VIRTUALKEYS),
                     SENDMODE_FORCE_STOP, key2MouseController, keyMappingDataList, ibInputGeneration, seqEpoch);
@@ -22855,6 +22954,7 @@ void QKeyMapper_Worker::cleanupInterruptedKeySequenceState(const QString &normal
                         removedMappingKeys.append(mappingSegment);
                     }
                 }
+                removePressedMappingKeyEpochLocked(mapKey);
                 it = pressedMappingKeysMap.erase(it);
                 removedAnyEntry = true;
             }
@@ -23015,6 +23115,7 @@ void QKeyMapper_Worker::clearAllNormalPressedMappingKeys(bool restart, QList<MAP
         if (cleared) {
             QMutexLocker locker(&s_PressedMappingKeysMapMutex);
             pressedMappingKeysMap.remove(original_key);
+            removePressedMappingKeyEpochLocked(original_key);
 #ifdef DEBUG_LOGOUT_ON
             qDebug().nospace().noquote() << "\033[1;34m[clearAllNormalPressedMappingKeys] Clear OriginalKey(" << original_key << ") -> MappingKeys(" << pressedMappingKeysMapCopy[original_key] << "from pressedMappingKeysMap.\033[0m";
 #endif
@@ -24144,14 +24245,14 @@ SendInputTask::SendInputTask(int rowindex, const QStringList &inputKeys, int key
 void SendInputTask::run()
 {
     if (QkmAutomation::denyDemoEffect()) return;
-    if (m_key2MouseSessionEpoch != 0 && m_key2MouseSessionEpoch != QKeyMapper_Worker::currentKey2MouseSessionEpoch()) return;
+    if (!isSessionEpochAllowed(m_key2MouseSessionEpoch, m_keyupdown, m_original_key)) return;
     SendInputTaskController *controller = nullptr;
     QSharedPointer<KeySequenceContext> previous;
     {
         QMutexLocker mapLocker(&s_SendInputTaskControllerMapMutex);
         controller = findSendInputTaskController(m_real_originalkey);
         if (!controller || m_ibInputGeneration != qkmCurrentIbInputGeneration()) return;
-        if (m_key2MouseSessionEpoch != 0 && m_key2MouseSessionEpoch != QKeyMapper_Worker::currentKey2MouseSessionEpoch()) return;
+        if (!isSessionEpochAllowed(m_key2MouseSessionEpoch, m_keyupdown, m_original_key)) return;
         if (m_sequence && m_keyupdown == KEY_DOWN
             && (m_sequence->cancelled.loadAcquire() || controller->sequence != m_sequence)) return;
         if (m_sequence && m_keyupdown == KEY_UP && controller->activeSequence != m_sequence) return;

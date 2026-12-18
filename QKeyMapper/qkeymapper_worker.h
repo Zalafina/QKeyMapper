@@ -1323,8 +1323,8 @@ public:
 public:
     static void sendBurstKeyDown(const QString &burstKey, bool start);
     static void sendBurstKeyUp(const QString &burstKey, bool stop);
-    static void sendBurstKeyDown(int findindex, bool start, QList<MAP_KEYDATA> *keyMappingDataList);
-    static void sendBurstKeyUp(int findindex, bool stop, QList<MAP_KEYDATA> *keyMappingDataList);
+    static void sendBurstKeyDown(int findindex, bool start, QList<MAP_KEYDATA> *keyMappingDataList, quint64 key2MouseSessionEpoch = 0);
+    static void sendBurstKeyUp(int findindex, bool stop, QList<MAP_KEYDATA> *keyMappingDataList, quint64 key2MouseSessionEpoch = 0);
     void sendBurstKeyUpForce(int findindex);
     void sendSpecialVirtualKey(const QString &keycodeString, int keyupdown);
     void sendSpecialVirtualKeyDown(const QString &virtualKey);
@@ -1436,8 +1436,8 @@ signals:
     void ibInputStatusChanged_Signal();
     // void startBurstTimer_Signal(const QString &burstKey, int mappingIndex);
     // void stopBurstTimer_Signal(const QString &burstKey, int mappingIndex);
-    void startBurstKeyTimer_Signal(const QString &burstKey, int mappingIndex, QList<MAP_KEYDATA> *keyMappingDataList);
-    void stopBurstKeyTimer_Signal(const QString &burstKey, int mappingIndex, QList<MAP_KEYDATA> *keyMappingDataList);
+    void startBurstKeyTimer_Signal(const QString &burstKey, int mappingIndex, QList<MAP_KEYDATA> *keyMappingDataList, quint64 key2MouseSessionEpoch = 0);
+    void stopBurstKeyTimer_Signal(const QString &burstKey, int mappingIndex, QList<MAP_KEYDATA> *keyMappingDataList, quint64 key2MouseSessionEpoch = 0);
 #if 0
     void sendKeyboardInput_Signal(V_KEYCODE vkeycode, int keyupdown);
     void sendMouseClick_Signal(V_MOUSECODE vmousecode, int keyupdown);
@@ -1690,8 +1690,8 @@ public:
     static void CombinationKeyProc(int rowindex, const QString &keycodeString, int keyupdown, quint64 key2MouseSessionEpoch = 0);
     static bool releaseKeyboardModifiers(const Qt::KeyboardModifiers modifiers, const QString &original_key = QKeyMapperConstants::KEYBOARD_MODIFIERS,const QStringList &mappingkeyslist = QStringList());
     static bool releaseKeyboardModifiersDirect(const Qt::KeyboardModifiers modifiers);
-    static void startBurstKeyTimer(const QString &burstKey, int mappingIndex, QList<MAP_KEYDATA> *keyMappingDataList);
-    static void stopBurstKeyTimer(const QString &burstKey, int mappingIndex, QList<MAP_KEYDATA> *keyMappingDataList);
+    static void startBurstKeyTimer(const QString &burstKey, int mappingIndex, QList<MAP_KEYDATA> *keyMappingDataList, quint64 key2MouseSessionEpoch = 0);
+    static void stopBurstKeyTimer(const QString &burstKey, int mappingIndex, QList<MAP_KEYDATA> *keyMappingDataList, quint64 key2MouseSessionEpoch = 0);
     void stopBurstKeyTimerForce(const QString &burstKey, int mappingIndex);
     static void resendRealKeyCodeOnStop(int rowindex, bool restart = false, QList<MAP_KEYDATA> *keyMappingDataListForRow = Q_NULLPTR, QList<MAP_KEYDATA> *keyMappingDataListToCheck = Q_NULLPTR);
 
@@ -1737,8 +1737,8 @@ public:
 public slots:
     static void onLongPressTimeOut(const QString keycodeStringWithPressTime);
     static void onDoublePressTimeOut(const QString keycodeString);
-    static void onBurstKeyPressTimeOut(const QString burstKey, int mappingIndex, QList<MAP_KEYDATA> *keyMappingDataList);
-    static void onBurstKeyTimeOut(const QString burstKey, int mappingIndex, QList<MAP_KEYDATA> *keyMappingDataList);
+    static void onBurstKeyPressTimeOut(const QString burstKey, int mappingIndex, QList<MAP_KEYDATA> *keyMappingDataList, quint64 key2MouseSessionEpoch = 0);
+    static void onBurstKeyTimeOut(const QString burstKey, int mappingIndex, QList<MAP_KEYDATA> *keyMappingDataList, quint64 key2MouseSessionEpoch = 0);
     // Trigger a VButton mapping entry by key name (called from the VButton panel via QueuedConnection)
     // isKeyDown=true -> send KEY_DOWN only; isKeyDown=false -> send KEY_UP only
     void triggerVButtonKey(const QString &keyName, bool isKeyDown);

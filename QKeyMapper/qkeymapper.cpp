@@ -11498,7 +11498,8 @@ void QKeyMapper::switchBurstAndLockState(int rowindex)
 
         // Stop active burst output immediately when Fn switches back to normal state.
         if (currentBurst && !newBurst && lockKeyActive) {
-            emit QKeyMapper_Worker::getInstance()->stopBurstKeyTimer_Signal(original_key, rowindex, QKeyMapper::KeyMappingDataList);
+            const quint64 sessionEpoch = QKeyMapper_Worker::currentKey2MouseSessionEpoch();
+            emit QKeyMapper_Worker::getInstance()->stopBurstKeyTimer_Signal(original_key, rowindex, QKeyMapper::KeyMappingDataList, sessionEpoch);
         }
 
         if (QKeyMapper *keyMapper = QKeyMapper::getInstance()) {
@@ -19290,16 +19291,21 @@ bool QKeyMapper::setMappingSourceRowInputOptions(int tabIndex, int row, std::opt
     return true;
 }
 
-static void updateMappingRowAdvancedOptions(MAP_KEYDATA &row, std::optional<int> fixedVKeyCode,
+static bool updateMappingRowAdvancedOptions(MAP_KEYDATA &row, std::optional<int> fixedVKeyCode,
                                             std::optional<int> pasteTextMode, std::optional<bool> disableFnKeySwitch,
                                             std::optional<int> key2MouseXSpeed = std::nullopt,
                                             std::optional<int> key2MouseYSpeed = std::nullopt)
 {
+    if ((key2MouseXSpeed.has_value() || key2MouseYSpeed.has_value())
+        && !QKeyMapper_Worker::rowSupportsMouseMoveSpeedOverride(row)) {
+        return false;
+    }
     row.FixedVKeyCode = fixedVKeyCode.value_or(row.FixedVKeyCode);
     row.PasteTextMode = pasteTextMode.value_or(row.PasteTextMode);
     row.DisableFnKeySwitch = disableFnKeySwitch.value_or(row.DisableFnKeySwitch);
     row.Key2Mouse_XSpeed = key2MouseXSpeed.value_or(row.Key2Mouse_XSpeed);
     row.Key2Mouse_YSpeed = key2MouseYSpeed.value_or(row.Key2Mouse_YSpeed);
+    return true;
 }
 
 bool QKeyMapper::setMappingSourceRowAdvancedOptions(int row, std::optional<int> fixedVKeyCode,
@@ -19314,8 +19320,8 @@ bool QKeyMapper::setMappingSourceRowAdvancedOptions(int row, std::optional<int> 
 
     auto &data = (*KeyMappingDataList)[row];
     auto candidate = data;
-    updateMappingRowAdvancedOptions(candidate, fixedVKeyCode, pasteTextMode, disableFnKeySwitch, key2MouseXSpeed, key2MouseYSpeed);
-    if (candidate == data) return false;
+    if (!updateMappingRowAdvancedOptions(candidate, fixedVKeyCode, pasteTextMode, disableFnKeySwitch, key2MouseXSpeed, key2MouseYSpeed)
+        || candidate == data) return false;
     data = candidate;
     ++m_AutomationSourceEpoch;
     return true;
@@ -47065,7 +47071,12 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 if (fn.isBool()) disableFnKeySwitch = fn.toBool();
                 if (!xSpeed.isUndefined()) key2MouseXSpeed = xSpeed.toInt();
                 if (!ySpeed.isUndefined()) key2MouseYSpeed = ySpeed.toInt();
-                updateMappingRowAdvancedOptions(after, fixedVKeyCode, pasteTextMode, disableFnKeySwitch, key2MouseXSpeed, key2MouseYSpeed);
+                if ((fixedVKeyCode || pasteTextMode || disableFnKeySwitch || key2MouseXSpeed || key2MouseYSpeed)
+                    && !updateMappingRowAdvancedOptions(after, fixedVKeyCode, pasteTextMode, disableFnKeySwitch, key2MouseXSpeed, key2MouseYSpeed)) {
+                    reject(QStringLiteral("unsupported_capability"),
+                        QStringLiteral("Mouse move speed overrides require a Key2Mouse or Joy2Mouse mapping row."));
+                    return;
+                }
             }
             if (update.disabled.has_value()) {
                 after.Disabled = *update.disabled;

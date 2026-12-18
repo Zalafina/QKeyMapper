@@ -29,12 +29,16 @@
 #include <QAction>
 #include <QMenu>
 #include <QTranslator>
+#include <QLocalSocket>
+#include <QUuid>
 #include <qt_windows.h>
 #include <SDL3/SDL_init.h>
 #include <cstring>
 #include <thread>
 #include <atomic>
 #include "../../automation/qkm_control_dialog.h"
+#include "../../automation/qkm_ipc_frame.h"
+#include "../../automation/qkm_local_identity.h"
 #include "../../automation/qkm_source_snapshot.h"
 #include "../../automation/qkm_mapping_changes.h"
 #include "../../automation/qkm_window_image.h"
@@ -2164,6 +2168,193 @@ void installBurstTimerCleanupTest(QKeyMapper_Worker *worker, const QString &mode
     }, Qt::QueuedConnection);
 }
 
+#ifdef QKM_IBINPUT_OUTPUT_PROBE
+void installBurstStopEpochReleaseTest(QKeyMapper_Worker *worker)
+{
+    using namespace QKeyMapperConstants;
+    if (!QKeyMapper_Worker::s_BurstKeyTimerMap.isEmpty() || !QKeyMapper_Worker::s_BurstKeyPressTimerMap.isEmpty()
+        || QKeyMapper_Worker::s_AtomicHookProcState.loadAcquire() != HOOKPROC_STATE_STOPPED) {
+        finish(false);
+        return;
+    }
+
+    auto *previousData = QKeyMapper::KeyMappingDataList;
+    auto *data = new QList<MAP_KEYDATA>{MAP_KEYDATA()};
+    auto &row = data->first();
+    row.Original_Key = QStringLiteral("W");
+    row.Mapping_Keys = QStringList{QStringLiteral("B")};
+    row.MappingKeys_KeyUp = row.Mapping_Keys;
+    row.Pure_OriginalKeys = QStringList{QStringLiteral("W")};
+    row.Pure_MappingKeys = QStringList{QStringLiteral("B")};
+    row.Pure_MappingKeys_KeyUp = QStringList{QStringLiteral("B")};
+    row.SendMappingKeyMethod = SENDMAPPINGKEY_METHOD_SENDINPUT;
+    row.Burst = true;
+    row.BurstPressTime = 10000;
+    row.BurstReleaseTime = 10000;
+
+    QKeyMapper::KeyMappingDataList = data;
+    QKeyMapper_Worker::s_AtomicHookProcState.storeRelease(HOOKPROC_STATE_STARTED);
+    const quint64 epoch1 = QKeyMapper_Worker::advanceKey2MouseSessionEpoch(true);
+    QkmNativeOutputProbe::reset();
+
+    // Start burst W->B in epoch1; B stays held down inside its 10s press window.
+    QKeyMapper_Worker::startBurstKeyTimer(QStringLiteral("W"), 0, data, epoch1);
+
+    // Step 2: wait for B's KEY_DOWN to be actually received by native output probe, then stop mapping.
+    QMetaObject::invokeMethod(worker, [worker, previousData, data, epoch1] {
+        {
+            QList<QThreadPool *> pools;
+            {
+                QMutexLocker lock(&SendInputTask::s_SendInputTaskControllerMapMutex);
+                for (const auto &ctrl : std::as_const(SendInputTask::s_SendInputTaskControllerMap)) {
+                    if (ctrl.task_threadpool != Q_NULLPTR) {
+                        pools.append(ctrl.task_threadpool);
+                    }
+                }
+            }
+            for (QThreadPool *pool : pools) {
+                pool->waitForDone(3000);
+            }
+        }
+
+        const bool downObserved = (QkmNativeOutputProbe::sendInputDownCount('B') == 1
+            && QkmNativeOutputProbe::sendInputUpCount('B') == 0);
+        bool rowTrackedBeforeStop = false;
+        {
+            QMutexLocker lock(&QKeyMapper_Worker::s_PressedMappingKeysMapMutex);
+            rowTrackedBeforeStop = QKeyMapper_Worker::pressedMappingKeysMap.contains(QStringLiteral("W"));
+        }
+        const bool timersActiveBeforeStop = QKeyMapper_Worker::s_BurstKeyTimerMap.contains(QStringLiteral("W"))
+            && QKeyMapper_Worker::s_BurstKeyPressTimerMap.contains(QStringLiteral("W"));
+
+        // Keep real physical W pressed so resendRealKeyCodeOnStop() also executes on stop.
+        QKeyMapper_Worker::pressedRealKeysList = QStringList{QStringLiteral("W")};
+        QKeyMapper_Worker::pressedRealKeysListRemoveMultiInput = QStringList{QStringLiteral("W")};
+
+        // Trigger the real production stop path while B is still held down.
+        worker->setWorkerKeyUnHook();
+        const quint64 epoch2 = QKeyMapper_Worker::currentKey2MouseSessionEpoch();
+        const bool timersClearedOnStop = QKeyMapper_Worker::s_BurstKeyTimerMap.isEmpty()
+            && QKeyMapper_Worker::s_BurstKeyPressTimerMap.isEmpty()
+            && (epoch2 > epoch1);
+
+        // Step 3: drain the queued SENDMODE_BURSTKEY_STOP_ON_HOOKSTOPPED task carrying epoch1.
+        QMetaObject::invokeMethod(worker, [worker, previousData, data, epoch1, downObserved, rowTrackedBeforeStop, timersActiveBeforeStop, timersClearedOnStop] {
+            {
+                QList<QThreadPool *> pools;
+                {
+                    QMutexLocker lock(&SendInputTask::s_SendInputTaskControllerMapMutex);
+                    for (const auto &ctrl : std::as_const(SendInputTask::s_SendInputTaskControllerMap)) {
+                        if (ctrl.task_threadpool != Q_NULLPTR) {
+                            pools.append(ctrl.task_threadpool);
+                        }
+                    }
+                }
+                for (QThreadPool *pool : pools) {
+                    pool->waitForDone(3000);
+                }
+            }
+
+            // Step 4: drain allMappingKeysReleased_Signal() and verify stale epoch1 events cannot leak to a new session.
+            QMetaObject::invokeMethod(worker, [worker, previousData, data, epoch1, downObserved, rowTrackedBeforeStop, timersActiveBeforeStop, timersClearedOnStop] {
+                const bool pairedUpSent = (QkmNativeOutputProbe::sendInputUpCount('B') == 1);
+                const int downWAtStep4 = QkmNativeOutputProbe::sendInputDownCount('W');
+                const bool realKeyRestored = (downWAtStep4 >= 1);
+                const QStringList traceAtStep4 = QkmNativeOutputProbe::eventTrace();
+                bool bookkeepingCleared = false;
+                {
+                    QMutexLocker lock(&QKeyMapper_Worker::s_PressedMappingKeysMapMutex);
+                    bookkeepingCleared = QKeyMapper_Worker::pressedMappingKeysMap.isEmpty();
+                }
+
+                // Start a fresh session (epoch3) with row 0 = W->C and replay stale epoch1 KEY_DOWN and KEY_UP.
+                (*data)[0].Mapping_Keys = QStringList{QStringLiteral("C")};
+                (*data)[0].MappingKeys_KeyUp = QStringList{QStringLiteral("C")};
+                (*data)[0].Pure_MappingKeys = QStringList{QStringLiteral("C")};
+                (*data)[0].Pure_MappingKeys_KeyUp = QStringList{QStringLiteral("C")};
+                QKeyMapper::KeyMappingDataList = data;
+                QKeyMapper_Worker::s_AtomicHookProcState.storeRelease(HOOKPROC_STATE_STARTED);
+                const quint64 epoch3 = QKeyMapper_Worker::advanceKey2MouseSessionEpoch(true);
+                QStringList staleKeys{QStringLiteral("C")};
+                QString staleOri = QStringLiteral("W");
+                worker->emit_sendInputKeysSignal_Wrapper(0, staleKeys, KEY_DOWN, staleOri,
+                    SENDMODE_NORMAL, SENDVIRTUALKEY_STATE_NORMAL, data, {}, epoch1);
+                worker->emit_sendInputKeysSignal_Wrapper(0, staleKeys, KEY_UP, staleOri,
+                    SENDMODE_BURSTKEY_STOP_ON_HOOKSTOPPED, SENDVIRTUALKEY_STATE_BURST_STOP, data, {}, epoch1);
+                emit worker->sendInputKeys_Signal(0, staleKeys, KEY_UP, staleOri,
+                    SENDMODE_BURSTKEY_STOP_ON_HOOKSTOPPED, SENDVIRTUALKEY_STATE_BURST_STOP, data,
+                    qkmCurrentIbInputGeneration(), QSharedPointer<SendInputWorkItem>::create(QSharedPointer<KeySequenceContext>(), epoch1));
+
+                QMetaObject::invokeMethod(worker, [previousData, data, epoch1, epoch3, downObserved, rowTrackedBeforeStop, timersActiveBeforeStop, timersClearedOnStop, pairedUpSent, realKeyRestored, downWAtStep4, traceAtStep4, bookkeepingCleared] {
+                    {
+                        QList<QThreadPool *> pools;
+                        {
+                            QMutexLocker lock(&SendInputTask::s_SendInputTaskControllerMapMutex);
+                            for (const auto &ctrl : std::as_const(SendInputTask::s_SendInputTaskControllerMap)) {
+                                if (ctrl.task_threadpool != Q_NULLPTR) {
+                                    pools.append(ctrl.task_threadpool);
+                                }
+                            }
+                        }
+                        for (QThreadPool *pool : pools) {
+                            pool->waitForDone(3000);
+                        }
+                    }
+
+                    const int downB = QkmNativeOutputProbe::sendInputDownCount('B');
+                    const int upB = QkmNativeOutputProbe::sendInputUpCount('B');
+                    const int downW = QkmNativeOutputProbe::sendInputDownCount('W');
+                    const int downC = QkmNativeOutputProbe::sendInputDownCount('C');
+                    const int upC = QkmNativeOutputProbe::sendInputUpCount('C');
+                    const quint64 outstandingWork = SendInputWorkItem::outstanding();
+                    const QStringList traceAtStep5 = QkmNativeOutputProbe::eventTrace();
+                    const bool noNewSessionLeak = (epoch3 > epoch1)
+                        && (downB == 1)
+                        && (upB == 1)
+                        && (downW == downWAtStep4)
+                        && (downC == 0)
+                        && (upC == 0);
+
+                    QKeyMapper_Worker::pressedRealKeysList.clear();
+                    QKeyMapper_Worker::pressedRealKeysListRemoveMultiInput.clear();
+                    SendInputTask::clearSendInputTaskControllerMap();
+                    QKeyMapper_Worker::s_AtomicHookProcState.storeRelease(HOOKPROC_STATE_STOPPED);
+                    QKeyMapper::KeyMappingDataList = previousData;
+                    delete data;
+                    QkmNativeOutputProbe::reset();
+
+                    const bool ok = downObserved && rowTrackedBeforeStop && timersActiveBeforeStop
+                        && timersClearedOnStop && pairedUpSent && realKeyRestored
+                        && bookkeepingCleared && noNewSessionLeak
+                        && outstandingWork == 0;
+                    result->ibInputLifecycleEvidence = QJsonObject{
+                        {QStringLiteral("downObserved"), downObserved},
+                        {QStringLiteral("rowTrackedBeforeStop"), rowTrackedBeforeStop},
+                        {QStringLiteral("timersActiveBeforeStop"), timersActiveBeforeStop},
+                        {QStringLiteral("timersClearedOnStop"), timersClearedOnStop},
+                        {QStringLiteral("pairedUpSent"), pairedUpSent},
+                        {QStringLiteral("realKeyRestored"), realKeyRestored},
+                        {QStringLiteral("downWAtStep4"), downWAtStep4},
+                        {QStringLiteral("bookkeepingCleared"), bookkeepingCleared},
+                        {QStringLiteral("noNewSessionLeak"), noNewSessionLeak},
+                        {QStringLiteral("downB"), downB},
+                        {QStringLiteral("upB"), upB},
+                        {QStringLiteral("downW"), downW},
+                        {QStringLiteral("downC"), downC},
+                        {QStringLiteral("upC"), upC},
+                        {QStringLiteral("traceAtStep4"), QJsonArray::fromStringList(traceAtStep4)},
+                        {QStringLiteral("traceAtStep5"), QJsonArray::fromStringList(traceAtStep5)},
+                        {QStringLiteral("outstandingWork"), QString::number(outstandingWork)},
+                    };
+                    result->passed = ok;
+                    finish(ok);
+                }, Qt::QueuedConnection);
+            }, Qt::QueuedConnection);
+        }, Qt::QueuedConnection);
+    }, Qt::QueuedConnection);
+}
+#endif
+
 void installQueuedStopActionTest(QKeyMapper_Worker *worker, const QString &mode)
 {
     const bool reject = mode == QStringLiteral("queued_admission");
@@ -3014,6 +3205,10 @@ void installLifecycleTest()
                 return;
             }
 #ifdef QKM_IBINPUT_OUTPUT_PROBE
+            if (mode == QStringLiteral("burst_stop_epoch_release")) {
+                installBurstStopEpochReleaseTest(worker);
+                return;
+            }
             if (mode == QStringLiteral("ibinput_abc_switch_preserves_old_source")) {
                 installIbInputAbcSwitchTest(worker);
                 return;
@@ -3809,6 +4004,337 @@ QJsonObject QkmMappingAdditionTestAccess::equality(QKeyMapper *mapper)
             check(!xSpin->isEnabled() && !ySpin->isEnabled() && !mapper->m_SaveSettingDirty,
                 "pure Key2Mouse-Speed[...] row keeps Stage 1A per-item speed spinboxes disabled");
             mapper->closeItemSetupDialog();
+        }
+
+        // MSO-04: real MCP qkm_preview_changes + qkm_apply_changes row eligibility, dirty-state protection,
+        // historical speed preservation on unsupported rows, and omit/zero-clear semantics on supported rows.
+        {
+            MAP_KEYDATA ordinaryHistRow = mapper->createDefaultKeyMappingData(QStringLiteral("A"), QStringLiteral("B"), false);
+            ordinaryHistRow.Key2Mouse_XSpeed = 7;
+            ordinaryHistRow.Key2Mouse_YSpeed = 5;
+            MAP_KEYDATA eligibleRow = mapper->createDefaultKeyMappingData(QStringLiteral("W"), QString::fromLatin1(KEY2MOUSE_UP_STR), false);
+            eligibleRow.Key2Mouse_XSpeed = 8;
+            eligibleRow.Key2Mouse_YSpeed = 4;
+            MAP_KEYDATA dynSpeedIneligibleRow = mapper->createDefaultKeyMappingData(QStringLiteral("L-Shift"), QStringLiteral("Key2Mouse-Speed[5]"), false);
+            *QKeyMapper::KeyMappingDataList = QList<MAP_KEYDATA>{ordinaryHistRow, eligibleRow, dynSpeedIneligibleRow};
+            mapper->refreshTabsForSourceTabChange(normal);
+            mapper->clearSaveSettingDirty();
+
+            // Direct setter guard on unsupported row (both non-zero write and explicit 0 wipe must fail without mutating).
+            check(!mapper->setMappingSourceRowAdvancedOptions(0, std::nullopt, std::nullopt, std::nullopt, 12, std::nullopt)
+                && !mapper->setMappingSourceRowAdvancedOptions(0, std::nullopt, std::nullopt, std::nullopt, 0, std::nullopt)
+                && !mapper->setMappingSourceRowAdvancedOptions(2, std::nullopt, std::nullopt, std::nullopt, 6, std::nullopt)
+                && QKeyMapper::KeyMappingDataList->at(0).Key2Mouse_XSpeed == 7
+                && QKeyMapper::KeyMappingDataList->at(0).Key2Mouse_YSpeed == 5
+                && !mapper->m_SaveSettingDirty,
+                "setMappingSourceRowAdvancedOptions rejects speed edits on unsupported rows and preserves historical values");
+
+            auto &mcpServer = mapper->m_McpControlDialog->server();
+            auto *mcpEnabledCheck = mapper->m_McpControlDialog->findChild<QCheckBox *>(QStringLiteral("mcpEnabled"));
+            const bool wasEnabled = mcpServer.isEnabled();
+            QString createdPairId;
+            QMetaObject::Connection pairConn;
+            auto cleanupMcp = qScopeGuard([&]() {
+                if (pairConn) {
+                    QObject::disconnect(pairConn);
+                }
+                if (!createdPairId.isEmpty()) {
+                    mcpServer.revoke(createdPairId);
+                }
+                if (!wasEnabled && mcpServer.isEnabled()) {
+                    if (mcpEnabledCheck != nullptr) {
+                        mcpEnabledCheck->setChecked(false);
+                    } else {
+                        mcpServer.disable();
+                    }
+                }
+            });
+
+            if (!wasEnabled && mcpEnabledCheck != nullptr) {
+                mcpEnabledCheck->setChecked(true);
+            }
+            const bool serverEnabled = mcpServer.isEnabled();
+            check(serverEnabled, "MCP session server enables for live preview/apply speed-eligibility test");
+            if (serverEnabled) {
+                pairConn = QObject::connect(&mcpServer, &QkmAutomation::AutomationSessionServer::pairingRequested, mapper,
+                    [&mcpServer](const QkmAutomation::PairingRequest &pending) {
+                        mcpServer.approvePairing(pending.requestId, QkmAutomation::Read | QkmAutomation::Configure);
+                    });
+
+                QLocalSocket socket;
+                socket.connectToServer(mcpServer.pipeName());
+                const bool connected = socket.waitForConnected(3000);
+                QkmAutomation::FrameReader reader(QkmAutomation::MaxHandshakePayload);
+
+                auto sendFrame = [&](const QJsonObject &obj, quint32 maxBytes) -> bool {
+                    QkmAutomation::FrameError err = QkmAutomation::FrameError::None;
+                    const QByteArray bytes = QkmAutomation::encodeFrame(obj, maxBytes, err);
+                    return err == QkmAutomation::FrameError::None && socket.write(bytes) == bytes.size() && socket.flush();
+                };
+                auto recvFrame = [&](QJsonObject &out) -> bool {
+                    QEventLoop loop;
+                    QTimer timer;
+                    timer.setSingleShot(true);
+                    QkmAutomation::FrameReadResult res = QkmAutomation::FrameReadResult::Incomplete;
+                    const auto consume = [&]() {
+                        res = reader.read(socket, out);
+                        if (res != QkmAutomation::FrameReadResult::Incomplete || socket.state() == QLocalSocket::UnconnectedState) {
+                            loop.quit();
+                        }
+                    };
+                    QObject::connect(&socket, &QLocalSocket::readyRead, &loop, consume);
+                    QObject::connect(&socket, &QLocalSocket::disconnected, &loop, consume);
+                    QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
+                    consume();
+                    if (res == QkmAutomation::FrameReadResult::Incomplete && socket.state() != QLocalSocket::UnconnectedState) {
+                        timer.start(3000);
+                        loop.exec();
+                    }
+                    return res == QkmAutomation::FrameReadResult::Message;
+                };
+
+                bool pairedReady = false;
+                if (connected) {
+                    const QByteArray clientNonce = QByteArray::fromHex("11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff");
+                    const bool helloSent = sendFrame({
+                        {QStringLiteral("type"), QStringLiteral("pair.request")},
+                        {QStringLiteral("version"), QkmAutomation::HandshakeVersion},
+                        {QStringLiteral("instance"), mcpServer.instanceId()},
+                        {QStringLiteral("client_nonce"), QString::fromLatin1(clientNonce.toHex())},
+                        {QStringLiteral("client_name"), QStringLiteral("Mso04SelfTest")},
+                    }, QkmAutomation::MaxHandshakePayload);
+                    QJsonObject grant;
+                    if (helloSent && recvFrame(grant) && grant.value(QStringLiteral("type")) == QStringLiteral("pair.grant")) {
+                        createdPairId = grant.value(QStringLiteral("pair_id")).toString();
+                        const quint64 permEpoch = grant.value(QStringLiteral("epoch")).toString().toULongLong();
+                        const QByteArray serverNonce = QByteArray::fromHex(grant.value(QStringLiteral("server_nonce")).toString().toLatin1());
+                        const QByteArray secret = QByteArray::fromHex(grant.value(QStringLiteral("secret")).toString().toLatin1());
+                        const auto own = QkmAutomation::queryProcessIdentity(GetCurrentProcessId());
+                        QkmAutomation::AuthBinding binding;
+                        binding.instanceId = mcpServer.instanceId();
+                        binding.pairId = createdPairId;
+                        binding.permissionEpoch = permEpoch;
+                        binding.client = own.identity;
+                        binding.server = own.identity;
+                        binding.clientNonce = clientNonce;
+                        const QByteArray confirmProof = QkmAutomation::authenticationProof(
+                            binding, serverNonce, QkmAutomation::ProofRole::PairingConfirmation, secret);
+                        QJsonObject ready;
+                        if (sendFrame({
+                                {QStringLiteral("type"), QStringLiteral("pair.confirm")},
+                                {QStringLiteral("proof"), QString::fromLatin1(confirmProof.toHex())},
+                            }, QkmAutomation::MaxHandshakePayload)
+                            && recvFrame(ready)
+                            && ready.value(QStringLiteral("type")) == QStringLiteral("ready")) {
+                            reader = QkmAutomation::FrameReader(QkmAutomation::MaxFramePayload);
+                            socket.setReadBufferSize(QkmAutomation::MaxFramePayload + 4);
+                            pairedReady = true;
+                        }
+                    }
+                }
+                check(pairedReady, "in-process MCP client paired cleanly for MSO-04 verification");
+
+                if (pairedReady) {
+                    int reqSeq = 1;
+                    auto callMcp = [&](const QString &method, const QJsonObject &arguments, QJsonObject &replyOut) -> bool {
+                        const QString reqId = QStringLiteral("%1").arg(reqSeq++, 32, 16, QLatin1Char('0'));
+                        if (!sendFrame({
+                                {QStringLiteral("id"), reqId},
+                                {QStringLiteral("method"), method},
+                                {QStringLiteral("arguments"), arguments},
+                            }, QkmAutomation::MaxFramePayload)) {
+                            return false;
+                        }
+                        return recvFrame(replyOut) && replyOut.value(QStringLiteral("id")) == reqId;
+                    };
+                    auto queryRefs = [&](QString &revOut, QStringList &refsOut) -> bool {
+                        QJsonObject srcResp;
+                        if (!callMcp(QStringLiteral("qkm_query"), {{QStringLiteral("entity"), QStringLiteral("mapping_sources")}}, srcResp)
+                            || !srcResp.value(QStringLiteral("ok")).toBool()) {
+                            return false;
+                        }
+                        const QJsonObject srcRes = srcResp.value(QStringLiteral("result")).toObject();
+                        revOut = srcRes.value(QStringLiteral("source_snapshot")).toObject().value(QStringLiteral("revision")).toString();
+                        QString tabRef;
+                        for (const QJsonValue &srcItem : srcRes.value(QStringLiteral("items")).toArray()) {
+                            const QJsonObject obj = srcItem.toObject();
+                            if (obj.value(QStringLiteral("row_count")).toInt() == 3) {
+                                tabRef = obj.value(QStringLiteral("source_tab_ref")).toString();
+                                break;
+                            }
+                        }
+                        if (revOut.isEmpty() || tabRef.isEmpty()) {
+                            return false;
+                        }
+                        QJsonObject resp;
+                        if (!callMcp(QStringLiteral("qkm_query"), {
+                                {QStringLiteral("entity"), QStringLiteral("mappings")},
+                                {QStringLiteral("source_revision"), revOut},
+                                {QStringLiteral("source_tab_ref"), tabRef},
+                            }, resp)
+                            || !resp.value(QStringLiteral("ok")).toBool()) {
+                            return false;
+                        }
+                        const QJsonObject res = resp.value(QStringLiteral("result")).toObject();
+                        refsOut.clear();
+                        for (const QJsonValue &item : res.value(QStringLiteral("items")).toArray()) {
+                            refsOut.append(item.toObject().value(QStringLiteral("source_ref")).toString());
+                        }
+                        return refsOut.size() >= 3;
+                    };
+
+                    QString rev;
+                    QStringList refs;
+                    const bool haveRefs = queryRefs(rev, refs);
+                    check(haveRefs, "MCP qkm_query returns source revision and 3 row refs");
+
+                    if (haveRefs) {
+                    // 4a. Ordinary row A->B: preview with key2mouse_x_speed=12 rejected, row and dirty untouched.
+                    mapper->clearSaveSettingDirty();
+                    QJsonObject resp;
+                    check(callMcp(QStringLiteral("qkm_preview_changes"), {
+                            {QStringLiteral("action"), QStringLiteral("mapping.update")},
+                            {QStringLiteral("source_ref"), refs.at(0)},
+                            {QStringLiteral("row_modes"), QJsonObject{{QStringLiteral("key2mouse_x_speed"), 12}}},
+                        }, resp)
+                        && !resp.value(QStringLiteral("ok")).toBool()
+                        && resp.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")) == QStringLiteral("unsupported_capability")
+                        && QKeyMapper::KeyMappingDataList->at(0).Key2Mouse_XSpeed == 7
+                        && QKeyMapper::KeyMappingDataList->at(0).Key2Mouse_YSpeed == 5
+                        && !mapper->m_SaveSettingDirty,
+                        "MCP preview rejects key2mouse_x_speed=12 on ordinary A->B row without dirtying");
+
+                    // 4b. Ordinary row A->B with historical speed: preview with explicit key2mouse_x_speed=0 rejected, historical speed preserved.
+                    check(callMcp(QStringLiteral("qkm_preview_changes"), {
+                            {QStringLiteral("action"), QStringLiteral("mapping.update")},
+                            {QStringLiteral("source_ref"), refs.at(0)},
+                            {QStringLiteral("row_modes"), QJsonObject{{QStringLiteral("key2mouse_x_speed"), 0}}},
+                        }, resp)
+                        && !resp.value(QStringLiteral("ok")).toBool()
+                        && resp.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")) == QStringLiteral("unsupported_capability")
+                        && QKeyMapper::KeyMappingDataList->at(0).Key2Mouse_XSpeed == 7
+                        && QKeyMapper::KeyMappingDataList->at(0).Key2Mouse_YSpeed == 5
+                        && !mapper->m_SaveSettingDirty,
+                        "MCP preview rejects explicit key2mouse_x_speed=0 on ordinary A->B row and preserves historical speed");
+
+                    // 4c. Stage 1B dynamic speed row Key2Mouse-Speed[5]: preview with key2mouse_x_speed=6 rejected.
+                    check(callMcp(QStringLiteral("qkm_preview_changes"), {
+                            {QStringLiteral("action"), QStringLiteral("mapping.update")},
+                            {QStringLiteral("source_ref"), refs.at(2)},
+                            {QStringLiteral("row_modes"), QJsonObject{{QStringLiteral("key2mouse_x_speed"), 6}}},
+                        }, resp)
+                        && !resp.value(QStringLiteral("ok")).toBool()
+                        && resp.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")) == QStringLiteral("unsupported_capability")
+                        && !mapper->m_SaveSettingDirty,
+                        "MCP preview rejects per-row speed override on Key2Mouse-Speed[...] row");
+
+                    // 4d. Ordinary row A->B omitting speed fields: preview + apply of disable_fn_key_switch succeeds and preserves historical 7/5.
+                    QJsonObject applyResp;
+                    check(callMcp(QStringLiteral("qkm_preview_changes"), {
+                            {QStringLiteral("action"), QStringLiteral("mapping.update")},
+                            {QStringLiteral("source_ref"), refs.at(0)},
+                            {QStringLiteral("row_modes"), QJsonObject{{QStringLiteral("disable_fn_key_switch"), true}}},
+                        }, resp)
+                        && resp.value(QStringLiteral("ok")).toBool()
+                        && callMcp(QStringLiteral("qkm_apply_changes"), {
+                            {QStringLiteral("preview_id"), resp.value(QStringLiteral("result")).toObject().value(QStringLiteral("preview_id")).toString()},
+                        }, applyResp)
+                        && applyResp.value(QStringLiteral("ok")).toBool()
+                        && applyResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("status")) == QStringLiteral("applied")
+                        && QKeyMapper::KeyMappingDataList->at(0).DisableFnKeySwitch
+                        && QKeyMapper::KeyMappingDataList->at(0).Key2Mouse_XSpeed == 7
+                        && QKeyMapper::KeyMappingDataList->at(0).Key2Mouse_YSpeed == 5,
+                        "MCP preview+apply on ordinary row omitting speed fields preserves historical speed");
+
+                    // 4e. Supported row W->Key2Mouse-Up: explicit set (12), omitted preserve, and explicit 0 clear.
+                    const bool refsAfterRow0 = queryRefs(rev, refs);
+                    check(refsAfterRow0, "re-query refs after row 0 update");
+                    if (refsAfterRow0) {
+                    check(callMcp(QStringLiteral("qkm_preview_changes"), {
+                            {QStringLiteral("action"), QStringLiteral("mapping.update")},
+                            {QStringLiteral("source_ref"), refs.at(1)},
+                            {QStringLiteral("row_modes"), QJsonObject{{QStringLiteral("key2mouse_x_speed"), 12}}},
+                        }, resp)
+                        && resp.value(QStringLiteral("ok")).toBool()
+                        && callMcp(QStringLiteral("qkm_apply_changes"), {
+                            {QStringLiteral("preview_id"), resp.value(QStringLiteral("result")).toObject().value(QStringLiteral("preview_id")).toString()},
+                        }, applyResp)
+                        && applyResp.value(QStringLiteral("ok")).toBool()
+                        && applyResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("status")) == QStringLiteral("applied")
+                        && QKeyMapper::KeyMappingDataList->at(1).Key2Mouse_XSpeed == 12
+                        && QKeyMapper::KeyMappingDataList->at(1).Key2Mouse_YSpeed == 4,
+                        "MCP preview+apply updates key2mouse_x_speed=12 on supported Key2Mouse row while preserving omitted Y");
+                    }
+
+                    const bool refsAfterSet = queryRefs(rev, refs);
+                    check(refsAfterSet, "re-query refs after row 1 speed set");
+                    if (refsAfterSet) {
+                    check(callMcp(QStringLiteral("qkm_preview_changes"), {
+                            {QStringLiteral("action"), QStringLiteral("mapping.update")},
+                            {QStringLiteral("source_ref"), refs.at(1)},
+                            {QStringLiteral("row_modes"), QJsonObject{{QStringLiteral("disable_fn_key_switch"), true}}},
+                        }, resp)
+                        && resp.value(QStringLiteral("ok")).toBool()
+                        && callMcp(QStringLiteral("qkm_apply_changes"), {
+                            {QStringLiteral("preview_id"), resp.value(QStringLiteral("result")).toObject().value(QStringLiteral("preview_id")).toString()},
+                        }, applyResp)
+                        && applyResp.value(QStringLiteral("ok")).toBool()
+                        && applyResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("status")) == QStringLiteral("applied")
+                        && QKeyMapper::KeyMappingDataList->at(1).DisableFnKeySwitch
+                        && QKeyMapper::KeyMappingDataList->at(1).Key2Mouse_XSpeed == 12
+                        && QKeyMapper::KeyMappingDataList->at(1).Key2Mouse_YSpeed == 4,
+                        "MCP preview+apply on supported row omitting speed fields preserves existing speeds");
+                    }
+
+                    const bool refsBeforeClear = queryRefs(rev, refs);
+                    check(refsBeforeClear, "re-query refs before row 1 explicit 0 clear");
+                    if (refsBeforeClear) {
+                    check(callMcp(QStringLiteral("qkm_preview_changes"), {
+                            {QStringLiteral("action"), QStringLiteral("mapping.update")},
+                            {QStringLiteral("source_ref"), refs.at(1)},
+                            {QStringLiteral("row_modes"), QJsonObject{{QStringLiteral("key2mouse_x_speed"), 0}}},
+                        }, resp)
+                        && resp.value(QStringLiteral("ok")).toBool()
+                        && callMcp(QStringLiteral("qkm_apply_changes"), {
+                            {QStringLiteral("preview_id"), resp.value(QStringLiteral("result")).toObject().value(QStringLiteral("preview_id")).toString()},
+                        }, applyResp)
+                        && applyResp.value(QStringLiteral("ok")).toBool()
+                        && applyResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("status")) == QStringLiteral("applied")
+                        && QKeyMapper::KeyMappingDataList->at(1).Key2Mouse_XSpeed == 0
+                        && QKeyMapper::KeyMappingDataList->at(1).Key2Mouse_YSpeed == 4,
+                        "MCP preview+apply with explicit key2mouse_x_speed=0 restores follow-profile on supported row");
+                    }
+
+                    // 4f. Apply-time guard: if a previewed eligible row becomes ordinary before apply, apply rejects without mutating.
+                    const bool refsBeforeApplyGuard = queryRefs(rev, refs);
+                    check(refsBeforeApplyGuard, "re-query refs before apply-time rejection check");
+                    if (refsBeforeApplyGuard) {
+                    QString stalePreviewId;
+                    check(callMcp(QStringLiteral("qkm_preview_changes"), {
+                            {QStringLiteral("action"), QStringLiteral("mapping.update")},
+                            {QStringLiteral("source_ref"), refs.at(1)},
+                            {QStringLiteral("row_modes"), QJsonObject{{QStringLiteral("key2mouse_x_speed"), 21}}},
+                        }, resp)
+                        && resp.value(QStringLiteral("ok")).toBool(),
+                        "MCP preview succeeds on eligible row before mutation");
+                    stalePreviewId = resp.value(QStringLiteral("result")).toObject().value(QStringLiteral("preview_id")).toString();
+                    (*QKeyMapper::KeyMappingDataList)[1] = mapper->createDefaultKeyMappingData(QStringLiteral("W"), QStringLiteral("B"), false);
+                    mapper->refreshTabsForSourceTabChange(normal);
+                    mapper->clearSaveSettingDirty();
+                    check(callMcp(QStringLiteral("qkm_apply_changes"), {
+                            {QStringLiteral("preview_id"), stalePreviewId},
+                        }, applyResp)
+                        && !applyResp.value(QStringLiteral("ok")).toBool()
+                        && QKeyMapper::KeyMappingDataList->at(1).Key2Mouse_XSpeed == 0
+                        && !mapper->m_SaveSettingDirty,
+                        "MCP apply rejects mutated now-ordinary row without writing speed or dirtying");
+                    }
+                    }
+
+                    socket.disconnectFromServer();
+                }
+            }
+            mapper->clearSaveSettingDirty();
         }
     }
 
@@ -10897,6 +11423,7 @@ int main(int argc, char *argv[])
         QStringLiteral("phase2_sequence_history_preview"),
         QStringLiteral("demo_management_probe"),
 #ifdef QKM_IBINPUT_OUTPUT_PROBE
+        QStringLiteral("burst_stop_epoch_release"),
         QStringLiteral("ibinput_direct_switch_deadlock"),
         QStringLiteral("ibinput_restart_stop_deadlock"),
         QStringLiteral("ibinput_seamless_to_sendinput_leak"),
