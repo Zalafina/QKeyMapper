@@ -1,6 +1,6 @@
 # `qkeymapper-codex-dot-review` 专用交互口令与提示词模板
 
-本文件为 [SKILL.md](../SKILL.md) 配套模板，专门用于 **Gemini（Antigravity）↔ Codex Dot（默认 `GPT-6.3 Astra / max` 子代理）** 的本地提交评审闭环。评审单正文结构（`01`/`02`/`03`/`04` 与 `LATEST.md`）完全沿用 [qkeymapper-codex-review templates.md](../../qkeymapper-codex-review/references/templates.md)。
+本文件为 [SKILL.md](../SKILL.md) 配套模板，专门用于 **Gemini（Antigravity）↔ Codex Dot（默认沿用 Dot 全局自定义指令设定的强模型主子代理）** 的本地提交评审闭环。评审单正文结构（`01`/`02`/`03`/`04` 与 `LATEST.md`）完全沿用 [qkeymapper-codex-review templates.md](../../qkeymapper-codex-review/references/templates.md)。
 
 > **可复制提示词格式规范（双端必守）**：Author（Gemini）与 Reviewer（Codex Dot）提供给用户复制转发给另一端的交互提示词，**必须统一使用 ```` ```text ```` 纯文本代码块包裹**，严禁使用 `>` 引用块，正文内不加多余 Markdown 反引号。
 
@@ -38,12 +38,12 @@
 
 ## 三、模板 A：Codex Dot 新批次第 1 轮首审提示词（Gemini 输出给用户粘贴至 Dot）
 
-生成前将 `<repo_root>` 替换为本机当前仓库真实绝对根目录（如 `F:\work\code\mygit_hub\QKeyMapper`），`<python_cmd>` 优先填 `& out/mcp_bridge/venv/Scripts/python.exe`（若该路径不存在则填 `python`）；仅当 `review_profile=handoff-plan` 时保留“专项清单”行，否则删除该行。
+生成前将 `<repo_root>` 替换为本机当前仓库真实绝对根目录（如 `F:\work\code\mygit_hub\QKeyMapper`），`<python_cmd>` 优先填 `& out/mcp_bridge/venv/Scripts/python.exe`（若该路径不存在则填 `python`）；仅当 `review_profile=handoff-plan` 时保留“专项清单”行，否则删除该行。默认不写入具体模型版本号（完全沿用 Dot 全局自定义指令配置），仅在用户本次显式指定其他模型／档位时补充覆盖说明。
 
 ```text
 这是独立的新任务。请只依据这条消息、附件和本任务中新提供的资料，不引用之前的对话或记忆。
 
-请按你的默认子代理委派规则（主任务使用 GPT-6.3 Astra / max），由主子智能体以 <repo_root> 为工作目录（CWD），对 QKeyMapper 本地提交执行第 1 轮只读评审：
+请按你的全局自定义指令默认委派强模型主子智能体执行（你本人不直接读源码或评审，严禁降级弱模型或自行代做），由主子智能体以 <repo_root> 为工作目录（CWD），对 QKeyMapper 本地提交执行第 1 轮只读评审：
 
 1. 必读协议与入口（均位于 <repo_root> 下）：
    - 评审协议：<repo_root>\.agents\skills\qkeymapper-codex-review\SKILL.md
