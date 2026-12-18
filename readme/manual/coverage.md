@@ -1,8 +1,9 @@
 # 手册功能覆盖表
 
-当前新增范围：v1.3（正式版，2026-12-14，源码基线 `feat/sdl3-gamepad`，`v1.5.0.20261018 + IbInput + MCP + SDL3`）。同步生成正式发布副本（`2,053,994` 字节、`SHA256` 前 8 位 `7EEEC32B`、34 章、286 个唯一锚点、保留全部既有 285 个稳定 ID、57 处内嵌 PNG / 55 唯一、8 处内联 SVG，未推送）。状态只描述文档覆盖，未改原有各功能的产品／硬件验收结论。
+当前新增范围：v1.3（正式版，2026-12-18，源码基线 `master@b3445545`，`v1.5.0.20261018 + IbInput + MCP + SDL3 + 鼠标独立调速`）。同步生成正式发布副本 [QKeyMapper使用手册.html](../QKeyMapper使用手册.html)（`2,135,420` 字节、`SHA256` 前 8 位 `76702884`、34 章、287 个唯一锚点、保留全部既有 286 个稳定 ID、58 处内嵌 PNG / 56 唯一、8 处内联 SVG，与 `out/user_manual/release/QKeyMapper使用手册.html` 逐字节一致，未推送）。状态只描述文档覆盖，未改原有各功能的产品／硬件验收结论。
 
-- **2026-12-14 SDL3 与自定义手柄映射扩展修订**：同步 `#gamepad-boundary`、`#gamepad-first`、`#driver-choose`（含决策树 SVG）、`#motion`、`#faq-devices`、`#keys-gamepad` 为 SDL3 口径，新增 `#gamepad-custom-db` 说明内置 `SDL_GameControllerDB` Windows 补缺库与程序目录 `gamepad\gamecontrollerdb.txt` 外部自定义映射（含三层优先级、UTF-8 BOM/CRLF 兼容、4 MiB 上限与升级备份提醒）；`build.py` 全部结构/锚点/内链/资源校验通过，与 `out/user_manual/release/QKeyMapper使用手册.html` 逐字节一致（未执行 Playwright 无头浏览器检查）。
+- **2026-12-18 独立鼠标移动速度覆盖与动态调速修订**：在 `mouse` 章新增主教程 `#mouse-speed-override`（单行独立速度覆盖 `跟随配置`/`1～99`、多行同向按住与摇杆分别设速、旧配置与 `KMC1` 兼容；`Key2Mouse-Speed[5]/[8,4]/[X=8,Y=4]/[X=8]/[Y=4]` 录入与合法语法、三层按轴独立回退优先级、锁定／禁连发与 `↓`/`↑`/`⇧`/`↕`/`⇳` 跨行释放边界、`SendMessage` 排除与 IbInput 兼容边界），同步更新 `#mouse-keyboard`、`#item-other-options`、`#mapping-advanced`、`#gamepad-stick-mouse`、`#ibinput-rules`、`#keys-special`、`#format-mouse`；适配 `manual_probe.h` 优先定位至 `2560×1440 / DPR=1.0` 显示器并在非提权私有桌面虚拟副屏捕获审阅 4 张 `836×549` 100% 原像素中文深色 PNG（新增 `mouse-speed-override.png`，更新 `editor.png`、`burst.png`、`ibinput-item.png`）；Chrome `159.0.8154.60` 与 Edge `159.0.4402.70` 经 `out/tools/playwright/node_modules/playwright-core` 离线检查 10 处受改节、深浅主题、390px 窄屏、7 组新检索词落点、灯箱放大／Esc、返回按钮与行内复制替身均通过（页面错误与外部请求 0），代表渲染图已自主审阅。
+- **2026-12-14 SDL3 与自定义手柄映射扩展修订**：同步 `#gamepad-boundary`、`#gamepad-first`、`#driver-choose`（含决策树 SVG）、`#motion`、`#faq-devices`、`#keys-gamepad` 为 SDL3 口径，新增 `#gamepad-custom-db` 说明内置 `SDL_GameControllerDB` Windows 补缺库与程序目录 `gamepad\gamecontrollerdb.txt` 外部自定义映射（含三层优先级、UTF-8 BOM/CRLF 兼容、4 MiB 上限与升级备份提醒）；`build.py` 全部结构/锚点/内链/资源校验通过，与 `out/user_manual/release/QKeyMapper使用手册.html` 逐字节一致（当时未执行 Playwright 无头浏览器检查）。
 - **2026-12-10 Phase 5B（UI 截图更新，本次发布）**：于非提权私有桌面重拍并逐张审阅 12 张新主图标／最新布局原像素 PNG（`overview.png`、`hotkeys.png`、`stage2-auto.png`、`ibinput-entry.png`、`editor.png`、`burst.png`、`ibinput-item.png`、`stage3-sequence.png`、`stage3-macro.png`、`stage4-mapping-advanced.png`、`stage4-general-advanced.png`、`stage4-tray.png`），其中 `hotkeys`/`stage2-auto`/`ibinput-entry` 为 557×227 原像素紧裁剪。其余次要旧截图沿用并在 `#sample-limits` 注明。
 - **2026-12-10 Phase 5A（`151098b4`，内联 SVG 概念图）**：为 `#drivers`、`#troubleshooting`、`#item-settings`、`#profiles`、`#mouse`、`#regex` 新增 6 张双主题自适应离线 SVG 概念图。
 - **2026-12-10 Phase 4（`3eafec01`，结构编排、场景配方与检索增强）**：新增 `#learning-paths` 与独立 `#recipes`（8 条配方）、独立拆出 `usage-notice-page` 与 `disclaimer-page`、34 章 DOM 与侧栏严格对齐（`drivers` 移至 `virtual-gamepad` 前）、`#mcp` 6 配置块改 `.tabs`（JSON／TOML 解析校验通过）并折叠提示词 3～8、补齐 70 张未包裹表格 `.table-wrap`、203 处 `data-copy` 并去除 `A~Z` 复制按钮、补齐 62/62 口语中文同义词与语气／术语统一。
@@ -99,7 +100,7 @@
 
 | 实际界面／来源 | 内容归属 | 当前覆盖 |
 |---|---|---|
-| QItemSetupDialog／qitemsetupdialog.ui | 映射项设定 | 样章；键名更新、保存语义、连发、锁定、时机与其他选项速查 |
+| QItemSetupDialog／qitemsetupdialog.ui | 映射项设定 | 键名更新、保存语义、连发、锁定、时机、单行独立鼠标移动速度覆盖与其他选项速查（含 4 张最新 100% 原像素配图） |
 | QKeyRecord／qkeyrecord.ui | 连续按键录制 | 阶段3：F11／F12、合并动作／忽略时长、自动复制、粘贴与上层更新；图示等待状态，未进行硬件录制 |
 | QMappingSequenceEdit／qmappingsequenceedit.ui | 序列编辑、undo/redo、循环与保持 | 阶段3：步骤与备注、插入／排序／删除／撤销恢复、回填与保存边界、Repeat／OnlyOnce／控制命令 |
 | QMacroListDialog／qmacrolistdialog.ui | 普通宏／通用宏、分类及管理 | 阶段3：实际添加图、调用、作用范围、同名更新／确认、管理与备份依赖 |

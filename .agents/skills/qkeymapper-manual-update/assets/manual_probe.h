@@ -258,10 +258,15 @@ class Controller final:public QObject {
             if(tabs)tabs->setCurrentIndex(c["index"].toInt());else error="Missing settings tabs";
         } else if(action=="editor") {
             auto *t=QKeyMapper::s_KeyMappingTabInfoList.at(QKeyMapper::s_KeyMappingTabWidgetCurrentIndex).KeyMappingDataTable;
-            if(t->rowCount()==0){record(id,"No mapping item to edit");return;}
-            t->selectionModel()->select(QItemSelection(t->model()->index(0,0),t->model()->index(0,t->columnCount()-1)),QItemSelectionModel::ClearAndSelect|QItemSelectionModel::Rows);
-            t->setCurrentCell(0,0,QItemSelectionModel::NoUpdate);
+            const int row=c.contains("row")?c["row"].toInt():0;
+            if(row<0 || row>=t->rowCount()){record(id,"No mapping item to edit");return;}
+            t->selectionModel()->select(QItemSelection(t->model()->index(row,0),t->model()->index(row,t->columnCount()-1)),QItemSelectionModel::ClearAndSelect|QItemSelectionModel::Rows);
+            t->setCurrentCell(row,0,QItemSelectionModel::NoUpdate);
             if(!QMetaObject::invokeMethod(main,"openCurrentMappingItemSetupDialog",Qt::DirectConnection))error="Editor opener unavailable";
+            else if(auto *e=QItemSetupDialog::getInstance()) {
+                const QPoint origin=preferredCaptureOrigin();
+                if(e->screen() && qAbs(e->devicePixelRatioF()-1.0)>0.01) e->move(origin+QPoint(240,140));
+            }
         } else if(action=="hide-editor")QItemSetupDialog::getInstance()->hide();
         else if(action=="menu") {auto *button=main->findChild<QToolButton *>("keymapButton");if(button && button->menu())button->menu()->popup(button->mapToGlobal(QPoint(0,0)));}
         else if(action=="mcp-open-enabled") {
@@ -410,9 +415,22 @@ class Controller final:public QObject {
         busy=true;QTimer::singleShot(250,this,[this,id,error]{applyNeutralMcpPaths();record(id,error);busy=false;});
     }
 public:
+    static QPoint preferredCaptureOrigin() {
+        QScreen *fallbackDpr1=nullptr;
+        for(QScreen *s:QGuiApplication::screens()) {
+            if(!s)continue;
+            const bool dpr1=qAbs(s->devicePixelRatio()-1.0)<0.01;
+            const QRect g=s->geometry();
+            if(dpr1 && g.width()==2560 && g.height()==1440) return g.topLeft();
+            if(dpr1 && !fallbackDpr1) fallbackDpr1=s;
+        }
+        if(fallbackDpr1) return fallbackDpr1->geometry().topLeft();
+        return QGuiApplication::primaryScreen()?QGuiApplication::primaryScreen()->geometry().topLeft():QPoint(0,0);
+    }
     explicit Controller(QKeyMapper *w):QObject(w),main(w) {
-        main->move(180,100);
-        demo.setWindowTitle(QString::fromUtf8("星际练习场（演示）"));demo.setWindowIcon(main->windowIcon());demo.resize(440,180);demo.move(1420,160);
+        const QPoint origin=preferredCaptureOrigin();
+        main->move(origin+QPoint(180,100));
+        demo.setWindowTitle(QString::fromUtf8("星际练习场（演示）"));demo.setWindowIcon(main->windowIcon());demo.resize(440,180);demo.move(origin+QPoint(1420,160));
         auto *label=new QLabel(QString::fromUtf8("受控演示窗口：仅用于读取窗口信息，不运行游戏。"),&demo);label->setGeometry(18,35,410,70);label->setWordWrap(true);demo.show();
         connect(&timer,&QTimer::timeout,this,[this]{command();});timer.start(40);
         QTimer::singleShot(1400,this,[this]{record("ready");});

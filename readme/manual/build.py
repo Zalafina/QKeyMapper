@@ -9,8 +9,8 @@ import struct
 ROOT = Path(__file__).resolve().parent
 MANUAL_VERSION = '1.3'
 MANUAL_STATUS = '正式版'
-SOFTWARE_BASELINE = 'v1.5.0.20261018 + IbInput + MCP + SDL3'
-REVIEW_DATE = '2026-12-14'
+SOFTWARE_BASELINE = 'v1.5.0.20261018 + IbInput + MCP + SDL3 + 鼠标独立调速'
+REVIEW_DATE = '2026-12-18'
 PNG_SIG = b'\x89PNG\r\n\x1a\n'
 
 
