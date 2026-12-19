@@ -2165,6 +2165,26 @@ Update</source>
         <source>Follow Profile uses Mapping Advanced Setting (current: X=%1, Y=%2)</source>
         <translation>「設定に従う」はマッピング詳細設定のマウス移動速度を使用します（現在：水平=%1、垂直=%2）</translation>
     </message>
+    <message>
+        <location filename="../qitemsetupdialog.cpp" line="4325"/>
+        <source>Follow Profile uses Virtual Gamepad setting (current: X=%1, Y=%2); 0 ignores mouse movement on that axis</source>
+        <translation>設定に従う場合は仮想ゲームパッド設定を使用します（現在：X=%1、Y=%2）；0 はその軸のマウス移動に反応しません</translation>
+    </message>
+    <message>
+        <location filename="../qitemsetupdialog.cpp" line="4329"/>
+        <source>Virtual Stick Sens</source>
+        <translation>仮想スティック感度</translation>
+    </message>
+    <message>
+        <location filename="../qitemsetupdialog.cpp" line="4330"/>
+        <source>X Sens</source>
+        <translation>X軸感度</translation>
+    </message>
+    <message>
+        <location filename="../qitemsetupdialog.cpp" line="4331"/>
+        <source>Y Sens</source>
+        <translation>Y軸感度</translation>
+    </message>
 </context>
 <context>
     <name>QKeyMapper</name>
@@ -4120,6 +4140,11 @@ Right click the MappingKeyList to copy it to the clipboard.</source>
         <translation>Key2Mouse-Speed のパラメータを &quot;5&quot;、&quot;8,4&quot; または &quot;X=8,Y=4&quot; 形式で入力してください（範囲 1~99）。</translation>
     </message>
     <message>
+        <location filename="../qkeymapper.cpp" line="52573"/>
+        <source>Please input the Mouse2vJoy-Speed parameters in the format &quot;300&quot;, &quot;400,200&quot;, or &quot;X=400,Y=200&quot;, value range 0~50000.</source>
+        <translation>Mouse2vJoy-Speed のパラメータは &quot;300&quot;、&quot;400,200&quot;、または &quot;X=400,Y=200&quot; の形式で入力してください（値の範囲 0～50000）。</translation>
+    </message>
+    <message>
         <location filename="../qkeymapper.cpp" line="40588"/>
         <location filename="../qkeymapper.cpp" line="40668"/>
         <location filename="../qkeymapper.cpp" line="40758"/>
@@ -4600,6 +4625,13 @@ Valid range is -255~255, and format like [X=-60,Y=100] or [RX=6,RY=10].</source>
 Valid range is 1~99, and format like [5], [8,4], or [X=8,Y=4].</source>
         <translation>無効な Key2Mouse-Speed パラメータ &quot;%1&quot;。
 有効範囲は 1~99、形式は [5]、[8,4] または [X=8,Y=4] です。</translation>
+    </message>
+    <message>
+        <location filename="../qkeymapper.cpp" line="8933"/>
+        <source>Invalid Mouse2vJoy-Speed spec &quot;%1&quot;.
+Valid range is 0~50000, and format like [300], [400,200], or [X=400,Y=200].</source>
+        <translation>無効な Mouse2vJoy-Speed パラメータ &quot;%1&quot;。
+有効範囲は 0～50000、形式は [300]、[400,200]、または [X=400,Y=200] です。</translation>
     </message>
     <message>
         <location filename="../qkeymapper.cpp" line="8536"/>

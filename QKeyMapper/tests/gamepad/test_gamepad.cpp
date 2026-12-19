@@ -4415,6 +4415,590 @@ void testKey2MouseReviewFixesMso02AndMso03()
     QkmNativeOutputProbe::reset();
 }
 
+#ifdef VIGEM_CLIENT_SUPPORT
+void testMouse2vJoySingleRowRoutingAndCompute()
+{
+    std::printf("Running testMouse2vJoySingleRowRoutingAndCompute...\n");
+    using namespace QKeyMapperConstants;
+
+    const auto makeM2vRow = [](const QString &ori, const QString &map, int xSens = MOUSE2VJOY_SENSITIVITY_INHERIT,
+                               int ySens = MOUSE2VJOY_SENSITIVITY_INHERIT, bool disabled = false) {
+        MAP_KEYDATA row;
+        row.Original_Key = ori;
+        row.Mapping_Keys = QStringList{map};
+        row.Pure_MappingKeys = splitMappingKeyString(map, SPLIT_WITH_PLUSANDNEXT, true);
+        row.MappingKeys_KeyUp = row.Mapping_Keys;
+        row.Pure_MappingKeys_KeyUp = row.Pure_MappingKeys;
+        row.Mouse2vJoy_XSensitivity = xSens;
+        row.Mouse2vJoy_YSensitivity = ySens;
+        row.Disabled = disabled;
+        return row;
+    };
+
+    // 1. Key parsing & strict mutual exclusion with Key2Mouse/Joy2Mouse eligibility.
+    bool isLeft = false;
+    int mouseIdx = -99;
+    CHECK(QKeyMapper_Worker::parseMouse2vJoyOriginalKey(QStringLiteral("vJoy-Mouse2LS"), &isLeft, &mouseIdx)
+        && isLeft && mouseIdx == INITIAL_MOUSE_INDEX);
+    CHECK(QKeyMapper_Worker::parseMouse2vJoyOriginalKey(QStringLiteral("vJoy-Mouse2RS@3"), &isLeft, &mouseIdx)
+        && !isLeft && mouseIdx == 3);
+    CHECK(!QKeyMapper_Worker::parseMouse2vJoyOriginalKey(QStringLiteral("vJoy-Mouse2RS@10")));
+    CHECK(!QKeyMapper_Worker::parseMouse2vJoyOriginalKey(QStringLiteral("Joy-LS2Mouse")));
+
+    MAP_KEYDATA lsRow = makeM2vRow(QStringLiteral("vJoy-Mouse2LS"), QStringLiteral("vJoy-Mouse2LS@0"), 150, -1);
+    MAP_KEYDATA rsRow = makeM2vRow(QStringLiteral("vJoy-Mouse2RS"), QStringLiteral("vJoy-Mouse2RS@2"), 500, 400);
+    MAP_KEYDATA k2mRow = makeM2vRow(QStringLiteral("W"), QString::fromLatin1(KEY2MOUSE_UP_STR));
+    CHECK(QKeyMapper_Worker::rowSupportsMouse2vJoySensitivityOverride(lsRow));
+    CHECK(!QKeyMapper_Worker::rowSupportsMouseMoveSpeedOverride(lsRow));
+    CHECK(!QKeyMapper_Worker::rowSupportsMouse2vJoySensitivityOverride(k2mRow));
+    CHECK(QKeyMapper_Worker::rowSupportsMouseMoveSpeedOverride(k2mRow));
+
+    // 2. Shared pure table builder & routing: preserve single gamepad_index per mouse while splitting L/R sensitivities.
+    {
+        MAP_KEYDATA disabledFirst = makeM2vRow(QStringLiteral("vJoy-Mouse2LS"), QStringLiteral("vJoy-Mouse2LS@1"), 999, 999, true);
+        MAP_KEYDATA dupLsSecond = makeM2vRow(QStringLiteral("vJoy-Mouse2LS"), QStringLiteral("vJoy-Mouse2LS@3"), 888, 888, false);
+        MAP_KEYDATA mouse0Ls = makeM2vRow(QStringLiteral("vJoy-Mouse2LS@0"), QStringLiteral("vJoy-Mouse2LS@1"), 250, 200);
+        const QList<MAP_KEYDATA> rows{disabledFirst, lsRow, rsRow, dupLsSecond, mouse0Ls};
+        const QHash<int, QKeyMapper_Worker::Mouse2vJoyData> stateMap = QKeyMapper_Worker::buildMouse2vJoyEnableStateMapFromList(rows);
+        CHECK(stateMap.contains(INITIAL_MOUSE_INDEX) && stateMap.contains(0));
+
+        // Wildcard entry: LS target @0 + RS target @2 -> first non-zero target (@2) wins and is shared by both sticks,
+        // while L/R sensitivities remain independent and first active row wins (disabled row skipped, dup ignored).
+        int resolvedIdx = 99;
+        QKeyMapper_Worker::Mouse2vJoyData resolved{};
+        CHECK(QKeyMapper_Worker::resolveMouse2vJoyTargetForMove(stateMap, 0, resolvedIdx, resolved));
+        CHECK(resolvedIdx == INITIAL_MOUSE_INDEX);
+        CHECK(resolved.gamepad_index == 2);
+        CHECK(resolved.states == QKeyMapper_Worker::MOUSE2VJOY_BOTH);
+        CHECK(resolved.leftSensitivity.xSensitivity == 150 && resolved.leftSensitivity.ySensitivity == -1);
+        CHECK(resolved.rightSensitivity.xSensitivity == 500 && resolved.rightSensitivity.ySensitivity == 400);
+
+        // Actual report update for target gamepad 2 in Direct Mode: L=(150, profile 300), R=(500, 400).
+        QList<ViGEm_ReportData> reports(3);
+        Mouse2vJoyMoveConfigSnapshot cfg;
+        cfg.profileXSensitivity = 300;
+        cfg.profileYSensitivity = 300;
+        cfg.directMode = true;
+        CHECK(QKeyMapper_Worker::computeMouse2vJoyReportUpdate(10, 5, resolved, cfg, {}, reports[resolved.gamepad_index]));
+        CHECK(reports[2].xusb_report.sThumbLX == 1500 && reports[2].xusb_report.sThumbLY == -1500);
+        CHECK(reports[2].xusb_report.sThumbRX == 5000 && reports[2].xusb_report.sThumbRY == -2000);
+        CHECK(reports[0].xusb_report.sThumbLX == 0 && reports[1].xusb_report.sThumbLX == 0);
+
+        // Specific mouse-only routing (@0 and @1 without wildcard).
+        MAP_KEYDATA m1Rs = makeM2vRow(QStringLiteral("vJoy-Mouse2RS@1"), QStringLiteral("vJoy-Mouse2RS@0"), 700, 600);
+        const auto specificMap = QKeyMapper_Worker::buildMouse2vJoyEnableStateMapFromList({mouse0Ls, m1Rs});
+        CHECK(QKeyMapper_Worker::resolveMouse2vJoyTargetForMove(specificMap, 0, resolvedIdx, resolved)
+            && resolvedIdx == 0 && resolved.gamepad_index == 1 && resolved.leftSensitivity.xSensitivity == 250);
+        CHECK(QKeyMapper_Worker::resolveMouse2vJoyTargetForMove(specificMap, 1, resolvedIdx, resolved)
+            && resolvedIdx == 1 && resolved.gamepad_index == 0 && resolved.rightSensitivity.xSensitivity == 700);
+        CHECK(!QKeyMapper_Worker::resolveMouse2vJoyTargetForMove(specificMap, 2, resolvedIdx, resolved));
+    }
+
+    // 3. Independent L/R compute in Non-Direct & Direct Modes, non-zero initial offset, 0-axis behavior, radius clamp, and 50000 overflow guard.
+    {
+        QKeyMapper_Worker::Mouse2vJoyData dualEntry;
+        dualEntry.states = QKeyMapper_Worker::MOUSE2VJOY_BOTH;
+        dualEntry.leftSensitivity = {100, 200};
+        dualEntry.rightSensitivity = {4000, 8000};
+
+        // Non-Direct Mode: Left and Right compute independently (no longer sharing leftX/leftY).
+        ViGEm_ReportData nonDirectReport;
+        Mouse2vJoyMoveConfigSnapshot nonDirectCfg;
+        nonDirectCfg.profileXSensitivity = 300;
+        nonDirectCfg.profileYSensitivity = 300;
+        nonDirectCfg.directMode = false;
+        CHECK(QKeyMapper_Worker::computeMouse2vJoyReportUpdate(20, 10, dualEntry, nonDirectCfg, {}, nonDirectReport));
+        CHECK(nonDirectReport.xusb_report.sThumbLX > 0 && nonDirectReport.xusb_report.sThumbRX > nonDirectReport.xusb_report.sThumbLX);
+        CHECK(nonDirectReport.xusb_report.sThumbLY < 0 && nonDirectReport.xusb_report.sThumbRY < nonDirectReport.xusb_report.sThumbLY);
+
+        // Non-zero initial offset + single-axis 0:
+        // (a) Non-Direct Mode sets the 0-sensitivity axis to 0 while other axis moves.
+        ViGEm_ReportData nonDirectZeroAxis;
+        nonDirectZeroAxis.xusb_report.sThumbLX = 10000;
+        nonDirectZeroAxis.xusb_report.sThumbLY = 12000;
+        QKeyMapper_Worker::Mouse2vJoyData zeroYEntry;
+        zeroYEntry.states = QKeyMapper_Worker::MOUSE2VJOY_LEFT;
+        zeroYEntry.leftSensitivity = {4000, 0};
+        CHECK(QKeyMapper_Worker::computeMouse2vJoyReportUpdate(20, 20, zeroYEntry, nonDirectCfg, {}, nonDirectZeroAxis));
+        CHECK(nonDirectZeroAxis.xusb_report.sThumbLX > 0 && nonDirectZeroAxis.xusb_report.sThumbLY == 0);
+
+        // (b) Direct Mode with non-zero initial offset + Y=0 + radius clamp: Y does not accumulate delta_y,
+        // but radius clamping still scales (X, Y) together if vector exceeds radius limit!
+        ViGEm_ReportData directZeroAxis;
+        directZeroAxis.xusb_report.sThumbLX = 20000;
+        directZeroAxis.xusb_report.sThumbLY = 20000;
+        Mouse2vJoyMoveConfigSnapshot directCfg;
+        directCfg.directMode = true;
+        CHECK(QKeyMapper_Worker::computeMouse2vJoyReportUpdate(10, 50, zeroYEntry, directCfg, {}, directZeroAxis));
+        // Unclamped would be X=min(32767, 20000+40000)=32767, Y=20000 (unchanged by delta_y);
+        // circular radius clamp scales (32767, 20000) radially -> Y remains positive and < 20000, X > Y!
+        CHECK(directZeroAxis.xusb_report.sThumbLX > directZeroAxis.xusb_report.sThumbLY);
+        CHECK(directZeroAxis.xusb_report.sThumbLY > 0 && directZeroAxis.xusb_report.sThumbLY < 20000);
+
+        // (c) Left stick (0,0) + Right stick (300,300) with non-zero initial Left & Keyboard input source:
+        // Left thumb and ls_input_source MUST remain untouched while Right updates normally.
+        ViGEm_ReportData partialZeroReport;
+        partialZeroReport.xusb_report.sThumbLX = 8000;
+        partialZeroReport.xusb_report.sThumbLY = -6000;
+        QKEYMAPPER_ATOMIC_STORE_RELAXED(partialZeroReport.ls_input_source, static_cast<int>(VJoyStickInputSource::Keyboard));
+        QKeyMapper_Worker::Mouse2vJoyData leftZeroRightActive;
+        leftZeroRightActive.states = QKeyMapper_Worker::MOUSE2VJOY_BOTH;
+        leftZeroRightActive.leftSensitivity = {0, 0};
+        leftZeroRightActive.rightSensitivity = {300, 300};
+        CHECK(QKeyMapper_Worker::computeMouse2vJoyReportUpdate(10, -5, leftZeroRightActive, directCfg, {}, partialZeroReport));
+        CHECK(partialZeroReport.xusb_report.sThumbLX == 8000 && partialZeroReport.xusb_report.sThumbLY == -6000);
+        CHECK(QKEYMAPPER_ATOMIC_LOAD_RELAXED(partialZeroReport.ls_input_source) == static_cast<int>(VJoyStickInputSource::Keyboard));
+        CHECK(partialZeroReport.xusb_report.sThumbRX == 3000 && partialZeroReport.xusb_report.sThumbRY == 1500);
+        CHECK(QKEYMAPPER_ATOMIC_LOAD_RELAXED(partialZeroReport.rs_input_source) == static_cast<int>(VJoyStickInputSource::Mouse));
+
+        // (d) Both sticks (0,0) -> returns false, touches nothing.
+        QKeyMapper_Worker::Mouse2vJoyData bothZero;
+        bothZero.states = QKeyMapper_Worker::MOUSE2VJOY_BOTH;
+        bothZero.leftSensitivity = {0, 0};
+        bothZero.rightSensitivity = {0, 0};
+        CHECK(!QKeyMapper_Worker::computeMouse2vJoyReportUpdate(10, 10, bothZero, directCfg, {}, partialZeroReport));
+        CHECK(partialZeroReport.xusb_report.sThumbRX == 3000 && partialZeroReport.xusb_report.sThumbRY == 1500);
+
+        // (e) Inversion + extreme 50000 sensitivity * huge delta (100000): qint64 prevents 32-bit signed overflow.
+        ViGEm_ReportData extremeReport;
+        QKeyMapper_Worker::Mouse2vJoyData maxSensEntry;
+        maxSensEntry.states = QKeyMapper_Worker::MOUSE2VJOY_RIGHT;
+        maxSensEntry.rightSensitivity = {VIRTUAL_JOYSTICK_SENSITIVITY_MAX, VIRTUAL_JOYSTICK_SENSITIVITY_MAX};
+        Mouse2vJoyMoveConfigSnapshot invertCfg;
+        invertCfg.directMode = true;
+        invertCfg.invertX = true;
+        invertCfg.invertY = true;
+        CHECK(QKeyMapper_Worker::computeMouse2vJoyReportUpdate(100000, -100000, maxSensEntry, invertCfg, {}, extremeReport));
+        // invertX flips +100000 -> -100000 => negative X; invertY flips -100000 -> +100000 => -delta_y negative Y.
+        CHECK(extremeReport.xusb_report.sThumbRX < -20000 && extremeReport.xusb_report.sThumbRY < -20000);
+    }
+}
+
+void testMouse2vJoyDynamicSpeedAndAdsCombo()
+{
+    std::printf("Running testMouse2vJoyDynamicSpeedAndAdsCombo...\n");
+    using namespace QKeyMapperConstants;
+
+    // 1. Parser valid & invalid matrix (0..50000).
+    {
+        Mouse2vJoySpeedSpec spec{};
+        CHECK(QKeyMapper_Worker::parseMouse2vJoySpeedSpec(QStringLiteral("Mouse2vJoy-Speed[0]"), &spec)
+            && spec.xSensitivity == 0 && spec.ySensitivity == 0 && spec.canonicalKey == QStringLiteral("X=0,Y=0"));
+        CHECK(QKeyMapper_Worker::parseMouse2vJoySpeedSpec(QStringLiteral("Mouse2vJoy-Speed[300]"), &spec)
+            && spec.xSensitivity == 300 && spec.ySensitivity == 300 && spec.canonicalKey == QStringLiteral("X=300,Y=300"));
+        CHECK(QKeyMapper_Worker::parseMouse2vJoySpeedSpec(QStringLiteral("Mouse2vJoy-Speed[50000]"), &spec)
+            && spec.xSensitivity == 50000 && spec.ySensitivity == 50000);
+        CHECK(QKeyMapper_Worker::parseMouse2vJoySpeedSpec(QStringLiteral("Mouse2vJoy-Speed[400,200]"), &spec)
+            && spec.xSensitivity == 400 && spec.ySensitivity == 200 && spec.canonicalKey == QStringLiteral("X=400,Y=200"));
+        CHECK(QKeyMapper_Worker::parseMouse2vJoySpeedSpec(QStringLiteral("Mouse2vJoy-Speed[y=0, x=150]"), &spec)
+            && spec.xSensitivity == 150 && spec.ySensitivity == 0 && spec.canonicalKey == QStringLiteral("X=150,Y=0"));
+        CHECK(QKeyMapper_Worker::parseMouse2vJoySpeedSpec(QStringLiteral("Mouse2vJoy-Speed[X=200]"), &spec)
+            && spec.xSensitivity == 200 && spec.ySensitivity == MOUSE2VJOY_SENSITIVITY_INHERIT && spec.canonicalKey == QStringLiteral("X=200"));
+        CHECK(QKeyMapper_Worker::parseMouse2vJoySpeedSpec(QStringLiteral("Mouse2vJoy-Speed[Y=0]"), &spec)
+            && spec.xSensitivity == MOUSE2VJOY_SENSITIVITY_INHERIT && spec.ySensitivity == 0 && spec.canonicalKey == QStringLiteral("Y=0"));
+
+        const QStringList invalidSpecs{
+            QStringLiteral("Mouse2vJoy-Speed"),
+            QStringLiteral("Mouse2vJoy-Speed[]"),
+            QStringLiteral("Mouse2vJoy-Speed[00]"),
+            QStringLiteral("Mouse2vJoy-Speed[05]"),
+            QStringLiteral("Mouse2vJoy-Speed[-1]"),
+            QStringLiteral("Mouse2vJoy-Speed[50001]"),
+            QStringLiteral("Mouse2vJoy-Speed[50%]"),
+            QStringLiteral("Mouse2vJoy-Speed[X=100,X=200]"),
+            QStringLiteral("Mouse2vJoy-Speed[Z=100]"),
+            QStringLiteral("Mouse2vJoy-Speed[100,200,300]"),
+            QStringLiteral("Mouse2vJoy-Speed[100,Y=200]"),
+            QStringLiteral("Mouse2vJoy-Speed[100,]"),
+        };
+        for (const QString &bad : invalidSpecs) {
+            CHECK(!QKeyMapper_Worker::parseMouse2vJoySpeedSpec(bad, &spec));
+        }
+
+        // Shared splitMappingKeyString pure-key preservation (Codex #4): must NOT strip [300] as pushlevel!
+        const QStringList pureSplit = splitMappingKeyString(
+            QStringLiteral("↓Mouse2vJoy-Speed[300]⏱400+Mouse-R"), SPLIT_WITH_PLUSANDNEXT, true);
+        CHECK(pureSplit.contains(QStringLiteral("Mouse2vJoy-Speed[300]")));
+        CHECK(pureSplit.contains(QStringLiteral("Mouse-R")));
+    }
+
+    // 2. Real sendInputKeys dispatch: FPS ADS combo "vJoy-Key11(LT)+Mouse2vJoy-Speed[120]", 3-layer fallback,
+    //    prefixes (↓ / ↑ / ⇧ / ↕ / ⇳ / ⇵ / ！), sequence interruption isolation, and clearCustomKeyFlags reset.
+    QKeyMapper_Worker *worker = QKeyMapper_Worker::getInstance();
+    QList<MAP_KEYDATA> *prevList = QKeyMapper::KeyMappingDataList;
+    const int prevHookState = QKeyMapper_Worker::s_AtomicHookProcState.loadAcquire();
+    const auto prevCfg = worker->gamepadRuntimeConfigSnapshot();
+    const auto prevEnableMap = QKeyMapper_Worker::s_Mouse2vJoy_EnableStateMap;
+
+    QList<ViGEm_ReportData> offlineReports(1);
+    QKeyMapper_Worker::setMouse2vJoyOfflineTestReports(&offlineReports);
+    auto restoreGuard = qScopeGuard([&]() {
+        QKeyMapper_Worker::setMouse2vJoyOfflineTestReports(Q_NULLPTR);
+        SendInputTask::clearSendInputTaskControllerMap();
+        QKeyMapper_Worker::clearPressedVirtualKeysList();
+        QKeyMapper_Worker::advanceKey2MouseSessionEpoch(true);
+        QKeyMapper_Worker::s_Mouse2vJoy_EnableStateMap = prevEnableMap;
+        QKeyMapper_Worker::s_AtomicHookProcState.storeRelease(prevHookState);
+        QKeyMapper::KeyMappingDataList = prevList;
+        worker->updateGamepadRuntimeConfig(prevCfg);
+        worker->stopMouse2vJoyResetTimerMap();
+    });
+
+    auto cfg = prevCfg;
+    cfg.mouse2vJoyXSensitivity = 300;
+    cfg.mouse2vJoyYSensitivity = 300;
+    cfg.mouse2vJoyDirectMode = true;
+    cfg.mouse2vJoyInvertX = false;
+    cfg.mouse2vJoyInvertY = false;
+    cfg.mouse2vJoyRecenterTimeoutMs = 0;
+    worker->updateGamepadRuntimeConfig(cfg);
+
+    const auto makeRow = [](const QString &ori, const QString &map) {
+        MAP_KEYDATA r;
+        r.Original_Key = ori;
+        r.Mapping_Keys = splitMappingKeyString(map, SPLIT_WITH_NEXT);
+        r.Pure_MappingKeys = splitMappingKeyString(map, SPLIT_WITH_PLUSANDNEXT, true);
+        r.MappingKeys_KeyUp = r.Mapping_Keys;
+        r.Pure_MappingKeys_KeyUp = r.Pure_MappingKeys;
+        return r;
+    };
+
+    MAP_KEYDATA rsHipfire = makeRow(QStringLiteral("vJoy-Mouse2RS"), QStringLiteral("vJoy-Mouse2RS@0"));
+    rsHipfire.Mouse2vJoy_XSensitivity = 500;
+    rsHipfire.Mouse2vJoy_YSensitivity = 400;
+
+    QList<MAP_KEYDATA> rows{
+        rsHipfire,                                                                   // row 0: RS hipfire (500, 400)
+        makeRow(QStringLiteral("Mouse-R"), QStringLiteral("vJoy-Key11(LT)+Mouse2vJoy-Speed[120]")),  // row 1: FPS ADS combo
+        makeRow(QStringLiteral("F1"), QStringLiteral("Mouse2vJoy-Speed[100]")),      // row 2: Lock/hold 100
+        makeRow(QStringLiteral("F2"), QStringLiteral("Mouse2vJoy-Speed[Y=0]")),      // row 3: single-axis Y=0
+        makeRow(QStringLiteral("F3"), QStringLiteral("↓Mouse2vJoy-Speed[200]")),     // row 4: persistent DOWN
+        makeRow(QStringLiteral("F4"), QStringLiteral("↑Mouse2vJoy-Speed[200]")),     // row 5: cross-row UP (persistent only)
+        makeRow(QStringLiteral("F5"), QStringLiteral("↑Mouse2vJoy-Speed[100]")),     // row 6: cross-row UP vs physical hold
+        makeRow(QStringLiteral("F6"), QStringLiteral("↕Mouse2vJoy-Speed[250]")),     // row 7: toggle
+        makeRow(QStringLiteral("F7"), QStringLiteral("！Mouse2vJoy-Speed[999]")),    // row 8: full-width exclusion prefix
+        makeRow(QStringLiteral("F8"), QStringLiteral("Mouse2vJoy-Speed[300]")),      // row 9: locked 300
+        makeRow(QStringLiteral("Q"), QStringLiteral("↓Mouse2vJoy-Speed[300]⏱400+Mouse-R")), // row 10: interruptible seq
+    };
+    QKeyMapper::KeyMappingDataList = &rows;
+    QKeyMapper_Worker::s_Mouse2vJoy_EnableStateMap = QKeyMapper_Worker::buildMouse2vJoyEnableStateMapFromList(rows);
+    const quint64 ep = QKeyMapper_Worker::advanceKey2MouseSessionEpoch(true);
+    QKeyMapper_Worker::publishMouse2vJoySessionState(true, false);
+    QKeyMapper_Worker::s_AtomicHookProcState.storeRelease(HOOKPROC_STATE_STARTED);
+
+    const auto probeRightStick = [&](int dx, int dy) -> QPoint {
+        offlineReports[0] = ViGEm_ReportData{};
+        worker->onMouseMove(dx, dy, INITIAL_MOUSE_INDEX, ep);
+        return QPoint(offlineReports[0].xusb_report.sThumbRX, offlineReports[0].xusb_report.sThumbRY);
+    };
+
+    const SendInputTaskController baseCtrl = SendInputTask::s_GlobalSendInputTaskController;
+
+    // 2a. FPS ADS combo ("vJoy-Key11(LT)+Mouse2vJoy-Speed[120]"): hipfire (500,400) -> ADS (120,120) -> release restores (500,400).
+    CHECK(probeRightStick(10, 10) == QPoint(5000, -4000));
+    worker->sendInputKeys(1, rows[1].Mapping_Keys, KEY_DOWN, QStringLiteral("Mouse-R"), SENDMODE_NORMAL, baseCtrl, &rows, 0, ep);
+    CHECK(probeRightStick(10, 10) == QPoint(1200, -1200));
+    worker->sendInputKeys(1, rows[1].Mapping_Keys, KEY_UP, QStringLiteral("Mouse-R"), SENDMODE_NORMAL, baseCtrl, &rows, 0, ep);
+    CHECK(probeRightStick(10, 10) == QPoint(5000, -4000));
+
+    // 2b. Per-axis LIFO stack: hold [100] then hold [Y=0] -> (100, 0); release [Y=0] -> (100, 100).
+    worker->sendInputKeys(2, rows[2].Mapping_Keys, KEY_DOWN, QStringLiteral("F1"), SENDMODE_NORMAL, baseCtrl, &rows, 0, ep);
+    CHECK(probeRightStick(10, 10) == QPoint(1000, -1000));
+    worker->sendInputKeys(3, rows[3].Mapping_Keys, KEY_DOWN, QStringLiteral("F2"), SENDMODE_NORMAL, baseCtrl, &rows, 0, ep);
+    CHECK(probeRightStick(10, 10) == QPoint(1000, 0));
+    worker->sendInputKeys(3, rows[3].Mapping_Keys, KEY_UP, QStringLiteral("F2"), SENDMODE_NORMAL, baseCtrl, &rows, 0, ep);
+    CHECK(probeRightStick(10, 10) == QPoint(1000, -1000));
+
+    // 2c. Cross-row ↑ must NOT cancel row 2's non-persistent physical/Lock hold [100],
+    //     but MUST cancel row 4's explicit persistent ↓[200].
+    worker->sendInputKeys(6, rows[6].Mapping_Keys, KEY_DOWN, QStringLiteral("F5"), SENDMODE_NORMAL, baseCtrl, &rows, 0, ep);
+    CHECK(probeRightStick(10, 10) == QPoint(1000, -1000)); // row 2 untouched!
+    worker->sendInputKeys(4, rows[4].Mapping_Keys, KEY_DOWN, QStringLiteral("F3"), SENDMODE_NORMAL, baseCtrl, &rows, 0, ep);
+    CHECK(probeRightStick(10, 10) == QPoint(2000, -2000));
+    worker->sendInputKeys(5, rows[5].Mapping_Keys, KEY_DOWN, QStringLiteral("F4"), SENDMODE_NORMAL, baseCtrl, &rows, 0, ep);
+    CHECK(probeRightStick(10, 10) == QPoint(1000, -1000)); // persistent ↓[200] released, falls back to row 2 [100]
+    worker->sendInputKeys(2, rows[2].Mapping_Keys, KEY_UP, QStringLiteral("F1"), SENDMODE_NORMAL, baseCtrl, &rows, 0, ep);
+    CHECK(probeRightStick(10, 10) == QPoint(5000, -4000));
+
+    // 2d. Toggle ↕[250] and full-width exclusion prefix ！[999] (must NOT activate).
+    worker->sendInputKeys(7, rows[7].Mapping_Keys, KEY_DOWN, QStringLiteral("F6"), SENDMODE_NORMAL, baseCtrl, &rows, 0, ep);
+    worker->sendInputKeys(7, rows[7].Mapping_Keys, KEY_UP, QStringLiteral("F6"), SENDMODE_NORMAL, baseCtrl, &rows, 0, ep);
+    CHECK(probeRightStick(10, 10) == QPoint(2500, -2500));
+    worker->sendInputKeys(8, rows[8].Mapping_Keys, KEY_DOWN, QStringLiteral("F7"), SENDMODE_NORMAL, baseCtrl, &rows, 0, ep);
+    CHECK(probeRightStick(10, 10) == QPoint(2500, -2500)); // ！exclusion ignored
+    worker->sendInputKeys(7, rows[7].Mapping_Keys, KEY_DOWN, QStringLiteral("F6"), SENDMODE_NORMAL, baseCtrl, &rows, 0, ep);
+    worker->sendInputKeys(7, rows[7].Mapping_Keys, KEY_UP, QStringLiteral("F6"), SENDMODE_NORMAL, baseCtrl, &rows, 0, ep);
+    CHECK(probeRightStick(10, 10) == QPoint(5000, -4000));
+
+    // 2e. Sequence interruption isolation: Row 9 locks [300]; Row 10 sequence runs ↓Mouse2vJoy-Speed[300] and is interrupted
+    //     -> ONLY Row 10's entry is cleared; Row 9's locked [300] MUST remain active!
+    worker->sendInputKeys(9, rows[9].Mapping_Keys, KEY_DOWN, QStringLiteral("F8"), SENDMODE_NORMAL, baseCtrl, &rows, 0, ep);
+    CHECK(probeRightStick(10, 10) == QPoint(3000, -3000));
+    {
+        auto seq = QSharedPointer<KeySequenceContext>::create();
+        seq->source = &rows;
+        seq->row = 10;
+        seq->key2MouseSessionEpoch = ep;
+        SendInputTaskController seqCtrl = baseCtrl;
+        seqCtrl.activeSequence = seq;
+        worker->sendInputKeys(10, QStringList{QStringLiteral("↓Mouse2vJoy-Speed[300]")}, KEY_DOWN,
+            QStringLiteral("Q:KeySequence1"), SENDMODE_KEYSEQ_NORMAL, seqCtrl, &rows, 0, ep);
+        CHECK(seq->heldKeys.contains(QStringLiteral("Mouse2vJoy-Speed[300]")));
+        worker->cleanupInterruptedKeySequenceState(QStringLiteral("Q"), 10, &rows, 0, seq);
+        CHECK(seq->heldKeys.isEmpty());
+        CHECK(probeRightStick(10, 10) == QPoint(3000, -3000)); // Row 9's locked [300] preserved!
+    }
+
+    // 2f. clearMouse2vJoyActiveState (called by clearCustomKeyFlags) clears active dynamic overrides.
+    QKeyMapper_Worker::clearMouse2vJoyActiveState();
+    CHECK(probeRightStick(10, 10) == QPoint(5000, -4000));
+}
+
+void testMouse2vJoyHookSessionIsolationAndDriverlessFixture()
+{
+    std::printf("Running testMouse2vJoyHookSessionIsolationAndDriverlessFixture...\n");
+    using namespace QKeyMapperConstants;
+
+    QKeyMapper_Worker *worker = QKeyMapper_Worker::getInstance();
+    QList<MAP_KEYDATA> *prevList = QKeyMapper::KeyMappingDataList;
+    const int prevHookState = QKeyMapper_Worker::s_AtomicHookProcState.loadAcquire();
+    const auto prevCfg = worker->gamepadRuntimeConfigSnapshot();
+    const auto prevEnableMap = QKeyMapper_Worker::s_Mouse2vJoy_EnableStateMap;
+
+    QList<ViGEm_ReportData> offlineReports(1);
+    QKeyMapper_Worker::setMouse2vJoyOfflineTestReports(&offlineReports);
+    auto restoreGuard = qScopeGuard([&]() {
+        QKeyMapper_Worker::setMouse2vJoyOfflineTestReports(Q_NULLPTR);
+        worker->stopMouse2vJoyResetTimerMap();
+        QKeyMapper_Worker::clearPressedVirtualKeysList();
+        QKeyMapper_Worker::advanceKey2MouseSessionEpoch(true);
+        QKeyMapper_Worker::s_Mouse2vJoy_EnableStateMap = prevEnableMap;
+        QKeyMapper_Worker::s_AtomicHookProcState.storeRelease(prevHookState);
+        QKeyMapper::KeyMappingDataList = prevList;
+        worker->updateGamepadRuntimeConfig(prevCfg);
+        if (!QKeyMapper_Worker::pressedvJoyLStickKeysList.isEmpty()) {
+            QKeyMapper_Worker::pressedvJoyLStickKeysList[0].clear();
+        }
+        if (!QKeyMapper_Worker::pressedvJoyRStickKeysList.isEmpty()) {
+            QKeyMapper_Worker::pressedvJoyRStickKeysList[0].clear();
+        }
+    });
+
+    while (QKeyMapper_Worker::pressedvJoyLStickKeysList.size() < 1) {
+        QKeyMapper_Worker::pressedvJoyLStickKeysList.append(OrderedMap<QString, BYTE>());
+    }
+    while (QKeyMapper_Worker::pressedvJoyRStickKeysList.size() < 1) {
+        QKeyMapper_Worker::pressedvJoyRStickKeysList.append(OrderedMap<QString, BYTE>());
+    }
+    while (QKeyMapper_Worker::s_vJoyExcludedLStickDirectionsList.size() < 1) {
+        QKeyMapper_Worker::s_vJoyExcludedLStickDirectionsList.append(QStringList());
+    }
+    while (QKeyMapper_Worker::s_vJoyExcludedRStickDirectionsList.size() < 1) {
+        QKeyMapper_Worker::s_vJoyExcludedRStickDirectionsList.append(QStringList());
+    }
+    QKeyMapper_Worker::pressedvJoyLStickKeysList[0].clear();
+    QKeyMapper_Worker::pressedvJoyRStickKeysList[0].clear();
+
+    // 1. Codex Condition 1: LockCursor initial baseline vs unlocked baseline first valid delta.
+    {
+        auto cfg = prevCfg;
+        cfg.mouse2vJoyLockCursor = true;
+        worker->updateGamepadRuntimeConfig(cfg);
+        CHECK(QKeyMapper_Worker::mouse2vJoyLockCursorEnabled());
+
+        const quint64 lockEpoch = QKeyMapper_Worker::advanceKey2MouseSessionEpoch(true);
+        QKeyMapper_Worker::publishMouse2vJoySessionState(true, true, QPoint(1919, 1079));
+
+        bool swallow = false, shouldEmit = false;
+        QPoint delta;
+        quint64 emitEpoch = 0;
+        CHECK(QKeyMapper_Worker::processLowLevelMouseMoveForMouse2vJoy(
+            QPoint(1934, 1069), INITIAL_MOUSE_INDEX, false, lockEpoch, swallow, shouldEmit, delta, emitEpoch));
+        CHECK(swallow && shouldEmit && delta == QPoint(15, -10) && emitEpoch == lockEpoch);
+        // Because LockCursor swallows, baseline stays at (1919, 1079) for next move!
+        CHECK(QKeyMapper_Worker::processLowLevelMouseMoveForMouse2vJoy(
+            QPoint(1929, 1074), INITIAL_MOUSE_INDEX, false, lockEpoch, swallow, shouldEmit, delta, emitEpoch));
+        CHECK(swallow && shouldEmit && delta == QPoint(10, -5) && emitEpoch == lockEpoch);
+
+        // Unlocked cursor: first move initializes baseline with delta=(0,0), second move produces delta=(15,-10).
+        cfg.mouse2vJoyLockCursor = false;
+        worker->updateGamepadRuntimeConfig(cfg);
+        CHECK(!QKeyMapper_Worker::mouse2vJoyLockCursorEnabled());
+
+        const quint64 unlockEpoch = QKeyMapper_Worker::advanceKey2MouseSessionEpoch(true);
+        QKeyMapper_Worker::publishMouse2vJoySessionState(true, false);
+        CHECK(QKeyMapper_Worker::processLowLevelMouseMoveForMouse2vJoy(
+            QPoint(100, 100), INITIAL_MOUSE_INDEX, false, unlockEpoch, swallow, shouldEmit, delta, emitEpoch));
+        CHECK(!swallow && shouldEmit && delta == QPoint(0, 0) && emitEpoch == unlockEpoch);
+        CHECK(QKeyMapper_Worker::processLowLevelMouseMoveForMouse2vJoy(
+            QPoint(115, 90), INITIAL_MOUSE_INDEX, false, unlockEpoch, swallow, shouldEmit, delta, emitEpoch));
+        CHECK(!swallow && shouldEmit && delta == QPoint(15, -10) && emitEpoch == unlockEpoch);
+    }
+
+    // 2. Codex Condition 2 & Hook ownership: "A captures epochA & pauses -> switch to B -> resume A ->
+    //    verify A leaves zero baseline / Hold / pressedVirtualKeysList residue and B's first move & first Hold press/release succeed".
+    {
+        auto cfg = prevCfg;
+        cfg.mouse2vJoyLockCursor = false;
+        cfg.mouse2vJoyDirectMode = true;
+        cfg.mouse2vJoyXSensitivity = 300;
+        cfg.mouse2vJoyYSensitivity = 300;
+        cfg.mouse2vJoyRecenterTimeoutMs = 500;
+        worker->updateGamepadRuntimeConfig(cfg);
+
+        MAP_KEYDATA rowB;
+        rowB.Original_Key = QStringLiteral("vJoy-Mouse2RS");
+        rowB.Mapping_Keys = QStringList{QStringLiteral("vJoy-Mouse2RS@0")};
+        rowB.Mouse2vJoy_XSensitivity = 200;
+        rowB.Mouse2vJoy_YSensitivity = 200;
+        QList<MAP_KEYDATA> tableB{rowB};
+        QKeyMapper::KeyMappingDataList = &tableB;
+
+        const quint64 epochA = QKeyMapper_Worker::advanceKey2MouseSessionEpoch(true);
+        QKeyMapper_Worker::publishMouse2vJoySessionState(true, false);
+        // Simulate Hook A callbacks capturing epochA and pausing here...
+
+        // Worker switches to Table B:
+        QKeyMapper_Worker::s_Mouse2vJoy_EnableStateMap = QKeyMapper_Worker::buildMouse2vJoyEnableStateMapFromList(tableB);
+        const quint64 epochB = QKeyMapper_Worker::advanceKey2MouseSessionEpoch(true);
+        CHECK(epochB > epochA);
+        QKeyMapper_Worker::publishMouse2vJoySessionState(true, false);
+        QKeyMapper_Worker::s_AtomicHookProcState.storeRelease(HOOKPROC_STATE_STARTED);
+
+        // Resume paused Table A mouse callback with stale coordinate (999, 999): MUST be rejected!
+        bool swallow = false, shouldEmit = false;
+        QPoint delta;
+        quint64 emitEpoch = 0;
+        CHECK(!QKeyMapper_Worker::processLowLevelMouseMoveForMouse2vJoy(
+            QPoint(999, 999), INITIAL_MOUSE_INDEX, false, epochA, swallow, shouldEmit, delta, emitEpoch));
+        CHECK(!shouldEmit);
+
+        // Resume paused Table A Interception mouse callback: MUST be rejected!
+        CHECK(!QKeyMapper_Worker::processInterceptionMouseMoveForMouse2vJoy(
+            INITIAL_MOUSE_INDEX, false, epochA, swallow, shouldEmit, emitEpoch));
+        CHECK(!shouldEmit);
+
+        // Resume paused Table A keyboard Hold KEY_DOWN callback: MUST be rejected and leave NO pressedVirtualKeysList entry!
+        bool emitTimer = false, startTimer = false;
+        quint64 holdEmitEpoch = 0;
+        CHECK(!QKeyMapper_Worker::handleMouse2vJoyHoldKeyHookEvent(
+            KEY_DOWN, epochA, true, emitTimer, startTimer, holdEmitEpoch));
+        CHECK(!emitTimer);
+        CHECK(!QKeyMapper_Worker::s_Mouse2vJoy_Hold);
+        CHECK(!QKeyMapper_Worker::isPressedVirtualKeysContains(QString::fromLatin1(MOUSE2VJOY_HOLD_KEY_STR)));
+
+        // Now Table B executes its first baseline move (100,100) and first valid delta move (115,90) -> exact (15,-10)!
+        CHECK(QKeyMapper_Worker::processLowLevelMouseMoveForMouse2vJoy(
+            QPoint(100, 100), INITIAL_MOUSE_INDEX, false, epochB, swallow, shouldEmit, delta, emitEpoch));
+        CHECK(shouldEmit && delta == QPoint(0, 0) && emitEpoch == epochB);
+        CHECK(QKeyMapper_Worker::processLowLevelMouseMoveForMouse2vJoy(
+            QPoint(115, 90), INITIAL_MOUSE_INDEX, false, epochB, swallow, shouldEmit, delta, emitEpoch));
+        CHECK(shouldEmit && delta == QPoint(15, -10) && emitEpoch == epochB);
+
+        // Now Table B presses & releases Mouse2vJoy-Hold for the first time -> both MUST succeed cleanly!
+        CHECK(QKeyMapper_Worker::handleMouse2vJoyHoldKeyHookEvent(
+            KEY_DOWN, epochB, true, emitTimer, startTimer, holdEmitEpoch));
+        CHECK(emitTimer && !startTimer && holdEmitEpoch == epochB);
+        CHECK(QKeyMapper_Worker::s_Mouse2vJoy_Hold);
+        CHECK(QKeyMapper_Worker::isPressedVirtualKeysContains(QString::fromLatin1(MOUSE2VJOY_HOLD_KEY_STR)));
+
+        // While Hold is active in Table B, mouse move is suppressed.
+        CHECK(QKeyMapper_Worker::processLowLevelMouseMoveForMouse2vJoy(
+            QPoint(125, 80), INITIAL_MOUSE_INDEX, false, epochB, swallow, shouldEmit, delta, emitEpoch));
+        CHECK(!shouldEmit);
+
+        CHECK(QKeyMapper_Worker::handleMouse2vJoyHoldKeyHookEvent(
+            KEY_UP, epochB, true, emitTimer, startTimer, holdEmitEpoch));
+        CHECK(emitTimer && startTimer && holdEmitEpoch == epochB);
+        CHECK(!QKeyMapper_Worker::s_Mouse2vJoy_Hold);
+        CHECK(!QKeyMapper_Worker::isPressedVirtualKeysContains(QString::fromLatin1(MOUSE2VJOY_HOLD_KEY_STR)));
+
+        // 3. Codex Condition 3: Real queued signals (stale A rejected + positive B mutates report & starts/stops timers)
+        //    + recenter timeout with non-zero dual-stick & keyboard direction takeover on shared report.
+        offlineReports[0] = ViGEm_ReportData{};
+        worker->stopMouse2vJoyResetTimerMap();
+
+        // Queue all 4 stale Table A async artifacts against active Table B (epochB):
+        emit worker->onMouseMove_Signal(20, -10, INITIAL_MOUSE_INDEX, epochA);
+        emit worker->startMouse2vJoyResetTimer_Signal(QString::fromLatin1(MOUSE2VJOY_HOLD_KEY_STR), INITIAL_MOUSE_INDEX, epochA);
+        emit worker->stopMouse2vJoyResetTimer_Signal(QString::fromLatin1(MOUSE2VJOY_HOLD_KEY_STR), INITIAL_MOUSE_INDEX, epochA);
+        const SendInputTaskController ctrl = SendInputTask::s_GlobalSendInputTaskController;
+        worker->sendInputKeys(0, QStringList{QStringLiteral("Mouse2vJoy-Speed[999]")}, KEY_DOWN,
+            QStringLiteral("F1"), SENDMODE_NORMAL, ctrl, &tableB, 0, epochA);
+        QCoreApplication::processEvents();
+        CHECK(offlineReports[0].xusb_report.sThumbRX == 0 && offlineReports[0].xusb_report.sThumbRY == 0);
+        CHECK(!worker->isMouse2vJoyResetTimerActive(INITIAL_MOUSE_INDEX));
+        CHECK(QKeyMapper_Worker::snapshotMouse2vJoyDynamicAxisOverride().xSensitivity == MOUSE2VJOY_SENSITIVITY_INHERIT);
+
+        // Positive control on the SAME fixture: Table B's valid epochB events MUST mutate report AND start/stop timer!
+        emit worker->onMouseMove_Signal(15, -10, INITIAL_MOUSE_INDEX, epochB);
+        QCoreApplication::processEvents();
+        CHECK(offlineReports[0].xusb_report.sThumbRX == 3000 && offlineReports[0].xusb_report.sThumbRY == 2000);
+        CHECK(worker->isMouse2vJoyResetTimerActive(INITIAL_MOUSE_INDEX));
+
+        // Stale Table A stop signal must NOT stop Table B's running timer.
+        emit worker->stopMouse2vJoyResetTimer_Signal(QString::fromLatin1(MOUSE2VJOY_HOLD_KEY_STR), INITIAL_MOUSE_INDEX, epochA);
+        QCoreApplication::processEvents();
+        CHECK(worker->isMouse2vJoyResetTimerActive(INITIAL_MOUSE_INDEX));
+
+        // Valid Table B stop & start timer signals MUST actually stop and restart the timer.
+        emit worker->stopMouse2vJoyResetTimer_Signal(QString::fromLatin1(MOUSE2VJOY_HOLD_KEY_STR), INITIAL_MOUSE_INDEX, epochB);
+        QCoreApplication::processEvents();
+        CHECK(!worker->isMouse2vJoyResetTimerActive(INITIAL_MOUSE_INDEX));
+
+        emit worker->startMouse2vJoyResetTimer_Signal(QString::fromLatin1(MOUSE2VJOY_HOLD_KEY_STR), INITIAL_MOUSE_INDEX, epochB);
+        QCoreApplication::processEvents();
+        CHECK(worker->isMouse2vJoyResetTimerActive(INITIAL_MOUSE_INDEX));
+
+        // Dual-stick recenter & keyboard takeover on shared report:
+        // Left (0,0), Right (200,200), non-zero initial Left (9000, -5000).
+        MAP_KEYDATA lsZero;
+        lsZero.Original_Key = QStringLiteral("vJoy-Mouse2LS");
+        lsZero.Mapping_Keys = QStringList{QStringLiteral("vJoy-Mouse2LS@0")};
+        lsZero.Mouse2vJoy_XSensitivity = 0;
+        lsZero.Mouse2vJoy_YSensitivity = 0;
+        QList<MAP_KEYDATA> dualTable{lsZero, rowB};
+        QKeyMapper_Worker::s_Mouse2vJoy_EnableStateMap = QKeyMapper_Worker::buildMouse2vJoyEnableStateMapFromList(dualTable);
+
+        offlineReports[0] = ViGEm_ReportData{};
+        offlineReports[0].xusb_report.sThumbLX = 9000;
+        offlineReports[0].xusb_report.sThumbLY = -5000;
+        worker->onMouseMove(10, 0, INITIAL_MOUSE_INDEX, epochB);
+        CHECK(offlineReports[0].xusb_report.sThumbLX == 9000 && offlineReports[0].xusb_report.sThumbRX == 2000);
+        CHECK(worker->isMouse2vJoyResetTimerActive(INITIAL_MOUSE_INDEX));
+
+        // Case A: Hold suppresses recenter timeout.
+        QKeyMapper_Worker::s_Mouse2vJoy_Hold = true;
+        worker->onMouse2vJoyResetTimeoutForMap(INITIAL_MOUSE_INDEX);
+        CHECK(offlineReports[0].xusb_report.sThumbRX == 2000 && offlineReports[0].xusb_report.sThumbLX == 9000);
+        QKeyMapper_Worker::s_Mouse2vJoy_Hold = false;
+
+        // Case B: Recenter timeout without keyboard takeover zeroes both enabled sticks on that mouse.
+        worker->onMouse2vJoyResetTimeoutForMap(INITIAL_MOUSE_INDEX);
+        CHECK(offlineReports[0].xusb_report.sThumbLX == 0 && offlineReports[0].xusb_report.sThumbLY == 0);
+        CHECK(offlineReports[0].xusb_report.sThumbRX == 0 && offlineReports[0].xusb_report.sThumbRY == 0);
+
+        // Case C: Recenter timeout WITH keyboard LS-Right held -> ViGEmClient_CheckJoysticksReportData keeps LS-Right (32767) while RS zeroes!
+        offlineReports[0].xusb_report.sThumbRX = 4000;
+        QKeyMapper_Worker::pressedvJoyLStickKeysList[0].insert(QStringLiteral("LS-Right"), 255);
+        worker->onMouse2vJoyResetTimeoutForMap(INITIAL_MOUSE_INDEX);
+        CHECK(offlineReports[0].xusb_report.sThumbLX == 32767 && offlineReports[0].xusb_report.sThumbLY == 0);
+        CHECK(offlineReports[0].xusb_report.sThumbRX == 0 && offlineReports[0].xusb_report.sThumbRY == 0);
+        QKeyMapper_Worker::pressedvJoyLStickKeysList[0].clear();
+
+        // Case D: Dynamic [0] (both sticks effective 0) does NOT disturb an already running recenter timer.
+        worker->onMouseMove(10, 0, INITIAL_MOUSE_INDEX, epochB);
+        CHECK(worker->isMouse2vJoyResetTimerActive(INITIAL_MOUSE_INDEX));
+        worker->sendInputKeys(0, QStringList{QStringLiteral("Mouse2vJoy-Speed[0]")}, KEY_DOWN,
+            QStringLiteral("F9"), SENDMODE_NORMAL, ctrl, &dualTable, 0, epochB);
+        const SHORT rxBeforeZeroMove = offlineReports[0].xusb_report.sThumbRX;
+        worker->onMouseMove(50, 50, INITIAL_MOUSE_INDEX, epochB);
+        CHECK(offlineReports[0].xusb_report.sThumbRX == rxBeforeZeroMove);
+        CHECK(worker->isMouse2vJoyResetTimerActive(INITIAL_MOUSE_INDEX));
+    }
+}
+#endif
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -4456,6 +5040,11 @@ int main(int argc, char *argv[])
     testKey2MouseAndJoy2MouseItemSpeedOverride();
     testKey2MouseDynamicSpeedOverride();
     testKey2MouseReviewFixesMso02AndMso03();
+#ifdef VIGEM_CLIENT_SUPPORT
+    testMouse2vJoySingleRowRoutingAndCompute();
+    testMouse2vJoyDynamicSpeedAndAdsCombo();
+    testMouse2vJoyHookSessionIsolationAndDriverlessFixture();
+#endif
 
     // Shut down worker input tasks while QApplication is still alive (mirrors main.cpp).
     QKeyMapper_Worker *worker = QKeyMapper_Worker::getInstance();

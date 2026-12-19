@@ -2165,6 +2165,26 @@ Conflicting mappings in other mapping tables were disabled.</translation>
         <source>Follow Profile uses Mapping Advanced Setting (current: X=%1, Y=%2)</source>
         <translation>Follow Profile uses Mapping Advanced Setting (current: X=%1, Y=%2)</translation>
     </message>
+    <message>
+        <location filename="../qitemsetupdialog.cpp" line="4325"/>
+        <source>Follow Profile uses Virtual Gamepad setting (current: X=%1, Y=%2); 0 ignores mouse movement on that axis</source>
+        <translation>Follow Profile uses Virtual Gamepad setting (current: X=%1, Y=%2); 0 ignores mouse movement on that axis</translation>
+    </message>
+    <message>
+        <location filename="../qitemsetupdialog.cpp" line="4329"/>
+        <source>Virtual Stick Sens</source>
+        <translation>Virtual Stick Sens</translation>
+    </message>
+    <message>
+        <location filename="../qitemsetupdialog.cpp" line="4330"/>
+        <source>X Sens</source>
+        <translation>X Sens</translation>
+    </message>
+    <message>
+        <location filename="../qitemsetupdialog.cpp" line="4331"/>
+        <source>Y Sens</source>
+        <translation>Y Sens</translation>
+    </message>
 </context>
 <context>
     <name>QKeyMapper</name>
@@ -3877,6 +3897,13 @@ Valid range is 1~99, and format like [5], [8,4], or [X=8,Y=4].</source>
 Valid range is 1~99, and format like [5], [8,4], or [X=8,Y=4].</translation>
     </message>
     <message>
+        <location filename="../qkeymapper.cpp" line="8933"/>
+        <source>Invalid Mouse2vJoy-Speed spec &quot;%1&quot;.
+Valid range is 0~50000, and format like [300], [400,200], or [X=400,Y=200].</source>
+        <translation>Invalid Mouse2vJoy-Speed spec &quot;%1&quot;.
+Valid range is 0~50000, and format like [300], [400,200], or [X=400,Y=200].</translation>
+    </message>
+    <message>
         <location filename="../qkeymapper.cpp" line="8536"/>
         <source>Invalid Forza vJoy spec &quot;%1&quot;.
 Use a format like [INIT=100,THR=1.5], where INIT is 0~255 and THR is 0.00001~1000.</source>
@@ -4139,6 +4166,11 @@ Continue?</translation>
         <location filename="../qkeymapper.cpp" line="52262"/>
         <source>Please input the Key2Mouse-Speed parameters in the format &quot;5&quot;, &quot;8,4&quot;, or &quot;X=8,Y=4&quot;, value range 1~99.</source>
         <translation>Please input the Key2Mouse-Speed parameters in the format &quot;5&quot;, &quot;8,4&quot;, or &quot;X=8,Y=4&quot;, value range 1~99.</translation>
+    </message>
+    <message>
+        <location filename="../qkeymapper.cpp" line="52573"/>
+        <source>Please input the Mouse2vJoy-Speed parameters in the format &quot;300&quot;, &quot;400,200&quot;, or &quot;X=400,Y=200&quot;, value range 0~50000.</source>
+        <translation>Please input the Mouse2vJoy-Speed parameters in the format &quot;300&quot;, &quot;400,200&quot;, or &quot;X=400,Y=200&quot;, value range 0~50000.</translation>
     </message>
     <message>
         <location filename="../qkeymapper.cpp" line="40204"/>

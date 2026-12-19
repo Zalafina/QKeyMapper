@@ -102,12 +102,18 @@ protected:
     bool eventFilter(QObject *object, QEvent *event) override;
 
 private:
+    enum class AxisOverrideUIMode
+    {
+        Key2MouseSpeed,
+        Mouse2vJoySensitivity
+    };
+
     void initKeyListComboBoxes(void);
     void initKeyStringLineEdit(void);
     void refreshOriginalKeyRelatedUI(void);
     bool refreshMappingKeyRelatedUI(void);
     void refreshAllRelatedUI(void);
-    void refreshMouseMoveSpeedUI(void);
+    void refreshAxisOverrideUI(void);
     void updateKeyUpMappingEnabledState(void);
 
     // Unified update system helper methods
@@ -128,6 +134,7 @@ private:
     QStringList m_PendingMappingKeyUpComments;
     QStringList m_PendingMappingKeysSegments;      // Segments at time of setPendingMappingComments
     QStringList m_PendingMappingKeyUpSegments;     // Segments at time of setPendingMappingKeyUpComments
+    AxisOverrideUIMode m_AxisOverrideUIMode = AxisOverrideUIMode::Key2MouseSpeed;
 
 public:
     QCrosshairSetupDialog *m_CrosshairSetupDialog;

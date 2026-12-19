@@ -963,6 +963,7 @@ namespace QKeyMapperConstants {
     inline constexpr int VIRTUAL_JOYSTICK_SENSITIVITY_MIN = 0;
     inline constexpr int VIRTUAL_JOYSTICK_SENSITIVITY_MAX = 50000;
     inline constexpr int VIRTUAL_JOYSTICK_SENSITIVITY_DEFAULT = 4000;
+    inline constexpr int MOUSE2VJOY_SENSITIVITY_INHERIT = -1;
 
     inline constexpr int VIRTUAL_GAMEPAD_NUMBER_MIN = 1;
     inline constexpr int VIRTUAL_GAMEPAD_NUMBER_MAX = 4;
@@ -1230,6 +1231,8 @@ namespace QKeyMapperConstants {
     inline constexpr const char KEYMAPDATA_FIXEDVKEYCODE[] = "KeyMapData_FixedVirtualKeyCode";
     inline constexpr const char KEYMAPDATA_KEY2MOUSE_XSPEED[] = "KeyMapData_Key2Mouse_XSpeed";
     inline constexpr const char KEYMAPDATA_KEY2MOUSE_YSPEED[] = "KeyMapData_Key2Mouse_YSpeed";
+    inline constexpr const char KEYMAPDATA_MOUSE2VJOY_XSENSITIVITY[] = "KeyMapData_Mouse2vJoy_XSensitivity";
+    inline constexpr const char KEYMAPDATA_MOUSE2VJOY_YSENSITIVITY[] = "KeyMapData_Mouse2vJoy_YSensitivity";
     inline constexpr const char KEYMAPDATA_CHECKCOMBKEYORDER[] = "KeyMapData_CheckCombKeyOrder";
     inline constexpr const char KEYMAPDATA_UNBREAKABLE[] = "KeyMapData_Unbreakable";
     inline constexpr const char KEYMAPDATA_PASSTHROUGH[] = "KeyMapData_PassThrough";
@@ -1676,6 +1679,7 @@ namespace QKeyMapperConstants {
     inline constexpr const char REGEX_PATTERN_VJOY_RADIUS_KEYS[] = R"(^vJoy-(LS|RS)-Radius(?:\[(.+)\])?$)";
     inline constexpr const char REGEX_PATTERN_VJOY_MOVE_KEYS[] = R"(^vJoy-(LS|RS)-Move\[(.+)\]$)";
     inline constexpr const char REGEX_PATTERN_KEY2MOUSE_SPEED_KEYS[] = R"(^Key2Mouse-Speed\[(.+)\]$)";
+    inline constexpr const char REGEX_PATTERN_MOUSE2VJOY_SPEED_KEYS[] = R"(^Mouse2vJoy-Speed\[(.+)\]$)";
     inline constexpr const char REGEX_PATTERN_VJOY_FORZA_AUTO_KEYS[] = R"(^vJoy-(Key11\(LT\)|Key12\(RT\))_(BRAKE|ACCEL)\[(.*)\]$)";
     inline constexpr const char REGEX_PATTERN_VJOY_KEYS_NO_PUSHLEVEL[] = R"(^vJoy-(Key11\(LT\)|Key12\(RT\)|LT-Max|RT-Max|(?:LS|RS)-(?:Up|Down|Left|Right|Radius))$)";
 
@@ -1880,6 +1884,7 @@ namespace QKeyMapperConstants {
     inline constexpr const char VJOY_MOUSE2RS_STR[] = "vJoy-Mouse2RS";
     inline constexpr const char MOUSE2VJOY_PREFIX[] = "Mouse2vJoy-";
     inline constexpr const char MOUSE2VJOY_HOLD_KEY_STR[] = "Mouse2vJoy-Hold";
+    inline constexpr const char MOUSE2VJOY_SPEED_STR[] = "Mouse2vJoy-Speed";
 
     inline constexpr const char VJOY_LT_BRAKE_STR[] = "vJoy-Key11(LT)_BRAKE";
     inline constexpr const char VJOY_RT_BRAKE_STR[] = "vJoy-Key12(RT)_BRAKE";

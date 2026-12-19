@@ -53,6 +53,15 @@ inline bool isMovementControlKey(const QString &key) {
     return control.match(key).hasMatch();
 }
 
+inline bool isFeedbackOrBlockingHazardRow(const MAP_KEYDATA &row) {
+    const QString all = row.Original_Key + QLatin1Char(' ') + row.Mapping_Keys.join(QLatin1Char(' '))
+        + QLatin1Char(' ') + (row.Pure_MappingKeys + row.Pure_MappingKeys_KeyUp).join(QLatin1Char(' '));
+    return (row.Original_Key.startsWith(QStringLiteral("Mouse")) && row.Original_Key.contains(QStringLiteral("2vJoy")))
+        || all.contains(QStringLiteral("Mouse2vJoy"))
+        || all.contains(QStringLiteral("Block-Keyboard"))
+        || all.contains(QStringLiteral("Block-Mouse"));
+}
+
 inline QString mixedMovementError(const QList<MAP_KEYDATA> &rows,const QStringList &locations) {
     QHash<int,QSet<int>> methods;
     QHash<int,QStringList> sources;

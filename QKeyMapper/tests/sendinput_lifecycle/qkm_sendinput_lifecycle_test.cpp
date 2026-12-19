@@ -16,6 +16,7 @@
 #include <QSettings>
 #include <QScopeGuard>
 #include <QLineEdit>
+#include <QPlainTextEdit>
 #include <QComboBox>
 #include <QPushButton>
 #include <QCheckBox>
@@ -5056,6 +5057,782 @@ QJsonObject QkmMappingAdditionTestAccess::equality(QKeyMapper *mapper)
         }
     }
 
+#ifdef VIGEM_CLIENT_SUPPORT
+    // Phase 2: Mouse2vJoy per-row sensitivity override (-1=Follow Profile, 0..50000), GUI config publish,
+    // KMC1/INI/Export/Common missing vs invalid-text vs explicit-0, QItemSetupDialog same-instance live switch,
+    // Mouse2vJoy-Speed[...] validation + ADS combo + Burst/Lock, and live MCP eligibility + context_busy guard.
+    {
+        QKeyMapper_Worker *worker = QKeyMapper_Worker::getInstance();
+
+        // 1. GUI -> Worker GamepadRuntimeConfig publication (widget signals AND signal-blocked applyVJoyMouseSettings).
+        {
+            const auto origSettings = mapper->getVJoyMouseSettings();
+            auto restoreVJoy = qScopeGuard([&]() {
+                mapper->applyVJoyMouseSettings(origSettings);
+                mapper->clearSaveSettingDirty();
+            });
+
+            VJoyMouseSettings batch;
+            batch.xSensitivity = 1234;
+            batch.ySensitivity = 0;
+            batch.invertX = true;
+            batch.invertY = false;
+            batch.recenterTimeoutMs = 222;
+            batch.lockCursor = true;
+            batch.directMode = true;
+            mapper->applyVJoyMouseSettings(batch);
+            auto snap = worker->gamepadRuntimeConfigSnapshot();
+            check(snap.mouse2vJoyXSensitivity == 1234 && snap.mouse2vJoyYSensitivity == 0
+                && snap.mouse2vJoyInvertX && !snap.mouse2vJoyInvertY
+                && snap.mouse2vJoyRecenterTimeoutMs == 222
+                && snap.mouse2vJoyLockCursor && snap.mouse2vJoyDirectMode
+                && QKeyMapper_Worker::mouse2vJoyLockCursorEnabled(),
+                "applyVJoyMouseSettings publishes Mouse2vJoy runtime config even with widget signals blocked");
+
+            auto *vJoyXSpin = mapper->findChild<QSpinBox *>(QStringLiteral("vJoyXSensSpinBox"));
+            auto *lockCursorBox = mapper->findChild<QCheckBox *>(QStringLiteral("lockCursorCheckBox"));
+            if (vJoyXSpin && lockCursorBox) {
+                vJoyXSpin->setValue(567);
+                lockCursorBox->setChecked(false);
+                snap = worker->gamepadRuntimeConfigSnapshot();
+                check(snap.mouse2vJoyXSensitivity == 567 && !snap.mouse2vJoyLockCursor
+                    && !QKeyMapper_Worker::mouse2vJoyLockCursorEnabled(),
+                    "direct Virtual Gamepad widget edits publish Mouse2vJoy runtime config to worker");
+            }
+        }
+
+        // 2. MAP_KEYDATA equality + KMC1 (round-trip, legacy missing preserves, explicit -1 restores, explicit 0 sets 0, invalid/out-of-range rejects).
+        MAP_KEYDATA m2vLs = mapper->createDefaultKeyMappingData(QString::fromLatin1(VJOY_MOUSE2LS_STR), QString::fromLatin1(VJOY_MOUSE2LS_STR), false);
+        m2vLs.Mouse2vJoy_XSensitivity = 300;
+        m2vLs.Mouse2vJoy_YSensitivity = 0;
+        MAP_KEYDATA m2vLsDiff = m2vLs;
+        m2vLsDiff.Mouse2vJoy_YSensitivity = -1;
+        check(!(m2vLs == m2vLsDiff), "Mouse2vJoy sensitivity override change is detected by MAP_KEYDATA equality");
+
+        const QString fullM2vKmc = QKeyMapper::generateMappingCode(m2vLs);
+        check(fullM2vKmc.contains(QStringLiteral("KeyMapData_Mouse2vJoy_XSensitivity=300"))
+            && fullM2vKmc.contains(QStringLiteral("KeyMapData_Mouse2vJoy_YSensitivity=0")),
+            "KMC1 serialization includes Mouse2vJoy sensitivity overrides including explicit 0");
+
+        MAP_KEYDATA kmcRestored = mapper->createDefaultKeyMappingData(QString::fromLatin1(VJOY_MOUSE2LS_STR), QString::fromLatin1(VJOY_MOUSE2LS_STR), false);
+        check(QKeyMapper::applyMappingCode(fullM2vKmc, kmcRestored, kmcRestored).success
+            && kmcRestored.Mouse2vJoy_XSensitivity == 300 && kmcRestored.Mouse2vJoy_YSensitivity == 0,
+            "KMC1 apply restores Mouse2vJoy sensitivity overrides");
+
+        QStringList legacyM2vParts = fullM2vKmc.split(QLatin1Char(';'));
+        legacyM2vParts.erase(std::remove_if(legacyM2vParts.begin(), legacyM2vParts.end(), [](const QString &part) {
+            return part.startsWith(QLatin1String(KEYMAPDATA_MOUSE2VJOY_XSENSITIVITY) + QLatin1Char('='))
+                || part.startsWith(QLatin1String(KEYMAPDATA_MOUSE2VJOY_YSENSITIVITY) + QLatin1Char('='));
+        }), legacyM2vParts.end());
+        MAP_KEYDATA legacyM2vTarget = m2vLs;
+        check(QKeyMapper::applyMappingCode(legacyM2vParts.join(QLatin1Char(';')), legacyM2vTarget, legacyM2vTarget).success
+            && legacyM2vTarget.Mouse2vJoy_XSensitivity == 300 && legacyM2vTarget.Mouse2vJoy_YSensitivity == 0,
+            "legacy KMC1 missing Mouse2vJoy sensitivity preserves existing row overrides");
+
+        MAP_KEYDATA resetM2vTarget = m2vLs;
+        check(QKeyMapper::applyMappingCode(
+                QStringLiteral("KMC1;KeyMapData_Mouse2vJoy_XSensitivity=-1;KeyMapData_Mouse2vJoy_YSensitivity=-1"),
+                resetM2vTarget, resetM2vTarget).success
+            && resetM2vTarget.Mouse2vJoy_XSensitivity == MOUSE2VJOY_SENSITIVITY_INHERIT
+            && resetM2vTarget.Mouse2vJoy_YSensitivity == MOUSE2VJOY_SENSITIVITY_INHERIT,
+            "KMC1 explicit -1 restores Mouse2vJoy sensitivity to Follow Profile");
+
+        MAP_KEYDATA badM2vTarget = m2vLs;
+        check(!QKeyMapper::applyMappingCode(QStringLiteral("KMC1;KeyMapData_Mouse2vJoy_XSensitivity=-2"), badM2vTarget, badM2vTarget).success
+            && !QKeyMapper::applyMappingCode(QStringLiteral("KMC1;KeyMapData_Mouse2vJoy_YSensitivity=50001"), badM2vTarget, badM2vTarget).success
+            && !QKeyMapper::applyMappingCode(QStringLiteral("KMC1;KeyMapData_Mouse2vJoy_XSensitivity=abc"), badM2vTarget, badM2vTarget).success
+            && badM2vTarget.Mouse2vJoy_XSensitivity == 300 && badM2vTarget.Mouse2vJoy_YSensitivity == 0,
+            "KMC1 rejects out-of-range and invalid-text Mouse2vJoy sensitivity without mutating row");
+
+        // 3. INI / Single-table Export-Import / Common table: distinguish missing (-1), invalid text (-1), and explicit 0.
+        MAP_KEYDATA m2vRsAt0 = mapper->createDefaultKeyMappingData(QStringLiteral("vJoy-Mouse2RS@0"), QStringLiteral("vJoy-Mouse2RS@0"), false);
+        m2vRsAt0.Mouse2vJoy_XSensitivity = 0;
+        m2vRsAt0.Mouse2vJoy_YSensitivity = 50000;
+        MAP_KEYDATA ordinaryM2v = mapper->createDefaultKeyMappingData(QStringLiteral("A"), QStringLiteral("B"), false);
+        *QKeyMapper::KeyMappingDataList = QList<MAP_KEYDATA>{ordinaryM2v, m2vLs, m2vRsAt0};
+        mapper->refreshTabsForSourceTabChange(normal);
+
+        QTemporaryDir m2vTempDir;
+        if (m2vTempDir.isValid()) {
+            const QString exportPath = m2vTempDir.filePath(QStringLiteral("phase2_m2v_table.ini"));
+            check(QKeyMapper::exportKeyMappingDataToFile(normal, exportPath), "exportKeyMappingDataToFile writes Mouse2vJoy sensitivity");
+            QSettings expIni(exportPath, QSettings::IniFormat);
+            QKeyMapperQtCompat::setIniCodecUtf8(expIni);
+            expIni.sync();
+            check(expIni.contains(QLatin1String(KEYMAPDATA_MOUSE2VJOY_XSENSITIVITY))
+                && expIni.contains(QLatin1String(KEYMAPDATA_MOUSE2VJOY_YSENSITIVITY)),
+                "exported table INI includes Mouse2vJoy sensitivity keys");
+
+            QKeyMapper::KeyMappingDataList->clear();
+            check(QKeyMapper::importKeyMappingDataFromFile(normal, exportPath)
+                && QKeyMapper::KeyMappingDataList->size() == 3
+                && QKeyMapper::KeyMappingDataList->at(1).Mouse2vJoy_XSensitivity == 300
+                && QKeyMapper::KeyMappingDataList->at(1).Mouse2vJoy_YSensitivity == 0
+                && QKeyMapper::KeyMappingDataList->at(2).Mouse2vJoy_XSensitivity == 0
+                && QKeyMapper::KeyMappingDataList->at(2).Mouse2vJoy_YSensitivity == 50000,
+                "importKeyMappingDataFromFile preserves Mouse2vJoy explicit 0 and 50000");
+
+            // Invalid text ("abc") & out-of-range ("-2", "50001") fall back to -1 (NOT 0!), while explicit "0" stays 0.
+            expIni.setValue(QLatin1String(KEYMAPDATA_MOUSE2VJOY_XSENSITIVITY), QStringList{QStringLiteral("-1"), QStringLiteral("abc"), QStringLiteral("0")});
+            expIni.setValue(QLatin1String(KEYMAPDATA_MOUSE2VJOY_YSENSITIVITY), QStringList{QStringLiteral("-2"), QStringLiteral("50001"), QStringLiteral("0")});
+            expIni.sync();
+            QKeyMapper::KeyMappingDataList->clear();
+            check(QKeyMapper::importKeyMappingDataFromFile(normal, exportPath)
+                && QKeyMapper::KeyMappingDataList->size() == 3
+                && QKeyMapper::KeyMappingDataList->at(1).Mouse2vJoy_XSensitivity == MOUSE2VJOY_SENSITIVITY_INHERIT
+                && QKeyMapper::KeyMappingDataList->at(1).Mouse2vJoy_YSensitivity == MOUSE2VJOY_SENSITIVITY_INHERIT
+                && QKeyMapper::KeyMappingDataList->at(2).Mouse2vJoy_XSensitivity == 0
+                && QKeyMapper::KeyMappingDataList->at(2).Mouse2vJoy_YSensitivity == 0,
+                "table import maps invalid text and out-of-range to -1 while keeping explicit 0");
+
+            // Legacy export missing Mouse2vJoy sensitivity fields defaults to -1 (Follow Profile).
+            expIni.remove(QLatin1String(KEYMAPDATA_MOUSE2VJOY_XSENSITIVITY));
+            expIni.remove(QLatin1String(KEYMAPDATA_MOUSE2VJOY_YSENSITIVITY));
+            expIni.sync();
+            QKeyMapper::KeyMappingDataList->clear();
+            check(QKeyMapper::importKeyMappingDataFromFile(normal, exportPath)
+                && QKeyMapper::KeyMappingDataList->size() == 3
+                && QKeyMapper::KeyMappingDataList->at(1).Mouse2vJoy_XSensitivity == MOUSE2VJOY_SENSITIVITY_INHERIT
+                && QKeyMapper::KeyMappingDataList->at(1).Mouse2vJoy_YSensitivity == MOUSE2VJOY_SENSITIVITY_INHERIT,
+                "legacy table export missing Mouse2vJoy sensitivity defaults to -1 (Follow Profile)");
+        }
+
+        // Common mapping serialization & deserialization via real INI load (explicit 0, valid, missing, invalid text).
+        {
+            const QVariantList commonPayload = QKeyMapper::serializeCommonMappingData(QList<MAP_KEYDATA>{m2vLs});
+            const QVariantMap serMap = commonPayload.isEmpty() ? QVariantMap() : commonPayload.first().toMap();
+            bool xSerOk = false, ySerOk = false;
+            check(commonPayload.size() == 1
+                && serMap.contains(QLatin1String(KEYMAPDATA_MOUSE2VJOY_XSENSITIVITY))
+                && serMap.contains(QLatin1String(KEYMAPDATA_MOUSE2VJOY_YSENSITIVITY))
+                && serMap.value(QLatin1String(KEYMAPDATA_MOUSE2VJOY_XSENSITIVITY)).toInt(&xSerOk) == 300 && xSerOk
+                && serMap.value(QLatin1String(KEYMAPDATA_MOUSE2VJOY_YSENSITIVITY)).toInt(&ySerOk) == 0 && ySerOk,
+                "common mapping serialization includes Mouse2vJoy sensitivity including explicit 0");
+
+            QVariantMap invalidRow = serMap;
+            invalidRow[QLatin1String(KEYMAPDATA_MOUSE2VJOY_XSENSITIVITY)] = QStringLiteral("abc");
+            invalidRow.remove(QLatin1String(KEYMAPDATA_MOUSE2VJOY_YSENSITIVITY));
+            QVariantMap explicitZeroRow = serMap;
+            explicitZeroRow[QLatin1String(KEYMAPDATA_MOUSE2VJOY_XSENSITIVITY)] = 0;
+            explicitZeroRow[QLatin1String(KEYMAPDATA_MOUSE2VJOY_YSENSITIVITY)] = 0;
+            const QString commonProfile = QStringLiteral("Phase2Mouse2vJoyCommonLoad");
+            {
+                QSettings commonIni(QString::fromLatin1(CONFIG_FILENAME), QSettings::IniFormat);
+                QKeyMapperQtCompat::setIniCodecUtf8(commonIni);
+                commonIni.beginGroup(commonProfile);
+                commonIni.setValue(QString::fromLatin1(COMMONMAPPINGDATA), QVariantList{invalidRow, explicitZeroRow});
+                commonIni.setValue(QString::fromLatin1(MAPPINGTABLE_COMMON_ENABLED), true);
+                commonIni.endGroup();
+                commonIni.sync();
+            }
+            mapper->loadSelectedSettingGroup(commonProfile);
+            check(mapper->m_CommonMappingData.size() == 2
+                && mapper->m_CommonMappingData.at(0).Mouse2vJoy_XSensitivity == MOUSE2VJOY_SENSITIVITY_INHERIT
+                && mapper->m_CommonMappingData.at(0).Mouse2vJoy_YSensitivity == MOUSE2VJOY_SENSITIVITY_INHERIT
+                && mapper->m_CommonMappingData.at(1).Mouse2vJoy_XSensitivity == 0
+                && mapper->m_CommonMappingData.at(1).Mouse2vJoy_YSensitivity == 0,
+                "common deserialization maps missing and invalid text to -1 while keeping explicit 0");
+            {
+                QSettings cleanupIni(QString::fromLatin1(CONFIG_FILENAME), QSettings::IniFormat);
+                QKeyMapperQtCompat::setIniCodecUtf8(cleanupIni);
+                cleanupIni.remove(commonProfile);
+                cleanupIni.sync();
+            }
+            mapper->loadSelectedSettingGroup(QString::fromLatin1(GROUPNAME_GLOBALSETTING));
+            mapper->forceSwitchKeyMappingTabWidgetIndex(normal);
+        }
+
+        // Profile INI save/load round-trip + invalid text & missing field fallback.
+        {
+            *QKeyMapper::KeyMappingDataList = QList<MAP_KEYDATA>{ordinaryM2v, m2vLs, m2vRsAt0};
+            mapper->refreshTabsForSourceTabChange(normal);
+            const auto savedValues = mapper->collectMappingTableSaveValues();
+            const QString savedProfile = QStringLiteral("Phase2Mouse2vJoyRoundTrip");
+            QSettings profileIni(QString::fromLatin1(CONFIG_FILENAME), QSettings::IniFormat);
+            QKeyMapperQtCompat::setIniCodecUtf8(profileIni);
+            profileIni.beginGroup(savedProfile);
+            for (auto it = savedValues.begin(); it != savedValues.end(); ++it) {
+                profileIni.setValue(it.key(), it.value());
+            }
+            profileIni.endGroup();
+            profileIni.sync();
+
+            QKeyMapper::KeyMappingDataList->clear();
+            mapper->loadKeyMapSetting(savedProfile, false, true);
+            check(QKeyMapper::KeyMappingDataList != nullptr && QKeyMapper::KeyMappingDataList->size() == 3
+                && QKeyMapper::KeyMappingDataList->at(1).Mouse2vJoy_XSensitivity == 300
+                && QKeyMapper::KeyMappingDataList->at(1).Mouse2vJoy_YSensitivity == 0
+                && QKeyMapper::KeyMappingDataList->at(2).Mouse2vJoy_XSensitivity == 0
+                && QKeyMapper::KeyMappingDataList->at(2).Mouse2vJoy_YSensitivity == 50000,
+                "profile INI loadKeyMapSetting restores Mouse2vJoy sensitivity overrides");
+
+            profileIni.setValue(savedProfile + QLatin1Char('/') + QLatin1String(KEYMAPDATA_MOUSE2VJOY_XSENSITIVITY),
+                QStringLiteral("-1") + QString::fromLatin1(SEPARATOR_KEYMAPDATA_LEVEL1) + QStringLiteral("abc")
+                + QString::fromLatin1(SEPARATOR_KEYMAPDATA_LEVEL1) + QStringLiteral("0"));
+            profileIni.remove(savedProfile + QLatin1Char('/') + QLatin1String(KEYMAPDATA_MOUSE2VJOY_YSENSITIVITY));
+            profileIni.sync();
+            QKeyMapper::KeyMappingDataList->clear();
+            mapper->loadKeyMapSetting(savedProfile, false, true);
+            check(QKeyMapper::KeyMappingDataList != nullptr && QKeyMapper::KeyMappingDataList->size() == 3
+                && QKeyMapper::KeyMappingDataList->at(1).Mouse2vJoy_XSensitivity == MOUSE2VJOY_SENSITIVITY_INHERIT
+                && QKeyMapper::KeyMappingDataList->at(1).Mouse2vJoy_YSensitivity == MOUSE2VJOY_SENSITIVITY_INHERIT
+                && QKeyMapper::KeyMappingDataList->at(2).Mouse2vJoy_XSensitivity == 0
+                && QKeyMapper::KeyMappingDataList->at(2).Mouse2vJoy_YSensitivity == MOUSE2VJOY_SENSITIVITY_INHERIT,
+                "profile INI maps invalid text and missing Mouse2vJoy sensitivity to -1 while keeping explicit 0");
+
+            profileIni.remove(savedProfile);
+            profileIni.sync();
+            mapper->clearSaveSettingDirty();
+        }
+
+        // 4. QItemSetupDialog same-instance live mutual-exclusion switching (Mapping Update, Apply KMC, Language Switch).
+        {
+            MAP_KEYDATA liveRow = m2vLs; // vJoy-Mouse2LS, X=300, Y=0, Key2Mouse_XSpeed=0, Y=0
+            *QKeyMapper::KeyMappingDataList = QList<MAP_KEYDATA>{liveRow};
+            mapper->refreshTabsForSourceTabChange(normal);
+            mapper->clearSaveSettingDirty();
+
+            auto *dlg = mapper->m_ItemSetupDialog;
+            auto *titleLbl = dlg->findChild<QLabel *>(QStringLiteral("mouseMoveSpeedLabel"));
+            auto *xLbl = dlg->findChild<QLabel *>(QStringLiteral("key2MouseXSpeedLabel"));
+            auto *yLbl = dlg->findChild<QLabel *>(QStringLiteral("key2MouseYSpeedLabel"));
+            auto *xSpin = dlg->findChild<QSpinBox *>(QStringLiteral("key2MouseXSpeedSpinBox"));
+            auto *ySpin = dlg->findChild<QSpinBox *>(QStringLiteral("key2MouseYSpeedSpinBox"));
+            auto *oriEdit = dlg->findChild<QLineEdit *>(QStringLiteral("originalKeyLineEdit"));
+            auto *mapEdit = dlg->findChild<QLineEdit *>(QStringLiteral("SetupDialog_MappingKeyLineEdit"));
+            auto *updateBtn = dlg->findChild<QPushButton *>(QStringLiteral("updateMappingInfoButton"));
+            auto *langCombo = mapper->findChild<QComboBox *>(QStringLiteral("languageComboBox"));
+            check(titleLbl && xLbl && yLbl && xSpin && ySpin && oriEdit && mapEdit && updateBtn && langCombo,
+                "QItemSetupDialog exposes all controls for live axis-override mode switch test");
+
+            if (titleLbl && xLbl && yLbl && xSpin && ySpin && oriEdit && mapEdit && updateBtn && langCombo) {
+                const int prevLang = langCombo->currentIndex();
+                auto restoreLang = qScopeGuard([&]() {
+                    mapper->closeItemSetupDialog();
+                    if (langCombo->currentIndex() != prevLang) {
+                        langCombo->setCurrentIndex(prevLang);
+                    }
+                    mapper->clearSaveSettingDirty();
+                });
+
+                langCombo->setCurrentIndex(LANGUAGE_CHINESE);
+                QCoreApplication::processEvents();
+                mapper->clearSaveSettingDirty();
+
+                mapper->showItemSetupDialog(normal, 0);
+                check(xSpin->isEnabled() && ySpin->isEnabled()
+                    && xSpin->minimum() == MOUSE2VJOY_SENSITIVITY_INHERIT
+                    && xSpin->maximum() == VIRTUAL_JOYSTICK_SENSITIVITY_MAX
+                    && xSpin->value() == 300 && ySpin->value() == 0
+                    && titleLbl->text() == QStringLiteral("虚拟摇杆灵敏度")
+                    && xLbl->text() == QStringLiteral("X轴灵敏度")
+                    && yLbl->text() == QStringLiteral("Y轴灵敏度")
+                    && !mapper->m_SaveSettingDirty,
+                    "QItemSetupDialog opens vJoy-Mouse2LS in Chinese Virtual Stick Sens mode (-1..50000) without dirtying");
+
+                // Switch language while dialog stays open -> labels update in place and never revert to Mouse Move Speed!
+                langCombo->setCurrentIndex(LANGUAGE_ENGLISH);
+                QCoreApplication::processEvents();
+                mapper->clearSaveSettingDirty();
+                dlg->setUILanguage(LANGUAGE_ENGLISH);
+                QCoreApplication::processEvents();
+                check(titleLbl->text() == QStringLiteral("Virtual Stick Sens")
+                    && xLbl->text() == QStringLiteral("X Sens")
+                    && yLbl->text() == QStringLiteral("Y Sens")
+                    && xSpin->value() == 300 && ySpin->value() == 0
+                    && QKeyMapper::KeyMappingDataList->at(0).Mouse2vJoy_XSensitivity == 300
+                    && QKeyMapper::KeyMappingDataList->at(0).Mouse2vJoy_YSensitivity == 0
+                    && !mapper->m_SaveSettingDirty,
+                    "QItemSetupDialog language switch to English keeps Virtual Stick Sens mode without dirtying");
+
+                langCombo->setCurrentIndex(LANGUAGE_JAPANESE);
+                QCoreApplication::processEvents();
+                mapper->clearSaveSettingDirty();
+                dlg->setUILanguage(LANGUAGE_JAPANESE);
+                QCoreApplication::processEvents();
+                check(titleLbl->text() == QStringLiteral("仮想スティック感度")
+                    && xLbl->text() == QStringLiteral("X軸感度")
+                    && yLbl->text() == QStringLiteral("Y軸感度")
+                    && xSpin->value() == 300 && ySpin->value() == 0
+                    && QKeyMapper::KeyMappingDataList->at(0).Mouse2vJoy_XSensitivity == 300
+                    && QKeyMapper::KeyMappingDataList->at(0).Mouse2vJoy_YSensitivity == 0
+                    && !mapper->m_SaveSettingDirty,
+                    "QItemSetupDialog language switch to Japanese keeps Virtual Stick Sens mode without dirtying");
+
+                langCombo->setCurrentIndex(LANGUAGE_CHINESE);
+                QCoreApplication::processEvents();
+
+                // Live Mapping Update in SAME dialog: vJoy-Mouse2LS (300, 0) -> W -> Key2Mouse-Up!
+                // Must switch to Mouse Move Speed (0..99), NOT clamp 300 -> 99 via valueChanged!
+                oriEdit->setText(QStringLiteral("W"));
+                mapEdit->setText(QString::fromLatin1(KEY2MOUSE_UP_STR));
+                updateBtn->click();
+                QCoreApplication::processEvents();
+                check(titleLbl->text() == QStringLiteral("鼠标移动速度")
+                    && xSpin->isEnabled() && xSpin->minimum() == MOUSE_SPEED_INHERIT && xSpin->maximum() == MOUSE_SPEED_MAX
+                    && xSpin->value() == 0 && ySpin->value() == 0
+                    && QKeyMapper::KeyMappingDataList->at(0).Key2Mouse_XSpeed == 0
+                    && QKeyMapper::KeyMappingDataList->at(0).Key2Mouse_YSpeed == 0
+                    && QKeyMapper::KeyMappingDataList->at(0).Mouse2vJoy_XSensitivity == 300,
+                    "live Mapping Update switches vJoy-Mouse2LS -> Key2Mouse without setRange clamp corruption");
+
+                // Live Apply KMC in SAME dialog: switch back to vJoy-Mouse2RS (X=-1 Follow Profile, Y=450)!
+                MAP_KEYDATA targetRs = mapper->createDefaultKeyMappingData(QString::fromLatin1(VJOY_MOUSE2RS_STR), QString::fromLatin1(VJOY_MOUSE2RS_STR), false);
+                targetRs.Mouse2vJoy_XSensitivity = MOUSE2VJOY_SENSITIVITY_INHERIT;
+                targetRs.Mouse2vJoy_YSensitivity = 450;
+                const QString rsKmc = QKeyMapper::generateMappingCode(targetRs);
+                const auto applyRes = mapper->applyMappingCodeToSourceRow(normal, 0, rsKmc);
+                QCoreApplication::processEvents();
+                check(applyRes.success
+                    && titleLbl->text() == QStringLiteral("虚拟摇杆灵敏度")
+                    && xSpin->isEnabled() && xSpin->minimum() == MOUSE2VJOY_SENSITIVITY_INHERIT
+                    && xSpin->maximum() == VIRTUAL_JOYSTICK_SENSITIVITY_MAX
+                    && xSpin->value() == MOUSE2VJOY_SENSITIVITY_INHERIT && xSpin->text() == QStringLiteral("跟随配置")
+                    && ySpin->value() == 450,
+                    "live Apply KMC switches Key2Mouse -> vJoy-Mouse2RS in same open QItemSetupDialog");
+
+                // Live Mapping Update to ordinary A->B disables Row 12 cleanly.
+                oriEdit->setText(QStringLiteral("A"));
+                mapEdit->setText(QStringLiteral("B"));
+                updateBtn->click();
+                QCoreApplication::processEvents();
+                check(titleLbl->text() == QStringLiteral("鼠标移动速度")
+                    && !xSpin->isEnabled() && !ySpin->isEnabled(),
+                    "live Mapping Update to ordinary A->B switches Row 12 back to disabled Mouse Move Speed");
+            }
+        }
+
+        // 5. Mouse2vJoy-Speed[...] validation, FPS ADS combo, Burst/Lock eligibility, and normalized vJoy-Mouse2LS@0 checks.
+        {
+            const QStringList validM2vSpeedKeys{
+                QStringLiteral("Mouse2vJoy-Speed[0]"),
+                QStringLiteral("Mouse2vJoy-Speed[300]"),
+                QStringLiteral("Mouse2vJoy-Speed[50000]"),
+                QStringLiteral("Mouse2vJoy-Speed[400,200]"),
+                QStringLiteral("Mouse2vJoy-Speed[X=400,Y=200]"),
+                QStringLiteral("Mouse2vJoy-Speed[X=200]"),
+                QStringLiteral("Mouse2vJoy-Speed[Y=0]"),
+                QStringLiteral("↓Mouse2vJoy-Speed[300]"),
+                QStringLiteral("↑Mouse2vJoy-Speed[300]"),
+                QStringLiteral("⇧Mouse2vJoy-Speed[300]"),
+                QStringLiteral("↕Mouse2vJoy-Speed[300]"),
+                QStringLiteral("⇳Mouse2vJoy-Speed[300]"),
+                QStringLiteral("！Mouse2vJoy-Speed[300]"),
+                QStringLiteral("vJoy-Key11(LT)+Mouse2vJoy-Speed[120]"),
+                QStringLiteral("vJoy-Key11(LT)[255]+Mouse2vJoy-Speed[X=150,Y=0]"),
+            };
+            bool allValid = true;
+            for (QString keyStr : validM2vSpeedKeys) {
+                allValid = allValid && QKeyMapper::validateMappingKeyString(keyStr).isValid;
+            }
+            check(allValid, "validateMappingKeyString accepts valid Mouse2vJoy-Speed[...] and FPS ADS combo forms");
+
+            const QStringList invalidM2vSpeedKeys{
+                QStringLiteral("Mouse2vJoy-Speed"),
+                QStringLiteral("↑Mouse2vJoy-Speed"),
+                QStringLiteral("Mouse2vJoy-Speed[]"),
+                QStringLiteral("Mouse2vJoy-Speed[-1]"),
+                QStringLiteral("Mouse2vJoy-Speed[50001]"),
+                QStringLiteral("Mouse2vJoy-Speed[50%]"),
+                QStringLiteral("Mouse2vJoy-Speed[05]"),
+                QStringLiteral("Mouse2vJoy-Speed[X=100,X=200]"),
+                QStringLiteral("Mouse2vJoy-Speed[100,Y=200]"),
+            };
+            bool allInvalidRejected = true;
+            for (QString keyStr : invalidM2vSpeedKeys) {
+                const ValidationResult vr = QKeyMapper::validateMappingKeyString(keyStr);
+                allInvalidRejected = allInvalidRejected && !vr.isValid && !vr.errorMessage.isEmpty();
+            }
+            check(allInvalidRejected, "validateMappingKeyString rejects bare and malformed Mouse2vJoy-Speed forms");
+
+            MAP_KEYDATA adsRow = mapper->createDefaultKeyMappingData(QStringLiteral("Mouse-R"), QStringLiteral("vJoy-Key11(LT)+Mouse2vJoy-Speed[120]"), false);
+            bool adsBurst = true, adsLock = false;
+            QKeyMapper::computeBurstAndLockEligibility(adsRow, adsBurst, adsLock);
+            check(!adsBurst && adsLock, "FPS ADS combo vJoy-Key11(LT)+Mouse2vJoy-Speed[...] disables Burst and preserves Lock");
+
+            bool rsAt0Burst = true, rsAt0Lock = true;
+            QKeyMapper::computeBurstAndLockEligibility(m2vRsAt0, rsAt0Burst, rsAt0Lock);
+            check(!rsAt0Burst && !rsAt0Lock && !QKeyMapper::validateSendTimingByKeyMapData(m2vRsAt0),
+                "normalized vJoy-Mouse2RS@0 matches wildcard burst/lock/send-timing restrictions");
+
+            // Main-window addMapping assembly & failure popup for Mouse2vJoy-Speed.
+            auto *oriCombo = mapper->findChild<QComboBox *>(QStringLiteral("orikeyComboBox"));
+            auto *mapCombo = mapper->findChild<QComboBox *>(QStringLiteral("mapkeyComboBox"));
+            auto *paramEdit = mapper->findChild<QPlainTextEdit *>(QStringLiteral("sendTextPlainTextEdit"));
+            auto *addBtn = mapper->findChild<QPushButton *>(QStringLiteral("addmapdataButton"));
+            if (oriCombo && mapCombo && paramEdit && addBtn) {
+                QKeyMapper::KeyMappingDataList->clear();
+                mapper->refreshTabsForSourceTabChange(normal);
+                oriCombo->setCurrentText(QStringLiteral("F9"));
+                mapCombo->setCurrentText(QString::fromLatin1(MOUSE2VJOY_SPEED_STR));
+                paramEdit->setPlainText(QStringLiteral("50001"));
+                clearPopupMessageWidget();
+                clickMappingButton(addBtn);
+                QCoreApplication::processEvents();
+                check(QKeyMapper::KeyMappingDataList->isEmpty() && !currentPopupMessageText().isEmpty(),
+                    "main-window addMapping rejects invalid Mouse2vJoy-Speed spec with failure popup");
+
+                paramEdit->setPlainText(QStringLiteral("X=150,Y=0"));
+                clearPopupMessageWidget();
+                clickMappingButton(addBtn);
+                QCoreApplication::processEvents();
+                check(QKeyMapper::KeyMappingDataList->size() == 1
+                    && QKeyMapper::KeyMappingDataList->first().Mapping_Keys == QStringList{QStringLiteral("Mouse2vJoy-Speed[X=150,Y=0]")},
+                    "main-window addMapping assembles Mouse2vJoy-Speed[X=150,Y=0] cleanly");
+                paramEdit->clear();
+                mapper->clearSaveSettingDirty();
+            }
+        }
+
+        // 6. Live MCP preview/apply for mouse2vjoy_x/y_sensitivity + eligibility guard + open-editor context_busy guard.
+        {
+            MAP_KEYDATA plainHist = mapper->createDefaultKeyMappingData(QStringLiteral("A"), QStringLiteral("B"), false);
+            plainHist.Mouse2vJoy_XSensitivity = 777;
+            MAP_KEYDATA k2mHist = mapper->createDefaultKeyMappingData(QStringLiteral("W"), QString::fromLatin1(KEY2MOUSE_UP_STR), false);
+            MAP_KEYDATA adsSpeedRow = mapper->createDefaultKeyMappingData(QStringLiteral("Mouse-R"), QStringLiteral("vJoy-Key11(LT)+Mouse2vJoy-Speed[120]"), false);
+            MAP_KEYDATA lsEligible = mapper->createDefaultKeyMappingData(QString::fromLatin1(VJOY_MOUSE2LS_STR), QString::fromLatin1(VJOY_MOUSE2LS_STR), false);
+            lsEligible.Mouse2vJoy_XSensitivity = 300;
+            lsEligible.Mouse2vJoy_YSensitivity = 250;
+            MAP_KEYDATA rsAt0Eligible = mapper->createDefaultKeyMappingData(QStringLiteral("vJoy-Mouse2RS@0"), QStringLiteral("vJoy-Mouse2RS@0"), false);
+            *QKeyMapper::KeyMappingDataList = QList<MAP_KEYDATA>{plainHist, k2mHist, adsSpeedRow, lsEligible, rsAt0Eligible};
+            mapper->refreshTabsForSourceTabChange(normal);
+            mapper->clearSaveSettingDirty();
+
+            // Direct setter guard on unsupported rows.
+            check(!mapper->setMappingSourceRowAdvancedOptions(0, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, 300, std::nullopt)
+                && !mapper->setMappingSourceRowAdvancedOptions(1, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, 0, std::nullopt)
+                && !mapper->setMappingSourceRowAdvancedOptions(2, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, -1, std::nullopt)
+                && QKeyMapper::KeyMappingDataList->at(0).Mouse2vJoy_XSensitivity == 777
+                && !mapper->m_SaveSettingDirty,
+                "setMappingSourceRowAdvancedOptions rejects Mouse2vJoy sensitivity on unsupported rows");
+
+            auto &mcpServer = mapper->m_McpControlDialog->server();
+            auto *mcpEnabledCheck = mapper->m_McpControlDialog->findChild<QCheckBox *>(QStringLiteral("mcpEnabled"));
+            const bool wasEnabled = mcpServer.isEnabled();
+            QString createdPairId;
+            QMetaObject::Connection pairConn;
+            auto cleanupMcp = qScopeGuard([&]() {
+                mapper->closeItemSetupDialog();
+                if (pairConn) {
+                    QObject::disconnect(pairConn);
+                }
+                if (!createdPairId.isEmpty()) {
+                    mcpServer.revoke(createdPairId);
+                }
+                if (!wasEnabled && mcpServer.isEnabled()) {
+                    if (mcpEnabledCheck != nullptr) {
+                        mcpEnabledCheck->setChecked(false);
+                    } else {
+                        mcpServer.disable();
+                    }
+                }
+            });
+            if (!wasEnabled && mcpEnabledCheck != nullptr) {
+                mcpEnabledCheck->setChecked(true);
+            }
+            if (mcpServer.isEnabled()) {
+                // Respect AutomationSessionServer's 1000 ms pairing request cooldown after Stage 1A's pairing test.
+                Sleep(1100);
+                pairConn = QObject::connect(&mcpServer, &QkmAutomation::AutomationSessionServer::pairingRequested, mapper,
+                    [&mcpServer](const QkmAutomation::PairingRequest &pending) {
+                        mcpServer.approvePairing(pending.requestId, QkmAutomation::Read | QkmAutomation::Configure);
+                    });
+
+                QLocalSocket socket;
+                socket.connectToServer(mcpServer.pipeName());
+                const bool connected = socket.waitForConnected(3000);
+                QkmAutomation::FrameReader reader(QkmAutomation::MaxHandshakePayload);
+
+                auto sendFrame = [&](const QJsonObject &obj, quint32 maxBytes) -> bool {
+                    QkmAutomation::FrameError err = QkmAutomation::FrameError::None;
+                    const QByteArray bytes = QkmAutomation::encodeFrame(obj, maxBytes, err);
+                    return err == QkmAutomation::FrameError::None && socket.write(bytes) == bytes.size() && socket.flush();
+                };
+                auto recvFrame = [&](QJsonObject &out) -> bool {
+                    QEventLoop loop;
+                    QTimer timer;
+                    timer.setSingleShot(true);
+                    QkmAutomation::FrameReadResult res = QkmAutomation::FrameReadResult::Incomplete;
+                    const auto consume = [&]() {
+                        res = reader.read(socket, out);
+                        if (res != QkmAutomation::FrameReadResult::Incomplete || socket.state() == QLocalSocket::UnconnectedState) {
+                            loop.quit();
+                        }
+                    };
+                    QObject::connect(&socket, &QLocalSocket::readyRead, &loop, consume);
+                    QObject::connect(&socket, &QLocalSocket::disconnected, &loop, consume);
+                    QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
+                    consume();
+                    if (res == QkmAutomation::FrameReadResult::Incomplete && socket.state() != QLocalSocket::UnconnectedState) {
+                        timer.start(3000);
+                        loop.exec();
+                    }
+                    return res == QkmAutomation::FrameReadResult::Message;
+                };
+
+                bool pairedReady = false;
+                if (connected) {
+                    const QByteArray clientNonce = QByteArray::fromHex("223344556677889900aabbccddeeff11223344556677889900aabbccddeeff11");
+                    const bool helloSent = sendFrame({
+                        {QStringLiteral("type"), QStringLiteral("pair.request")},
+                        {QStringLiteral("version"), QkmAutomation::HandshakeVersion},
+                        {QStringLiteral("instance"), mcpServer.instanceId()},
+                        {QStringLiteral("client_nonce"), QString::fromLatin1(clientNonce.toHex())},
+                        {QStringLiteral("client_name"), QStringLiteral("Phase2Mouse2vJoySelfTest")},
+                    }, QkmAutomation::MaxHandshakePayload);
+                    QJsonObject grant;
+                    if (helloSent && recvFrame(grant) && grant.value(QStringLiteral("type")) == QStringLiteral("pair.grant")) {
+                        createdPairId = grant.value(QStringLiteral("pair_id")).toString();
+                        const quint64 permEpoch = grant.value(QStringLiteral("epoch")).toString().toULongLong();
+                        const QByteArray serverNonce = QByteArray::fromHex(grant.value(QStringLiteral("server_nonce")).toString().toLatin1());
+                        const QByteArray secret = QByteArray::fromHex(grant.value(QStringLiteral("secret")).toString().toLatin1());
+                        const auto own = QkmAutomation::queryProcessIdentity(GetCurrentProcessId());
+                        QkmAutomation::AuthBinding binding;
+                        binding.instanceId = mcpServer.instanceId();
+                        binding.pairId = createdPairId;
+                        binding.permissionEpoch = permEpoch;
+                        binding.client = own.identity;
+                        binding.server = own.identity;
+                        binding.clientNonce = clientNonce;
+                        const QByteArray confirmProof = QkmAutomation::authenticationProof(
+                            binding, serverNonce, QkmAutomation::ProofRole::PairingConfirmation, secret);
+                        QJsonObject ready;
+                        if (sendFrame({
+                                {QStringLiteral("type"), QStringLiteral("pair.confirm")},
+                                {QStringLiteral("proof"), QString::fromLatin1(confirmProof.toHex())},
+                            }, QkmAutomation::MaxHandshakePayload)
+                            && recvFrame(ready)
+                            && ready.value(QStringLiteral("type")) == QStringLiteral("ready")) {
+                            reader = QkmAutomation::FrameReader(QkmAutomation::MaxFramePayload);
+                            socket.setReadBufferSize(QkmAutomation::MaxFramePayload + 4);
+                            pairedReady = true;
+                        }
+                    }
+                }
+                check(pairedReady, "in-process MCP client paired cleanly for Phase 2 Mouse2vJoy verification");
+
+                if (pairedReady) {
+                    int reqSeq = 1;
+                    auto callMcp = [&](const QString &method, const QJsonObject &arguments, QJsonObject &replyOut) -> bool {
+                        const QString reqId = QStringLiteral("%1").arg(reqSeq++, 32, 16, QLatin1Char('0'));
+                        if (!sendFrame({
+                                {QStringLiteral("id"), reqId},
+                                {QStringLiteral("method"), method},
+                                {QStringLiteral("arguments"), arguments},
+                            }, QkmAutomation::MaxFramePayload)) {
+                            return false;
+                        }
+                        return recvFrame(replyOut) && replyOut.value(QStringLiteral("id")) == reqId;
+                    };
+
+                    const auto queryRefs = [&](QStringList &outRefs) -> bool {
+                        outRefs.clear();
+                        QJsonObject qResp;
+                        if (!callMcp(QStringLiteral("qkm_query"), {{QStringLiteral("entity"), QStringLiteral("mapping_sources")}}, qResp)
+                            || !qResp.value(QStringLiteral("ok")).toBool()) return false;
+                        const auto res = qResp.value(QStringLiteral("result")).toObject();
+                        const QString rev = res.value(QStringLiteral("source_snapshot")).toObject().value(QStringLiteral("revision")).toString();
+                        QString tabRef;
+                        for (const QJsonValue &srcItem : res.value(QStringLiteral("items")).toArray()) {
+                            const QJsonObject obj = srcItem.toObject();
+                            if (obj.value(QStringLiteral("row_count")).toInt() == 5) {
+                                tabRef = obj.value(QStringLiteral("source_tab_ref")).toString();
+                                break;
+                            }
+                        }
+                        if (rev.isEmpty() || tabRef.isEmpty()) return false;
+                        QJsonObject mResp;
+                        if (!callMcp(QStringLiteral("qkm_query"), {
+                                {QStringLiteral("entity"), QStringLiteral("mappings")},
+                                {QStringLiteral("source_revision"), rev},
+                                {QStringLiteral("source_tab_ref"), tabRef},
+                            }, mResp) || !mResp.value(QStringLiteral("ok")).toBool()) return false;
+                        for (const QJsonValue &rowVal : mResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("items")).toArray()) {
+                            outRefs.append(rowVal.toObject().value(QStringLiteral("source_ref")).toString());
+                        }
+                        return outRefs.size() == 5;
+                    };
+
+                    QJsonObject resp;
+                    QStringList refs;
+                    const bool haveP2Refs = queryRefs(refs);
+                    check(haveP2Refs, "MCP qkm_query returns 5 Phase 2 row refs");
+                    if (haveP2Refs) {
+                        // Unsupported rows (ordinary, Key2Mouse, Mouse2vJoy-Speed[...]) rejected with unsupported_capability.
+                        for (int badRow : {0, 1, 2}) {
+                            check(callMcp(QStringLiteral("qkm_preview_changes"), {
+                                    {QStringLiteral("action"), QStringLiteral("mapping.update")},
+                                    {QStringLiteral("source_ref"), refs.at(badRow)},
+                                    {QStringLiteral("row_modes"), QJsonObject{{QStringLiteral("mouse2vjoy_x_sensitivity"), 100}}},
+                                }, resp)
+                                && !resp.value(QStringLiteral("ok")).toBool()
+                                && resp.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")) == QStringLiteral("unsupported_capability")
+                                && !mapper->m_SaveSettingDirty,
+                                "MCP preview rejects mouse2vjoy_x_sensitivity on unsupported row without dirtying");
+                        }
+
+                        // Supported vJoy-Mouse2LS: set X=0 (omitting Y preserves 250).
+                        QJsonObject applyResp;
+                        check(callMcp(QStringLiteral("qkm_preview_changes"), {
+                                {QStringLiteral("action"), QStringLiteral("mapping.update")},
+                                {QStringLiteral("source_ref"), refs.at(3)},
+                                {QStringLiteral("row_modes"), QJsonObject{{QStringLiteral("mouse2vjoy_x_sensitivity"), 0}}},
+                            }, resp) && resp.value(QStringLiteral("ok")).toBool()
+                            && callMcp(QStringLiteral("qkm_apply_changes"), {
+                                {QStringLiteral("preview_id"), resp.value(QStringLiteral("result")).toObject().value(QStringLiteral("preview_id")).toString()},
+                            }, applyResp) && applyResp.value(QStringLiteral("ok")).toBool()
+                            && QKeyMapper::KeyMappingDataList->at(3).Mouse2vJoy_XSensitivity == 0
+                            && QKeyMapper::KeyMappingDataList->at(3).Mouse2vJoy_YSensitivity == 250,
+                            "MCP preview+apply sets explicit 0 on vJoy-Mouse2LS while preserving omitted Y");
+
+                        // Supported vJoy-Mouse2RS@0: set X=650, Y=0, then restore X=-1.
+                        if (queryRefs(refs)) {
+                            check(callMcp(QStringLiteral("qkm_preview_changes"), {
+                                    {QStringLiteral("action"), QStringLiteral("mapping.update")},
+                                    {QStringLiteral("source_ref"), refs.at(4)},
+                                    {QStringLiteral("row_modes"), QJsonObject{
+                                        {QStringLiteral("mouse2vjoy_x_sensitivity"), 650},
+                                        {QStringLiteral("mouse2vjoy_y_sensitivity"), 0},
+                                    }},
+                                }, resp) && resp.value(QStringLiteral("ok")).toBool()
+                                && callMcp(QStringLiteral("qkm_apply_changes"), {
+                                    {QStringLiteral("preview_id"), resp.value(QStringLiteral("result")).toObject().value(QStringLiteral("preview_id")).toString()},
+                                }, applyResp) && applyResp.value(QStringLiteral("ok")).toBool()
+                                && QKeyMapper::KeyMappingDataList->at(4).Mouse2vJoy_XSensitivity == 650
+                                && QKeyMapper::KeyMappingDataList->at(4).Mouse2vJoy_YSensitivity == 0,
+                                "MCP preview+apply updates Mouse2vJoy sensitivity on vJoy-Mouse2RS@0");
+                        }
+                        if (queryRefs(refs)) {
+                            check(callMcp(QStringLiteral("qkm_preview_changes"), {
+                                    {QStringLiteral("action"), QStringLiteral("mapping.update")},
+                                    {QStringLiteral("source_ref"), refs.at(4)},
+                                    {QStringLiteral("row_modes"), QJsonObject{{QStringLiteral("mouse2vjoy_x_sensitivity"), -1}}},
+                                }, resp) && resp.value(QStringLiteral("ok")).toBool()
+                                && callMcp(QStringLiteral("qkm_apply_changes"), {
+                                    {QStringLiteral("preview_id"), resp.value(QStringLiteral("result")).toObject().value(QStringLiteral("preview_id")).toString()},
+                                }, applyResp) && applyResp.value(QStringLiteral("ok")).toBool()
+                                && QKeyMapper::KeyMappingDataList->at(4).Mouse2vJoy_XSensitivity == MOUSE2VJOY_SENSITIVITY_INHERIT
+                                && QKeyMapper::KeyMappingDataList->at(4).Mouse2vJoy_YSensitivity == 0,
+                                "MCP preview+apply explicit -1 restores Follow Profile while preserving Y=0");
+                        }
+
+                        // Open QItemSetupDialog -> MCP preview MUST keep rejecting with context_busy!
+                        if (queryRefs(refs)) {
+                            mapper->showItemSetupDialog(normal, 3);
+                            QCoreApplication::processEvents();
+                            check(callMcp(QStringLiteral("qkm_preview_changes"), {
+                                    {QStringLiteral("action"), QStringLiteral("mapping.update")},
+                                    {QStringLiteral("source_ref"), refs.at(3)},
+                                    {QStringLiteral("row_modes"), QJsonObject{{QStringLiteral("mouse2vjoy_x_sensitivity"), 150}}},
+                                }, resp)
+                                && !resp.value(QStringLiteral("ok")).toBool()
+                                && resp.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")) == QStringLiteral("context_busy"),
+                                "MCP preserves context_busy guard while QItemSetupDialog is open");
+                            mapper->closeItemSetupDialog();
+                        }
+                    }
+                    socket.disconnectFromServer();
+                }
+            }
+            mapper->clearSaveSettingDirty();
+        }
+
+        // 7. Codex Condition 2 via real LowLevelKeyboardHookProc path on live QKeyMapper + Worker thread:
+        //    stale Table A Hold callback leaves zero pressedVirtualKeysList residue, then Table B's first
+        //    real LowLevelKeyboardHookProc KEY_DOWN/KEY_UP presses/releases Hold and stops/restarts Worker timer.
+        {
+            QKeyMapper_Worker *worker = QKeyMapper_Worker::getInstance();
+            QList<ViGEm_ReportData> offlineReports(1);
+            const auto prevCfg = worker->gamepadRuntimeConfigSnapshot();
+            const int prevHookState = QKeyMapper_Worker::s_AtomicHookProcState.loadAcquire();
+            const bool prevClosed = QKeyMapper_Worker::s_MappingInputClosed.loadAcquire();
+
+            MAP_KEYDATA rsRow = mapper->createDefaultKeyMappingData(
+                QString::fromLatin1(VJOY_MOUSE2RS_STR), QStringLiteral("vJoy-Mouse2RS@0"), false);
+            rsRow.Mouse2vJoy_XSensitivity = 200;
+            rsRow.Mouse2vJoy_YSensitivity = 200;
+            QList<MAP_KEYDATA> tableB{rsRow};
+
+            auto cfg = prevCfg;
+            cfg.mouse2vJoyDirectMode = true;
+            cfg.mouse2vJoyLockCursor = false;
+            cfg.mouse2vJoyRecenterTimeoutMs = 500;
+            worker->updateGamepadRuntimeConfig(cfg);
+
+            quint64 epochA = 0;
+            quint64 epochB = 0;
+            QMetaObject::invokeMethod(worker, [&]() {
+                QKeyMapper_Worker::setMouse2vJoyOfflineTestReports(&offlineReports);
+                QKeyMapper_Worker::s_Mouse2vJoy_EnableStateMap = QKeyMapper_Worker::buildMouse2vJoyEnableStateMapFromList(tableB);
+                epochA = QKeyMapper_Worker::advanceKey2MouseSessionEpoch(true);
+                QKeyMapper_Worker::publishMouse2vJoySessionState(true, false);
+                epochB = QKeyMapper_Worker::advanceKey2MouseSessionEpoch(true);
+                QKeyMapper_Worker::publishMouse2vJoySessionState(true, false);
+                QKeyMapper_Worker::s_MappingInputClosed.storeRelease(false);
+                QKeyMapper_Worker::s_AtomicHookProcState.storeRelease(HOOKPROC_STATE_STARTED);
+                worker->onMouseMove(10, -5, INITIAL_MOUSE_INDEX, epochB);
+            }, Qt::BlockingQueuedConnection);
+
+            bool timerActiveBeforeHold = false;
+            QMetaObject::invokeMethod(worker, [&]() {
+                timerActiveBeforeHold = worker->isMouse2vJoyResetTimerActive(INITIAL_MOUSE_INDEX);
+            }, Qt::BlockingQueuedConnection);
+
+            // Stale Table A callback rejected before touching pressedVirtualKeysList or Hold flag.
+            bool staleEmit = false, staleStart = false;
+            quint64 staleEpoch = 0;
+            const bool staleAccepted = QKeyMapper_Worker::handleMouse2vJoyHoldKeyHookEvent(
+                KEY_DOWN, epochA, true, staleEmit, staleStart, staleEpoch);
+            check(!staleAccepted && !staleEmit && !QKeyMapper_Worker::s_Mouse2vJoy_Hold
+                && !QKeyMapper_Worker::isPressedVirtualKeysContains(QString::fromLatin1(MOUSE2VJOY_HOLD_KEY_STR))
+                && timerActiveBeforeHold,
+                "stale Table A Hold hook callback leaves zero pressedVirtualKeysList residue");
+
+            // Table B first Hold KEY_DOWN through real LowLevelKeyboardHookProc.
+            KBDLLHOOKSTRUCT kbdHold{};
+            kbdHold.vkCode = VK_MOUSE2VJOY_HOLD;
+            kbdHold.flags = LLKHF_EXTENDED | LLKHF_INJECTED;
+            kbdHold.dwExtraInfo = VIRTUAL_CUSTOM_KEYS | USHRT_MAX;
+            const LRESULT downRes = QKeyMapper_Worker::LowLevelKeyboardHookProc(
+                HC_ACTION, WM_KEYDOWN, reinterpret_cast<LPARAM>(&kbdHold));
+            bool timerActiveDuringHold = true;
+            QMetaObject::invokeMethod(worker, [&]() {
+                timerActiveDuringHold = worker->isMouse2vJoyResetTimerActive(INITIAL_MOUSE_INDEX);
+            }, Qt::BlockingQueuedConnection);
+            check(downRes == static_cast<LRESULT>(TRUE)
+                && QKeyMapper_Worker::s_Mouse2vJoy_Hold
+                && QKeyMapper_Worker::isPressedVirtualKeysContains(QString::fromLatin1(MOUSE2VJOY_HOLD_KEY_STR))
+                && !timerActiveDuringHold,
+                "Table B first Mouse2vJoy-Hold KEY_DOWN via real LowLevelKeyboardHookProc sets Hold and stops worker timer");
+
+            // Table B Hold KEY_UP through real LowLevelKeyboardHookProc.
+            const LRESULT upRes = QKeyMapper_Worker::LowLevelKeyboardHookProc(
+                HC_ACTION, WM_KEYUP, reinterpret_cast<LPARAM>(&kbdHold));
+            bool timerActiveAfterHold = false;
+            QMetaObject::invokeMethod(worker, [&]() {
+                timerActiveAfterHold = worker->isMouse2vJoyResetTimerActive(INITIAL_MOUSE_INDEX);
+            }, Qt::BlockingQueuedConnection);
+            check(upRes == static_cast<LRESULT>(TRUE)
+                && !QKeyMapper_Worker::s_Mouse2vJoy_Hold
+                && !QKeyMapper_Worker::isPressedVirtualKeysContains(QString::fromLatin1(MOUSE2VJOY_HOLD_KEY_STR))
+                && timerActiveAfterHold,
+                "Table B Mouse2vJoy-Hold KEY_UP via real LowLevelKeyboardHookProc clears Hold and restarts worker timer");
+
+            QMetaObject::invokeMethod(worker, [&]() {
+                worker->stopMouse2vJoyResetTimerMap();
+                QKeyMapper_Worker::setMouse2vJoyOfflineTestReports(Q_NULLPTR);
+                QKeyMapper_Worker::s_Mouse2vJoy_EnableStateMap.clear();
+                QKeyMapper_Worker::clearPressedVirtualKeysList();
+                QKeyMapper_Worker::advanceKey2MouseSessionEpoch(true);
+                QKeyMapper_Worker::publishMouse2vJoySessionState(false, false);
+                QKeyMapper_Worker::s_MappingInputClosed.storeRelease(prevClosed);
+                QKeyMapper_Worker::s_AtomicHookProcState.storeRelease(prevHookState);
+            }, Qt::BlockingQueuedConnection);
+            worker->updateGamepadRuntimeConfig(prevCfg);
+        }
+    }
+#endif
+
     return {{QStringLiteral("passed"), passed}, {QStringLiteral("checks"), checks},
         {QStringLiteral("saved_fault_reproduced"), false}, {QStringLiteral("formal_mcp"), false},
         {QStringLiteral("system_input"), false}};
@@ -5436,7 +6213,12 @@ QJsonObject QkmMappingAdditionTestAccess::generalSave(QKeyMapper *mapper, bool r
         languagesMatch = languagesMatch && sameValues(mapper->collectGeneralSettingSaveValues(value), expected);
     }
     check(languagesMatch, "captured language follows the existing three-language and fallback save semantics");
-    check(mappingValues.size() == 99 && sameValues(mappingValues, repeatedMappingValues)
+#ifdef VIGEM_CLIENT_SUPPORT
+    constexpr int expectedMappingValuesCount = 101;
+#else
+    constexpr int expectedMappingValuesCount = 99;
+#endif
+    check(mappingValues.size() == expectedMappingValuesCount && sameValues(mappingValues, repeatedMappingValues)
         && sourceState() == beforeSources && mapper->m_SaveSettingDirty && mapper->m_MappingLoadGeneration == beforeLoad,
         "mapping payload has all ordered fields without changing source, derived lists, lock, dirty or load state");
     if (rich) {
@@ -11622,6 +12404,7 @@ QJsonObject QkmMappingAdditionTestAccess::itemSetupMouseSpeedUiCapture(QKeyMappe
         return {{QStringLiteral("passed"), false}};
     }
 
+    const bool phase2Mode = (qEnvironmentVariable("QKM_ITEMSETUP_CAPTURE_MODE") == QStringLiteral("phase2"));
     mapper->forceSwitchKeyMappingTabWidgetIndex(normal);
     MAP_KEYDATA k2mFollow = mapper->createDefaultKeyMappingData(QStringLiteral("W"), QString::fromLatin1(KEY2MOUSE_UP_STR), false);
     k2mFollow.Key2Mouse_XSpeed = 0;
@@ -11633,8 +12416,27 @@ QJsonObject QkmMappingAdditionTestAccess::itemSetupMouseSpeedUiCapture(QKeyMappe
     joyCustom.Key2Mouse_XSpeed = 6;
     joyCustom.Key2Mouse_YSpeed = 4;
     MAP_KEYDATA ordinary = mapper->createDefaultKeyMappingData(QStringLiteral("A"), QStringLiteral("B"), false);
+#ifdef VIGEM_CLIENT_SUPPORT
+    MAP_KEYDATA m2vFollow = mapper->createDefaultKeyMappingData(QString::fromLatin1(VJOY_MOUSE2LS_STR), QString::fromLatin1(VJOY_MOUSE2LS_STR), false);
+    m2vFollow.Mouse2vJoy_XSensitivity = MOUSE2VJOY_SENSITIVITY_INHERIT;
+    m2vFollow.Mouse2vJoy_YSensitivity = MOUSE2VJOY_SENSITIVITY_INHERIT;
+    MAP_KEYDATA m2vCustomZero = mapper->createDefaultKeyMappingData(QString::fromLatin1(VJOY_MOUSE2RS_STR), QString::fromLatin1(VJOY_MOUSE2RS_STR), false);
+    m2vCustomZero.Mouse2vJoy_XSensitivity = 300;
+    m2vCustomZero.Mouse2vJoy_YSensitivity = 0;
+    *QKeyMapper::KeyMappingDataList = QList<MAP_KEYDATA>{k2mFollow, k2mCustom, joyCustom, ordinary, m2vFollow, m2vCustomZero};
+#else
     *QKeyMapper::KeyMappingDataList = QList<MAP_KEYDATA>{k2mFollow, k2mCustom, joyCustom, ordinary};
+#endif
     mapper->refreshTabsForSourceTabChange(normal);
+
+    // Prefer a 100% scale (DPR == 1.0) screen when available so captured UI screenshots are crisp 100%.
+    QScreen *preferredScreen = QGuiApplication::primaryScreen();
+    for (QScreen *scr : QGuiApplication::screens()) {
+        if (scr && qFuzzyCompare(scr->devicePixelRatio(), 1.0)) {
+            preferredScreen = scr;
+            break;
+        }
+    }
 
     auto captureScene = [&](const QString &scene, int langIndex, int row) -> bool {
         if (langCombo->currentIndex() == langIndex) {
@@ -11648,6 +12450,11 @@ QJsonObject QkmMappingAdditionTestAccess::itemSetupMouseSpeedUiCapture(QKeyMappe
         QItemSetupDialog *dlg = mapper->m_ItemSetupDialog;
         if (!dlg || !dlg->isVisible()) {
             return false;
+        }
+        if (preferredScreen) {
+            const QRect avail = preferredScreen->availableGeometry();
+            const QPoint targetPos = avail.center() - QPoint(dlg->width() / 2, dlg->height() / 2);
+            dlg->move(targetPos);
         }
         dlg->repaint();
         QCoreApplication::processEvents();
@@ -11715,14 +12522,24 @@ QJsonObject QkmMappingAdditionTestAccess::itemSetupMouseSpeedUiCapture(QKeyMappe
     };
 
     bool ok = true;
-    ok = ok && captureScene(QStringLiteral("01_zh_key2mouse_follow"), LANGUAGE_CHINESE, 0);
-    ok = ok && captureScene(QStringLiteral("02_zh_key2mouse_custom"), LANGUAGE_CHINESE, 1);
-    ok = ok && captureScene(QStringLiteral("03_zh_joy2mouse_custom"), LANGUAGE_CHINESE, 2);
-    ok = ok && captureScene(QStringLiteral("04_zh_disabled_ordinary"), LANGUAGE_CHINESE, 3);
-    ok = ok && captureScene(QStringLiteral("05_en_key2mouse_follow"), LANGUAGE_ENGLISH, 0);
-    ok = ok && captureScene(QStringLiteral("06_en_disabled_ordinary"), LANGUAGE_ENGLISH, 3);
-    ok = ok && captureScene(QStringLiteral("07_ja_key2mouse_follow"), LANGUAGE_JAPANESE, 0);
-    ok = ok && captureScene(QStringLiteral("08_ja_disabled_ordinary"), LANGUAGE_JAPANESE, 3);
+    if (phase2Mode) {
+        ok = ok && captureScene(QStringLiteral("p2_01_zh_vjoy_follow"), LANGUAGE_CHINESE, 4);
+        ok = ok && captureScene(QStringLiteral("p2_02_zh_vjoy_custom_zero"), LANGUAGE_CHINESE, 5);
+        ok = ok && captureScene(QStringLiteral("p2_03_zh_key2mouse_custom"), LANGUAGE_CHINESE, 1);
+        ok = ok && captureScene(QStringLiteral("p2_04_en_vjoy_follow"), LANGUAGE_ENGLISH, 4);
+        ok = ok && captureScene(QStringLiteral("p2_05_en_vjoy_custom_zero"), LANGUAGE_ENGLISH, 5);
+        ok = ok && captureScene(QStringLiteral("p2_06_ja_vjoy_follow"), LANGUAGE_JAPANESE, 4);
+        ok = ok && captureScene(QStringLiteral("p2_07_ja_vjoy_custom_zero"), LANGUAGE_JAPANESE, 5);
+    } else {
+        ok = ok && captureScene(QStringLiteral("01_zh_key2mouse_follow"), LANGUAGE_CHINESE, 0);
+        ok = ok && captureScene(QStringLiteral("02_zh_key2mouse_custom"), LANGUAGE_CHINESE, 1);
+        ok = ok && captureScene(QStringLiteral("03_zh_joy2mouse_custom"), LANGUAGE_CHINESE, 2);
+        ok = ok && captureScene(QStringLiteral("04_zh_disabled_ordinary"), LANGUAGE_CHINESE, 3);
+        ok = ok && captureScene(QStringLiteral("05_en_key2mouse_follow"), LANGUAGE_ENGLISH, 0);
+        ok = ok && captureScene(QStringLiteral("06_en_disabled_ordinary"), LANGUAGE_ENGLISH, 3);
+        ok = ok && captureScene(QStringLiteral("07_ja_key2mouse_follow"), LANGUAGE_JAPANESE, 0);
+        ok = ok && captureScene(QStringLiteral("08_ja_disabled_ordinary"), LANGUAGE_JAPANESE, 3);
+    }
     return {{QStringLiteral("passed"), ok}};
 }
 

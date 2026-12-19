@@ -2665,6 +2665,12 @@ static bool validateRowUpdateMoveOrDuplicate(const QJsonObject &arguments, Mappi
                         || speed < QKeyMapperConstants::MOUSE_SPEED_INHERIT
                         || speed > QKeyMapperConstants::MOUSE_SPEED_MAX)
                         return failMsg("Mouse move speed overrides must be integers from 0 (follow profile) to 99.");
+                } else if (key == QStringLiteral("mouse2vjoy_x_sensitivity") || key == QStringLiteral("mouse2vjoy_y_sensitivity")) {
+                    const int sens = value.toInt(QKeyMapperConstants::MOUSE2VJOY_SENSITIVITY_INHERIT - 1);
+                    if (!value.isDouble() || value.toDouble() != sens
+                        || sens < QKeyMapperConstants::MOUSE2VJOY_SENSITIVITY_INHERIT
+                        || sens > QKeyMapperConstants::VIRTUAL_JOYSTICK_SENSITIVITY_MAX)
+                        return failMsg("Mouse2vJoy sensitivity overrides must be integers from -1 (follow profile) to 50000.");
                 } else if (key == QStringLiteral("original_trigger")) {
                     const auto trigger = value.toObject();
                     const QString type = trigger.value(QStringLiteral("type")).toString();
@@ -4737,6 +4743,10 @@ QJsonArray mappingChangeCapabilities(bool standardMode)
             {QStringLiteral("minimum"), QKeyMapperConstants::MOUSE_SPEED_INHERIT}, {QStringLiteral("maximum"), QKeyMapperConstants::MOUSE_SPEED_MAX}}},
         {QStringLiteral("key2mouse_y_speed"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")},
             {QStringLiteral("minimum"), QKeyMapperConstants::MOUSE_SPEED_INHERIT}, {QStringLiteral("maximum"), QKeyMapperConstants::MOUSE_SPEED_MAX}}},
+        {QStringLiteral("mouse2vjoy_x_sensitivity"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")},
+            {QStringLiteral("minimum"), QKeyMapperConstants::MOUSE2VJOY_SENSITIVITY_INHERIT}, {QStringLiteral("maximum"), QKeyMapperConstants::VIRTUAL_JOYSTICK_SENSITIVITY_MAX}}},
+        {QStringLiteral("mouse2vjoy_y_sensitivity"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")},
+            {QStringLiteral("minimum"), QKeyMapperConstants::MOUSE2VJOY_SENSITIVITY_INHERIT}, {QStringLiteral("maximum"), QKeyMapperConstants::VIRTUAL_JOYSTICK_SENSITIVITY_MAX}}},
         {QStringLiteral("paste_text_mode"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")},
             {QStringLiteral("minimum"), QKeyMapperConstants::PASTETEXT_MODE_SHIFTINSERT}, {QStringLiteral("maximum"), QKeyMapperConstants::PASTETEXT_MODE_CTRLV}}},
         {QStringLiteral("repeat_mode"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")},

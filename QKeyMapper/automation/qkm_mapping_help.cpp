@@ -229,7 +229,21 @@ QJsonArray extendedSyntaxHelp()
             {QStringLiteral("mouse_to_vjoy_keys"), QJsonArray{
                 QString::fromLatin1(VJOY_MOUSE2LS_STR),
                 QString::fromLatin1(VJOY_MOUSE2RS_STR),
-                QString::fromLatin1(MOUSE2VJOY_HOLD_KEY_STR)}},
+                QString::fromLatin1(MOUSE2VJOY_HOLD_KEY_STR),
+                QString::fromLatin1(MOUSE2VJOY_SPEED_STR)}},
+            {QStringLiteral("mouse2vjoy_speed_override"), QJsonObject{
+                {QStringLiteral("key"), QString::fromLatin1(MOUSE2VJOY_SPEED_STR)},
+                {QStringLiteral("range"), QJsonArray{VIRTUAL_JOYSTICK_SENSITIVITY_MIN, VIRTUAL_JOYSTICK_SENSITIVITY_MAX}},
+                {QStringLiteral("templates"), QJsonArray{
+                    QString::fromLatin1(MOUSE2VJOY_SPEED_STR) + QStringLiteral("[sens]"),
+                    QString::fromLatin1(MOUSE2VJOY_SPEED_STR) + QStringLiteral("[x,y]"),
+                    QString::fromLatin1(MOUSE2VJOY_SPEED_STR) + QStringLiteral("[X=x,Y=y]"),
+                    QString::fromLatin1(MOUSE2VJOY_SPEED_STR) + QStringLiteral("[X=x]"),
+                    QString::fromLatin1(MOUSE2VJOY_SPEED_STR) + QStringLiteral("[Y=y]")}},
+                {QStringLiteral("examples"), QJsonArray{
+                    QString::fromLatin1(MOUSE2VJOY_SPEED_STR) + QStringLiteral("[300]"),
+                    QString::fromLatin1(MOUSE2VJOY_SPEED_STR) + QStringLiteral("[400,200]"),
+                    QString::fromLatin1(MOUSE2VJOY_SPEED_STR) + QStringLiteral("[Y=0]")}}}},
             {QStringLiteral("forza_auto_trigger_examples"), QJsonArray{
                 QString::fromLatin1(VJOY_LT_BRAKE_STR) + QStringLiteral("[INIT=150,THR=1]"),
                 QString::fromLatin1(VJOY_RT_ACCEL_STR) + QStringLiteral("[INIT=100,THR=7]")}},

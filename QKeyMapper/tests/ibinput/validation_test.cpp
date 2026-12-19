@@ -78,6 +78,16 @@ int main(int argc,char **argv) {
         auto dynamicSpeed=movement(QStringLiteral("L-Shift"),SENDMAPPINGKEY_METHOD_SENDINPUT,QStringLiteral("Key2Mouse-Speed[1,1]"));
         check(QkmIbInputValidation::movementGroup(dynamicSpeed)==-1,"Key2Mouse-Speed was misclassified as a movement group");
         check(mixedMovementError({ib,dynamicSpeed},{}).isEmpty(),"Key2Mouse-Speed triggered a false mixed movement error with IbInput Key2Mouse");
+        check(!QkmIbInputValidation::isFeedbackOrBlockingHazardRow(dynamicSpeed),"Key2Mouse-Speed was misclassified as a feedback/blocking hazard");
+        auto mouse2vJoySpeed=movement(QStringLiteral("Mouse-R"),SENDMAPPINGKEY_METHOD_SENDINPUT,QStringLiteral("Mouse2vJoy-Speed[300]"));
+        mouse2vJoySpeed.Mapping_Keys=QStringList{QStringLiteral("vJoy-Key11(LT)+Mouse2vJoy-Speed[300]")};
+        check(QkmIbInputValidation::movementGroup(mouse2vJoySpeed)==-1,"Mouse2vJoy-Speed was misclassified as a Key2Mouse movement group");
+        check(QkmIbInputValidation::isFeedbackOrBlockingHazardRow(mouse2vJoySpeed),"Mouse2vJoy-Speed bypassed IbInput feedback hazard protection");
+        auto mouse2vJoyHold=movement(QStringLiteral("X"),SENDMAPPINGKEY_METHOD_SENDINPUT,QStringLiteral("Mouse2vJoy-Hold"));
+        check(QkmIbInputValidation::isFeedbackOrBlockingHazardRow(mouse2vJoyHold),"Mouse2vJoy-Hold bypassed IbInput feedback hazard protection");
+        auto mouse2vJoyRow=movement(QStringLiteral("vJoy-Mouse2RS"),SENDMAPPINGKEY_METHOD_SENDINPUT,QStringLiteral("vJoy-Mouse2RS"));
+        check(QkmIbInputValidation::movementGroup(mouse2vJoyRow)==-1,"vJoy-Mouse2RS was misclassified as a Key2Mouse movement group");
+        check(mixedMovementError({ib,mouse2vJoyRow},{}).isEmpty(),"vJoy-Mouse2RS triggered a false mixed movement error");
         keyboard.SendMappingKeyMethod=SENDMAPPINGKEY_METHOD_IBINPUT;
         check(mixedMovementError({keyboard},{}).isEmpty(),"Runtime capability policy leaked into structural validation");
         std::cout<<"PASS mixed movement validation: sources, disabled, uniform, legacy, four groups and independent outputs.\n"

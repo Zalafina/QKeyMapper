@@ -261,7 +261,7 @@ void QItemSetupDialog::setUILanguage(int languageindex)
     ui->key2MouseYSpeedLabel->setText(tr("Y Speed"));
     ui->key2MouseXSpeedSpinBox->setSpecialValueText(tr("Follow Profile"));
     ui->key2MouseYSpeedSpinBox->setSpecialValueText(tr("Follow Profile"));
-    refreshMouseMoveSpeedUI();
+    refreshAxisOverrideUI();
     if (m_MappingCodeLabel != Q_NULLPTR) {
         m_MappingCodeLabel->setText(tr("MappingCode"));
     }
@@ -1882,8 +1882,8 @@ void QItemSetupDialog::showEvent(QShowEvent *event)
             ui->fixedVKeyCodeSpinBox->setValue(FIXED_VIRTUAL_KEY_CODE_NONE);
         }
 
-        /* Load Mouse Move Speed Override */
-        refreshMouseMoveSpeedUI();
+        /* Load Axis Override (Mouse Move Speed / Mouse2vJoy Sensitivity) */
+        refreshAxisOverrideUI();
 
         /* Load PasteTextMode State */
         if (PASTETEXT_MODE_CTRLV == keymapdata.PasteTextMode) {
@@ -2267,6 +2267,7 @@ void QItemSetupDialog::initKeyListComboBoxes()
     s_valiedMappingKeyList.removeOne(MOUSE_MOVE_SCREENPOINT_STR);
     s_valiedMappingKeyList.removeOne(MOUSE_MOVE_RELATIVE_STR);
     s_valiedMappingKeyList.removeOne(KEY2MOUSE_SPEED_STR);
+    s_valiedMappingKeyList.removeOne(MOUSE2VJOY_SPEED_STR);
 
 }
 
@@ -2385,8 +2386,8 @@ void QItemSetupDialog::refreshOriginalKeyRelatedUI()
             ui->fixedVKeyCodeSpinBox->setValue(FIXED_VIRTUAL_KEY_CODE_NONE);
         }
 
-        /* Load Mouse Move Speed Override */
-        refreshMouseMoveSpeedUI();
+        /* Load Axis Override (Mouse Move Speed / Mouse2vJoy Sensitivity) */
+        refreshAxisOverrideUI();
 
         /* Load PasteTextMode State */
         if (PASTETEXT_MODE_CTRLV == keymapdata.PasteTextMode) {
@@ -2754,8 +2755,8 @@ bool QItemSetupDialog::refreshMappingKeyRelatedUI()
             ui->fixedVKeyCodeSpinBox->setValue(FIXED_VIRTUAL_KEY_CODE_NONE);
         }
 
-        /* Load Mouse Move Speed Override */
-        refreshMouseMoveSpeedUI();
+        /* Load Axis Override (Mouse Move Speed / Mouse2vJoy Sensitivity) */
+        refreshAxisOverrideUI();
 
         /* Load PasteTextMode State */
         if (PASTETEXT_MODE_CTRLV == keymapdata.PasteTextMode) {
@@ -3123,8 +3124,8 @@ void QItemSetupDialog::refreshAllRelatedUI()
         ui->fixedVKeyCodeSpinBox->setValue(FIXED_VIRTUAL_KEY_CODE_NONE);
     }
 
-    /* Load Mouse Move Speed Override */
-    refreshMouseMoveSpeedUI();
+    /* Load Axis Override (Mouse Move Speed / Mouse2vJoy Sensitivity) */
+    refreshAxisOverrideUI();
 
     /* Load PasteTextMode State */
     if (PASTETEXT_MODE_CTRLV == keymapdata.PasteTextMode) {
@@ -4276,41 +4277,92 @@ void QItemSetupDialog::on_fixedVKeyCodeSpinBox_valueChanged(int value)
     }
 }
 
-void QItemSetupDialog::refreshMouseMoveSpeedUI()
+void QItemSetupDialog::refreshAxisOverrideUI()
 {
-    const int profileX = QKeyMapper::getJoystick2MouseSpeedX();
-    const int profileY = QKeyMapper::getJoystick2MouseSpeedY();
-    const QString tooltip = tr("Follow Profile uses Mapping Advanced Setting (current: X=%1, Y=%2)")
-                                .arg(profileX)
-                                .arg(profileY);
-    ui->mouseMoveSpeedLabel->setToolTip(tooltip);
-    ui->key2MouseXSpeedLabel->setToolTip(tooltip);
-    ui->key2MouseXSpeedSpinBox->setToolTip(tooltip);
-    ui->key2MouseYSpeedLabel->setToolTip(tooltip);
-    ui->key2MouseYSpeedSpinBox->setToolTip(tooltip);
-
+    AxisOverrideUIMode targetMode = AxisOverrideUIMode::Key2MouseSpeed;
     bool supported = false;
-    int xSpeed = MOUSE_SPEED_INHERIT;
-    int ySpeed = MOUSE_SPEED_INHERIT;
+    int xValue = MOUSE_SPEED_INHERIT;
+    int yValue = MOUSE_SPEED_INHERIT;
+
     if (QKeyMapper::KeyMappingDataList != Q_NULLPTR
         && m_ItemRow >= 0
         && m_ItemRow < QKeyMapper::KeyMappingDataList->size()) {
         const MAP_KEYDATA &keymapdata = QKeyMapper::KeyMappingDataList->at(m_ItemRow);
-        supported = QKeyMapper_Worker::rowSupportsMouseMoveSpeedOverride(keymapdata);
-        if (MOUSE_SPEED_MIN <= keymapdata.Key2Mouse_XSpeed && keymapdata.Key2Mouse_XSpeed <= MOUSE_SPEED_MAX) {
-            xSpeed = keymapdata.Key2Mouse_XSpeed;
+#ifdef VIGEM_CLIENT_SUPPORT
+        if (QKeyMapper_Worker::rowSupportsMouse2vJoySensitivityOverride(keymapdata)) {
+            targetMode = AxisOverrideUIMode::Mouse2vJoySensitivity;
+            supported = true;
+            xValue = (VIRTUAL_JOYSTICK_SENSITIVITY_MIN <= keymapdata.Mouse2vJoy_XSensitivity
+                      && keymapdata.Mouse2vJoy_XSensitivity <= VIRTUAL_JOYSTICK_SENSITIVITY_MAX)
+                ? keymapdata.Mouse2vJoy_XSensitivity
+                : MOUSE2VJOY_SENSITIVITY_INHERIT;
+            yValue = (VIRTUAL_JOYSTICK_SENSITIVITY_MIN <= keymapdata.Mouse2vJoy_YSensitivity
+                      && keymapdata.Mouse2vJoy_YSensitivity <= VIRTUAL_JOYSTICK_SENSITIVITY_MAX)
+                ? keymapdata.Mouse2vJoy_YSensitivity
+                : MOUSE2VJOY_SENSITIVITY_INHERIT;
         }
-        if (MOUSE_SPEED_MIN <= keymapdata.Key2Mouse_YSpeed && keymapdata.Key2Mouse_YSpeed <= MOUSE_SPEED_MAX) {
-            ySpeed = keymapdata.Key2Mouse_YSpeed;
+        else
+#endif
+        {
+            targetMode = AxisOverrideUIMode::Key2MouseSpeed;
+            supported = QKeyMapper_Worker::rowSupportsMouseMoveSpeedOverride(keymapdata);
+            if (MOUSE_SPEED_MIN <= keymapdata.Key2Mouse_XSpeed && keymapdata.Key2Mouse_XSpeed <= MOUSE_SPEED_MAX) {
+                xValue = keymapdata.Key2Mouse_XSpeed;
+            }
+            if (MOUSE_SPEED_MIN <= keymapdata.Key2Mouse_YSpeed && keymapdata.Key2Mouse_YSpeed <= MOUSE_SPEED_MAX) {
+                yValue = keymapdata.Key2Mouse_YSpeed;
+            }
         }
+    }
+
+    QString tooltip;
+    int minVal = MOUSE_SPEED_INHERIT;
+    int maxVal = MOUSE_SPEED_MAX;
+    if (targetMode == AxisOverrideUIMode::Mouse2vJoySensitivity) {
+#ifdef VIGEM_CLIENT_SUPPORT
+        const int profileX = QKeyMapper::getvJoyXSensitivity();
+        const int profileY = QKeyMapper::getvJoyYSensitivity();
+        tooltip = tr("Follow Profile uses Virtual Gamepad setting (current: X=%1, Y=%2); 0 ignores mouse movement on that axis")
+                      .arg(profileX)
+                      .arg(profileY);
+#endif
+        ui->mouseMoveSpeedLabel->setText(tr("Virtual Stick Sens"));
+        ui->key2MouseXSpeedLabel->setText(tr("X Sens"));
+        ui->key2MouseYSpeedLabel->setText(tr("Y Sens"));
+        minVal = MOUSE2VJOY_SENSITIVITY_INHERIT;
+        maxVal = VIRTUAL_JOYSTICK_SENSITIVITY_MAX;
+    }
+    else {
+        const int profileX = QKeyMapper::getJoystick2MouseSpeedX();
+        const int profileY = QKeyMapper::getJoystick2MouseSpeedY();
+        tooltip = tr("Follow Profile uses Mapping Advanced Setting (current: X=%1, Y=%2)")
+                      .arg(profileX)
+                      .arg(profileY);
+        ui->mouseMoveSpeedLabel->setText(tr("Mouse Move Speed"));
+        ui->key2MouseXSpeedLabel->setText(tr("X Speed"));
+        ui->key2MouseYSpeedLabel->setText(tr("Y Speed"));
     }
 
     {
         const QSignalBlocker blockX(ui->key2MouseXSpeedSpinBox);
         const QSignalBlocker blockY(ui->key2MouseYSpeedSpinBox);
-        ui->key2MouseXSpeedSpinBox->setValue(xSpeed);
-        ui->key2MouseYSpeedSpinBox->setValue(ySpeed);
+        ui->key2MouseXSpeedSpinBox->setRange(minVal, maxVal);
+        ui->key2MouseYSpeedSpinBox->setRange(minVal, maxVal);
+        ui->key2MouseXSpeedSpinBox->setSingleStep(1);
+        ui->key2MouseYSpeedSpinBox->setSingleStep(1);
+        ui->key2MouseXSpeedSpinBox->setSpecialValueText(tr("Follow Profile"));
+        ui->key2MouseYSpeedSpinBox->setSpecialValueText(tr("Follow Profile"));
+        ui->key2MouseXSpeedSpinBox->setValue(xValue);
+        ui->key2MouseYSpeedSpinBox->setValue(yValue);
     }
+
+    m_AxisOverrideUIMode = targetMode;
+
+    ui->mouseMoveSpeedLabel->setToolTip(tooltip);
+    ui->key2MouseXSpeedLabel->setToolTip(tooltip);
+    ui->key2MouseXSpeedSpinBox->setToolTip(tooltip);
+    ui->key2MouseYSpeedLabel->setToolTip(tooltip);
+    ui->key2MouseYSpeedSpinBox->setToolTip(tooltip);
 
     ui->mouseMoveSpeedLabel->setEnabled(supported);
     ui->key2MouseXSpeedLabel->setEnabled(supported);
@@ -4328,6 +4380,33 @@ void QItemSetupDialog::on_key2MouseXSpeedSpinBox_valueChanged(int value)
         return;
     }
 
+    const MAP_KEYDATA &rowData = QKeyMapper::KeyMappingDataList->at(m_ItemRow);
+    if (m_AxisOverrideUIMode == AxisOverrideUIMode::Mouse2vJoySensitivity) {
+        if (!QKeyMapper_Worker::rowSupportsMouse2vJoySensitivityOverride(rowData)) {
+            return;
+        }
+        int sens = ui->key2MouseXSpeedSpinBox->value();
+        if (sens < MOUSE2VJOY_SENSITIVITY_INHERIT || sens > VIRTUAL_JOYSTICK_SENSITIVITY_MAX) {
+            sens = MOUSE2VJOY_SENSITIVITY_INHERIT;
+            const QSignalBlocker blocker(ui->key2MouseXSpeedSpinBox);
+            ui->key2MouseXSpeedSpinBox->setValue(sens);
+            return;
+        }
+        if (auto *mapper = QKeyMapper::getInstance();
+            mapper && mapper->setMappingSourceRowAdvancedOptions(
+                m_ItemRow, std::nullopt, std::nullopt, std::nullopt,
+                std::nullopt, std::nullopt, sens, std::nullopt)) {
+            notifySaveSettingDirty();
+#ifdef DEBUG_LOGOUT_ON
+            qDebug().nospace().noquote() << "[" << __func__ << "] Row[" << m_ItemRow << "][" << (*QKeyMapper::KeyMappingDataList)[m_ItemRow].Original_Key << "] Mouse2vJoy_XSensitivity -> " << sens;
+#endif
+        }
+        return;
+    }
+
+    if (!QKeyMapper_Worker::rowSupportsMouseMoveSpeedOverride(rowData)) {
+        return;
+    }
     int speed = ui->key2MouseXSpeedSpinBox->value();
     if (speed < MOUSE_SPEED_INHERIT || speed > MOUSE_SPEED_MAX) {
         speed = MOUSE_SPEED_INHERIT;
@@ -4353,6 +4432,33 @@ void QItemSetupDialog::on_key2MouseYSpeedSpinBox_valueChanged(int value)
         return;
     }
 
+    const MAP_KEYDATA &rowData = QKeyMapper::KeyMappingDataList->at(m_ItemRow);
+    if (m_AxisOverrideUIMode == AxisOverrideUIMode::Mouse2vJoySensitivity) {
+        if (!QKeyMapper_Worker::rowSupportsMouse2vJoySensitivityOverride(rowData)) {
+            return;
+        }
+        int sens = ui->key2MouseYSpeedSpinBox->value();
+        if (sens < MOUSE2VJOY_SENSITIVITY_INHERIT || sens > VIRTUAL_JOYSTICK_SENSITIVITY_MAX) {
+            sens = MOUSE2VJOY_SENSITIVITY_INHERIT;
+            const QSignalBlocker blocker(ui->key2MouseYSpeedSpinBox);
+            ui->key2MouseYSpeedSpinBox->setValue(sens);
+            return;
+        }
+        if (auto *mapper = QKeyMapper::getInstance();
+            mapper && mapper->setMappingSourceRowAdvancedOptions(
+                m_ItemRow, std::nullopt, std::nullopt, std::nullopt,
+                std::nullopt, std::nullopt, std::nullopt, sens)) {
+            notifySaveSettingDirty();
+#ifdef DEBUG_LOGOUT_ON
+            qDebug().nospace().noquote() << "[" << __func__ << "] Row[" << m_ItemRow << "][" << (*QKeyMapper::KeyMappingDataList)[m_ItemRow].Original_Key << "] Mouse2vJoy_YSensitivity -> " << sens;
+#endif
+        }
+        return;
+    }
+
+    if (!QKeyMapper_Worker::rowSupportsMouseMoveSpeedOverride(rowData)) {
+        return;
+    }
     int speed = ui->key2MouseYSpeedSpinBox->value();
     if (speed < MOUSE_SPEED_INHERIT || speed > MOUSE_SPEED_MAX) {
         speed = MOUSE_SPEED_INHERIT;

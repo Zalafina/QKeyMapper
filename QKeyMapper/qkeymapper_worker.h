@@ -159,6 +159,8 @@ typedef struct MAP_KEYDATA
     int FixedVKeyCode;
     int Key2Mouse_XSpeed;
     int Key2Mouse_YSpeed;
+    int Mouse2vJoy_XSensitivity;
+    int Mouse2vJoy_YSensitivity;
     uint LockState;
     int SendTiming;
     int PasteTextMode;
@@ -239,6 +241,8 @@ typedef struct MAP_KEYDATA
     , FixedVKeyCode(QKeyMapperConstants::FIXED_VIRTUAL_KEY_CODE_NONE)
     , Key2Mouse_XSpeed(QKeyMapperConstants::MOUSE_SPEED_INHERIT)
     , Key2Mouse_YSpeed(QKeyMapperConstants::MOUSE_SPEED_INHERIT)
+    , Mouse2vJoy_XSensitivity(QKeyMapperConstants::MOUSE2VJOY_SENSITIVITY_INHERIT)
+    , Mouse2vJoy_YSensitivity(QKeyMapperConstants::MOUSE2VJOY_SENSITIVITY_INHERIT)
     , LockState(QKeyMapperConstants::LOCK_STATE_LOCKOFF)
     , SendTiming(QKeyMapperConstants::SENDTIMING_NORMAL)
     , PasteTextMode(QKeyMapperConstants::PASTETEXT_MODE_SHIFTINSERT)
@@ -341,6 +345,8 @@ typedef struct MAP_KEYDATA
         FixedVKeyCode = fixedvkeycode;
         Key2Mouse_XSpeed = QKeyMapperConstants::MOUSE_SPEED_INHERIT;
         Key2Mouse_YSpeed = QKeyMapperConstants::MOUSE_SPEED_INHERIT;
+        Mouse2vJoy_XSensitivity = QKeyMapperConstants::MOUSE2VJOY_SENSITIVITY_INHERIT;
+        Mouse2vJoy_YSensitivity = QKeyMapperConstants::MOUSE2VJOY_SENSITIVITY_INHERIT;
         LockState = QKeyMapperConstants::LOCK_STATE_LOCKOFF;
         CheckCombKeyOrder = checkcombkeyorder;
         Unbreakable = unbreakable;
@@ -424,6 +430,8 @@ typedef struct MAP_KEYDATA
                 && (FixedVKeyCode == other.FixedVKeyCode)
                 && (Key2Mouse_XSpeed == other.Key2Mouse_XSpeed)
                 && (Key2Mouse_YSpeed == other.Key2Mouse_YSpeed)
+                && (Mouse2vJoy_XSensitivity == other.Mouse2vJoy_XSensitivity)
+                && (Mouse2vJoy_YSensitivity == other.Mouse2vJoy_YSensitivity)
                 && (CheckCombKeyOrder == other.CheckCombKeyOrder)
                 && (Unbreakable == other.Unbreakable)
                 && (PassThrough == other.PassThrough)
@@ -923,6 +931,45 @@ struct Joy2MousePlayerSpeedConfig
     MouseMoveSpeedOverride rightOverride;
 };
 
+struct Mouse2vJoySensitivityOverride
+{
+    int xSensitivity = QKeyMapperConstants::MOUSE2VJOY_SENSITIVITY_INHERIT;
+    int ySensitivity = QKeyMapperConstants::MOUSE2VJOY_SENSITIVITY_INHERIT;
+};
+
+struct Mouse2vJoySpeedSpec
+{
+    int xSensitivity = QKeyMapperConstants::MOUSE2VJOY_SENSITIVITY_INHERIT;
+    int ySensitivity = QKeyMapperConstants::MOUSE2VJOY_SENSITIVITY_INHERIT;
+    QString canonicalKey;
+};
+
+struct Mouse2vJoySpeedOverrideEntry
+{
+    quint64 epoch = 0;
+    int rowIndex = QKeyMapperConstants::INITIAL_ROW_INDEX;
+    QString canonicalKey;
+    int overrideX = QKeyMapperConstants::MOUSE2VJOY_SENSITIVITY_INHERIT;
+    int overrideY = QKeyMapperConstants::MOUSE2VJOY_SENSITIVITY_INHERIT;
+    bool persistentHold = false;
+};
+
+struct Mouse2vJoyMoveConfigSnapshot
+{
+    int profileXSensitivity = QKeyMapperConstants::VIRTUAL_JOYSTICK_SENSITIVITY_DEFAULT;
+    int profileYSensitivity = QKeyMapperConstants::VIRTUAL_JOYSTICK_SENSITIVITY_DEFAULT;
+    bool invertX = false;
+    bool invertY = false;
+    bool directMode = false;
+    int recenterTimeoutMs = QKeyMapperConstants::MOUSE2VJOY_RECENTER_TIMEOUT_DEFAULT;
+};
+
+struct Mouse2vJoyDynamicAxisSnapshot
+{
+    int xSensitivity = QKeyMapperConstants::MOUSE2VJOY_SENSITIVITY_INHERIT;
+    int ySensitivity = QKeyMapperConstants::MOUSE2VJOY_SENSITIVITY_INHERIT;
+};
+
 class QKeyMapper_Worker : public QObject
 {
     Q_OBJECT
@@ -1145,8 +1192,12 @@ public:
     Q_DECLARE_FLAGS(Mouse2vJoyStates, Mouse2vJoyState)
 
     struct Mouse2vJoyData {
-        Mouse2vJoyStates states;
-        int gamepad_index;
+        Mouse2vJoyStates states = MOUSE2VJOY_NONE;
+        int gamepad_index = 0;
+        bool hasLeftSensitivity = false;
+        bool hasRightSensitivity = false;
+        Mouse2vJoySensitivityOverride leftSensitivity;
+        Mouse2vJoySensitivityOverride rightSensitivity;
 
 #ifdef DEBUG_LOGOUT_ON
         friend QDebug operator<<(QDebug debug, const Mouse2vJoyData& data) {
@@ -1154,6 +1205,8 @@ public:
             debug.nospace() << "Mouse2vJoyData("
                             << "gamepad_index:" << data.gamepad_index
                             << ", states:" << data.states
+                            << ", leftSens:(" << data.leftSensitivity.xSensitivity << "," << data.leftSensitivity.ySensitivity << ")"
+                            << ", rightSens:(" << data.rightSensitivity.xSensitivity << "," << data.rightSensitivity.ySensitivity << ")"
                             << ")";
             return debug;
         }
@@ -1245,6 +1298,11 @@ public:
     using Key2MouseSpeedSpec = ::Key2MouseSpeedSpec;
     using Key2MouseSpeedOverrideEntry = ::Key2MouseSpeedOverrideEntry;
     using Joy2MousePlayerSpeedConfig = ::Joy2MousePlayerSpeedConfig;
+    using Mouse2vJoySensitivityOverride = ::Mouse2vJoySensitivityOverride;
+    using Mouse2vJoySpeedSpec = ::Mouse2vJoySpeedSpec;
+    using Mouse2vJoySpeedOverrideEntry = ::Mouse2vJoySpeedOverrideEntry;
+    using Mouse2vJoyMoveConfigSnapshot = ::Mouse2vJoyMoveConfigSnapshot;
+    using Mouse2vJoyDynamicAxisSnapshot = ::Mouse2vJoyDynamicAxisSnapshot;
 
 public slots:
     void sendKeyboardInput(V_KEYCODE vkeycode, int keyupdown);
@@ -1277,12 +1335,15 @@ public:
     void setMouseToScreenBottomRight(void);
     POINT mousePositionAfterSetMouseToScreenBottomRight(void);
 public slots:
-    void onMouseMove(int delta_x, int delta_y, int mouse_index);
+    void onMouseMove(int delta_x, int delta_y, int mouse_index, quint64 sessionEpoch = 0);
     // void onMouse2vJoyResetTimeout(void);
 public:
     void initMouse2vJoyResetTimerMap(void);
     void stopMouse2vJoyResetTimerMap(void);
     void onMouse2vJoyResetTimeoutForMap(int mouse_index);
+#ifdef VIGEM_CLIENT_SUPPORT
+    bool isMouse2vJoyResetTimerActive(int mouse_index) const;
+#endif
 public slots:
     void onKey2MouseCycleTimeout(void);
     void onMouseWheel(int wheel_updown);
@@ -1319,6 +1380,19 @@ public:
     static bool isJoy2MouseOriginalKey(const QString &originalKey);
     static bool rowContainsKey2MouseDirection(const MAP_KEYDATA &row);
     static bool rowSupportsMouseMoveSpeedOverride(const MAP_KEYDATA &row);
+    static bool parseMouse2vJoyOriginalKey(const QString &originalKey, bool *isLeft = Q_NULLPTR, int *mouseIndex = Q_NULLPTR);
+    static bool isMouse2vJoyOriginalKey(const QString &originalKey);
+    static bool rowSupportsMouse2vJoySensitivityOverride(const MAP_KEYDATA &row);
+    static bool parseMouse2vJoySpeedParams(const QString &rawParams, Mouse2vJoySpeedSpec *outSpec = Q_NULLPTR);
+    static bool parseMouse2vJoySpeedSpec(const QString &key, Mouse2vJoySpeedSpec *outSpec = Q_NULLPTR);
+    static bool isMouse2vJoySpeedKey(const QString &key);
+    static Mouse2vJoyDynamicAxisSnapshot snapshotMouse2vJoyDynamicAxisOverride(void);
+    static void clearMouse2vJoyActiveState(void);
+    static bool mouse2vJoyLockCursorEnabled(void);
+    static void publishMouse2vJoySessionState(bool enabled, bool hasInitialBaseline = false, const QPoint &initialBaseline = QPoint());
+    static bool processLowLevelMouseMoveForMouse2vJoy(const QPoint &pt, int mouseIndex, bool blockMouse, quint64 capturedEpoch, bool &outSwallow, bool &outShouldEmit, QPoint &outDelta, quint64 &outEmitEpoch);
+    static bool processInterceptionMouseMoveForMouse2vJoy(int mouseIndex, bool blockMouse, quint64 capturedEpoch, bool &outSwallow, bool &outShouldEmit, quint64 &outEmitEpoch);
+    static bool handleMouse2vJoyHoldKeyHookEvent(int keyupdown, quint64 capturedEpoch, bool isCustomKeyEvent, bool &outShouldEmitTimerSignal, bool &outStartTimer, quint64 &outEmitEpoch);
 
 public:
     static void sendBurstKeyDown(const QString &burstKey, bool start);
@@ -1413,6 +1487,10 @@ public:
                                                uint radius_right = QKeyMapperConstants::VJOY_STICK_RADIUS_MAX);
 
     // static Mouse2vJoyStates ViGEmClient_checkMouse2JoystickEnableState(void);
+    static QHash<int, Mouse2vJoyData> buildMouse2vJoyEnableStateMapFromList(const QList<MAP_KEYDATA> &mappingList);
+    static bool resolveMouse2vJoyTargetForMove(const QHash<int, Mouse2vJoyData> &stateMap, int inputMouseIndex, int &resolvedMouseIndex, Mouse2vJoyData &outEntry);
+    static bool computeMouse2vJoyReportUpdate(int delta_x, int delta_y, const Mouse2vJoyData &entry, const Mouse2vJoyMoveConfigSnapshot &config, const Mouse2vJoyDynamicAxisSnapshot &dynamicSnap, ViGEm_ReportData &reportData);
+    static void setMouse2vJoyOfflineTestReports(QList<ViGEm_ReportData> *reports);
     static QHash<int, Mouse2vJoyData> ViGEmClient_checkMouse2JoystickEnableStateMap(void);
     void ViGEmClient_Mouse2JoystickUpdate(int delta_x, int delta_y, int mouse_index, int gamepad_index);
     void ViGEmClient_Joy2vJoystickUpdate(const Joy2vJoyState &joy2vjoystate, int sticktype, int gamepad_index, int player_index);
@@ -1444,7 +1522,7 @@ signals:
 #endif
     void sendInputKeys_Signal(int rowindex, QStringList inputKeys, int keyupdown, QString original_key, int sendmode, int sendvirtualkey_state, QList<MAP_KEYDATA> *keyMappingDataList, quint64 ibInputGeneration, QSharedPointer<SendInputWorkItem> work);
 #ifdef VIGEM_CLIENT_SUPPORT
-    void onMouseMove_Signal(int delta_x, int delta_y, int mouse_index);
+    void onMouseMove_Signal(int delta_x, int delta_y, int mouse_index, quint64 sessionEpoch = 0);
 #endif
 #if 0
     void onMouseWheel_Signal(int wheel_updown);
@@ -1454,8 +1532,8 @@ signals:
 #if 0
     void sendSpecialVirtualKey_Signal(const QString &keycodeString, int keyupdown);
 #endif
-    void startMouse2vJoyResetTimer_Signal(const QString &mouse2joy_keystr, int mouse_index);
-    void stopMouse2vJoyResetTimer_Signal(const QString &mouse2joy_keystr, int mouse_index);
+    void startMouse2vJoyResetTimer_Signal(const QString &mouse2joy_keystr, int mouse_index, quint64 sessionEpoch = 0);
+    void stopMouse2vJoyResetTimer_Signal(const QString &mouse2joy_keystr, int mouse_index, quint64 sessionEpoch = 0);
     void doFunctionMappingProc_Signal(const QString &func_keystring);
     void mappingKeyRecordStarted_Signal(void);
     void mappingKeyRecordFinished_Signal(const QString &recordText);
@@ -1534,6 +1612,13 @@ public:
         int rsPushThreshold = QKeyMapperConstants::GAMEPAD_STICK_PUSH_THRESHOLD_PERCENT_DEFAULT;
         int rsLightPushThreshold = QKeyMapperConstants::GAMEPAD_STICK_LIGHTPUSH_THRESHOLD_PERCENT_DEFAULT;
         int rsReleaseThreshold = QKeyMapperConstants::GAMEPAD_STICK_RELEASE_THRESHOLD_PERCENT_DEFAULT;
+        int mouse2vJoyXSensitivity = QKeyMapperConstants::VIRTUAL_JOYSTICK_SENSITIVITY_DEFAULT;
+        int mouse2vJoyYSensitivity = QKeyMapperConstants::VIRTUAL_JOYSTICK_SENSITIVITY_DEFAULT;
+        bool mouse2vJoyInvertX = false;
+        bool mouse2vJoyInvertY = false;
+        int mouse2vJoyRecenterTimeoutMs = QKeyMapperConstants::MOUSE2VJOY_RECENTER_TIMEOUT_DEFAULT;
+        bool mouse2vJoyLockCursor = false;
+        bool mouse2vJoyDirectMode = false;
     };
 
     void updateGamepadRuntimeConfig(const GamepadRuntimeConfig &config);
@@ -1590,8 +1675,8 @@ public slots:
     void checkJoystickSensor(const QkmGamepadSensorEvent &e);
     void checkJoystickTouchpad(const QkmGamepadTouchpadEvent &e);
 
-    void startMouse2vJoyResetTimer(const QString &mouse2joy_keystr, int mouse_index_param);
-    void stopMouse2vJoyResetTimer(const QString &mouse2joy_keystr, int mouse_index_param);
+    void startMouse2vJoyResetTimer(const QString &mouse2joy_keystr, int mouse_index_param, quint64 sessionEpoch = 0);
+    void stopMouse2vJoyResetTimer(const QString &mouse2joy_keystr, int mouse_index_param, quint64 sessionEpoch = 0);
     // Joy2MouseStates checkJoystick2MouseEnableState(void);
     QHash<int, QKeyMapper_Worker::Joy2MouseStates> checkJoy2MouseEnableStateMap(int &sendMappingKeyMethod);
     bool checkKey2MouseEnableState(int &sendMappingKeyMethod);
@@ -1835,6 +1920,10 @@ public:
     static QAtomicBool s_Key2Mouse_Right;
     static QAtomicInteger<quint64> s_Key2MouseSessionEpoch;
     static QMutex s_Key2MouseStateMutex;
+    static QMutex s_Mouse2vJoyStateMutex;
+    static QAtomicBool s_Mouse2vJoyHookEnabled;
+    static QAtomicBool s_Mouse2vJoySpeedOverrideActive;
+    static QAtomicBool s_Mouse2vJoyLockCursor;
     static QAtomicBool s_KeyRecording;
     static qint32 s_LastCarOrdinal;
     static QHash<QString, V_KEYCODE> VirtualKeyCodeMap;
