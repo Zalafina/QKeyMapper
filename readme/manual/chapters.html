@@ -1604,7 +1604,7 @@ args = []</code></pre></div></div>
 <ul><li><strong>单实例同时只接受一个活动会话：</strong>如果另一个 AI 窗口正连着同一个 QKeyMapper，新会话会收到忙碌／占用提示，需先由占用端断开，或在控制窗直接撤销旧配对。</li><li><strong>不会替你装驱动或提权：</strong>MCP 无法自动安装／卸载 Interception、FakerInput、ViGEmBus、雷蛇驱动，也不会绕过 UAC 或修改开机自启动。</li><li><strong>窗口截图只限 QKeyMapper 自身受支持界面：</strong>即使授予“截取窗口图像”，AI 也无法截取你的游戏画面、浏览器或聊天软件窗口；但截图可能包含配置名、窗口规则与路径，分享截图前请留意隐私。</li><li><strong>关窗不等于关闭接口：</strong>关闭“Agent / MCP 控制”窗口后接口仍保持当前状态；彻底停用请取消勾选 <strong>启用 MCP 接口</strong>（如需下次启动也保持关闭，再点 <strong>保存启动选择</strong>）。</li></ul>
 </section>
 
-<section id="mcp-troubleshooting" data-search="MCP排错 找不到实例 连接失败 权限不足 permission_denied 60秒超时 被占用 黄色外框不显示 无法绑定 看不到MCP 服务未出现 重启AI客户端 重载MCP target_not_bound 已连接 待确认 unsupported_capability 无法停止 停止映射 全局按键映射 手动停止 黄框闪不停 无黄框">
+<section id="mcp-troubleshooting" data-search="MCP排错 找不到实例 连接失败 权限不足 permission_denied 60秒超时 被占用 黄色外框不显示 无法绑定 看不到MCP 服务未出现 重启AI客户端 重载MCP target_not_bound 已连接 待确认 unsupported_capability 无法停止 停止映射 全局按键映射 手动停止 黄框闪不停 无黄框 自动升级 升级失败 复制文件到目标路径失败 zipupdater qkeymapper_mcp.exe">
 <h2>常见连接与配对排查</h2>
 <div class="table-wrap"><table><thead><tr><th>现象</th><th>先检查什么</th><th>处理方式</th></tr></thead><tbody>
 <tr><td>AI 自动配置后，客户端里看不到 <code>qkeymapper</code> 服务或工具</td><td>客户端是否支持对改写后的配置文件热重载？是否还残留在系统托盘未彻底退出？</td><td>先在客户端内执行<strong>重载／刷新 MCP 服务</strong>；若仍未出现，请<strong>完整退出（含托盘后台进程）并重启 AI 客户端，再新开一个空白对话</strong>，详见<a href="#mcp-setup-client">第二步刷新提示</a>。</td></tr>
@@ -1616,6 +1616,7 @@ args = []</code></pre></div></div>
 <tr><td>AI 提示权限不足（<code>permission_denied</code>）</td><td>核对当前配对已授予的权限列表。</td><td>缺少“显示窗口／截取窗口图像”时点 <strong>授权窗口权限</strong> 并让 AI 重连；缺少“更改设定”或“开始与停止映射”时撤销后重新配对勾选。</td></tr>
 <tr><td>提示连接忙碌或被占用</td><td>是否开了两个 AI 客户端或两个对话同时连着同一份 QKeyMapper？</td><td>先在另一端断开连接，或在控制窗直接撤销旧配对后重连。</td></tr>
 <tr><td>移动 QKeyMapper 文件夹或升级换目录后连不上</td><td>客户端配置里的 <code>qkeymapper_mcp.exe</code>（以及固定单目标模式 <code>args</code> 中的 <code>--executable</code>）路径仍是旧路径，且旧凭据绑定原路径。</td><td>同步更新客户端配置中的 <code>qkeymapper_mcp.exe</code> 与 <code>--executable</code> 路径到新目录，并按<a href="#mcp-pairing">第三步</a>重新配对一次。</td></tr>
+<tr><td>在线自动升级时 ZipUpdater 提示“复制文件到目标路径失败！”</td><td>是否有 AI 客户端正托管运行着目标目录里的 <code>qkeymapper_mcp.exe</code>？该桥接进程不会随 <code>QKeyMapper.exe</code> 退出而关闭。</td><td>旧版 <code>zipupdater.exe</code> 遇到运行中的 <code>qkeymapper_mcp.exe</code> 会中止覆盖：请先关闭或重启对应 AI 客户端（释放 <code>qkeymapper_mcp.exe</code>），再重试升级或从 <code>update_files\</code> 手动解压覆盖；搭载新版 <code>zipupdater.exe</code> 的版本升级时会自动通过更名替换完成更新，重启／重载 AI 客户端 MCP 后生效，若仍失败可查看 <code>update_files\zipupdater_error.log</code>。</td></tr>
 <tr><td>黄色闪烁外框没出现，或 AI 提示无法确认绑定</td><td>是否授予了“显示窗口”权限？是否已超过 5 分钟有效期？目标窗口是否始终被系统策略拦住未真正展示过前台？</td><td>先补授“显示窗口”权限并重连；超时后让 AI 重新展示窗口，肉眼确认亮起黄色外框后再回复确认。</td></tr>
 <tr><td>担心配置被改乱或想立刻停止映射</td><td>修改是否已经执行“保存设定”？映射是否正在运行？</td><td>未保存的草稿不会覆盖原配置文件，切回或重读即可；已保存请从<a href="#profile-backup">备份恢复</a>。运行中随时按默认 <strong>左 Ctrl + F6</strong> 停止。</td></tr>
 </tbody></table></div>

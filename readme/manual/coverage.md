@@ -1,6 +1,8 @@
 # 手册功能覆盖表
 
-当前新增范围：v1.3（正式版，2026-12-19，源码基线 `master@988cdfb7`，`v1.5.0.20261018 + IbInput + MCP + SDL3 + 鼠标／虚拟摇杆独立调速`）。同步生成正式发布副本 [QKeyMapper使用手册.html](../QKeyMapper使用手册.html)（`2,207,418` 字节、`SHA256` 前 8 位 `0D3F864C`、34 章、288 个唯一锚点、保留全部既有 287 个稳定 ID、59 处内嵌 PNG / 57 唯一、8 处内联 SVG，与已审阅预览 `out/user_manual/release/QKeyMapper使用手册.html` 逐字节一致，未推送）。状态只描述文档覆盖，未改原有各功能的产品／硬件验收结论。
+当前新增范围：v1.3（正式版，2026-12-19，源码基线 `master@e345a69a`，`v1.5.0.20261018 + IbInput + MCP + SDL3 + 鼠标／虚拟摇杆独立调速`）。当前预览为 `out/user_manual/release/QKeyMapper使用手册.html`（`2,208,268` 字节、`SHA256` 前 8 位 `5AE56559`、34 章、288 个唯一锚点、59 处内嵌 PNG / 57 唯一、8 处内联 SVG，待审阅批准后同步生成发布副本 `readme/QKeyMapper使用手册.html` 并本地提交，不推送）。状态只描述文档覆盖，未改原有各功能的产品／硬件验收结论。
+
+- **2026-12-19 MCP 在线自动升级占用排错补充**：在 `#mcp-troubleshooting` 补充在线自动升级因 AI 客户端占用 `qkeymapper_mcp.exe` 导致 ZipUpdater 提示“复制文件到目标路径失败！”的排查条目与检索词（覆盖旧版关闭／重启客户端或手动解压覆盖、新版更名热替换与 `update_files\zipupdater_error.log`）；Chrome `159.0.8154.60` 与 Edge `159.0.4402.70` 离线检查 `#mcp-troubleshooting`／`mcp` 深浅主题、390px 窄屏及 3 组新检索词首位落点均通过（页面错误与外部请求 0）。
 
 - **2026-12-19 虚拟手柄摇杆灵敏度独立覆盖与 `Mouse2vJoy-Speed[...]` 动态调速修订**：在 `virtual-gamepad` 章新增主教程 `#mouse2vjoy-sensitivity-override`（单行独立灵敏度 `跟随配置`/`0～50000`、与 `Key2Mouse` 同排即时互斥切换、`0` 轴忽略鼠标增量且不等同 `Mouse2vJoy-Hold` 的回中边界、不改单鼠标共享目标虚拟手柄与通配路由规则、旧配置与 `KMC1` 兼容；`Mouse2vJoy-Speed[120]/[400,200]/[X=400,Y=200]/[X=200]/[Y=0]` 录入与合法语法、FPS 按住／切换 `vJoy-Key11(LT)+Mouse2vJoy-Speed[120]` 开镜双灵敏度可照做示例、三层按轴独立回退优先级、锁定／禁连发与 `↓`/`↑`/`⇧`/`↕`/`⇳`/`⇵`/`！` 跨行及序列中断边界，以及 IbInput 冲突保护边界），同步更新 `#item-other-options`、`#mouse-speed-override`、`#virtual-special-names`、`#mouse-virtual-stick`、`#ibinput-rules`、`#keys-gamepad`、`#format-virtual`；在非提权私有桌面虚拟副屏捕获审阅新增 `836×549` 100% 原像素中文深色 PNG（`mouse2vjoy-sensitivity-override.png`）；Chrome `159.0.8154.60` 与 Edge `159.0.4402.70` 经 `out/tools/playwright/node_modules/playwright-core` 离线检查受改节、深浅主题、390px 窄屏、7 组新检索词落点、灯箱放大／Esc、返回按钮与行内复制替身均通过（页面错误与外部请求 0），代表渲染图已自主审阅并复验。
 
@@ -25,7 +27,7 @@
 | 零参数模式怎么防改错窗口、黄色闪烁外框怎么用 | mcp-multi-target | 明确即使仅运行 1 个实例，零参数模式下每个新 Sidecar 会话首次操作前（及同会话切换副本时）均需重新走 4 像素 `#FFD400` 黄色闪烁外框确认（鼠标穿透、不抢焦点、前台置前复核、5 分钟确认期限），补充已绑定主窗无黄框唤出（切换并存时显式指定目标）及无待确认切换时按目标与展示代次取消外框不解绑说明，并附回链 `#mcp-setup-client` 的固定单目标改配入口；配图 `mcp-target-frame.png` |
 | 日常怎么写提示词、AI 修改后是否自动保存 | mcp-daily-use | 8 条一键复制高频提示词（只读体检、基础映射先预览再保存、键鼠模拟虚拟手柄与 Mouse2vJoy、游戏窗口匹配与连发／锁定／长按、连招序列与多 Tab／共通、IbInput 与悬浮按钮／准星、分类／备注／宏整理、状态与诊断排查）；明确驱动启用仍需手动、内存草稿 ≠ 保存设定、高风险动作门禁及应急停止（默认左 Ctrl＋F6） |
 | 凭据保存在哪、何时复用、何时失效、有哪些安全边界 | mcp-credentials-security | 本机同用户命名管道（零网络端口）、客户端配置零密钥、DPAPI＋Windows 凭据管理器存储；完整列出自动复用、增权断连重连及 5 类失效重配条件；明确单会话占用、不自动装驱动／不绕 UAC／不截外部窗口 |
-| 找不到实例、配置后看不到服务、无法停止全局映射或黄框闪不停怎么排查 | mcp-troubleshooting | 11 类常见现象最短排查表（含客户端看不到服务、`target_not_bound`、`unsupported_capability` 无法停止手动／自启全局映射及手动停后编辑指引、黄色闪烁外框持续 5 分钟消框与升级指引），串联通用高级设定、保存与切换、应急停止及反馈清单 |
+| 找不到实例、配置后看不到服务、无法停止全局映射、黄框闪不停或自动升级提示复制失败怎么排查 | mcp-troubleshooting | 12 类常见现象最短排查表（含客户端看不到服务、`target_not_bound`、`unsupported_capability` 无法停止手动／自启全局映射及手动停后编辑指引、黄色闪烁外框持续 5 分钟消框与升级指引，以及在线自动升级因 AI 客户端占用 `qkeymapper_mcp.exe` 导致 ZipUpdater 复制失败的处理指引），串联通用高级设定、保存与切换、应急停止及反馈清单 |
 
 2026-12-09 修订正式发布核对：补充 `#mcp-pairing`、`#mcp-multi-target`、`#mcp-troubleshooting` 的 `start/stop` 精确边界、手动停后可编辑 `QKeyMapperGlobalSetting` 及已绑定主窗无黄框唤出／消框与双端升级／`purpose="show_only"` 启用条件说明（源码基线 `05c1a743`，保持 v1.2、2026-12-09）。`readme/QKeyMapper使用手册.html` 与 `out/user_manual/release/QKeyMapper使用手册.html` 逐字节一致（`1,973,649` 字节、`SHA256` 前 8 位 `59F63B6D`、240 个唯一锚点、全部内部链接、57 处内嵌 PNG、零外部脚本／样式）；Chrome `158.0.8127.108` 与 Edge `158.0.4370.61` 离线回归覆盖 `mcp`、`troubleshooting`、深浅主题、390px 窄屏、检索词（`QKeyMapperGlobalSetting`／`unsupported_capability`／`无黄框`／`黄框闪不停`／`手动停止`／`show_only`）、图片放大／Esc、返回按钮与 `.copy-block-btn` 隔离剪贴板，页面错误与外部请求均为 0，代表截图已自主审阅。未覆盖范围：第三方 AI 客户端真实交互、未改章节全册逐节重测。
 
