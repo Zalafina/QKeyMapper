@@ -1,6 +1,8 @@
 # 手册功能覆盖表
 
-当前新增范围：v1.3（正式版，2026-12-18，源码基线 `master@b3445545`，`v1.5.0.20261018 + IbInput + MCP + SDL3 + 鼠标独立调速`）。同步生成正式发布副本 [QKeyMapper使用手册.html](../QKeyMapper使用手册.html)（`2,135,420` 字节、`SHA256` 前 8 位 `76702884`、34 章、287 个唯一锚点、保留全部既有 286 个稳定 ID、58 处内嵌 PNG / 56 唯一、8 处内联 SVG，与 `out/user_manual/release/QKeyMapper使用手册.html` 逐字节一致，未推送）。状态只描述文档覆盖，未改原有各功能的产品／硬件验收结论。
+当前新增范围：v1.3（正式版，2026-12-19，源码基线 `master@988cdfb7`，`v1.5.0.20261018 + IbInput + MCP + SDL3 + 鼠标／虚拟摇杆独立调速`）。同步生成正式发布副本 [QKeyMapper使用手册.html](../QKeyMapper使用手册.html)（`2,207,418` 字节、`SHA256` 前 8 位 `0D3F864C`、34 章、288 个唯一锚点、保留全部既有 287 个稳定 ID、59 处内嵌 PNG / 57 唯一、8 处内联 SVG，与已审阅预览 `out/user_manual/release/QKeyMapper使用手册.html` 逐字节一致，未推送）。状态只描述文档覆盖，未改原有各功能的产品／硬件验收结论。
+
+- **2026-12-19 虚拟手柄摇杆灵敏度独立覆盖与 `Mouse2vJoy-Speed[...]` 动态调速修订**：在 `virtual-gamepad` 章新增主教程 `#mouse2vjoy-sensitivity-override`（单行独立灵敏度 `跟随配置`/`0～50000`、与 `Key2Mouse` 同排即时互斥切换、`0` 轴忽略鼠标增量且不等同 `Mouse2vJoy-Hold` 的回中边界、不改单鼠标共享目标虚拟手柄与通配路由规则、旧配置与 `KMC1` 兼容；`Mouse2vJoy-Speed[120]/[400,200]/[X=400,Y=200]/[X=200]/[Y=0]` 录入与合法语法、FPS 按住／切换 `vJoy-Key11(LT)+Mouse2vJoy-Speed[120]` 开镜双灵敏度可照做示例、三层按轴独立回退优先级、锁定／禁连发与 `↓`/`↑`/`⇧`/`↕`/`⇳`/`⇵`/`！` 跨行及序列中断边界，以及 IbInput 冲突保护边界），同步更新 `#item-other-options`、`#mouse-speed-override`、`#virtual-special-names`、`#mouse-virtual-stick`、`#ibinput-rules`、`#keys-gamepad`、`#format-virtual`；在非提权私有桌面虚拟副屏捕获审阅新增 `836×549` 100% 原像素中文深色 PNG（`mouse2vjoy-sensitivity-override.png`）；Chrome `159.0.8154.60` 与 Edge `159.0.4402.70` 经 `out/tools/playwright/node_modules/playwright-core` 离线检查受改节、深浅主题、390px 窄屏、7 组新检索词落点、灯箱放大／Esc、返回按钮与行内复制替身均通过（页面错误与外部请求 0），代表渲染图已自主审阅并复验。
 
 - **2026-12-18 独立鼠标移动速度覆盖与动态调速修订**：在 `mouse` 章新增主教程 `#mouse-speed-override`（单行独立速度覆盖 `跟随配置`/`1～99`、多行同向按住与摇杆分别设速、旧配置与 `KMC1` 兼容；`Key2Mouse-Speed[5]/[8,4]/[X=8,Y=4]/[X=8]/[Y=4]` 录入与合法语法、三层按轴独立回退优先级、锁定／禁连发与 `↓`/`↑`/`⇧`/`↕`/`⇳` 跨行释放边界、`SendMessage` 排除与 IbInput 兼容边界），同步更新 `#mouse-keyboard`、`#item-other-options`、`#mapping-advanced`、`#gamepad-stick-mouse`、`#ibinput-rules`、`#keys-special`、`#format-mouse`；适配 `manual_probe.h` 优先定位至 `2560×1440 / DPR=1.0` 显示器并在非提权私有桌面虚拟副屏捕获审阅 4 张 `836×549` 100% 原像素中文深色 PNG（新增 `mouse-speed-override.png`，更新 `editor.png`、`burst.png`、`ibinput-item.png`）；Chrome `159.0.8154.60` 与 Edge `159.0.4402.70` 经 `out/tools/playwright/node_modules/playwright-core` 离线检查 10 处受改节、深浅主题、390px 窄屏、7 组新检索词落点、灯箱放大／Esc、返回按钮与行内复制替身均通过（页面错误与外部请求 0），代表渲染图已自主审阅。
 - **2026-12-14 SDL3 与自定义手柄映射扩展修订**：同步 `#gamepad-boundary`、`#gamepad-first`、`#driver-choose`（含决策树 SVG）、`#motion`、`#faq-devices`、`#keys-gamepad` 为 SDL3 口径，新增 `#gamepad-custom-db` 说明内置 `SDL_GameControllerDB` Windows 补缺库与程序目录 `gamepad\gamecontrollerdb.txt` 外部自定义映射（含三层优先级、UTF-8 BOM/CRLF 兼容、4 MiB 上限与升级备份提醒）；`build.py` 全部结构/锚点/内链/资源校验通过，与 `out/user_manual/release/QKeyMapper使用手册.html` 逐字节一致（当时未执行 Playwright 无头浏览器检查）。
@@ -100,7 +102,7 @@
 
 | 实际界面／来源 | 内容归属 | 当前覆盖 |
 |---|---|---|
-| QItemSetupDialog／qitemsetupdialog.ui | 映射项设定 | 键名更新、保存语义、连发、锁定、时机、单行独立鼠标移动速度覆盖与其他选项速查（含 4 张最新 100% 原像素配图） |
+| QItemSetupDialog／qitemsetupdialog.ui | 映射项设定 | 键名更新、保存语义、连发、锁定、时机、单行独立鼠标移动速度／虚拟摇杆灵敏度自动互斥切换与其他选项速查（含 5 张最新 100% 原像素配图） |
 | QKeyRecord／qkeyrecord.ui | 连续按键录制 | 阶段3：F11／F12、合并动作／忽略时长、自动复制、粘贴与上层更新；图示等待状态，未进行硬件录制 |
 | QMappingSequenceEdit／qmappingsequenceedit.ui | 序列编辑、undo/redo、循环与保持 | 阶段3：步骤与备注、插入／排序／删除／撤销恢复、回填与保存边界、Repeat／OnlyOnce／控制命令 |
 | QMacroListDialog／qmacrolistdialog.ui | 普通宏／通用宏、分类及管理 | 阶段3：实际添加图、调用、作用范围、同名更新／确认、管理与备份依赖 |
