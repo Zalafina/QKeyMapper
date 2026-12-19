@@ -27,6 +27,25 @@ pwsh -NoProfile -File .\scripts\build_qt5.ps1   # Qt 5.15.2 x64 Release; support
 - A build-output EXE is not a standalone runnable package. Populate an isolated runtime under an ignored `out/` path (verify new paths with `git check-ignore`) containing the intended EXE, matching Qt/third-party DLLs/resources, and a controlled synthetic test INI. Neither `capture_ui_snapshots.ps1` nor `run_asan_check.ps1` deploys dependencies automatically. Never use the user's personal runtime or INI as a test fixture.
 - Keep compiler warnings, linker warnings, static diagnostics, and runtime results as distinct evidence. Inspect native tool exit codes directly rather than trusting parsed warning counts alone.
 
+### Synthetic Test INI Defaults (Non-Blocking)
+
+When launching a non-demo `QKeyMapper` test, UI-capture, or ASan runtime with a synthetic `keymapdata.ini` (especially on a private Windows desktop where modal dialogs are invisible on `Default`), include the following `[General]` baseline unless the test explicitly targets those startup/close prompts themselves (in which case intentionally omit or set `false` and document why):
+
+```ini
+[General]
+CloseToSystemtray=false
+CloseToSystemtray_Decided=true
+NotShow_FilterKeysDisabled=true
+NotShow_VersionUnmatched=true
+StartupAutoMonitoring=false
+StartupMinimized=false
+```
+
+- `NotShow_FilterKeysDisabled=true` suppresses the blocking startup FilterKeys warning (`QKeyMapper::checkFilterKeysEnabled`) when Windows FilterKeys is disabled on the host.
+- `NotShow_VersionUnmatched=true` suppresses the blocking startup Qt5-on-64-bit-Win10+ warning (`QKeyMapper::checkOSVersionMatched`).
+- `CloseToSystemtray=false` + `CloseToSystemtray_Decided=true` suppresses the blocking first-close tray prompt (`QKeyMapper::isCloseToSystemtray`) so `Close-QkmTestProcess` exits cleanly.
+- Keep `StartupAutoMonitoring=false`, `StartupMinimized=false`, and profile `AutoStartMappingChecked=0` unless the scenario specifically exercises auto-monitoring or auto-start.
+
 ### Standing Exception: Qt5 `qtmain.lib` Missing-PDB LNK4099
 
 User-approved continuing exception; accept **only** when all three conditions hold simultaneously:
