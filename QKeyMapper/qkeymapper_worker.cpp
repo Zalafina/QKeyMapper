@@ -1089,6 +1089,9 @@ QMutex QKeyMapper_Worker::s_Mouse2vJoyStateMutex;
 QAtomicBool QKeyMapper_Worker::s_Mouse2vJoyHookEnabled{false};
 QAtomicBool QKeyMapper_Worker::s_Mouse2vJoySpeedOverrideActive{false};
 QAtomicBool QKeyMapper_Worker::s_Mouse2vJoyLockCursor{false};
+#if defined(QKM_LIFECYCLE_TESTING) || defined(QKM_IBINPUT_OUTPUT_PROBE)
+std::atomic<QKeyMapper_Worker::Mouse2vJoyEntryBarrierHook> QKeyMapper_Worker::s_Mouse2vJoyEntryBarrierHook{nullptr};
+#endif
 QAtomicBool QKeyMapper_Worker::s_KeyRecording;
 qint32 QKeyMapper_Worker::s_LastCarOrdinal = 0;
 QHash<QString, V_KEYCODE> QKeyMapper_Worker::VirtualKeyCodeMap = QHash<QString, V_KEYCODE>();
@@ -2054,9 +2057,6 @@ QKeyMapper_Worker::GripDetectStates QKeyMapper_Worker::s_GripDetect_EnableState 
 QHash<int, QKeyMapper_Worker::Joy2vJoyState> QKeyMapper_Worker::s_Joy2vJoy_EnableStateMap;
 QKeyMapper_Worker::ViGEmClient_ConnectState QKeyMapper_Worker::s_ViGEmClient_ConnectState = VIGEMCLIENT_DISCONNECTED;
 QMutex QKeyMapper_Worker::s_ViGEmClient_Mutex;
-QPoint QKeyMapper_Worker::s_Mouse2vJoy_delta = QPoint();
-QPoint QKeyMapper_Worker::s_Mouse2vJoy_prev = QPoint();
-QAtomicBool QKeyMapper_Worker::s_Mouse2vJoy_prevValid = QAtomicBool(false);
 // QList<QPoint> QKeyMapper_Worker::s_Mouse2vJoy_delta_List;
 // QPoint QKeyMapper_Worker::s_Mouse2vJoy_delta_interception = QPoint();
 // QKeyMapper_Worker::Mouse2vJoyStates QKeyMapper_Worker::s_Mouse2vJoy_EnableState = QKeyMapper_Worker::MOUSE2VJOY_NONE;
@@ -3961,10 +3961,6 @@ quint64 QKeyMapper_Worker::advanceKey2MouseSessionEpoch(bool clearSnapshots)
         s_Mouse2vJoyHookEnabled.storeRelease(false);
         s_Mouse2vJoy_Hold = false;
         s_Mouse2vJoySpeedOverrideActive.storeRelease(false);
-#ifdef VIGEM_CLIENT_SUPPORT
-        s_Mouse2vJoy_prev = QPoint();
-        QKEYMAPPER_ATOMIC_STORE_RELAXED(s_Mouse2vJoy_prevValid, false);
-#endif
         removePressedVirtualKey(QString::fromLatin1(MOUSE2VJOY_HOLD_KEY_STR));
     }
     s_Key2MouseSessionEpoch.storeRelease(nextEpoch);
@@ -4378,10 +4374,6 @@ void QKeyMapper_Worker::publishMouse2vJoySessionState(bool enabled, bool hasInit
     s_Mouse2vJoy_Hold = false;
     s_Mouse2vJoySpeedOverrideActive.storeRelease(false);
     s_Mouse2vJoyHookEnabled.storeRelease(enabled);
-#ifdef VIGEM_CLIENT_SUPPORT
-    s_Mouse2vJoy_prev = state.prevPoint;
-    QKEYMAPPER_ATOMIC_STORE_RELAXED(s_Mouse2vJoy_prevValid, state.prevValid);
-#endif
     removePressedVirtualKey(QString::fromLatin1(MOUSE2VJOY_HOLD_KEY_STR));
 }
 
@@ -4431,11 +4423,6 @@ bool QKeyMapper_Worker::processLowLevelMouseMoveForMouse2vJoy(
         state.prevPoint = pt;
         state.prevValid = true;
     }
-#ifdef VIGEM_CLIENT_SUPPORT
-    s_Mouse2vJoy_prev = state.prevPoint;
-    s_Mouse2vJoy_delta = outDelta;
-    QKEYMAPPER_ATOMIC_STORE_RELAXED(s_Mouse2vJoy_prevValid, state.prevValid);
-#endif
     outShouldEmit = true;
     outEmitEpoch = state.sessionEpoch;
     return true;
@@ -12651,9 +12638,6 @@ void QKeyMapper_Worker::setWorkerKeyHook(quint64 generation)
     s_GripDetect_EnableState = checkGripDetectEnableState();
     // s_Joy2vJoyState = checkJoy2vJoyState();
     s_Joy2vJoy_EnableStateMap = checkJoy2vJoyEnableStateMap();
-    s_Mouse2vJoy_delta = QPoint();
-    s_Mouse2vJoy_prev = QPoint();
-    QKEYMAPPER_ATOMIC_STORE_RELAXED(s_Mouse2vJoy_prevValid, false);
     // s_Mouse2vJoy_delta_interception = QPoint();
     // {
     //     QMutexLocker locker(&s_MouseMove_delta_List_Mutex);
@@ -12684,6 +12668,7 @@ void QKeyMapper_Worker::setWorkerKeyHook(quint64 generation)
     ViGEmClient_AllGamepadReset();
     // s_Mouse2vJoy_EnableState = ViGEmClient_checkMouse2JoystickEnableState();
     s_Mouse2vJoy_EnableStateMap = ViGEmClient_checkMouse2JoystickEnableStateMap();
+    publishMouse2vJoySessionState(false);
 #endif
 
     advanceKey2MouseSessionEpoch(true);
@@ -12944,9 +12929,6 @@ void QKeyMapper_Worker::setWorkerKeyUnHook(quint64 cancelGeneration)
     s_GripDetect_EnableState = GRIPDETECT_NONE;
     // s_Joy2vJoyState = Joy2vJoyState();
     s_Joy2vJoy_EnableStateMap.clear();
-    s_Mouse2vJoy_delta = QPoint();
-    s_Mouse2vJoy_prev = QPoint();
-    QKEYMAPPER_ATOMIC_STORE_RELAXED(s_Mouse2vJoy_prevValid, false);
     // s_Mouse2vJoy_delta_interception = QPoint();
     // {
     //     QMutexLocker locker(&s_MouseMove_delta_List_Mutex);
@@ -13184,9 +13166,6 @@ void QKeyMapper_Worker::setKeyMappingRestart(quint64 generation)
     s_HasLastForzaTimestamp = false;
     s_GripDetect_EnableState = GRIPDETECT_NONE;
     s_Joy2vJoy_EnableStateMap.clear();
-    s_Mouse2vJoy_delta = QPoint();
-    s_Mouse2vJoy_prev = QPoint();
-    QKEYMAPPER_ATOMIC_STORE_RELAXED(s_Mouse2vJoy_prevValid, false);
     pressedvJoyLStickKeysList.clear();
     pressedvJoyRStickKeysList.clear();
     pressedvJoyButtonsList.clear();
@@ -17611,6 +17590,7 @@ int QKeyMapper_Worker::InterceptionMouseHookProc(MouseEvent mouse_event, int del
         }
     }
     else if (mouse_event == EVENT_MOUSEMOVE) {
+        const quint64 capturedEpoch = currentKey2MouseSessionEpoch();
         if (!mappingInputEnabled()) {
             return INTERCEPTION_RETURN_NORMALSEND;
         }
@@ -17620,7 +17600,11 @@ int QKeyMapper_Worker::InterceptionMouseHookProc(MouseEvent mouse_event, int del
 #endif
 
         if (s_Mouse2vJoyHookEnabled.loadAcquire()) {
-            const quint64 capturedEpoch = currentKey2MouseSessionEpoch();
+#if defined(QKM_LIFECYCLE_TESTING) || defined(QKM_IBINPUT_OUTPUT_PROBE)
+            if (auto *barrierHook = s_Mouse2vJoyEntryBarrierHook.load(std::memory_order_acquire)) {
+                barrierHook(1);
+            }
+#endif
             const int mouseMask = s_BlockMouseMask.loadAcquire();
             const bool blockMouse = s_BlockMouse.loadAcquire()
                 || (mouse_index >= 0 && isBlockDeviceMaskSet(mouseMask, mouse_index));
@@ -18095,6 +18079,11 @@ LRESULT QKeyMapper_Worker::LowLevelKeyboardHookProc(int nCode, WPARAM wParam, LP
                 }
 
                 if (keycodeString == MOUSE2VJOY_HOLD_KEY_STR) {
+#if defined(QKM_LIFECYCLE_TESTING) || defined(QKM_IBINPUT_OUTPUT_PROBE)
+                    if (auto *barrierHook = s_Mouse2vJoyEntryBarrierHook.load(std::memory_order_acquire)) {
+                        barrierHook(3);
+                    }
+#endif
                     handleMouse2vJoyHoldKeyHookEvent(KEY_DOWN, hookSessionEpoch, (extraInfo == VIRTUAL_CUSTOM_KEYS),
                                                      mouse2vJoyEmitTimerSignal, mouse2vJoyStartTimer, mouse2vJoyEmitEpoch);
                 }
@@ -19040,6 +19029,7 @@ LRESULT QKeyMapper_Worker::LowLevelMouseHookProc(int nCode, WPARAM wParam, LPARA
     }
 #ifdef VIGEM_CLIENT_SUPPORT
     else if (wParam == WM_MOUSEMOVE) {
+        const quint64 capturedEpoch = currentKey2MouseSessionEpoch();
         if (!mappingInputEnabled()) {
             return CallNextHookEx(Q_NULLPTR, nCode, wParam, lParam);
         }
@@ -19055,7 +19045,11 @@ LRESULT QKeyMapper_Worker::LowLevelMouseHookProc(int nCode, WPARAM wParam, LPARA
             && extraInfo != VIRTUAL_MOUSE_POINTCLICK) {
             // if (s_Mouse2vJoy_EnableState != MOUSE2VJOY_NONE) {
             if (s_Mouse2vJoyHookEnabled.loadAcquire()) {
-                const quint64 capturedEpoch = currentKey2MouseSessionEpoch();
+#if defined(QKM_LIFECYCLE_TESTING) || defined(QKM_IBINPUT_OUTPUT_PROBE)
+                if (auto *barrierHook = s_Mouse2vJoyEntryBarrierHook.load(std::memory_order_acquire)) {
+                    barrierHook(2);
+                }
+#endif
                 /* Add extraInfo check for Multi InputDevice */
                 InterceptionDevice mouse_device = 0;
                 int mouse_index = INITIAL_MOUSE_INDEX;

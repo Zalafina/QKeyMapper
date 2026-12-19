@@ -1924,6 +1924,10 @@ public:
     static QAtomicBool s_Mouse2vJoyHookEnabled;
     static QAtomicBool s_Mouse2vJoySpeedOverrideActive;
     static QAtomicBool s_Mouse2vJoyLockCursor;
+#if defined(QKM_LIFECYCLE_TESTING) || defined(QKM_IBINPUT_OUTPUT_PROBE)
+    using Mouse2vJoyEntryBarrierHook = void (*)(int stage);
+    static std::atomic<Mouse2vJoyEntryBarrierHook> s_Mouse2vJoyEntryBarrierHook;
+#endif
     static QAtomicBool s_KeyRecording;
     static qint32 s_LastCarOrdinal;
     static QHash<QString, V_KEYCODE> VirtualKeyCodeMap;
@@ -1985,7 +1989,6 @@ public:
     static QList<QStringList> s_vJoyExcludedButtonsList;
     static QList<QStringList> s_vJoyExcludedLStickDirectionsList;
     static QList<QStringList> s_vJoyExcludedRStickDirectionsList;
-    static QAtomicBool s_Mouse2vJoy_prevValid;
 #endif
     static QHash<QString, QStringList> pressedMappingKeysMap;
     static QMutex s_PressedMappingKeysMapMutex;
@@ -2042,8 +2045,6 @@ public:
     // static Joy2vJoyState s_Joy2vJoyState;
     static QHash<int, Joy2vJoyState> s_Joy2vJoy_EnableStateMap;
     static QMutex s_ViGEmClient_Mutex;
-    static QPoint s_Mouse2vJoy_delta;
-    static QPoint s_Mouse2vJoy_prev;
     // static QList<QPoint> s_Mouse2vJoy_delta_List;
     // static QPoint s_Mouse2vJoy_delta_interception;
     // static Mouse2vJoyStates s_Mouse2vJoy_EnableState;

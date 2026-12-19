@@ -5737,15 +5737,17 @@ QJsonObject QkmMappingAdditionTestAccess::equality(QKeyMapper *mapper)
             mapper->clearSaveSettingDirty();
         }
 
-        // 7. Codex Condition 2 via real LowLevelKeyboardHookProc path on live QKeyMapper + Worker thread:
-        //    stale Table A Hold callback leaves zero pressedVirtualKeysList residue, then Table B's first
-        //    real LowLevelKeyboardHookProc KEY_DOWN/KEY_UP presses/releases Hold and stops/restarts Worker timer.
+        // 7. M2V-01 + Codex Condition 2 via REAL hook entries (InterceptionMouseHookProc, LowLevelMouseHookProc,
+        //    and LowLevelKeyboardHookProc) with entry barriers AFTER passing mappingInputEnabled() / s_Mouse2vJoyHookEnabled:
+        //    pause Table A callback -> Worker switches A -> B -> resume A -> verify zero contamination of B's baseline,
+        //    report, timer, Hold, or pressedVirtualKeysList, then verify B's first real moves and Hold press/release succeed.
         {
             QKeyMapper_Worker *worker = QKeyMapper_Worker::getInstance();
             QList<ViGEm_ReportData> offlineReports(1);
             const auto prevCfg = worker->gamepadRuntimeConfigSnapshot();
             const int prevHookState = QKeyMapper_Worker::s_AtomicHookProcState.loadAcquire();
             const bool prevClosed = QKeyMapper_Worker::s_MappingInputClosed.loadAcquire();
+            const bool prevInterceptStart = Interception_Worker::s_InterceptStart;
 
             MAP_KEYDATA rsRow = mapper->createDefaultKeyMappingData(
                 QString::fromLatin1(VJOY_MOUSE2RS_STR), QStringLiteral("vJoy-Mouse2RS@0"), false);
@@ -5759,76 +5761,335 @@ QJsonObject QkmMappingAdditionTestAccess::equality(QKeyMapper *mapper)
             cfg.mouse2vJoyRecenterTimeoutMs = 500;
             worker->updateGamepadRuntimeConfig(cfg);
 
-            quint64 epochA = 0;
-            quint64 epochB = 0;
-            QMetaObject::invokeMethod(worker, [&]() {
-                QKeyMapper_Worker::setMouse2vJoyOfflineTestReports(&offlineReports);
-                QKeyMapper_Worker::s_Mouse2vJoy_EnableStateMap = QKeyMapper_Worker::buildMouse2vJoyEnableStateMapFromList(tableB);
-                epochA = QKeyMapper_Worker::advanceKey2MouseSessionEpoch(true);
-                QKeyMapper_Worker::publishMouse2vJoySessionState(true, false);
-                epochB = QKeyMapper_Worker::advanceKey2MouseSessionEpoch(true);
-                QKeyMapper_Worker::publishMouse2vJoySessionState(true, false);
-                QKeyMapper_Worker::s_MappingInputClosed.storeRelease(false);
-                QKeyMapper_Worker::s_AtomicHookProcState.storeRelease(HOOKPROC_STATE_STARTED);
-                worker->onMouseMove(10, -5, INITIAL_MOUSE_INDEX, epochB);
-            }, Qt::BlockingQueuedConnection);
+            static std::atomic<int> s_m2vBarrierStage{0};
+            static QSemaphore *s_m2vEnteredSem = nullptr;
+            static QSemaphore *s_m2vReleaseSem = nullptr;
+            auto entryBarrierFn = [](int stage) {
+                if (s_m2vBarrierStage.load(std::memory_order_acquire) == stage) {
+                    s_m2vBarrierStage.store(0, std::memory_order_release);
+                    if (s_m2vEnteredSem) {
+                        s_m2vEnteredSem->release();
+                    }
+                    if (s_m2vReleaseSem) {
+                        s_m2vReleaseSem->tryAcquire(1, 5000);
+                    }
+                }
+            };
 
-            bool timerActiveBeforeHold = false;
-            QMetaObject::invokeMethod(worker, [&]() {
-                timerActiveBeforeHold = worker->isMouse2vJoyResetTimerActive(INITIAL_MOUSE_INDEX);
-            }, Qt::BlockingQueuedConnection);
+            auto restoreHookTest = qScopeGuard([&]() {
+                QKeyMapper_Worker::s_Mouse2vJoyEntryBarrierHook.store(nullptr, std::memory_order_release);
+                s_m2vBarrierStage.store(0, std::memory_order_release);
+                s_m2vEnteredSem = nullptr;
+                s_m2vReleaseSem = nullptr;
+                Interception_Worker::s_InterceptStart = prevInterceptStart;
+                QMetaObject::invokeMethod(worker, [&]() {
+                    worker->stopMouse2vJoyResetTimerMap();
+                    QKeyMapper_Worker::setMouse2vJoyOfflineTestReports(Q_NULLPTR);
+                    QKeyMapper_Worker::s_Mouse2vJoy_EnableStateMap.clear();
+                    QKeyMapper_Worker::clearPressedVirtualKeysList();
+                    QKeyMapper_Worker::advanceKey2MouseSessionEpoch(true);
+                    QKeyMapper_Worker::publishMouse2vJoySessionState(false, false);
+                    QKeyMapper_Worker::s_MappingInputClosed.storeRelease(prevClosed);
+                    QKeyMapper_Worker::s_AtomicHookProcState.storeRelease(prevHookState);
+                }, Qt::BlockingQueuedConnection);
+                worker->updateGamepadRuntimeConfig(prevCfg);
+            });
 
-            // Stale Table A callback rejected before touching pressedVirtualKeysList or Hold flag.
-            bool staleEmit = false, staleStart = false;
-            quint64 staleEpoch = 0;
-            const bool staleAccepted = QKeyMapper_Worker::handleMouse2vJoyHoldKeyHookEvent(
-                KEY_DOWN, epochA, true, staleEmit, staleStart, staleEpoch);
-            check(!staleAccepted && !staleEmit && !QKeyMapper_Worker::s_Mouse2vJoy_Hold
-                && !QKeyMapper_Worker::isPressedVirtualKeysContains(QString::fromLatin1(MOUSE2VJOY_HOLD_KEY_STR))
-                && timerActiveBeforeHold,
-                "stale Table A Hold hook callback leaves zero pressedVirtualKeysList residue");
+            auto activateFreshSession = [&](bool startTimerMove) -> quint64 {
+                quint64 newEpoch = 0;
+                QMetaObject::invokeMethod(worker, [&]() {
+                    worker->stopMouse2vJoyResetTimerMap();
+                    offlineReports[0] = ViGEm_ReportData{};
+                    QKeyMapper_Worker::setMouse2vJoyOfflineTestReports(&offlineReports);
+                    QKeyMapper_Worker::s_Mouse2vJoy_EnableStateMap = QKeyMapper_Worker::buildMouse2vJoyEnableStateMapFromList(tableB);
+                    QKeyMapper_Worker::publishMouse2vJoySessionState(false);
+                    newEpoch = QKeyMapper_Worker::advanceKey2MouseSessionEpoch(true);
+                    QKeyMapper_Worker::publishMouse2vJoySessionState(true, false);
+                    QKeyMapper_Worker::s_MappingInputClosed.storeRelease(false);
+                    QKeyMapper_Worker::s_AtomicHookProcState.storeRelease(HOOKPROC_STATE_STARTED);
+                    if (startTimerMove) {
+                        worker->onMouseMove(10, -5, INITIAL_MOUSE_INDEX, newEpoch);
+                    }
+                }, Qt::BlockingQueuedConnection);
+                return newEpoch;
+            };
 
-            // Table B first Hold KEY_DOWN through real LowLevelKeyboardHookProc.
-            KBDLLHOOKSTRUCT kbdHold{};
-            kbdHold.vkCode = VK_MOUSE2VJOY_HOLD;
-            kbdHold.flags = LLKHF_EXTENDED | LLKHF_INJECTED;
-            kbdHold.dwExtraInfo = VIRTUAL_CUSTOM_KEYS | USHRT_MAX;
-            const LRESULT downRes = QKeyMapper_Worker::LowLevelKeyboardHookProc(
-                HC_ACTION, WM_KEYDOWN, reinterpret_cast<LPARAM>(&kbdHold));
-            bool timerActiveDuringHold = true;
-            QMetaObject::invokeMethod(worker, [&]() {
-                timerActiveDuringHold = worker->isMouse2vJoyResetTimerActive(INITIAL_MOUSE_INDEX);
-            }, Qt::BlockingQueuedConnection);
-            check(downRes == static_cast<LRESULT>(TRUE)
-                && QKeyMapper_Worker::s_Mouse2vJoy_Hold
-                && QKeyMapper_Worker::isPressedVirtualKeysContains(QString::fromLatin1(MOUSE2VJOY_HOLD_KEY_STR))
-                && !timerActiveDuringHold,
-                "Table B first Mouse2vJoy-Hold KEY_DOWN via real LowLevelKeyboardHookProc sets Hold and stops worker timer");
+            auto inspectWorkerState = [&](SHORT &outRx, SHORT &outRy, bool &outTimerActive) {
+                QMetaObject::invokeMethod(worker, [&]() {
+                    outRx = offlineReports[0].xusb_report.sThumbRX;
+                    outRy = offlineReports[0].xusb_report.sThumbRY;
+                    outTimerActive = worker->isMouse2vJoyResetTimerActive(INITIAL_MOUSE_INDEX);
+                }, Qt::BlockingQueuedConnection);
+            };
 
-            // Table B Hold KEY_UP through real LowLevelKeyboardHookProc.
-            const LRESULT upRes = QKeyMapper_Worker::LowLevelKeyboardHookProc(
-                HC_ACTION, WM_KEYUP, reinterpret_cast<LPARAM>(&kbdHold));
-            bool timerActiveAfterHold = false;
-            QMetaObject::invokeMethod(worker, [&]() {
-                timerActiveAfterHold = worker->isMouse2vJoyResetTimerActive(INITIAL_MOUSE_INDEX);
-            }, Qt::BlockingQueuedConnection);
-            check(upRes == static_cast<LRESULT>(TRUE)
-                && !QKeyMapper_Worker::s_Mouse2vJoy_Hold
-                && !QKeyMapper_Worker::isPressedVirtualKeysContains(QString::fromLatin1(MOUSE2VJOY_HOLD_KEY_STR))
-                && timerActiveAfterHold,
-                "Table B Mouse2vJoy-Hold KEY_UP via real LowLevelKeyboardHookProc clears Hold and restarts worker timer");
+            // 7a. Real LowLevelMouseHookProc(WM_MOUSEMOVE) entry paused after enabled checks -> switch A -> B -> resume A.
+            {
+                Interception_Worker::s_InterceptStart = false;
+                (void)activateFreshSession(false);
+                QSemaphore entered, release;
+                s_m2vEnteredSem = &entered;
+                s_m2vReleaseSem = &release;
+                s_m2vBarrierStage.store(2, std::memory_order_release);
+                QKeyMapper_Worker::s_Mouse2vJoyEntryBarrierHook.store(entryBarrierFn, std::memory_order_release);
 
-            QMetaObject::invokeMethod(worker, [&]() {
-                worker->stopMouse2vJoyResetTimerMap();
-                QKeyMapper_Worker::setMouse2vJoyOfflineTestReports(Q_NULLPTR);
-                QKeyMapper_Worker::s_Mouse2vJoy_EnableStateMap.clear();
-                QKeyMapper_Worker::clearPressedVirtualKeysList();
-                QKeyMapper_Worker::advanceKey2MouseSessionEpoch(true);
-                QKeyMapper_Worker::publishMouse2vJoySessionState(false, false);
-                QKeyMapper_Worker::s_MappingInputClosed.storeRelease(prevClosed);
-                QKeyMapper_Worker::s_AtomicHookProcState.storeRelease(prevHookState);
-            }, Qt::BlockingQueuedConnection);
-            worker->updateGamepadRuntimeConfig(prevCfg);
+                std::thread staleLowLevelThread([]() {
+                    MSLLHOOKSTRUCT ms{};
+                    ms.pt.x = 999;
+                    ms.pt.y = 999;
+                    QKeyMapper_Worker::LowLevelMouseHookProc(HC_ACTION, WM_MOUSEMOVE, reinterpret_cast<LPARAM>(&ms));
+                });
+                const bool reachedBarrier = entered.tryAcquire(1, 5000);
+                (void)activateFreshSession(false); // Switch to Table B while A is paused after enabled checks!
+                release.release();
+                staleLowLevelThread.join();
+                QKeyMapper_Worker::s_Mouse2vJoyEntryBarrierHook.store(nullptr, std::memory_order_release);
+
+                SHORT rx = -1, ry = -1;
+                bool timerActive = true;
+                inspectWorkerState(rx, ry, timerActive);
+                check(reachedBarrier && rx == 0 && ry == 0 && !timerActive,
+                    "M2V-01: real LowLevelMouseHookProc paused after enabled check cannot contaminate Table B report/timer");
+
+                // Table B's real first move establishes baseline (100,100) (NOT 999,999!), second move (115,90) yields (15,-10).
+                MSLLHOOKSTRUCT msB1{};
+                msB1.pt.x = 100;
+                msB1.pt.y = 100;
+                QKeyMapper_Worker::LowLevelMouseHookProc(HC_ACTION, WM_MOUSEMOVE, reinterpret_cast<LPARAM>(&msB1));
+                inspectWorkerState(rx, ry, timerActive);
+                const bool baselineClean = (rx == 0 && ry == 0);
+
+                MSLLHOOKSTRUCT msB2{};
+                msB2.pt.x = 115;
+                msB2.pt.y = 90;
+                QKeyMapper_Worker::LowLevelMouseHookProc(HC_ACTION, WM_MOUSEMOVE, reinterpret_cast<LPARAM>(&msB2));
+                inspectWorkerState(rx, ry, timerActive);
+                check(baselineClean && rx == 3000 && ry == 2000 && timerActive,
+                    "M2V-01: Table B first real LowLevelMouseHookProc baseline and delta succeed cleanly after stale A");
+            }
+
+            // 7b. Real InterceptionMouseHookProc(EVENT_MOUSEMOVE) entry paused after enabled checks -> switch A -> B -> resume A.
+            {
+                (void)activateFreshSession(false);
+                QSemaphore entered, release;
+                s_m2vEnteredSem = &entered;
+                s_m2vReleaseSem = &release;
+                s_m2vBarrierStage.store(1, std::memory_order_release);
+                QKeyMapper_Worker::s_Mouse2vJoyEntryBarrierHook.store(entryBarrierFn, std::memory_order_release);
+
+                std::thread staleInterceptionThread([]() {
+                    QKeyMapper_Worker::InterceptionMouseHookProc(
+                        QKeyMapper_Worker::EVENT_MOUSEMOVE, 40, -30, 0, 0, 0, INITIAL_MOUSE_INDEX);
+                });
+                const bool reachedBarrier = entered.tryAcquire(1, 5000);
+                (void)activateFreshSession(false); // Switch to Table B while A is paused after enabled checks!
+                release.release();
+                staleInterceptionThread.join();
+                QKeyMapper_Worker::s_Mouse2vJoyEntryBarrierHook.store(nullptr, std::memory_order_release);
+
+                SHORT rx = -1, ry = -1;
+                bool timerActive = true;
+                inspectWorkerState(rx, ry, timerActive);
+                check(reachedBarrier && rx == 0 && ry == 0 && !timerActive,
+                    "M2V-01: real InterceptionMouseHookProc paused after enabled check cannot contaminate Table B report/timer");
+
+                // Table B's real Interception move updates report and starts recenter timer.
+                QKeyMapper_Worker::InterceptionMouseHookProc(
+                    QKeyMapper_Worker::EVENT_MOUSEMOVE, 10, -5, 0, 0, 0, INITIAL_MOUSE_INDEX);
+                inspectWorkerState(rx, ry, timerActive);
+                check(rx == 2000 && ry == 1000 && timerActive,
+                    "M2V-01: Table B real InterceptionMouseHookProc move updates report and timer after stale A");
+            }
+
+            // 7c. Real LowLevelKeyboardHookProc(VK_MOUSE2VJOY_HOLD) paused after enabled check -> switch A -> B -> resume A,
+            //     then Table B's real Hold KEY_DOWN & KEY_UP succeed and stop/restart Worker recenter timer.
+            {
+                (void)activateFreshSession(false);
+                QSemaphore entered, release;
+                s_m2vEnteredSem = &entered;
+                s_m2vReleaseSem = &release;
+                s_m2vBarrierStage.store(3, std::memory_order_release);
+                QKeyMapper_Worker::s_Mouse2vJoyEntryBarrierHook.store(entryBarrierFn, std::memory_order_release);
+
+                KBDLLHOOKSTRUCT kbdHold{};
+                kbdHold.vkCode = VK_MOUSE2VJOY_HOLD;
+                kbdHold.flags = LLKHF_EXTENDED | LLKHF_INJECTED;
+                kbdHold.dwExtraInfo = VIRTUAL_CUSTOM_KEYS | USHRT_MAX;
+
+                std::thread staleHoldThread([kbdHold]() mutable {
+                    QKeyMapper_Worker::LowLevelKeyboardHookProc(
+                        HC_ACTION, WM_KEYDOWN, reinterpret_cast<LPARAM>(&kbdHold));
+                });
+                const bool reachedBarrier = entered.tryAcquire(1, 5000);
+                (void)activateFreshSession(true); // Switch to Table B and start B's recenter timer!
+                release.release();
+                staleHoldThread.join();
+                QKeyMapper_Worker::s_Mouse2vJoyEntryBarrierHook.store(nullptr, std::memory_order_release);
+
+                SHORT rx = 0, ry = 0;
+                bool timerActiveBeforeHold = false;
+                inspectWorkerState(rx, ry, timerActiveBeforeHold);
+                check(reachedBarrier && !QKeyMapper_Worker::s_Mouse2vJoy_Hold
+                    && !QKeyMapper_Worker::isPressedVirtualKeysContains(QString::fromLatin1(MOUSE2VJOY_HOLD_KEY_STR))
+                    && timerActiveBeforeHold,
+                    "real LowLevelKeyboardHookProc Hold paused after enabled check leaves zero residue in Table B");
+
+                // Table B first Hold KEY_DOWN through real LowLevelKeyboardHookProc.
+                const LRESULT downRes = QKeyMapper_Worker::LowLevelKeyboardHookProc(
+                    HC_ACTION, WM_KEYDOWN, reinterpret_cast<LPARAM>(&kbdHold));
+                bool timerActiveDuringHold = true;
+                inspectWorkerState(rx, ry, timerActiveDuringHold);
+                check(downRes == static_cast<LRESULT>(TRUE)
+                    && QKeyMapper_Worker::s_Mouse2vJoy_Hold
+                    && QKeyMapper_Worker::isPressedVirtualKeysContains(QString::fromLatin1(MOUSE2VJOY_HOLD_KEY_STR))
+                    && !timerActiveDuringHold,
+                    "Table B first Mouse2vJoy-Hold KEY_DOWN via real LowLevelKeyboardHookProc sets Hold and stops worker timer");
+
+                // Table B Hold KEY_UP through real LowLevelKeyboardHookProc.
+                const LRESULT upRes = QKeyMapper_Worker::LowLevelKeyboardHookProc(
+                    HC_ACTION, WM_KEYUP, reinterpret_cast<LPARAM>(&kbdHold));
+                bool timerActiveAfterHold = false;
+                inspectWorkerState(rx, ry, timerActiveAfterHold);
+                check(upRes == static_cast<LRESULT>(TRUE)
+                    && !QKeyMapper_Worker::s_Mouse2vJoy_Hold
+                    && !QKeyMapper_Worker::isPressedVirtualKeysContains(QString::fromLatin1(MOUSE2VJOY_HOLD_KEY_STR))
+                    && timerActiveAfterHold,
+                    "Table B Mouse2vJoy-Hold KEY_UP via real LowLevelKeyboardHookProc clears Hold and restarts worker timer");
+            }
+        }
+
+        // 8. M2V-03: Main-table inline edit clears incompatible Burst (while preserving legal Lock) across
+        //    source row, UI checkboxes, active runtime list, and INI save/reload.
+        {
+            mapper->closeItemSetupDialog();
+            MAP_KEYDATA r0 = mapper->createDefaultKeyMappingData(QStringLiteral("F1"), QStringLiteral("A"), false);
+            r0.Burst = true;
+            r0.Lock = false;
+            MAP_KEYDATA r1 = mapper->createDefaultKeyMappingData(QStringLiteral("F2"), QStringLiteral("B"), false);
+            r1.Burst = true;
+            r1.Lock = true;
+            MAP_KEYDATA r2 = mapper->createDefaultKeyMappingData(QStringLiteral("F3"), QStringLiteral("C"), false);
+            r2.Burst = true;
+            r2.Lock = true;
+            *QKeyMapper::KeyMappingDataList = QList<MAP_KEYDATA>{r0, r1, r2};
+            mapper->refreshTabsForSourceTabChange(normal);
+            mapper->clearSaveSettingDirty();
+
+            auto *table = mapper->m_KeyMappingDataTable;
+            check(table != Q_NULLPTR && table->rowCount() == 3, "M2V-03: main table initialized with 3 Burst-enabled rows");
+            if (table != Q_NULLPTR && table->rowCount() == 3) {
+                table->item(0, MAPPING_KEY_COLUMN)->setText(QStringLiteral("vJoy-Key11(LT)+Mouse2vJoy-Speed[120]"));
+                table->item(1, MAPPING_KEY_COLUMN)->setText(QStringLiteral("Mouse2vJoy-Speed[120]"));
+                table->item(2, ORIGINAL_KEY_COLUMN)->setText(QString::fromLatin1(VJOY_MOUSE2RS_STR));
+                QCoreApplication::processEvents();
+
+                const auto &s0 = QKeyMapper::KeyMappingDataList->at(0);
+                const auto &s1 = QKeyMapper::KeyMappingDataList->at(1);
+                const auto &s2 = QKeyMapper::KeyMappingDataList->at(2);
+                check(!s0.Burst && !s0.Lock
+                    && s0.Pure_MappingKeys.contains(QStringLiteral("Mouse2vJoy-Speed[120]"))
+                    && !s1.Burst && s1.Lock
+                    && s1.Pure_MappingKeys.contains(QStringLiteral("Mouse2vJoy-Speed[120]"))
+                    && !s2.Burst && !s2.Lock,
+                    "M2V-03: inline edit clears incompatible Burst on speed/Mouse2vJoy rows while preserving legal Lock");
+
+                const auto *b0 = table->item(0, BURST_MODE_COLUMN);
+                const auto *l0 = table->item(0, LOCK_COLUMN);
+                const auto *b1 = table->item(1, BURST_MODE_COLUMN);
+                const auto *l1 = table->item(1, LOCK_COLUMN);
+                check(b0 && b0->checkState() == Qt::Unchecked && !(b0->flags() & Qt::ItemIsEnabled)
+                    && l0 && l0->checkState() == Qt::Unchecked && (l0->flags() & Qt::ItemIsEnabled)
+                    && b1 && b1->checkState() == Qt::Unchecked && !(b1->flags() & Qt::ItemIsEnabled)
+                    && l1 && l1->checkState() == Qt::Checked && (l1->flags() & Qt::ItemIsEnabled),
+                    "M2V-03: UI checkboxes reflect cleared disabled Burst and legal enabled Lock");
+
+                mapper->buildActiveKeyMappingDataList();
+                check(QKeyMapper::s_ActiveKeyMappingDataList.size() == 3
+                    && !QKeyMapper::s_ActiveKeyMappingDataList.at(0).Burst
+                    && !QKeyMapper::s_ActiveKeyMappingDataList.at(0).Lock
+                    && !QKeyMapper::s_ActiveKeyMappingDataList.at(1).Burst
+                    && QKeyMapper::s_ActiveKeyMappingDataList.at(1).Lock
+                    && !QKeyMapper::s_ActiveKeyMappingDataList.at(2).Burst
+                    && !QKeyMapper::s_ActiveKeyMappingDataList.at(2).Lock,
+                    "M2V-03: active runtime list inherits cleared Burst and preserved legal Lock");
+
+                const QString m2v03Profile = QStringLiteral("Phase2M2V03InlineEdit");
+                const auto m2v03Vals = mapper->collectMappingTableSaveValues();
+                QSettings m2v03Ini(QString::fromLatin1(CONFIG_FILENAME), QSettings::IniFormat);
+                QKeyMapperQtCompat::setIniCodecUtf8(m2v03Ini);
+                m2v03Ini.beginGroup(m2v03Profile);
+                for (auto it = m2v03Vals.begin(); it != m2v03Vals.end(); ++it) {
+                    m2v03Ini.setValue(it.key(), it.value());
+                }
+                m2v03Ini.endGroup();
+                m2v03Ini.sync();
+                QKeyMapper::KeyMappingDataList->clear();
+                mapper->loadKeyMapSetting(m2v03Profile, false, true);
+                check(QKeyMapper::KeyMappingDataList != Q_NULLPTR && QKeyMapper::KeyMappingDataList->size() == 3
+                    && !QKeyMapper::KeyMappingDataList->at(0).Burst && !QKeyMapper::KeyMappingDataList->at(0).Lock
+                    && !QKeyMapper::KeyMappingDataList->at(1).Burst && QKeyMapper::KeyMappingDataList->at(1).Lock
+                    && !QKeyMapper::KeyMappingDataList->at(2).Burst && !QKeyMapper::KeyMappingDataList->at(2).Lock,
+                    "M2V-03: INI save and reload persist Burst=false and legal Lock=true after inline edit");
+                m2v03Ini.remove(m2v03Profile);
+                m2v03Ini.sync();
+                mapper->clearSaveSettingDirty();
+            }
+        }
+
+        // 9. M2V-04: Fn toggle with misaligned display vs active runtime indices (disabled row 0 shifts enabled
+        //    Mouse2vJoy-Speed row from display row 1 to runtime index 0) must only toggle Lock and never set Burst.
+        {
+            MAP_KEYDATA disabledOrdinary = mapper->createDefaultKeyMappingData(QStringLiteral("A"), QStringLiteral("B"), false);
+            disabledOrdinary.Disabled = true;
+            disabledOrdinary.Burst = false;
+            disabledOrdinary.Lock = false;
+
+            MAP_KEYDATA speedRow = mapper->createDefaultKeyMappingData(QStringLiteral("F1"), QStringLiteral("Mouse2vJoy-Speed[120]"), false);
+            speedRow.Disabled = false;
+            speedRow.DisableFnKeySwitch = false;
+            speedRow.Burst = false;
+            speedRow.Lock = false;
+
+            MAP_KEYDATA rsRow = mapper->createDefaultKeyMappingData(QString::fromLatin1(VJOY_MOUSE2RS_STR), QStringLiteral("vJoy-Mouse2RS@0"), false);
+            rsRow.Disabled = false;
+            rsRow.Burst = false;
+            rsRow.Lock = false;
+
+            *QKeyMapper::KeyMappingDataList = QList<MAP_KEYDATA>{disabledOrdinary, speedRow, rsRow};
+            mapper->refreshTabsForSourceTabChange(normal);
+            mapper->buildActiveKeyMappingDataList();
+
+            QList<MAP_KEYDATA> *sourceTabRows = QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData;
+            const bool layoutAligned = (sourceTabRows != Q_NULLPTR && sourceTabRows->size() == 3
+                && QKeyMapper::s_ActiveKeyMappingDataList.size() == 2
+                && QKeyMapper::s_ActiveKeyMappingDataList.at(0).Original_Key == QStringLiteral("F1"));
+            check(layoutAligned, "M2V-04: disabled row 0 shifts enabled Mouse2vJoy-Speed row to active runtime index 0");
+
+            if (layoutAligned) {
+                const quint64 fnEpoch = QKeyMapper_Worker::currentKey2MouseSessionEpoch();
+                QKeyMapper::KeyMappingDataList = &QKeyMapper::s_ActiveKeyMappingDataList;
+                auto restoreListPtr = qScopeGuard([&]() {
+                    QKeyMapper::restoreKeyMappingDataListPointer();
+                    mapper->clearSaveSettingDirty();
+                });
+
+                QKeyMapper::switchBurstAndLockState(0, fnEpoch, &QKeyMapper::s_ActiveKeyMappingDataList, QStringLiteral("F1"));
+                QCoreApplication::processEvents();
+                check(!QKeyMapper::s_ActiveKeyMappingDataList.at(0).Burst
+                    && QKeyMapper::s_ActiveKeyMappingDataList.at(0).Lock
+                    && !sourceTabRows->at(1).Burst && sourceTabRows->at(1).Lock
+                    && !sourceTabRows->at(0).Burst && !sourceTabRows->at(0).Lock
+                    && !sourceTabRows->at(2).Burst && !sourceTabRows->at(2).Lock,
+                    "M2V-04: first Fn toggle on runtime index 0 toggles Lock only and keeps Burst=false without touching row 0/2");
+
+                QKeyMapper::switchBurstAndLockState(0, fnEpoch, &QKeyMapper::s_ActiveKeyMappingDataList, QStringLiteral("F1"));
+                QCoreApplication::processEvents();
+                check(!QKeyMapper::s_ActiveKeyMappingDataList.at(0).Burst
+                    && !QKeyMapper::s_ActiveKeyMappingDataList.at(0).Lock
+                    && !sourceTabRows->at(1).Burst && !sourceTabRows->at(1).Lock
+                    && !sourceTabRows->at(0).Burst && !sourceTabRows->at(0).Lock
+                    && !sourceTabRows->at(2).Burst && !sourceTabRows->at(2).Lock,
+                    "M2V-04: second Fn toggle returns Lock=false and keeps Burst=false on both runtime and source rows");
+            }
         }
     }
 #endif

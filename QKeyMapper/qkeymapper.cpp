@@ -11499,8 +11499,9 @@ void QKeyMapper::switchBurstAndLockState(int rowindex,
         return;
     }
 
-    bool burstEnabled = QKeyMapper::getKeyMappingDataTableItemBurstStatus(rowindex);
-    bool lockEnabled = QKeyMapper::getKeyMappingDataTableItemLockStatus(rowindex);
+    bool burstEnabled = false;
+    bool lockEnabled = false;
+    QKeyMapper::computeBurstAndLockEligibility(targetDataList->at(rowindex), burstEnabled, lockEnabled);
 
     if (!burstEnabled && !lockEnabled) {
         return;
@@ -22136,9 +22137,23 @@ void QKeyMapper::cellChanged_slot(int row, int col)
                 if (note_new != mapdata_note && update_withnote) {
                     (*sourceMappingDataList)[sourceRow].Note = note_new;
                 }
+                {
+                    bool burstEnabled = false;
+                    bool lockEnabled = false;
+                    QKeyMapper::computeBurstAndLockEligibility(sourceMappingDataList->at(sourceRow), burstEnabled, lockEnabled);
+                    if (!burstEnabled && (*sourceMappingDataList)[sourceRow].Burst) {
+                        (*sourceMappingDataList)[sourceRow].Burst = false;
+                    }
+                    if (!lockEnabled && (*sourceMappingDataList)[sourceRow].Lock) {
+                        (*sourceMappingDataList)[sourceRow].Lock = false;
+                        (*sourceMappingDataList)[sourceRow].LockState = LOCK_STATE_LOCKOFF;
+                    }
+                }
                 settingChanged = true;
                 if (sourceTabIndex == s_KeyMappingTabWidgetCurrentIndex) {
                     updateKeyMappingDataTableItem(m_KeyMappingDataTable, sourceMappingDataList, sourceRow, ORIGINAL_KEY_COLUMN);
+                    updateKeyMappingDataTableItem(m_KeyMappingDataTable, sourceMappingDataList, sourceRow, BURST_MODE_COLUMN);
+                    updateKeyMappingDataTableItem(m_KeyMappingDataTable, sourceMappingDataList, sourceRow, LOCK_COLUMN);
                 }
                 else {
                     refreshTabsForSourceTabChange(sourceTabIndex);
@@ -22174,14 +22189,23 @@ void QKeyMapper::cellChanged_slot(int row, int col)
             bool isValid = QItemSetupDialog::updateMappingKey(mappingkeys_str_new, originalkey, sourceRow);
 
             if (isValid) {
+                QKeyMapper::updateMappingKeyValues((*sourceMappingDataList)[sourceRow], mappingkeys_str_new, false);
+                {
+                    bool burstEnabled = false;
+                    bool lockEnabled = false;
+                    QKeyMapper::computeBurstAndLockEligibility(sourceMappingDataList->at(sourceRow), burstEnabled, lockEnabled);
+                    if (!burstEnabled && (*sourceMappingDataList)[sourceRow].Burst) {
+                        (*sourceMappingDataList)[sourceRow].Burst = false;
+                    }
+                    if (!lockEnabled && (*sourceMappingDataList)[sourceRow].Lock) {
+                        (*sourceMappingDataList)[sourceRow].Lock = false;
+                        (*sourceMappingDataList)[sourceRow].LockState = LOCK_STATE_LOCKOFF;
+                    }
+                }
                 if (sourceTabIndex == s_KeyMappingTabWidgetCurrentIndex) {
-                    QKeyMapper::updateKeyMappingDataListMappingKeys(sourceRow, mappingkeys_str_new);
                     updateKeyMappingDataTableItem(m_KeyMappingDataTable, sourceMappingDataList, sourceRow, MAPPING_KEY_COLUMN);
                     updateKeyMappingDataTableItem(m_KeyMappingDataTable, sourceMappingDataList, sourceRow, BURST_MODE_COLUMN);
                     updateKeyMappingDataTableItem(m_KeyMappingDataTable, sourceMappingDataList, sourceRow, LOCK_COLUMN);
-                }
-                else {
-                    (*sourceMappingDataList)[sourceRow].Mapping_Keys = splitMappingKeyString(mappingkeys_str_new, SPLIT_WITH_NEXT);
                 }
                 settingChanged = true;
                 closeItemSetupDialog(row);
@@ -35801,12 +35825,15 @@ void QKeyMapper::showGamepadTouchpadNotification(int playerindex, bool active)
 
 void QKeyMapper::showSwitchBurstAndLockNotification(int rowindex)
 {
-    if (rowindex < 0 || rowindex >= QKeyMapper::KeyMappingDataList->size()) {
+    if (QKeyMapper::KeyMappingDataList == Q_NULLPTR
+        || rowindex < 0
+        || rowindex >= QKeyMapper::KeyMappingDataList->size()) {
         return;
     }
 
-    bool burstEnabled = QKeyMapper::getKeyMappingDataTableItemBurstStatus(rowindex);
-    bool lockEnabled = QKeyMapper::getKeyMappingDataTableItemLockStatus(rowindex);
+    bool burstEnabled = false;
+    bool lockEnabled = false;
+    QKeyMapper::computeBurstAndLockEligibility(QKeyMapper::KeyMappingDataList->at(rowindex), burstEnabled, lockEnabled);
 
     if (!burstEnabled && !lockEnabled) {
         return;

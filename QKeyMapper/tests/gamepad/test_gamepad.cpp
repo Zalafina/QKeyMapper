@@ -4995,6 +4995,47 @@ void testMouse2vJoyHookSessionIsolationAndDriverlessFixture()
         worker->onMouseMove(50, 50, INITIAL_MOUSE_INDEX, epochB);
         CHECK(offlineReports[0].xusb_report.sThumbRX == rxBeforeZeroMove);
         CHECK(worker->isMouse2vJoyResetTimerActive(INITIAL_MOUSE_INDEX));
+
+        // 4. M2V-02 concurrent overlap: Hook low-level mouse move overlapping with stop & switch transitions
+        //    (all coordinate state lives strictly under s_Mouse2vJoyStateMutex, with legacy unsynchronized QPoint copies removed).
+        {
+            std::atomic<bool> stopReader{false};
+            QThread *hookSimThread = QThread::create([&stopReader]() {
+                int x = 100;
+                while (!stopReader.load(std::memory_order_acquire)) {
+                    const quint64 ep = QKeyMapper_Worker::currentKey2MouseSessionEpoch();
+                    bool sw = false, sh = false;
+                    QPoint d;
+                    quint64 em = 0;
+                    QKeyMapper_Worker::processLowLevelMouseMoveForMouse2vJoy(
+                        QPoint(x++, 100), INITIAL_MOUSE_INDEX, false, ep, sw, sh, d, em);
+                }
+            });
+            hookSimThread->start();
+            for (int iter = 0; iter < 40; ++iter) {
+                QKeyMapper_Worker::publishMouse2vJoySessionState(false);
+                QKeyMapper_Worker::advanceKey2MouseSessionEpoch(true);
+                QKeyMapper_Worker::publishMouse2vJoySessionState(true, false);
+                QThread::yieldCurrentThread();
+            }
+            stopReader.store(true, std::memory_order_release);
+            hookSimThread->wait();
+            delete hookSimThread;
+
+            // After concurrent switch storm, a fresh session produces clean exact first delta.
+            QKeyMapper_Worker::publishMouse2vJoySessionState(false);
+            const quint64 cleanEpoch = QKeyMapper_Worker::advanceKey2MouseSessionEpoch(true);
+            QKeyMapper_Worker::publishMouse2vJoySessionState(true, false);
+            bool sw = false, sh = false;
+            QPoint d;
+            quint64 em = 0;
+            CHECK(QKeyMapper_Worker::processLowLevelMouseMoveForMouse2vJoy(
+                QPoint(200, 200), INITIAL_MOUSE_INDEX, false, cleanEpoch, sw, sh, d, em)
+                && sh && d == QPoint(0, 0) && em == cleanEpoch);
+            CHECK(QKeyMapper_Worker::processLowLevelMouseMoveForMouse2vJoy(
+                QPoint(212, 195), INITIAL_MOUSE_INDEX, false, cleanEpoch, sw, sh, d, em)
+                && sh && d == QPoint(12, -5) && em == cleanEpoch);
+        }
     }
 }
 #endif
