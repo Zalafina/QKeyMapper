@@ -7,6 +7,7 @@
 #include <QCryptographicHash>
 #include <QJsonDocument>
 #include <QJsonArray>
+#include <QScopeGuard>
 
 namespace {
 void notifySaveSettingDirty()
@@ -195,6 +196,12 @@ QItemSetupDialog::QItemSetupDialog(QWidget *parent)
     QObject::connect(ui->originalKeyLineEdit, &QLineEdit::returnPressed, this, &QItemSetupDialog::updateMappingInfo_OriginalKeyFirst);
     QObject::connect(ui->SetupDialog_MappingKeyLineEdit, &QLineEdit::returnPressed, this, &QItemSetupDialog::updateMappingInfo_MappingKeyFirst);
     QObject::connect(ui->SetupDialog_MappingKey_KeyUpLineEdit, &QLineEdit::returnPressed, this, &QItemSetupDialog::updateMappingInfo_MappingKey_KeyUpFirst);
+    QObject::connect(ui->SetupDialog_MappingKey_KeyUpLineEdit, &QLineEdit::textChanged, this, [this](const QString &text) {
+        if (m_IsRefreshingPassiveUI) {
+            return;
+        }
+        m_KeyUpEditedInSession = isKeyUpEditedInSession(normalizeDialogMappingKeyText(text));
+    });
     // QObject::connect(ui->itemNoteLineEdit, &QLineEdit::returnPressed, this, &QItemSetupDialog::on_itemNoteUpdateButton_clicked);
 
     // Synchronize button states between main window and sub window:
@@ -400,6 +407,15 @@ void QItemSetupDialog::setTabIndex(int tabindex)
     qDebug() << "[QItemSetupDialog::setTabIndex]" << "Tab Index =" << tabindex;
 #endif
 
+    if (m_TabIndex != tabindex) {
+        m_PendingMappingComments.clear();
+        m_PendingMappingKeyUpComments.clear();
+        m_PendingMappingKeysSegments.clear();
+        m_PendingMappingKeyUpSegments.clear();
+        m_InitialKeyUpNormalized.clear();
+        m_InitialKeyUpComments.clear();
+        m_KeyUpEditedInSession = false;
+    }
     m_TabIndex = tabindex;
 }
 
@@ -414,7 +430,26 @@ void QItemSetupDialog::setItemRow(int row)
     qDebug() << "[QItemSetupDialog::setItemRow]" << "Item Row =" << row;
 #endif
 
+    const bool rowChanged = (m_ItemRow != row);
     m_ItemRow = row;
+    if (rowChanged) {
+        m_PendingMappingComments.clear();
+        m_PendingMappingKeyUpComments.clear();
+        m_PendingMappingKeysSegments.clear();
+        m_PendingMappingKeyUpSegments.clear();
+        m_InitialKeyUpNormalized.clear();
+        m_InitialKeyUpComments.clear();
+        m_KeyUpEditedInSession = false;
+        if (QKeyMapper::KeyMappingDataList != Q_NULLPTR
+            && m_ItemRow >= 0
+            && m_ItemRow < QKeyMapper::KeyMappingDataList->size()) {
+            const MAP_KEYDATA &sourceRow = QKeyMapper::KeyMappingDataList->at(m_ItemRow);
+            const QString displayedKeyUp = sourceRow.MappingKeys_KeyUp.isEmpty()
+                ? sourceRow.Mapping_Keys.join(SEPARATOR_NEXTARROW)
+                : sourceRow.MappingKeys_KeyUp.join(SEPARATOR_NEXTARROW);
+            resetKeyUpEditSessionBaseline(displayedKeyUp, sourceRow.MappingKeys_KeyUp_Comments);
+        }
+    }
 }
 
 int QItemSetupDialog::getItemRow()
@@ -813,6 +848,8 @@ void QItemSetupDialog::setPendingMappingKeyUpComments(const QStringList &comment
             QKeyMapper::getTrimmedMappingKeyString(inst->ui->SetupDialog_MappingKey_KeyUpLineEdit->text()), SPLIT_WITH_NEXT);
         inst->m_PendingMappingKeyUpComments = QKeyMapper::reconcileMappingKeyComments(currentSegs, comments, currentSegs);
         inst->m_PendingMappingKeyUpSegments = currentSegs;  // Save for later reconciliation
+        inst->m_KeyUpEditedInSession = inst->isKeyUpEditedInSession(
+            normalizeDialogMappingKeyText(inst->ui->SetupDialog_MappingKey_KeyUpLineEdit->text()));
 #ifdef DEBUG_LOGOUT_ON
         qDebug() << "[setPendingMappingKeyUpComments] Received" << comments << "-> Reconciled:" << inst->m_PendingMappingKeyUpComments
                  << "segments:" << inst->m_PendingMappingKeyUpSegments;
@@ -1740,6 +1777,9 @@ void QItemSetupDialog::closeEvent(QCloseEvent *event)
     m_PendingMappingKeyUpComments.clear();
     m_PendingMappingKeysSegments.clear();
     m_PendingMappingKeyUpSegments.clear();
+    m_InitialKeyUpNormalized.clear();
+    m_InitialKeyUpComments.clear();
+    m_KeyUpEditedInSession = false;
 
     QWidget *focusedWidget = focusWidget();
     if (focusedWidget && focusedWidget != this) {
@@ -1763,7 +1803,17 @@ void QItemSetupDialog::closeEvent(QCloseEvent *event)
 void QItemSetupDialog::showEvent(QShowEvent *event)
 {
     if (m_ItemRow >= 0 && m_ItemRow < QKeyMapper::KeyMappingDataList->size()) {
-        MAP_KEYDATA keymapdata = QKeyMapper::KeyMappingDataList->at(m_ItemRow);
+        m_IsRefreshingPassiveUI = true;
+        const auto restoreRefreshing = qScopeGuard([this]() {
+            m_IsRefreshingPassiveUI = false;
+        });
+
+        const MAP_KEYDATA &sourceRow = QKeyMapper::KeyMappingDataList->at(m_ItemRow);
+        const bool isJoy2vJoySource = QKeyMapper_Worker::parseJoy2vJoyOriginalKey(sourceRow.Original_Key);
+        MAP_KEYDATA keymapdata = sourceRow;
+        if (isJoy2vJoySource) {
+            QKeyMapper::normalizeJoy2vJoyIneligibleRowAttributes(keymapdata);
+        }
 #ifdef DEBUG_LOGOUT_ON
         qDebug().nospace().noquote() << "[QItemSetupDialog::showEvent]" << "Load Key Mapping Data[" << m_ItemRow << "] ->" << keymapdata;
 #endif
@@ -1780,14 +1830,17 @@ void QItemSetupDialog::showEvent(QShowEvent *event)
         ui->SetupDialog_MappingKeyLineEdit->setText(mappingkeys_str);
 
         /* Load KeyUp MappingKeys String */
+        QString displayedKeyUpStr;
         if (keymapdata.MappingKeys_KeyUp.isEmpty()) {
             keymapdata.MappingKeys_KeyUp = keymapdata.Mapping_Keys;
+            displayedKeyUpStr = mappingkeys_str;
             ui->SetupDialog_MappingKey_KeyUpLineEdit->setText(mappingkeys_str);
         }
         else {
-            QString keyup_mappingkeys_str = keymapdata.MappingKeys_KeyUp.join(SEPARATOR_NEXTARROW);
-            ui->SetupDialog_MappingKey_KeyUpLineEdit->setText(keyup_mappingkeys_str);
+            displayedKeyUpStr = keymapdata.MappingKeys_KeyUp.join(SEPARATOR_NEXTARROW);
+            ui->SetupDialog_MappingKey_KeyUpLineEdit->setText(displayedKeyUpStr);
         }
+        resetKeyUpEditSessionBaseline(displayedKeyUpStr, sourceRow.MappingKeys_KeyUp_Comments);
 
         /* Load Note String */
         ui->itemNoteLineEdit->setText(keymapdata.Note);
@@ -1912,7 +1965,9 @@ void QItemSetupDialog::showEvent(QShowEvent *event)
 
         bool isSendTimingValid = QKeyMapper::validateSendTimingByKeyMapData(keymapdata);
         if (!isSendTimingValid) {
-            (*QKeyMapper::KeyMappingDataList)[m_ItemRow].SendTiming = SENDTIMING_NORMAL;
+            if (!isJoy2vJoySource) {
+                (*QKeyMapper::KeyMappingDataList)[m_ItemRow].SendTiming = SENDTIMING_NORMAL;
+            }
             keymapdata.SendTiming = SENDTIMING_NORMAL;
             ui->sendTimingComboBox->setCurrentIndex(SENDTIMING_NORMAL);
             ui->sendTimingComboBox->setEnabled(false);
@@ -1924,7 +1979,7 @@ void QItemSetupDialog::showEvent(QShowEvent *event)
         updateKeyUpMappingEnabledState();
 
         /* Only SENDTIMING_NORMAL enable KeySeqHoldDown */
-        if (SENDTIMING_NORMAL == keymapdata.SendTiming) {
+        if (!isJoy2vJoySource && SENDTIMING_NORMAL == keymapdata.SendTiming) {
             if (isKeySequence(keymapdata.Mapping_Keys)) {
                 ui->keySeqHoldDownCheckBox->setEnabled(true);
             }
@@ -1937,7 +1992,9 @@ void QItemSetupDialog::showEvent(QShowEvent *event)
         else {
             ui->keySeqHoldDownCheckBox->setEnabled(false);
             keymapdata.KeySeqHoldDown = false;
-            (*QKeyMapper::KeyMappingDataList)[m_ItemRow].KeySeqHoldDown = false;
+            if (!isJoy2vJoySource) {
+                (*QKeyMapper::KeyMappingDataList)[m_ItemRow].KeySeqHoldDown = false;
+            }
         }
 
         /* Update CheckCombKeyOrder Enable Status & Load CheckCombKeyOrder Status */
@@ -2043,7 +2100,7 @@ void QItemSetupDialog::showEvent(QShowEvent *event)
             ui->disableOriginalKeyUnlockCheckBox->setEnabled(false);
         }
 
-        if (isKeySequence(keymapdata.Mapping_Keys)) {
+        if (!isJoy2vJoySource && isKeySequence(keymapdata.Mapping_Keys)) {
             ui->repeatByKeyCheckBox->setEnabled(true);
             ui->repeatByTimesCheckBox->setEnabled(true);
             ui->repeatTimesSpinBox->setEnabled(true);
@@ -2287,8 +2344,17 @@ void QItemSetupDialog::initKeyStringLineEdit()
 void QItemSetupDialog::refreshOriginalKeyRelatedUI()
 {
     if (m_ItemRow >= 0 && m_ItemRow < QKeyMapper::KeyMappingDataList->size()) {
-    const MAP_KEYDATA previousKeymapData = QKeyMapper::KeyMappingDataList->at(m_ItemRow);
-        MAP_KEYDATA keymapdata = QKeyMapper::KeyMappingDataList->at(m_ItemRow);
+        m_IsRefreshingPassiveUI = true;
+        const auto restoreRefreshing = qScopeGuard([this]() {
+            m_IsRefreshingPassiveUI = false;
+        });
+
+        const MAP_KEYDATA previousKeymapData = QKeyMapper::KeyMappingDataList->at(m_ItemRow);
+        const bool isJoy2vJoySource = QKeyMapper_Worker::parseJoy2vJoyOriginalKey(previousKeymapData.Original_Key);
+        MAP_KEYDATA keymapdata = previousKeymapData;
+        if (isJoy2vJoySource) {
+            QKeyMapper::normalizeJoy2vJoyIneligibleRowAttributes(keymapdata);
+        }
 #ifdef DEBUG_LOGOUT_ON
         qDebug().nospace().noquote() << "[QItemSetupDialog::refreshOriginalKeyRelatedUI]" << "Load Key Mapping Data[" << m_ItemRow << "] ->" << keymapdata;
 #endif
@@ -2416,7 +2482,9 @@ void QItemSetupDialog::refreshOriginalKeyRelatedUI()
 
         bool isSendTimingValid = QKeyMapper::validateSendTimingByKeyMapData(keymapdata);
         if (!isSendTimingValid) {
-            (*QKeyMapper::KeyMappingDataList)[m_ItemRow].SendTiming = SENDTIMING_NORMAL;
+            if (!isJoy2vJoySource) {
+                (*QKeyMapper::KeyMappingDataList)[m_ItemRow].SendTiming = SENDTIMING_NORMAL;
+            }
             keymapdata.SendTiming = SENDTIMING_NORMAL;
             ui->sendTimingComboBox->setCurrentIndex(SENDTIMING_NORMAL);
             ui->sendTimingComboBox->setEnabled(false);
@@ -2428,7 +2496,7 @@ void QItemSetupDialog::refreshOriginalKeyRelatedUI()
         updateKeyUpMappingEnabledState();
 
         /* Only SENDTIMING_NORMAL enable KeySeqHoldDown */
-        if (SENDTIMING_NORMAL == keymapdata.SendTiming) {
+        if (!isJoy2vJoySource && SENDTIMING_NORMAL == keymapdata.SendTiming) {
             if (isKeySequence(keymapdata.Mapping_Keys)) {
                 ui->keySeqHoldDownCheckBox->setEnabled(true);
             }
@@ -2441,7 +2509,9 @@ void QItemSetupDialog::refreshOriginalKeyRelatedUI()
         else {
             ui->keySeqHoldDownCheckBox->setEnabled(false);
             keymapdata.KeySeqHoldDown = false;
-            (*QKeyMapper::KeyMappingDataList)[m_ItemRow].KeySeqHoldDown = false;
+            if (!isJoy2vJoySource) {
+                (*QKeyMapper::KeyMappingDataList)[m_ItemRow].KeySeqHoldDown = false;
+            }
         }
 
         /* Update CheckCombKeyOrder Enable Status & Load CheckCombKeyOrder Status */
@@ -2540,7 +2610,7 @@ void QItemSetupDialog::refreshOriginalKeyRelatedUI()
             ui->disableOriginalKeyUnlockCheckBox->setEnabled(false);
         }
 
-        if (isKeySequence(keymapdata.Mapping_Keys)) {
+        if (!isJoy2vJoySource && isKeySequence(keymapdata.Mapping_Keys)) {
             ui->repeatByKeyCheckBox->setEnabled(true);
             ui->repeatByTimesCheckBox->setEnabled(true);
             ui->repeatTimesSpinBox->setEnabled(true);
@@ -2557,7 +2627,7 @@ void QItemSetupDialog::refreshOriginalKeyRelatedUI()
             ui->repeatTimesSpinBox->setEnabled(false);
         }
 
-        if (!(QKeyMapper::KeyMappingDataList->at(m_ItemRow) == previousKeymapData)) {
+        if (!isJoy2vJoySource && !(QKeyMapper::KeyMappingDataList->at(m_ItemRow) == previousKeymapData)) {
             notifySaveSettingDirty();
         }
     }
@@ -2567,8 +2637,17 @@ bool QItemSetupDialog::refreshMappingKeyRelatedUI()
 {
     bool value_changed = false;
     if (m_ItemRow >= 0 && m_ItemRow < QKeyMapper::KeyMappingDataList->size()) {
-    const MAP_KEYDATA previousKeymapData = QKeyMapper::KeyMappingDataList->at(m_ItemRow);
-        MAP_KEYDATA keymapdata = QKeyMapper::KeyMappingDataList->at(m_ItemRow);
+        m_IsRefreshingPassiveUI = true;
+        const auto restoreRefreshing = qScopeGuard([this]() {
+            m_IsRefreshingPassiveUI = false;
+        });
+
+        const MAP_KEYDATA previousKeymapData = QKeyMapper::KeyMappingDataList->at(m_ItemRow);
+        const bool isJoy2vJoySource = QKeyMapper_Worker::parseJoy2vJoyOriginalKey(previousKeymapData.Original_Key);
+        MAP_KEYDATA keymapdata = previousKeymapData;
+        if (isJoy2vJoySource) {
+            QKeyMapper::normalizeJoy2vJoyIneligibleRowAttributes(keymapdata);
+        }
 #ifdef DEBUG_LOGOUT_ON
         qDebug().nospace().noquote() << "[QItemSetupDialog::refreshMappingKeyRelatedUI]" << "Load Key Mapping Data[" << m_ItemRow << "] ->" << keymapdata;
 #endif
@@ -2587,7 +2666,7 @@ bool QItemSetupDialog::refreshMappingKeyRelatedUI()
             ui->burstreleaseSpinBox->setEnabled(true);
         }
         else {
-            if (keymapdata.Burst) {
+            if (!isJoy2vJoySource && keymapdata.Burst) {
                 (*QKeyMapper::KeyMappingDataList)[m_ItemRow].Burst = false;
                 keymapdata.Burst = false;
                 value_changed = true;
@@ -2601,7 +2680,7 @@ bool QItemSetupDialog::refreshMappingKeyRelatedUI()
             ui->lockCheckBox->setEnabled(true);
         }
         else {
-            if (keymapdata.Lock) {
+            if (!isJoy2vJoySource && keymapdata.Lock) {
                 (*QKeyMapper::KeyMappingDataList)[m_ItemRow].Lock = false;
                 (*QKeyMapper::KeyMappingDataList)[m_ItemRow].LockState = LOCK_STATE_LOCKOFF;
                 keymapdata.Lock = false;
@@ -2612,19 +2691,19 @@ bool QItemSetupDialog::refreshMappingKeyRelatedUI()
             ui->disableOriginalKeyUnlockCheckBox->setEnabled(false);
         }
 
-        if (isKeySequence(keymapdata.Mapping_Keys)) {
+        if (!isJoy2vJoySource && isKeySequence(keymapdata.Mapping_Keys)) {
             ui->keySeqHoldDownCheckBox->setEnabled(true);
             ui->repeatByKeyCheckBox->setEnabled(true);
             ui->repeatByTimesCheckBox->setEnabled(true);
             ui->repeatTimesSpinBox->setEnabled(true);
         }
         else {
-            if (keymapdata.RepeatMode != REPEAT_MODE_NONE) {
+            if (!isJoy2vJoySource && keymapdata.RepeatMode != REPEAT_MODE_NONE) {
                 (*QKeyMapper::KeyMappingDataList)[m_ItemRow].RepeatMode = REPEAT_MODE_NONE;
                 keymapdata.RepeatMode = REPEAT_MODE_NONE;
                 value_changed = true;
             }
-            if (keymapdata.KeySeqHoldDown) {
+            if (!isJoy2vJoySource && keymapdata.KeySeqHoldDown) {
                 (*QKeyMapper::KeyMappingDataList)[m_ItemRow].KeySeqHoldDown = false;
                 keymapdata.KeySeqHoldDown = false;
                 value_changed = true;
@@ -2636,7 +2715,7 @@ bool QItemSetupDialog::refreshMappingKeyRelatedUI()
         }
 
         if (keymapdata.KeySeqHoldDown) {
-            if (keymapdata.RepeatMode != REPEAT_MODE_NONE) {
+            if (!isJoy2vJoySource && keymapdata.RepeatMode != REPEAT_MODE_NONE) {
                 (*QKeyMapper::KeyMappingDataList)[m_ItemRow].RepeatMode = REPEAT_MODE_NONE;
                 keymapdata.RepeatMode = REPEAT_MODE_NONE;
                 value_changed = true;
@@ -2647,7 +2726,9 @@ bool QItemSetupDialog::refreshMappingKeyRelatedUI()
         }
 
         Q_UNUSED(value_changed);
-        keymapdata = QKeyMapper::KeyMappingDataList->at(m_ItemRow);
+        if (!isJoy2vJoySource) {
+            keymapdata = QKeyMapper::KeyMappingDataList->at(m_ItemRow);
+        }
 
 #if 0
         /* Load Mapping Keys String */
@@ -2785,7 +2866,9 @@ bool QItemSetupDialog::refreshMappingKeyRelatedUI()
 
         bool isSendTimingValid = QKeyMapper::validateSendTimingByKeyMapData(keymapdata);
         if (!isSendTimingValid) {
-            (*QKeyMapper::KeyMappingDataList)[m_ItemRow].SendTiming = SENDTIMING_NORMAL;
+            if (!isJoy2vJoySource) {
+                (*QKeyMapper::KeyMappingDataList)[m_ItemRow].SendTiming = SENDTIMING_NORMAL;
+            }
             keymapdata.SendTiming = SENDTIMING_NORMAL;
             ui->sendTimingComboBox->setCurrentIndex(SENDTIMING_NORMAL);
             ui->sendTimingComboBox->setEnabled(false);
@@ -2797,7 +2880,7 @@ bool QItemSetupDialog::refreshMappingKeyRelatedUI()
         updateKeyUpMappingEnabledState();
 
         /* Only SENDTIMING_NORMAL enable KeySeqHoldDown */
-        if (SENDTIMING_NORMAL == keymapdata.SendTiming) {
+        if (!isJoy2vJoySource && SENDTIMING_NORMAL == keymapdata.SendTiming) {
             if (isKeySequence(keymapdata.Mapping_Keys)) {
                 ui->keySeqHoldDownCheckBox->setEnabled(true);
             }
@@ -2810,7 +2893,9 @@ bool QItemSetupDialog::refreshMappingKeyRelatedUI()
         else {
             ui->keySeqHoldDownCheckBox->setEnabled(false);
             keymapdata.KeySeqHoldDown = false;
-            (*QKeyMapper::KeyMappingDataList)[m_ItemRow].KeySeqHoldDown = false;
+            if (!isJoy2vJoySource) {
+                (*QKeyMapper::KeyMappingDataList)[m_ItemRow].KeySeqHoldDown = false;
+            }
         }
 
         /* Update CheckCombKeyOrder Enable Status & Load CheckCombKeyOrder Status */
@@ -2881,7 +2966,7 @@ bool QItemSetupDialog::refreshMappingKeyRelatedUI()
 // #endif
 //         }
 
-        value_changed = !(QKeyMapper::KeyMappingDataList->at(m_ItemRow) == previousKeymapData);
+        value_changed = !isJoy2vJoySource && !(QKeyMapper::KeyMappingDataList->at(m_ItemRow) == previousKeymapData);
         if (value_changed) {
             notifySaveSettingDirty();
         }
@@ -2897,9 +2982,26 @@ void QItemSetupDialog::refreshFromCurrentItem()
         return;
     }
 
-    ui->indexValueLineEdit->setText(formatItemIndexValueText(m_TabIndex, m_ItemRow));
-    ui->itemNoteLineEdit->setText(QKeyMapper::KeyMappingDataList->at(m_ItemRow).Note);
+    {
+        m_IsRefreshingPassiveUI = true;
+        const auto restoreRefreshing = qScopeGuard([this]() {
+            m_IsRefreshingPassiveUI = false;
+        });
+        ui->indexValueLineEdit->setText(formatItemIndexValueText(m_TabIndex, m_ItemRow));
+        ui->itemNoteLineEdit->setText(QKeyMapper::KeyMappingDataList->at(m_ItemRow).Note);
+    }
+    m_PendingMappingComments.clear();
+    m_PendingMappingKeyUpComments.clear();
+    m_PendingMappingKeysSegments.clear();
+    m_PendingMappingKeyUpSegments.clear();
     refreshAllRelatedUI();
+    if (m_ItemRow >= 0 && m_ItemRow < QKeyMapper::KeyMappingDataList->size()) {
+        const MAP_KEYDATA &sourceRow = QKeyMapper::KeyMappingDataList->at(m_ItemRow);
+        const QString displayedKeyUp = sourceRow.MappingKeys_KeyUp.isEmpty()
+            ? sourceRow.Mapping_Keys.join(SEPARATOR_NEXTARROW)
+            : sourceRow.MappingKeys_KeyUp.join(SEPARATOR_NEXTARROW);
+        resetKeyUpEditSessionBaseline(displayedKeyUp, sourceRow.MappingKeys_KeyUp_Comments);
+    }
 
     if (m_FloatingButtonSetupDialog != Q_NULLPTR
         && m_FloatingButtonSetupDialog->isVisible()
@@ -2938,10 +3040,19 @@ void QItemSetupDialog::refreshAllRelatedUI()
         return;
     }
 
+    m_IsRefreshingPassiveUI = true;
+    const auto restoreRefreshing = qScopeGuard([this]() {
+        m_IsRefreshingPassiveUI = false;
+    });
+
     const MAP_KEYDATA previousKeymapData = QKeyMapper::KeyMappingDataList->at(m_ItemRow);
-    MAP_KEYDATA keymapdata = QKeyMapper::KeyMappingDataList->at(m_ItemRow);
+    const bool isJoy2vJoySource = QKeyMapper_Worker::parseJoy2vJoyOriginalKey(previousKeymapData.Original_Key);
+    MAP_KEYDATA keymapdata = previousKeymapData;
+    if (isJoy2vJoySource) {
+        QKeyMapper::normalizeJoy2vJoyIneligibleRowAttributes(keymapdata);
+    }
 #ifdef DEBUG_LOGOUT_ON
-    qDebug().nospace().noquote() << "[QItemSetupDialog::refreshOriginalKeyRelatedUI]" << "Load Key Mapping Data[" << m_ItemRow << "] ->" << keymapdata;
+    qDebug().nospace().noquote() << "[QItemSetupDialog::refreshAllRelatedUI]" << "Load Key Mapping Data[" << m_ItemRow << "] ->" << keymapdata;
 #endif
 
     /* Load Original Key String */
@@ -2976,7 +3087,7 @@ void QItemSetupDialog::refreshAllRelatedUI()
         ui->burstreleaseSpinBox->setEnabled(true);
     }
     else {
-        if (keymapdata.Burst) {
+        if (!isJoy2vJoySource && keymapdata.Burst) {
             (*QKeyMapper::KeyMappingDataList)[m_ItemRow].Burst = false;
             keymapdata.Burst = false;
             refreshItemSourceCellOrAffectedTabs(m_TabIndex, m_ItemRow, BURST_MODE_COLUMN);
@@ -2990,7 +3101,7 @@ void QItemSetupDialog::refreshAllRelatedUI()
         ui->lockCheckBox->setEnabled(true);
     }
     else {
-        if (keymapdata.Lock) {
+        if (!isJoy2vJoySource && keymapdata.Lock) {
             (*QKeyMapper::KeyMappingDataList)[m_ItemRow].Lock = false;
             (*QKeyMapper::KeyMappingDataList)[m_ItemRow].LockState = LOCK_STATE_LOCKOFF;
             keymapdata.Lock = false;
@@ -3001,18 +3112,18 @@ void QItemSetupDialog::refreshAllRelatedUI()
         ui->disableOriginalKeyUnlockCheckBox->setEnabled(false);
     }
 
-    if (isKeySequence(keymapdata.Mapping_Keys)) {
+    if (!isJoy2vJoySource && isKeySequence(keymapdata.Mapping_Keys)) {
         ui->keySeqHoldDownCheckBox->setEnabled(true);
         ui->repeatByKeyCheckBox->setEnabled(true);
         ui->repeatByTimesCheckBox->setEnabled(true);
         ui->repeatTimesSpinBox->setEnabled(true);
     }
     else {
-        if (keymapdata.RepeatMode != REPEAT_MODE_NONE) {
+        if (!isJoy2vJoySource && keymapdata.RepeatMode != REPEAT_MODE_NONE) {
             (*QKeyMapper::KeyMappingDataList)[m_ItemRow].RepeatMode = REPEAT_MODE_NONE;
             keymapdata.RepeatMode = REPEAT_MODE_NONE;
         }
-        if (keymapdata.KeySeqHoldDown) {
+        if (!isJoy2vJoySource && keymapdata.KeySeqHoldDown) {
             (*QKeyMapper::KeyMappingDataList)[m_ItemRow].KeySeqHoldDown = false;
             keymapdata.KeySeqHoldDown = false;
         }
@@ -3023,7 +3134,7 @@ void QItemSetupDialog::refreshAllRelatedUI()
     }
 
     if (keymapdata.KeySeqHoldDown) {
-        if (keymapdata.RepeatMode != REPEAT_MODE_NONE) {
+        if (!isJoy2vJoySource && keymapdata.RepeatMode != REPEAT_MODE_NONE) {
             (*QKeyMapper::KeyMappingDataList)[m_ItemRow].RepeatMode = REPEAT_MODE_NONE;
             keymapdata.RepeatMode = REPEAT_MODE_NONE;
         }
@@ -3032,7 +3143,9 @@ void QItemSetupDialog::refreshAllRelatedUI()
         ui->repeatTimesSpinBox->setEnabled(false);
     }
 
-    keymapdata = QKeyMapper::KeyMappingDataList->at(m_ItemRow);
+    if (!isJoy2vJoySource) {
+        keymapdata = QKeyMapper::KeyMappingDataList->at(m_ItemRow);
+    }
 
     /* Load Disabled */
     if (true == keymapdata.Disabled) {
@@ -3154,7 +3267,9 @@ void QItemSetupDialog::refreshAllRelatedUI()
 
     bool isSendTimingValid = QKeyMapper::validateSendTimingByKeyMapData(keymapdata);
     if (!isSendTimingValid) {
-        (*QKeyMapper::KeyMappingDataList)[m_ItemRow].SendTiming = SENDTIMING_NORMAL;
+        if (!isJoy2vJoySource) {
+            (*QKeyMapper::KeyMappingDataList)[m_ItemRow].SendTiming = SENDTIMING_NORMAL;
+        }
         keymapdata.SendTiming = SENDTIMING_NORMAL;
         ui->sendTimingComboBox->setCurrentIndex(SENDTIMING_NORMAL);
         ui->sendTimingComboBox->setEnabled(false);
@@ -3163,8 +3278,10 @@ void QItemSetupDialog::refreshAllRelatedUI()
         ui->sendTimingComboBox->setEnabled(true);
     }
 
+    updateKeyUpMappingEnabledState();
+
     /* Only SENDTIMING_NORMAL enable KeySeqHoldDown */
-    if (SENDTIMING_NORMAL == keymapdata.SendTiming) {
+    if (!isJoy2vJoySource && SENDTIMING_NORMAL == keymapdata.SendTiming) {
         if (isKeySequence(keymapdata.Mapping_Keys)) {
             ui->keySeqHoldDownCheckBox->setEnabled(true);
         }
@@ -3177,7 +3294,9 @@ void QItemSetupDialog::refreshAllRelatedUI()
     else {
         ui->keySeqHoldDownCheckBox->setEnabled(false);
         keymapdata.KeySeqHoldDown = false;
-        (*QKeyMapper::KeyMappingDataList)[m_ItemRow].KeySeqHoldDown = false;
+        if (!isJoy2vJoySource) {
+            (*QKeyMapper::KeyMappingDataList)[m_ItemRow].KeySeqHoldDown = false;
+        }
     }
 
     /* Update CheckCombKeyOrder Enable Status & Load CheckCombKeyOrder Status */
@@ -3240,11 +3359,86 @@ void QItemSetupDialog::refreshAllRelatedUI()
         ui->repeatTimesSpinBox->setValue(REPEAT_TIMES_DEFAULT);
     }
 
-    if (!(QKeyMapper::KeyMappingDataList->at(m_ItemRow) == previousKeymapData)) {
+    if (!isJoy2vJoySource && !(QKeyMapper::KeyMappingDataList->at(m_ItemRow) == previousKeymapData)) {
         notifySaveSettingDirty();
     }
 
     updateMappingCodeDisplay();
+}
+
+QString QItemSetupDialog::normalizeDialogOriginalKeyText(QString originalKey)
+{
+    static QRegularExpression simplified_regex(R"([\r\n]+)");
+    static QRegularExpression whitespace_reg(R"(\s+)");
+    originalKey.replace(simplified_regex, " ");
+    originalKey.remove(whitespace_reg);
+    return originalKey;
+}
+
+QString QItemSetupDialog::normalizeDialogMappingKeyText(QString mappingKey)
+{
+    static QRegularExpression simplified_regex(R"([\r\n]+)");
+    static QRegularExpression whitespace_reg(R"(\s+)");
+    static QRegularExpression sendtext_regex(REGEX_PATTERN_SENDTEXT_FIND, QRegularExpression::MultilineOption);
+    static QRegularExpression run_regex(REGEX_PATTERN_RUN_FIND);
+    static QRegularExpression switchtab_regex(REGEX_PATTERN_SWITCHTAB_FIND);
+    static QRegularExpression keysequencebreak_regex(REGEX_PATTERN_KEYSEQUENCEBREAK_FIND);
+    static QRegularExpression keysequencetoggle_regex(REGEX_PATTERN_KEYSEQUENCETOGGLE_FIND);
+    static QRegularExpression keysequencepause_regex(REGEX_PATTERN_KEYSEQUENCEPAUSE_FIND);
+    static QRegularExpression keysequencecontinue_regex(REGEX_PATTERN_KEYSEQUENCECONTINUE_FIND);
+    static QRegularExpression unlock_regex(REGEX_PATTERN_UNLOCK_FIND);
+    static QRegularExpression showfbutton_regex(REGEX_PATTERN_SHOWFBUTTON_FIND);
+    static QRegularExpression hidefbutton_regex(REGEX_PATTERN_HIDEFBUTTON_FIND);
+    static QRegularExpression repeat_regex(REGEX_PATTERN_REPEAT_FIND);
+    static QRegularExpression onlyonce_regex(REGEX_PATTERN_ONLYONCE_FIND);
+    static QRegularExpression macro_regex(REGEX_PATTERN_MACRO_FIND);
+
+    QPair<QString, QStringList> extractResult = extractSpecialPatternsWithBracketBalancing(
+        mappingKey,
+        sendtext_regex,
+        run_regex,
+        switchtab_regex,
+        keysequencebreak_regex,
+        keysequencetoggle_regex,
+        keysequencepause_regex,
+        keysequencecontinue_regex,
+        unlock_regex,
+        showfbutton_regex,
+        hidefbutton_regex,
+        QRegularExpression(),
+        repeat_regex,
+        onlyonce_regex,
+        macro_regex
+    );
+    QString tempMappingKey = extractResult.first;
+    QStringList preservedParts = extractResult.second;
+
+    tempMappingKey.replace(simplified_regex, " ");
+    tempMappingKey.remove(whitespace_reg);
+
+    for (int i = 0; i < preservedParts.size(); ++i) {
+        QString placeholder = QString("__PRESERVED_PLACEHOLDER_%1__").arg(i);
+        tempMappingKey.replace(placeholder, preservedParts[i]);
+    }
+    return tempMappingKey;
+}
+
+void QItemSetupDialog::resetKeyUpEditSessionBaseline(const QString &displayedKeyUp, const QStringList &keyUpComments)
+{
+    m_InitialKeyUpNormalized = normalizeDialogMappingKeyText(displayedKeyUp);
+    m_InitialKeyUpComments = keyUpComments;
+    m_KeyUpEditedInSession = false;
+}
+
+bool QItemSetupDialog::isKeyUpEditedInSession(const QString &normalizedKeyUp) const
+{
+    if (normalizedKeyUp != m_InitialKeyUpNormalized) {
+        return true;
+    }
+    if (!m_PendingMappingKeyUpSegments.isEmpty() && m_PendingMappingKeyUpComments != m_InitialKeyUpComments) {
+        return true;
+    }
+    return false;
 }
 
 void QItemSetupDialog::updateMappingInfoByOrder(int update_order)
@@ -3294,10 +3488,70 @@ void QItemSetupDialog::updateMappingInfoByOrder(int update_order)
         }
     }
 
-    // Store the original UI content for validation
-    QString originalKeytoUpdate = ui->originalKeyLineEdit->text();
-    QString mappingKeytoUpdate = ui->SetupDialog_MappingKeyLineEdit->text();
-    QString mappingKey_KeyUptoUpdate = ui->SetupDialog_MappingKey_KeyUpLineEdit->text();
+    const MAP_KEYDATA sourceRow = QKeyMapper::KeyMappingDataList->at(m_ItemRow);
+
+    // Pre-normalize all three local copies BEFORE running the focus-priority validation loop
+    // so cross-field checks (e.g. focus in OriginalKey while MappingKey contains whitespace) see normalized peers.
+    QString originalKeytoUpdate = normalizeDialogOriginalKeyText(ui->originalKeyLineEdit->text());
+    QString mappingKeytoUpdate = normalizeDialogMappingKeyText(ui->SetupDialog_MappingKeyLineEdit->text());
+    QString mappingKey_KeyUptoUpdate = normalizeDialogMappingKeyText(ui->SetupDialog_MappingKey_KeyUpLineEdit->text());
+
+    const QString sourceOriginalNormalized = normalizeDialogOriginalKeyText(sourceRow.Original_Key);
+    const QString sourceMappingNormalized = normalizeDialogMappingKeyText(sourceRow.Mapping_Keys.join(SEPARATOR_NEXTARROW));
+    const bool originalKeyChanged = (originalKeytoUpdate != sourceOriginalNormalized);
+    const bool pressKeyChanged = (mappingKeytoUpdate != sourceMappingNormalized);
+    const bool keyUpEditedByUser = isKeyUpEditedInSession(mappingKey_KeyUptoUpdate);
+    const bool pendingPressCommentsChanged = !m_PendingMappingComments.isEmpty();
+    const bool pendingKeyUpCommentsChanged = !m_PendingMappingKeyUpComments.isEmpty();
+
+    // If none of the three keys changed, skip hidden KeyUp backfill and avoid blocking on legacy KeyUp.
+    if (!originalKeyChanged && !pressKeyChanged && !keyUpEditedByUser) {
+        if (pendingPressCommentsChanged || pendingKeyUpCommentsChanged) {
+            MAP_KEYDATA &liveRow = (*QKeyMapper::KeyMappingDataList)[m_ItemRow];
+            const MAP_KEYDATA previousRow = liveRow;
+            if (pendingPressCommentsChanged) {
+                QStringList oldSegs = m_PendingMappingKeysSegments.isEmpty() ? liveRow.Mapping_Keys : m_PendingMappingKeysSegments;
+                liveRow.MappingKeys_Comments = QKeyMapper::reconcileMappingKeyComments(oldSegs, m_PendingMappingComments, liveRow.Mapping_Keys);
+                m_PendingMappingComments.clear();
+                m_PendingMappingKeysSegments.clear();
+            }
+            if (pendingKeyUpCommentsChanged) {
+                QStringList oldKeyUpSegs = m_PendingMappingKeyUpSegments.isEmpty() ? liveRow.MappingKeys_KeyUp : m_PendingMappingKeyUpSegments;
+                liveRow.MappingKeys_KeyUp_Comments = QKeyMapper::reconcileMappingKeyComments(oldKeyUpSegs, m_PendingMappingKeyUpComments, liveRow.MappingKeys_KeyUp);
+                m_PendingMappingKeyUpComments.clear();
+                m_PendingMappingKeyUpSegments.clear();
+            }
+            refreshItemSourceTableOrAffectedTabs(m_TabIndex);
+            refreshAllRelatedUI();
+            const QString displayedKeyUp = liveRow.MappingKeys_KeyUp.isEmpty()
+                ? liveRow.Mapping_Keys.join(SEPARATOR_NEXTARROW)
+                : liveRow.MappingKeys_KeyUp.join(SEPARATOR_NEXTARROW);
+            resetKeyUpEditSessionBaseline(displayedKeyUp, liveRow.MappingKeys_KeyUp_Comments);
+            if (!(liveRow == previousRow)) {
+                notifySaveSettingDirty();
+            }
+        }
+        emit QKeyMapper::getInstance()->showPopupMessage_Signal(tr("Key mapping updated successfully"), SUCCESS_COLOR, 3000);
+        return;
+    }
+
+    // Decoupled hidden KeyUp auto-backfill BEFORE per-field validation (candidate copy only).
+    bool didAutoBackfillHiddenKeyUp = false;
+    const QStringList candidatePressSeqList = mappingKeytoUpdate.isEmpty()
+        ? QStringList{}
+        : splitMappingKeyString(mappingKeytoUpdate, SPLIT_WITH_NEXT);
+    const QStringList candidateKeyUpSeqList = mappingKey_KeyUptoUpdate.isEmpty()
+        ? QStringList{}
+        : splitMappingKeyString(mappingKey_KeyUptoUpdate, SPLIT_WITH_NEXT);
+    const int effectiveSendTiming = ui->sendTimingComboBox->currentIndex();
+    if (pressKeyChanged && !keyUpEditedByUser
+        && QKeyMapper::shouldAutoBackfillHiddenKeyUp(originalKeytoUpdate,
+                                                     candidatePressSeqList,
+                                                     candidateKeyUpSeqList,
+                                                     effectiveSendTiming)) {
+        mappingKey_KeyUptoUpdate = mappingKeytoUpdate;
+        didAutoBackfillHiddenKeyUp = true;
+    }
 
     // Execute validation in priority order, stopping on first validation error
     bool allUpdatesSuccessful = true;
@@ -3332,7 +3586,7 @@ void QItemSetupDialog::updateMappingInfoByOrder(int update_order)
     if (allUpdatesSuccessful && !updatePriorities.isEmpty()) {
         // Update LineEdit controls with validated and potentially modified content
         QKeyMapper::ExclusiveGroupConflictResolutionResult updateResult = static_cast<QKeyMapper::ExclusiveGroupConflictResolutionResult>(
-            updateAllMappingInfoFinally(originalKeytoUpdate, mappingKeytoUpdate, mappingKey_KeyUptoUpdate));
+            updateAllMappingInfoFinally(originalKeytoUpdate, mappingKeytoUpdate, mappingKey_KeyUptoUpdate, didAutoBackfillHiddenKeyUp));
         if (updateResult == QKeyMapper::ExclusiveGroupConflictResolutionResult::ChangeCancelled) {
             return;
         }
@@ -3366,10 +3620,7 @@ void QItemSetupDialog::updateMappingInfoByOrder(int update_order)
 
 bool QItemSetupDialog::updateOriginalKey(QString &originalKey, const QString &mappingKey, int rowindex)
 {
-    static QRegularExpression simplified_regex(R"([\r\n]+)");
-    static QRegularExpression whitespace_reg(R"(\s+)");
-    originalKey.replace(simplified_regex, " ");
-    originalKey.remove(whitespace_reg);
+    originalKey = normalizeDialogOriginalKeyText(originalKey);
 
 #ifdef DEBUG_LOGOUT_ON
     qDebug().nospace().noquote() << "[" << __func__ << "] OriginalKeyText remove whitespace -> " << originalKey;
@@ -3393,60 +3644,13 @@ bool QItemSetupDialog::updateOriginalKey(QString &originalKey, const QString &ma
 
 bool QItemSetupDialog::updateMappingKey(QString &mappingKey, const QString &originalKey, int rowindex)
 {
-    static QRegularExpression simplified_regex(R"([\r\n]+)");
-    static QRegularExpression whitespace_reg(R"(\s+)");
-    static QRegularExpression sendtext_regex(REGEX_PATTERN_SENDTEXT_FIND, QRegularExpression::MultilineOption);
-    static QRegularExpression run_regex(REGEX_PATTERN_RUN_FIND);
-    static QRegularExpression switchtab_regex(REGEX_PATTERN_SWITCHTAB_FIND);
-    static QRegularExpression keysequencebreak_regex(REGEX_PATTERN_KEYSEQUENCEBREAK_FIND);
-    static QRegularExpression keysequencetoggle_regex(REGEX_PATTERN_KEYSEQUENCETOGGLE_FIND);
-    static QRegularExpression keysequencepause_regex(REGEX_PATTERN_KEYSEQUENCEPAUSE_FIND);
-    static QRegularExpression keysequencecontinue_regex(REGEX_PATTERN_KEYSEQUENCECONTINUE_FIND);
-    static QRegularExpression unlock_regex(REGEX_PATTERN_UNLOCK_FIND);
-    static QRegularExpression showfbutton_regex(REGEX_PATTERN_SHOWFBUTTON_FIND);
-    static QRegularExpression hidefbutton_regex(REGEX_PATTERN_HIDEFBUTTON_FIND);
-    static QRegularExpression repeat_regex(REGEX_PATTERN_REPEAT_FIND);
-    static QRegularExpression onlyonce_regex(REGEX_PATTERN_ONLYONCE_FIND);
-    static QRegularExpression macro_regex(REGEX_PATTERN_MACRO_FIND);
-
-    // Extract SendText(...), Run(...), SwitchTab(...), KeySequence controls, Unlock(...), ShowFButton(...), HideFButton(...), SetVolume(...), Repeat{...}x..., and Macro(...) content to preserve them
-    QPair<QString, QStringList> extractResult = extractSpecialPatternsWithBracketBalancing(
-        mappingKey,
-        sendtext_regex,
-        run_regex,
-        switchtab_regex,
-        keysequencebreak_regex,
-        keysequencetoggle_regex,
-        keysequencepause_regex,
-        keysequencecontinue_regex,
-        unlock_regex,
-        showfbutton_regex,
-        hidefbutton_regex,
-        QRegularExpression(),
-        repeat_regex,
-        onlyonce_regex,
-        macro_regex
-    );
-    QString tempMappingKey = extractResult.first;
-    QStringList preservedParts = extractResult.second;
-
-    tempMappingKey.replace(simplified_regex, " ");
-    // Remove whitespace from the temporary string (excluding Run and SendText content)
-    tempMappingKey.remove(whitespace_reg);
-
-    // Restore all preserved parts
-    for (int i = 0; i < preservedParts.size(); ++i) {
-        QString placeholder = QString("__PRESERVED_PLACEHOLDER_%1__").arg(i);
-        tempMappingKey.replace(placeholder, preservedParts[i]);
-    }
-
-    mappingKey = tempMappingKey;
+    mappingKey = normalizeDialogMappingKeyText(mappingKey);
 
 #ifdef DEBUG_LOGOUT_ON
     qDebug().nospace().noquote() << "[" << __func__ << "] MappingKeyText after preserving Run(...) and SendText(...) and removing whitespace -> " << mappingKey;
 #endif
 
-    QStringList mappingKeySeqList = splitMappingKeyString(mappingKey, SPLIT_WITH_NEXT);
+    QStringList mappingKeySeqList = mappingKey.isEmpty() ? QStringList{} : splitMappingKeyString(mappingKey, SPLIT_WITH_NEXT);
     ValidationResult result = QKeyMapper::validateMappingKeyString(mappingKey, mappingKeySeqList, rowindex, originalKey);
 
     QString popupMessage;
@@ -3465,54 +3669,7 @@ bool QItemSetupDialog::updateMappingKey(QString &mappingKey, const QString &orig
 
 bool QItemSetupDialog::updateMappingKeyKeyUp(QString &mappingKey, const QString &originalKey, int rowindex)
 {
-    static QRegularExpression simplified_regex(R"([\r\n]+)");
-    static QRegularExpression whitespace_reg(R"(\s+)");
-    static QRegularExpression sendtext_regex(REGEX_PATTERN_SENDTEXT_FIND, QRegularExpression::MultilineOption);
-    static QRegularExpression run_regex(REGEX_PATTERN_RUN_FIND);
-    static QRegularExpression switchtab_regex(REGEX_PATTERN_SWITCHTAB_FIND);
-    static QRegularExpression keysequencebreak_regex(REGEX_PATTERN_KEYSEQUENCEBREAK_FIND);
-    static QRegularExpression keysequencetoggle_regex(REGEX_PATTERN_KEYSEQUENCETOGGLE_FIND);
-    static QRegularExpression keysequencepause_regex(REGEX_PATTERN_KEYSEQUENCEPAUSE_FIND);
-    static QRegularExpression keysequencecontinue_regex(REGEX_PATTERN_KEYSEQUENCECONTINUE_FIND);
-    static QRegularExpression unlock_regex(REGEX_PATTERN_UNLOCK_FIND);
-    static QRegularExpression showfbutton_regex(REGEX_PATTERN_SHOWFBUTTON_FIND);
-    static QRegularExpression hidefbutton_regex(REGEX_PATTERN_HIDEFBUTTON_FIND);
-    static QRegularExpression repeat_regex(REGEX_PATTERN_REPEAT_FIND);
-    static QRegularExpression onlyonce_regex(REGEX_PATTERN_ONLYONCE_FIND);
-    static QRegularExpression macro_regex(REGEX_PATTERN_MACRO_FIND);
-
-    // Extract SendText(...), Run(...), SwitchTab(...), KeySequence controls, Unlock(...), ShowFButton(...), HideFButton(...), SetVolume(...), Repeat{...}x..., and Macro(...) content to preserve them
-    QPair<QString, QStringList> extractResult = extractSpecialPatternsWithBracketBalancing(
-        mappingKey,
-        sendtext_regex,
-        run_regex,
-        switchtab_regex,
-        keysequencebreak_regex,
-        keysequencetoggle_regex,
-        keysequencepause_regex,
-        keysequencecontinue_regex,
-        unlock_regex,
-        showfbutton_regex,
-        hidefbutton_regex,
-        QRegularExpression(),
-        repeat_regex,
-        onlyonce_regex,
-        macro_regex
-    );
-    QString tempMappingKey = extractResult.first;
-    QStringList preservedParts = extractResult.second;
-
-    tempMappingKey.replace(simplified_regex, " ");
-    // Remove whitespace from the temporary string (excluding Run and SendText content)
-    tempMappingKey.remove(whitespace_reg);
-
-    // Restore all preserved parts
-    for (int i = 0; i < preservedParts.size(); ++i) {
-        QString placeholder = QString("__PRESERVED_PLACEHOLDER_%1__").arg(i);
-        tempMappingKey.replace(placeholder, preservedParts[i]);
-    }
-
-    mappingKey = tempMappingKey;
+    mappingKey = normalizeDialogMappingKeyText(mappingKey);
 
 #ifdef DEBUG_LOGOUT_ON
     qDebug().nospace().noquote() << "[" << __func__ << "] KeyUp MappingKeyText after preserving Run(...) and SendText(...) and removing whitespace -> " << mappingKey;
@@ -3541,7 +3698,8 @@ bool QItemSetupDialog::updateMappingKeyKeyUp(QString &mappingKey, const QString 
     }
 }
 
-int QItemSetupDialog::updateAllMappingInfoFinally(const QString &originalKey, const QString &mappingKey, const QString &mappingKey_KeyUp)
+int QItemSetupDialog::updateAllMappingInfoFinally(const QString &originalKey, const QString &mappingKey,
+                                                  const QString &mappingKey_KeyUp, bool didAutoBackfillHiddenKeyUp)
 {
     if (m_TabIndex < 0 || m_TabIndex >= QKeyMapper::s_KeyMappingTabInfoList.size()) {
         return static_cast<int>(QKeyMapper::ExclusiveGroupConflictResolutionResult::NoConflict);
@@ -3552,105 +3710,111 @@ int QItemSetupDialog::updateAllMappingInfoFinally(const QString &originalKey, co
     }
 
     const MAP_KEYDATA previousKeymapData = QKeyMapper::KeyMappingDataList->at(m_ItemRow);
-    QKeyMapper::ExclusiveGroupConflictResolutionResult originalKeyConflictResult = QKeyMapper::ExclusiveGroupConflictResolutionResult::NoConflict;
-    /* OriginalKey Update */
-    if ((*QKeyMapper::KeyMappingDataList)[m_ItemRow].Original_Key != originalKey) {
-        const QString previousOriginalKey = (*QKeyMapper::KeyMappingDataList)[m_ItemRow].Original_Key;
-        (*QKeyMapper::KeyMappingDataList)[m_ItemRow].Original_Key = originalKey;
+    MAP_KEYDATA candidate = previousKeymapData;
+    candidate.Original_Key = originalKey;
 
-        originalKeyConflictResult = QKeyMapper::getInstance()->autoDisableRowIfExclusiveGroupConflict(m_TabIndex,
-                                                                                                      m_ItemRow,
-                                                                                                      false,
-                                                                                                      false);
-        if (originalKeyConflictResult == QKeyMapper::ExclusiveGroupConflictResolutionResult::ChangeCancelled) {
-            (*QKeyMapper::KeyMappingDataList)[m_ItemRow].Original_Key = previousOriginalKey;
-            return static_cast<int>(originalKeyConflictResult);
-        }
-    }
+    /* Candidate MappingKey Update */
+    const QStringList oldMappingKeys = candidate.Mapping_Keys;
+    candidate.Mapping_Keys = mappingKey.isEmpty() ? QStringList{} : splitMappingKeyString(mappingKey, SPLIT_WITH_NEXT);
+    const QStringList &newSegs = candidate.Mapping_Keys;
+    bool consumePendingPressComments = false;
 
-    /* MappingKey Update */
-    const QStringList oldMappingKeys = (*QKeyMapper::KeyMappingDataList)[m_ItemRow].Mapping_Keys;
-    QKeyMapper::updateKeyMappingDataListMappingKeys(m_ItemRow, mappingKey);
-    const QStringList &newSegs = (*QKeyMapper::KeyMappingDataList)[m_ItemRow].Mapping_Keys;
-
-    /* MappingKey Comments Update */
+    /* Candidate MappingKey Comments Update */
     if (!m_PendingMappingComments.isEmpty()) {
-        // Use pending comments (most recent from SeqEdit "Confirm")
         QStringList oldSegs = m_PendingMappingKeysSegments;
         if (oldSegs.isEmpty()) {
             oldSegs = newSegs;
         }
-        (*QKeyMapper::KeyMappingDataList)[m_ItemRow].MappingKeys_Comments =
+        candidate.MappingKeys_Comments =
             QKeyMapper::reconcileMappingKeyComments(oldSegs, m_PendingMappingComments, newSegs);
-#ifdef DEBUG_LOGOUT_ON
-        qDebug() << "[updateAllMappingInfoFinally] oldSegs:" << oldSegs
-                 << "pending:" << m_PendingMappingComments
-                 << "newSegs:" << newSegs
-                 << "-> MappingKeys_Comments:" << (*QKeyMapper::KeyMappingDataList)[m_ItemRow].MappingKeys_Comments;
-#endif
-        m_PendingMappingComments.clear();
-        m_PendingMappingKeysSegments.clear();
+        consumePendingPressComments = true;
     } else if (oldMappingKeys != newSegs) {
-        // Segments changed without SeqEdit session: reconcile stored comments
-        auto &storedComments = (*QKeyMapper::KeyMappingDataList)[m_ItemRow].MappingKeys_Comments;
-        storedComments = QKeyMapper::reconcileMappingKeyComments(oldMappingKeys, storedComments, newSegs);
-#ifdef DEBUG_LOGOUT_ON
-        qDebug() << "[updateAllMappingInfoFinally] (no pending) oldSegs:" << oldMappingKeys
-                 << "-> newSegs:" << newSegs
-                 << "-> MappingKeys_Comments:" << storedComments;
-#endif
+        candidate.MappingKeys_Comments =
+            QKeyMapper::reconcileMappingKeyComments(oldMappingKeys, candidate.MappingKeys_Comments, newSegs);
     }
 
-    /* KeyUp MappingKey Update */
-    const QStringList oldKeyUpMappingKeys = (*QKeyMapper::KeyMappingDataList)[m_ItemRow].MappingKeys_KeyUp;
-    if (mappingKey_KeyUp.isEmpty()) {
-        (*QKeyMapper::KeyMappingDataList)[m_ItemRow].MappingKeys_KeyUp = (*QKeyMapper::KeyMappingDataList)[m_ItemRow].Mapping_Keys;
-        (*QKeyMapper::KeyMappingDataList)[m_ItemRow].Pure_MappingKeys_KeyUp = (*QKeyMapper::KeyMappingDataList)[m_ItemRow].Pure_MappingKeys;
-        (*QKeyMapper::KeyMappingDataList)[m_ItemRow].MappingKeys_KeyUp_Comments.clear();
-        m_PendingMappingKeyUpComments.clear();
-        m_PendingMappingKeyUpSegments.clear();
+    /* Candidate KeyUp MappingKey Update */
+    const QStringList oldKeyUpMappingKeys = candidate.MappingKeys_KeyUp;
+    bool consumePendingKeyUpComments = false;
+    QKeyMapper::syncMappingRowPureKeys(candidate);
+
+    if (didAutoBackfillHiddenKeyUp) {
+        QKeyMapper::applyKeyUpBackfillFromPressMapping(candidate);
+        consumePendingKeyUpComments = true;
+    }
+    else if (mappingKey_KeyUp.isEmpty()) {
+        candidate.MappingKeys_KeyUp = candidate.Mapping_Keys;
+        candidate.Pure_MappingKeys_KeyUp = candidate.Pure_MappingKeys;
+        candidate.MappingKeys_KeyUp_Comments.clear();
+        consumePendingKeyUpComments = true;
     }
     else {
-        QKeyMapper::updateKeyMappingDataListKeyUpMappingKeys(m_ItemRow, mappingKey_KeyUp);
-        const QStringList &newKeyUpSegs = (*QKeyMapper::KeyMappingDataList)[m_ItemRow].MappingKeys_KeyUp;
+        candidate.MappingKeys_KeyUp = splitMappingKeyString(mappingKey_KeyUp, SPLIT_WITH_NEXT);
+        const QStringList &newKeyUpSegs = candidate.MappingKeys_KeyUp;
 
-        /* KeyUp MappingKey Comments Update */
         if (!m_PendingMappingKeyUpComments.isEmpty()) {
             QStringList oldKeyUpSegs = m_PendingMappingKeyUpSegments;
             if (oldKeyUpSegs.isEmpty()) {
                 oldKeyUpSegs = newKeyUpSegs;
             }
-            (*QKeyMapper::KeyMappingDataList)[m_ItemRow].MappingKeys_KeyUp_Comments =
+            candidate.MappingKeys_KeyUp_Comments =
                 QKeyMapper::reconcileMappingKeyComments(oldKeyUpSegs, m_PendingMappingKeyUpComments, newKeyUpSegs);
-#ifdef DEBUG_LOGOUT_ON
-            qDebug() << "[updateAllMappingInfoFinally] oldKeyUpSegs:" << oldKeyUpSegs
-                     << "pending:" << m_PendingMappingKeyUpComments
-                     << "newKeyUpSegs:" << newKeyUpSegs
-                     << "-> MappingKeys_KeyUp_Comments:" << (*QKeyMapper::KeyMappingDataList)[m_ItemRow].MappingKeys_KeyUp_Comments;
-#endif
-            m_PendingMappingKeyUpComments.clear();
-            m_PendingMappingKeyUpSegments.clear();
+            consumePendingKeyUpComments = true;
         } else if (oldKeyUpMappingKeys != newKeyUpSegs) {
-            // KeyUp segments changed without SeqEdit session: reconcile stored comments
-            auto &storedKeyUpComments = (*QKeyMapper::KeyMappingDataList)[m_ItemRow].MappingKeys_KeyUp_Comments;
-            storedKeyUpComments = QKeyMapper::reconcileMappingKeyComments(oldKeyUpMappingKeys, storedKeyUpComments, newKeyUpSegs);
-#ifdef DEBUG_LOGOUT_ON
-            qDebug() << "[updateAllMappingInfoFinally] (no pending) oldKeyUpSegs:" << oldKeyUpMappingKeys
-                     << "-> newKeyUpSegs:" << newKeyUpSegs
-                     << "-> MappingKeys_KeyUp_Comments:" << storedKeyUpComments;
-#endif
+            candidate.MappingKeys_KeyUp_Comments =
+                QKeyMapper::reconcileMappingKeyComments(oldKeyUpMappingKeys, candidate.MappingKeys_KeyUp_Comments, newKeyUpSegs);
         }
     }
 
-    refreshItemSourceTableOrAffectedTabs(m_TabIndex);
+    // Synchronize all three pure-key lists before complete-row safety validation and conflict resolution.
+    QKeyMapper::syncMappingRowPureKeys(candidate);
 
+    const ValidationResult completeValidation = QKeyMapper::validateCompleteMappingRowKeys(
+        candidate.Original_Key, candidate.Mapping_Keys, candidate.MappingKeys_KeyUp, INITIAL_ROW_INDEX, false);
+    if (!completeValidation.isValid) {
+        emit QKeyMapper::getInstance()->showPopupMessage_Signal(
+            tr(MAPPINGKEYLABEL_STR) + " -> " + completeValidation.errorMessage, FAILURE_COLOR, 3000);
+        return static_cast<int>(QKeyMapper::ExclusiveGroupConflictResolutionResult::ChangeCancelled);
+    }
+
+    if (QKeyMapper_Worker::parseJoy2vJoyOriginalKey(candidate.Original_Key)) {
+        QKeyMapper::normalizeJoy2vJoyIneligibleRowAttributes(candidate);
+    }
+
+    // Candidate-aware atomic commit: live table stays untouched until modal confirmation passes.
+    const QKeyMapper::ExclusiveGroupConflictResolutionResult conflictResult =
+        QKeyMapper::getInstance()->commitCandidateRowWithConflictResolution(m_TabIndex, m_ItemRow, candidate, false, false);
+    if (conflictResult == QKeyMapper::ExclusiveGroupConflictResolutionResult::ChangeCancelled) {
+        return static_cast<int>(conflictResult);
+    }
+
+    if (consumePendingPressComments) {
+        m_PendingMappingComments.clear();
+        m_PendingMappingKeysSegments.clear();
+    }
+    if (consumePendingKeyUpComments) {
+        m_PendingMappingKeyUpComments.clear();
+        m_PendingMappingKeyUpSegments.clear();
+    }
+
+    refreshItemSourceTableOrAffectedTabs(m_TabIndex);
     refreshAllRelatedUI();
 
-    if (!(QKeyMapper::KeyMappingDataList->at(m_ItemRow) == previousKeymapData)) {
+    if (m_ItemRow >= 0 && m_ItemRow < QKeyMapper::KeyMappingDataList->size()) {
+        const MAP_KEYDATA &committedRow = QKeyMapper::KeyMappingDataList->at(m_ItemRow);
+        const QString displayedKeyUp = committedRow.MappingKeys_KeyUp.isEmpty()
+            ? committedRow.Mapping_Keys.join(SEPARATOR_NEXTARROW)
+            : committedRow.MappingKeys_KeyUp.join(SEPARATOR_NEXTARROW);
+        resetKeyUpEditSessionBaseline(displayedKeyUp, committedRow.MappingKeys_KeyUp_Comments);
+    }
+
+    if (!(QKeyMapper::KeyMappingDataList->at(m_ItemRow) == previousKeymapData)
+        || conflictResult == QKeyMapper::ExclusiveGroupConflictResolutionResult::OtherRowsDisabled
+        || conflictResult == QKeyMapper::ExclusiveGroupConflictResolutionResult::CurrentRowDisabledAndOtherRowsDisabled) {
         notifySaveSettingDirty();
     }
 
-    return static_cast<int>(originalKeyConflictResult);
+    return static_cast<int>(conflictResult);
 }
 
 void QItemSetupDialog::keyMappingTableItemCheckStateChanged(int row, int col, bool checked)
@@ -3664,30 +3828,40 @@ void QItemSetupDialog::keyMappingTableItemCheckStateChanged(int row, int col, bo
         return;
     }
 
+    m_IsRefreshingPassiveUI = true;
+    const auto restoreRefreshing = qScopeGuard([this]() {
+        m_IsRefreshingPassiveUI = false;
+    });
+
+    const MAP_KEYDATA &sourceRow = QKeyMapper::KeyMappingDataList->at(m_ItemRow);
+    const bool isJoy2vJoySource = QKeyMapper_Worker::parseJoy2vJoyOriginalKey(sourceRow.Original_Key);
+
     if (col == BURST_MODE_COLUMN) {
+        const bool displayedBurst = isJoy2vJoySource ? false : sourceRow.Burst;
         bool burst = ui->burstCheckBox->isChecked();
-        if (burst != QKeyMapper::KeyMappingDataList->at(m_ItemRow).Burst) {
-            ui->burstCheckBox->setChecked(QKeyMapper::KeyMappingDataList->at(m_ItemRow).Burst);
+        if (burst != displayedBurst) {
+            ui->burstCheckBox->setChecked(displayedBurst);
 
 #ifdef DEBUG_LOGOUT_ON
-            qDebug().nospace().noquote() << "[" << __func__ << "] Row[" << m_ItemRow << "]["<< (*QKeyMapper::KeyMappingDataList)[m_ItemRow].Original_Key << "] Sync Burst check state -> " << QKeyMapper::KeyMappingDataList->at(m_ItemRow).Burst;
+            qDebug().nospace().noquote() << "[" << __func__ << "] Row[" << m_ItemRow << "]["<< (*QKeyMapper::KeyMappingDataList)[m_ItemRow].Original_Key << "] Sync Burst check state -> " << displayedBurst;
 #endif
         }
     }
     else if (col == LOCK_COLUMN) {
+        const bool displayedLock = isJoy2vJoySource ? false : sourceRow.Lock;
         bool lock = ui->lockCheckBox->isChecked();
-        if (lock != QKeyMapper::KeyMappingDataList->at(m_ItemRow).Lock) {
-            ui->lockCheckBox->setChecked(QKeyMapper::KeyMappingDataList->at(m_ItemRow).Lock);
+        if (lock != displayedLock) {
+            ui->lockCheckBox->setChecked(displayedLock);
 
 #ifdef DEBUG_LOGOUT_ON
-            qDebug().nospace().noquote() << "[" << __func__ << "] Row[" << m_ItemRow << "]["<< (*QKeyMapper::KeyMappingDataList)[m_ItemRow].Original_Key << "] Sync Lock checkstate -> " << QKeyMapper::KeyMappingDataList->at(m_ItemRow).Lock;
+            qDebug().nospace().noquote() << "[" << __func__ << "] Row[" << m_ItemRow << "]["<< (*QKeyMapper::KeyMappingDataList)[m_ItemRow].Original_Key << "] Sync Lock checkstate -> " << displayedLock;
 #endif
         }
     }
     else if (col == DISABLED_COLUMN) {
         bool disabled = ui->disabledCheckBox->isChecked();
-        if (disabled != QKeyMapper::KeyMappingDataList->at(m_ItemRow).Disabled) {
-            ui->disabledCheckBox->setChecked(QKeyMapper::KeyMappingDataList->at(m_ItemRow).Disabled);
+        if (disabled != sourceRow.Disabled) {
+            ui->disabledCheckBox->setChecked(sourceRow.Disabled);
 
 #ifdef DEBUG_LOGOUT_ON
             qDebug().nospace().noquote() << "[" << __func__ << "] Row[" << m_ItemRow << "]["<< (*QKeyMapper::KeyMappingDataList)[m_ItemRow].Original_Key << "] Sync Disabled checkstate -> " << QKeyMapper::KeyMappingDataList->at(m_ItemRow).Disabled;
@@ -3759,6 +3933,9 @@ void QItemSetupDialog::applyClipboardMappingCode()
 
 void QItemSetupDialog::on_burstpressSpinBox_valueChanged(int value)
 {
+    if (m_IsRefreshingPassiveUI) {
+        return;
+    }
     if (auto *mapper = QKeyMapper::getInstance(); mapper && mapper->setMappingSourceRowBurstTiming(m_ItemRow, value, std::nullopt)) {
         notifySaveSettingDirty();
 #ifdef DEBUG_LOGOUT_ON
@@ -3769,6 +3946,9 @@ void QItemSetupDialog::on_burstpressSpinBox_valueChanged(int value)
 
 void QItemSetupDialog::on_burstreleaseSpinBox_valueChanged(int value)
 {
+    if (m_IsRefreshingPassiveUI) {
+        return;
+    }
     if (auto *mapper = QKeyMapper::getInstance(); mapper && mapper->setMappingSourceRowBurstTiming(m_ItemRow, std::nullopt, value)) {
         notifySaveSettingDirty();
 #ifdef DEBUG_LOGOUT_ON
@@ -3780,6 +3960,9 @@ void QItemSetupDialog::on_burstreleaseSpinBox_valueChanged(int value)
 void QItemSetupDialog::on_burstCheckBox_stateChanged(int state)
 {
     Q_UNUSED(state);
+    if (m_IsRefreshingPassiveUI) {
+        return;
+    }
     if (m_ItemRow < 0 || m_ItemRow >= QKeyMapper::KeyMappingDataList->size()) {
         return;
     }
@@ -3803,6 +3986,9 @@ void QItemSetupDialog::on_burstCheckBox_stateChanged(int state)
 void QItemSetupDialog::on_lockCheckBox_stateChanged(int state)
 {
     Q_UNUSED(state);
+    if (m_IsRefreshingPassiveUI) {
+        return;
+    }
     if (m_ItemRow < 0 || m_ItemRow >= QKeyMapper::KeyMappingDataList->size()) {
         return;
     }
@@ -3827,6 +4013,9 @@ void QItemSetupDialog::on_lockCheckBox_stateChanged(int state)
 void QItemSetupDialog::on_disabledCheckBox_stateChanged(int state)
 {
     Q_UNUSED(state);
+    if (m_IsRefreshingPassiveUI) {
+        return;
+    }
     if (m_ItemRow < 0 || m_ItemRow >= QKeyMapper::KeyMappingDataList->size()) {
         return;
     }
@@ -3855,6 +4044,9 @@ void QItemSetupDialog::on_disabledCheckBox_stateChanged(int state)
 
 void QItemSetupDialog::on_sendTimingComboBox_currentIndexChanged(int index)
 {
+    if (m_IsRefreshingPassiveUI) {
+        return;
+    }
     if (auto *mapper = QKeyMapper::getInstance(); mapper && mapper->setMappingSourceRowSendTiming(m_ItemRow, index)) {
         notifySaveSettingDirty();
 #ifdef DEBUG_LOGOUT_ON
@@ -3881,6 +4073,9 @@ void QItemSetupDialog::updateKeyUpMappingEnabledState()
 void QItemSetupDialog::on_pasteTextModeComboBox_currentIndexChanged(int index)
 {
     Q_UNUSED(index);
+    if (m_IsRefreshingPassiveUI) {
+        return;
+    }
     if (m_ItemRow < 0 || m_ItemRow >= QKeyMapper::KeyMappingDataList->size()) {
         return;
     }
@@ -3898,6 +4093,9 @@ void QItemSetupDialog::on_pasteTextModeComboBox_currentIndexChanged(int index)
 void QItemSetupDialog::on_sendMappingKeyMethodComboBox_currentIndexChanged(int index)
 {
     Q_UNUSED(index);
+    if (m_IsRefreshingPassiveUI) {
+        return;
+    }
     if (m_ItemRow < 0 || m_ItemRow >= QKeyMapper::KeyMappingDataList->size()) {
         return;
     }
@@ -3915,6 +4113,9 @@ void QItemSetupDialog::on_sendMappingKeyMethodComboBox_currentIndexChanged(int i
 void QItemSetupDialog::on_checkCombKeyOrderCheckBox_stateChanged(int state)
 {
     Q_UNUSED(state);
+    if (m_IsRefreshingPassiveUI) {
+        return;
+    }
     const bool checkcombkeyorder = ui->checkCombKeyOrderCheckBox->isChecked();
     if (auto *mapper = QKeyMapper::getInstance();
         mapper && mapper->setMappingSourceRowInputOptions(m_TabIndex, m_ItemRow, std::nullopt, checkcombkeyorder, std::nullopt)) {
@@ -3928,6 +4129,9 @@ void QItemSetupDialog::on_checkCombKeyOrderCheckBox_stateChanged(int state)
 void QItemSetupDialog::on_passThroughCheckBox_stateChanged(int state)
 {
     Q_UNUSED(state);
+    if (m_IsRefreshingPassiveUI) {
+        return;
+    }
     const bool passthrough = ui->passThroughCheckBox->isChecked();
     if (auto *mapper = QKeyMapper::getInstance();
         mapper && mapper->setMappingSourceRowInputOptions(m_TabIndex, m_ItemRow, passthrough, std::nullopt, std::nullopt)) {
@@ -3943,6 +4147,9 @@ void QItemSetupDialog::on_passThroughCheckBox_stateChanged(int state)
 void QItemSetupDialog::on_keySeqHoldDownCheckBox_stateChanged(int state)
 {
     Q_UNUSED(state);
+    if (m_IsRefreshingPassiveUI) {
+        return;
+    }
     if (m_ItemRow < 0 || m_ItemRow >= QKeyMapper::KeyMappingDataList->size()) {
         return;
     }
@@ -4031,6 +4238,9 @@ void QItemSetupDialog::on_recordKeysButton_clicked()
 void QItemSetupDialog::on_repeatByKeyCheckBox_stateChanged(int state)
 {
     Q_UNUSED(state);
+    if (m_IsRefreshingPassiveUI) {
+        return;
+    }
     if (m_ItemRow < 0 || m_ItemRow >= QKeyMapper::KeyMappingDataList->size()) {
         return;
     }
@@ -4060,6 +4270,9 @@ void QItemSetupDialog::on_repeatByKeyCheckBox_stateChanged(int state)
 void QItemSetupDialog::on_repeatByTimesCheckBox_stateChanged(int state)
 {
     Q_UNUSED(state);
+    if (m_IsRefreshingPassiveUI) {
+        return;
+    }
     if (m_ItemRow < 0 || m_ItemRow >= QKeyMapper::KeyMappingDataList->size()) {
         return;
     }
@@ -4088,6 +4301,9 @@ void QItemSetupDialog::on_repeatByTimesCheckBox_stateChanged(int state)
 void QItemSetupDialog::on_repeatTimesSpinBox_valueChanged(int value)
 {
     Q_UNUSED(value);
+    if (m_IsRefreshingPassiveUI) {
+        return;
+    }
     if (m_ItemRow < 0 || m_ItemRow >= QKeyMapper::KeyMappingDataList->size()) {
         return;
     }
@@ -4139,6 +4355,9 @@ void QItemSetupDialog::on_itemNoteUpdateButton_clicked()
 void QItemSetupDialog::on_mappingKeyUnlockCheckBox_stateChanged(int state)
 {
     Q_UNUSED(state);
+    if (m_IsRefreshingPassiveUI) {
+        return;
+    }
     const bool enabled = ui->mappingKeyUnlockCheckBox->isChecked();
     if (auto *mapper = QKeyMapper::getInstance(); mapper && mapper->setMappingSourceRowLockOptions(m_ItemRow, enabled, std::nullopt)) {
         notifySaveSettingDirty();
@@ -4151,6 +4370,9 @@ void QItemSetupDialog::on_mappingKeyUnlockCheckBox_stateChanged(int state)
 void QItemSetupDialog::on_disableOriginalKeyUnlockCheckBox_stateChanged(int state)
 {
     Q_UNUSED(state);
+    if (m_IsRefreshingPassiveUI) {
+        return;
+    }
     const bool disabled = ui->disableOriginalKeyUnlockCheckBox->isChecked();
     if (auto *mapper = QKeyMapper::getInstance(); mapper && mapper->setMappingSourceRowLockOptions(m_ItemRow, std::nullopt, disabled)) {
         notifySaveSettingDirty();
@@ -4163,6 +4385,9 @@ void QItemSetupDialog::on_disableOriginalKeyUnlockCheckBox_stateChanged(int stat
 void QItemSetupDialog::on_disableFnKeySwitchCheckBox_stateChanged(int state)
 {
     Q_UNUSED(state);
+    if (m_IsRefreshingPassiveUI) {
+        return;
+    }
     if (m_ItemRow < 0 || m_ItemRow >= QKeyMapper::KeyMappingDataList->size()) {
         return;
     }
@@ -4198,6 +4423,9 @@ void QItemSetupDialog::on_postMappingKeyCheckBox_stateChanged(int state)
 void QItemSetupDialog::on_unbreakableCheckBox_stateChanged(int state)
 {
     Q_UNUSED(state);
+    if (m_IsRefreshingPassiveUI) {
+        return;
+    }
     const bool unbreakable = ui->unbreakableCheckBox->isChecked();
     if (auto *mapper = QKeyMapper::getInstance();
         mapper && mapper->setMappingSourceRowInputOptions(m_TabIndex, m_ItemRow, std::nullopt, std::nullopt, unbreakable)) {
@@ -4257,6 +4485,9 @@ void KeyStringLineEdit::focusInEvent(QFocusEvent *event)
 void QItemSetupDialog::on_fixedVKeyCodeSpinBox_valueChanged(int value)
 {
     Q_UNUSED(value);
+    if (m_IsRefreshingPassiveUI) {
+        return;
+    }
     if (m_ItemRow < 0 || m_ItemRow >= QKeyMapper::KeyMappingDataList->size()) {
         return;
     }
@@ -4374,6 +4605,9 @@ void QItemSetupDialog::refreshAxisOverrideUI()
 void QItemSetupDialog::on_key2MouseXSpeedSpinBox_valueChanged(int value)
 {
     Q_UNUSED(value);
+    if (m_IsRefreshingPassiveUI) {
+        return;
+    }
     if (QKeyMapper::KeyMappingDataList == Q_NULLPTR
         || m_ItemRow < 0
         || m_ItemRow >= QKeyMapper::KeyMappingDataList->size()) {
@@ -4426,6 +4660,9 @@ void QItemSetupDialog::on_key2MouseXSpeedSpinBox_valueChanged(int value)
 void QItemSetupDialog::on_key2MouseYSpeedSpinBox_valueChanged(int value)
 {
     Q_UNUSED(value);
+    if (m_IsRefreshingPassiveUI) {
+        return;
+    }
     if (QKeyMapper::KeyMappingDataList == Q_NULLPTR
         || m_ItemRow < 0
         || m_ItemRow >= QKeyMapper::KeyMappingDataList->size()) {
@@ -4548,6 +4785,9 @@ void QItemSetupDialog::on_keyRecordLineEdit_textChanged(const QString &text)
 void QItemSetupDialog::on_itemNoteLineEdit_textChanged(const QString &text)
 {
     Q_UNUSED(text);
+    if (m_IsRefreshingPassiveUI) {
+        return;
+    }
     if (m_TabIndex < 0 || m_TabIndex >= QKeyMapper::s_KeyMappingTabInfoList.size()
         || !QKeyMapper::KeyMappingDataList || m_ItemRow < 0 || m_ItemRow >= QKeyMapper::KeyMappingDataList->size()) return;
     const QString note = ui->itemNoteLineEdit->text();
@@ -4578,7 +4818,9 @@ void QItemSetupDialog::on_mappingKey_SequenceEditButton_clicked()
     QMappingSequenceEdit *mappingSequenceEdit = QKeyMapper::getInstance()->m_MappingSequenceEdit;
 
     if (mappingSequenceEdit) {
-        mappingSequenceEdit->reopenMappingSequenceEditConfirm();
+        if (!mappingSequenceEdit->reopenMappingSequenceEditConfirm()) {
+            return;
+        }
 
         QString title =  tr("Mapping Sequence Edit") + " : " + tr("MappingKey");
         mappingSequenceEdit->setTitle(title);
@@ -4624,7 +4866,9 @@ void QItemSetupDialog::on_mappingKey_KeyUpSequenceEditButton_clicked()
     QMappingSequenceEdit *mappingSequenceEdit = QKeyMapper::getInstance()->m_MappingSequenceEdit;
 
     if (mappingSequenceEdit) {
-        mappingSequenceEdit->reopenMappingSequenceEditConfirm();
+        if (!mappingSequenceEdit->reopenMappingSequenceEditConfirm()) {
+            return;
+        }
 
         QString title = tr("Mapping Sequence Edit") + " : " + tr("KeyUpMapping");
         mappingSequenceEdit->setTitle(title);

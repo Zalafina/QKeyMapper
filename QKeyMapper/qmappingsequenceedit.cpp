@@ -426,14 +426,15 @@ void QMappingSequenceEdit::resizeMappingSequenceEditTableColumnWidth()
     table->horizontalHeader()->setStretchLastSection(true);
 }
 
-void QMappingSequenceEdit::reopenMappingSequenceEditConfirm()
+bool QMappingSequenceEdit::reopenMappingSequenceEditConfirm()
 {
     QMappingSequenceEdit *mappingSequenceEdit = QKeyMapper::getInstance()->m_MappingSequenceEdit;
 
-    if (mappingSequenceEdit->isVisible()) {
+    if (mappingSequenceEdit && mappingSequenceEdit->isVisible()) {
         if (m_AutomationPreviewActive || m_AutomationPreviewNoTarget) {
             QKeyMapper::getInstance()->closeMappingSequenceEdit();
-            return;
+            m_DirectMacroName.clear();
+            return true;
         }
 
         /* Show MessageBox confirm whether join current editing mappingsequence back to lineedit */
@@ -442,8 +443,9 @@ void QMappingSequenceEdit::reopenMappingSequenceEditConfirm()
                                                                   QMessageBox::Yes | QMessageBox::No,
                                                                   QMessageBox::No);
         if (reply != QMessageBox::Yes) {
-            // User cancelled, don't update
-            return;
+            // User chose No: discard current edits and allow reopening the editor.
+            m_DirectMacroName.clear();
+            return true;
         }
 
         QString joined_mappingsequence = mappingSequenceEdit->joinCurentMappingSequenceTable();
@@ -455,7 +457,13 @@ void QMappingSequenceEdit::reopenMappingSequenceEditConfirm()
             if (joined_mappingsequence.trimmed().isEmpty()) {
                 emit QKeyMapper::getInstance()->showPopupMessage_Signal(
                     tr("Macro content cannot be empty."), FAILURE_COLOR, POPUP_MESSAGE_DISPLAY_TIME_DEFAULT);
-                return;  // Stay open
+                return false;  // Stay open and abort reopening
+            }
+            const ValidationResult result = QKeyMapper::validateMacroContentString(joined_mappingsequence);
+            if (!result.isValid) {
+                emit QKeyMapper::getInstance()->showPopupMessage_Signal(
+                    tr("Macro") + " -> " + result.errorMessage, FAILURE_COLOR, POPUP_MESSAGE_DISPLAY_TIME_DEFAULT);
+                return false;  // Stay open, keep draft, and abort reopening
             }
             QMacroListDialog *macroDlg = QMacroListDialog::getInstance();
             if (macroDlg && !m_DirectMacroName.isEmpty()) {
@@ -477,6 +485,7 @@ void QMappingSequenceEdit::reopenMappingSequenceEditConfirm()
         QKeyMapper::getInstance()->closeMappingSequenceEdit();
     }
     m_DirectMacroName.clear();
+    return true;
 }
 
 QPushButton *QMappingSequenceEdit::getMapListSelectKeyboardButton() const
@@ -1348,7 +1357,7 @@ void QMappingSequenceEdit::on_confirmButton_clicked()
                 tr("Macro content cannot be empty."), FAILURE_COLOR, POPUP_MESSAGE_DISPLAY_TIME_DEFAULT);
             return;  // Stay open so user can fix
         }
-        ValidationResult result = QKeyMapper::validateMappingKeyString(joined_mappingsequence);
+        ValidationResult result = QKeyMapper::validateMacroContentString(joined_mappingsequence);
         if (!result.isValid) {
             emit QKeyMapper::getInstance()->showPopupMessage_Signal(
                 tr("Macro") + " -> " + result.errorMessage, FAILURE_COLOR, POPUP_MESSAGE_DISPLAY_TIME_DEFAULT);

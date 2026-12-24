@@ -5,6 +5,7 @@
 #include <QFileInfo>
 #include <QList>
 #include <QProcess>
+#include <QScopeGuard>
 #include <QSemaphore>
 #include <QSet>
 #include <QString>
@@ -25,6 +26,7 @@
 #include <memory>
 
 #include "gamepad/qkm_gamepad_manager.h"
+#include "qitemsetupdialog.h"
 #include "qkeymapper.h"
 #include "qkeymapper_constants.h"
 #include "qkeymapper_worker.h"
@@ -5038,6 +5040,674 @@ void testMouse2vJoyHookSessionIsolationAndDriverlessFixture()
         }
     }
 }
+void testJoy2vJoyMultiTargetValidationAndDispatch()
+{
+    const QStringList savedValidOri = QItemSetupDialog::s_valiedOriginalKeyList;
+    const QStringList savedValidMap = QItemSetupDialog::s_valiedMappingKeyList;
+    const auto savedMacros = QKeyMapper::s_MappingMacroList;
+    const auto savedUniversalMacros = QKeyMapper::s_UniversalMappingMacroList;
+    auto restoreStaticState = qScopeGuard([&]() {
+        QItemSetupDialog::s_valiedOriginalKeyList = savedValidOri;
+        QItemSetupDialog::s_valiedMappingKeyList = savedValidMap;
+        QKeyMapper::s_MappingMacroList = savedMacros;
+        QKeyMapper::s_UniversalMappingMacroList = savedUniversalMacros;
+    });
+
+    // Populate minimal realistic key whitelists for standalone QKeyMapper validation calls.
+    const QStringList baseValidOri{
+        QStringLiteral("A"), QStringLiteral("B"), QStringLiteral("C"), QStringLiteral("F1"),
+        QStringLiteral("F13"), QStringLiteral("Mouse-L"), QStringLiteral("Joy-LS-Right"),
+        QStringLiteral("Joy-LS_2vJoyLS"), QStringLiteral("Joy-RS_2vJoyRS"),
+        QStringLiteral("Joy-LS_2vJoyRS"), QStringLiteral("Joy-RS_2vJoyLS"),
+        QStringLiteral("Joy-Key11(LT)_2vJoyLT"), QStringLiteral("Joy-Key12(RT)_2vJoyRT"),
+        QStringLiteral("vJoy-Mouse2LS"), QStringLiteral("vJoy-Mouse2RS"),
+        QStringLiteral("Joy-LS2Mouse"), QStringLiteral("Joy-RS2Mouse"),
+    };
+    QStringList baseValidMap = baseValidOri;
+    baseValidMap.append(QStringLiteral("Key2Mouse-Up"));
+    baseValidMap.append(QStringLiteral("Gyro2Mouse-Move"));
+    baseValidMap.append(QStringLiteral("Gyro2Mouse-Hold"));
+    baseValidMap.append(QStringLiteral("vJoy-Key1(A)"));
+    QItemSetupDialog::s_valiedOriginalKeyList = baseValidOri;
+    QItemSetupDialog::s_valiedMappingKeyList = baseValidMap;
+
+    MappingMacroData m1Data;
+    m1Data.MappingMacro = QStringLiteral("A");
+    QKeyMapper::s_MappingMacroList.insert(QStringLiteral("M1"), m1Data);
+    QKeyMapper::s_UniversalMappingMacroList.insert(QStringLiteral("M1"), m1Data);
+
+    const QString J = QStringLiteral("Joy-RS_2vJoyRS");
+    const QString K = QStringLiteral("Joy-LS_2vJoyLS");
+    const QString LS2RS = QStringLiteral("Joy-LS_2vJoyRS");
+    const QString RS2LS = QStringLiteral("Joy-RS_2vJoyLS");
+    const QString LT = QStringLiteral("Joy-Key11(LT)_2vJoyLT");
+    const QString RT = QStringLiteral("Joy-Key12(RT)_2vJoyRT");
+    const QString NEXT = QString::fromUtf8(SEPARATOR_NEXTARROW);
+
+    // -------------------------------------------------------------------------
+    // 1. Stateless pure parser contract (NotSpecial vs 4 error states & custom allowedBaseKeys)
+    // -------------------------------------------------------------------------
+    {
+        const auto emptyRes = QKeyMapper_Worker::parseJoy2vJoyMappingSegment(QString());
+        CHECK(emptyRes.status == QKeyMapper_Worker::SpecialVJoyParseStatus::NotSpecial);
+        CHECK(emptyRes.targetMask == 0u);
+        CHECK(emptyRes.invalidToken.isEmpty());
+
+        const auto ordRes = QKeyMapper_Worker::parseJoy2vJoyMappingSegment(QStringLiteral("A+B"));
+        CHECK(ordRes.status == QKeyMapper_Worker::SpecialVJoyParseStatus::NotSpecial);
+        CHECK(ordRes.targetMask == 0u);
+        CHECK(ordRes.invalidToken.isEmpty());
+
+        const auto emptyTokRes = QKeyMapper_Worker::parseJoy2vJoyMappingSegment(QStringLiteral("+") + J + QStringLiteral("@0"));
+        CHECK(emptyTokRes.status == QKeyMapper_Worker::SpecialVJoyParseStatus::EmptyToken);
+        CHECK(emptyTokRes.targetMask == 0u && !emptyTokRes.invalidToken.isEmpty());
+
+        const auto dupRes = QKeyMapper_Worker::parseJoy2vJoyMappingSegment(J + QStringLiteral("+") + J + QStringLiteral("@0"));
+        CHECK(dupRes.status == QKeyMapper_Worker::SpecialVJoyParseStatus::DuplicateTarget);
+        CHECK(dupRes.targetMask == 0u && !dupRes.invalidToken.isEmpty() && dupRes.duplicateIndex == 0);
+
+        const auto mixRes = QKeyMapper_Worker::parseJoy2vJoyMappingSegment(J + QStringLiteral("@0+A"));
+        CHECK(mixRes.status == QKeyMapper_Worker::SpecialVJoyParseStatus::MixedTokens);
+        CHECK(mixRes.targetMask == 0u && !mixRes.invalidToken.isEmpty());
+
+        const auto invRes = QKeyMapper_Worker::parseJoy2vJoyMappingSegment(J + QStringLiteral("@4"));
+        CHECK(invRes.status == QKeyMapper_Worker::SpecialVJoyParseStatus::InvalidToken);
+        CHECK(invRes.targetMask == 0u && !invRes.invalidToken.isEmpty());
+
+        // Custom allowedBaseKeys (future Phase 2 Mouse2vJoy reuse without mutable global cache)
+        const QStringList customBases{QStringLiteral("vJoy-Mouse2LS"), QStringLiteral("vJoy-Mouse2RS")};
+        const auto customOk = QKeyMapper_Worker::parseSpecialVJoyMultiTargetSegment(
+            QStringLiteral("vJoy-Mouse2LS@0+vJoy-Mouse2LS@2"), customBases);
+        CHECK(customOk.status == QKeyMapper_Worker::SpecialVJoyParseStatus::Valid);
+        CHECK(customOk.baseKey == QStringLiteral("vJoy-Mouse2LS") && customOk.targetMask == 0x05u);
+        const auto customMix = QKeyMapper_Worker::parseSpecialVJoyMultiTargetSegment(
+            QStringLiteral("vJoy-Mouse2LS@0+vJoy-Mouse2RS@1"), customBases);
+        CHECK(customMix.status == QKeyMapper_Worker::SpecialVJoyParseStatus::MixedTokens && customMix.targetMask == 0u);
+
+        // parseJoy2vJoyOriginalKey checks player range 0..9 and rejects @10 / suffixes.
+        QString parsedBase;
+        int parsedPlayer = -99;
+        CHECK(QKeyMapper_Worker::parseJoy2vJoyOriginalKey(J, &parsedBase, &parsedPlayer)
+            && parsedBase == J && parsedPlayer == INITIAL_PLAYER_INDEX);
+        CHECK(QKeyMapper_Worker::parseJoy2vJoyOriginalKey(J + QStringLiteral("@0"), &parsedBase, &parsedPlayer)
+            && parsedBase == J && parsedPlayer == 0);
+        CHECK(QKeyMapper_Worker::parseJoy2vJoyOriginalKey(J + QStringLiteral("@9"), &parsedBase, &parsedPlayer)
+            && parsedBase == J && parsedPlayer == 9);
+        CHECK(!QKeyMapper_Worker::parseJoy2vJoyOriginalKey(J + QStringLiteral("@10")));
+        CHECK(!QKeyMapper_Worker::parseJoy2vJoyOriginalKey(J + QStringLiteral("⏲500")));
+        CHECK(!QKeyMapper_Worker::parseJoy2vJoyOriginalKey(J + QStringLiteral("✖300")));
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. All 24 syntax classes, complete-row validation, macro validation,
+    //    3-field classifier (balanced tokenizer), and decoupled hidden KeyUp policy/mechanism
+    // -------------------------------------------------------------------------
+    {
+        auto checkRow = [](const QString &ori, const QStringList &press, const QStringList &up, bool allowEmptyUp = true) {
+            return QKeyMapper::validateCompleteMappingRowKeys(ori, press, up, INITIAL_ROW_INDEX, allowEmptyUp);
+        };
+
+        // Classes 1-6: valid single & multi-target combinations across channels
+        CHECK(checkRow(J, {J}, {J}).isValid);
+        CHECK(QKeyMapper_Worker::parseJoy2vJoyMappingSegment(J).targetMask == 0x01u);
+        CHECK(checkRow(J + QStringLiteral("@0"), {J + QStringLiteral("@1")}, {J + QStringLiteral("@1")}).isValid);
+        CHECK(QKeyMapper_Worker::parseJoy2vJoyMappingSegment(J + QStringLiteral("@1")).targetMask == 0x02u);
+        CHECK(checkRow(J, {J + QStringLiteral("@0+") + J + QStringLiteral("@1")}, {}).isValid);
+        CHECK(QKeyMapper_Worker::parseJoy2vJoyMappingSegment(J + QStringLiteral("@0+") + J + QStringLiteral("@1")).targetMask == 0x03u);
+        CHECK(checkRow(J, {J + QStringLiteral("+") + J + QStringLiteral("@1")}, {}).isValid);
+        CHECK(QKeyMapper_Worker::parseJoy2vJoyMappingSegment(J + QStringLiteral("+") + J + QStringLiteral("@1")).targetMask == 0x03u);
+        CHECK(checkRow(J, {J + QStringLiteral("@3+") + J + QStringLiteral("@1+") + J + QStringLiteral("@0")}, {}).isValid);
+        CHECK(QKeyMapper_Worker::parseJoy2vJoyMappingSegment(J + QStringLiteral("@3+") + J + QStringLiteral("@1+") + J + QStringLiteral("@0")).targetMask == 0x0Bu);
+        const QString all4LT = LT + QStringLiteral("@0+") + LT + QStringLiteral("@1+") + LT + QStringLiteral("@2+") + LT + QStringLiteral("@3");
+        CHECK(checkRow(LT, {all4LT}, {all4LT}).isValid);
+        CHECK(QKeyMapper_Worker::parseJoy2vJoyMappingSegment(all4LT).targetMask == 0x0Fu);
+
+        // Class 7: standalone segment valid, complete row still requires matching left, macro rejects
+        {
+            QString standaloneSeg = K + QStringLiteral("@0+") + K + QStringLiteral("@2");
+            CHECK(QKeyMapper::validateMappingKeyString(standaloneSeg).isValid);
+        }
+        CHECK(!checkRow(J, {K + QStringLiteral("@0+") + K + QStringLiteral("@2")}, {}).isValid);
+        QString macroSeg = K + QStringLiteral("@0+") + K + QStringLiteral("@2");
+        CHECK(!QKeyMapper::validateMacroContentString(macroSeg).isValid);
+
+        // Class 8: opaque text actions & balanced-parenthesis tokenizer (R5-P3-02)
+        CHECK(checkRow(QStringLiteral("A"), {QStringLiteral("SendText(") + J + QStringLiteral("@0+") + J + QStringLiteral("@1") + NEXT + QStringLiteral("A)")}, {}).isValid);
+        CHECK(checkRow(QStringLiteral("A"), {QStringLiteral("PasteText(") + J + QStringLiteral("@0\n") + J + QStringLiteral("@1)")}, {}).isValid);
+        CHECK(checkRow(QStringLiteral("A"), {QStringLiteral("B")}, {QStringLiteral("SendText(") + J + QStringLiteral("@0)")}).isValid);
+        const QString balancedSendText = QStringLiteral("B+SendText(x+") + J + QStringLiteral("@0+y)");
+        CHECK(checkRow(QStringLiteral("A"), {balancedSendText}, {}).isValid);
+        CHECK(!QKeyMapper::rowTouchesJoy2vJoyChannel(QStringLiteral("A"), {balancedSendText}, {}));
+        CHECK(!QKeyMapper::rowTouchesJoy2vJoyChannel(QStringLiteral("A"), {QStringLiteral("B")}, {QStringLiteral("SendText(") + J + QStringLiteral("@0)")}));
+        CHECK(QKeyMapper::rowTouchesJoy2vJoyChannel(QStringLiteral("A"), {QStringLiteral("B")}, {J + QStringLiteral("@0"), J + QStringLiteral("@1")}));
+
+        // Class 9: empty strings, empty lists, empty '+' tokens -> all rejected, never fallback to @0
+        CHECK(!checkRow(J, {}, {}).isValid);
+        CHECK(!checkRow(J, {QString()}, {}).isValid);
+        CHECK(!checkRow(J, {J}, {}, false).isValid);
+        CHECK(!checkRow(J, {J}, {QString()}, false).isValid);
+        for (const QString &badEmpty : {QStringLiteral("+") + J + QStringLiteral("@0"),
+                                        J + QStringLiteral("@0+"),
+                                        J + QStringLiteral("@0++") + J + QStringLiteral("@1")}) {
+            CHECK(QKeyMapper_Worker::parseJoy2vJoyMappingSegment(badEmpty).targetMask == 0u);
+            CHECK(!checkRow(J, {badEmpty}, {}).isValid);
+        }
+
+        // Classes 10-11: duplicate targets (explicit and omitted-@0 collisions)
+        for (const QString &dup : {J + QStringLiteral("@0+") + J + QStringLiteral("@0"),
+                                   J + QStringLiteral("+") + J,
+                                   J + QStringLiteral("+") + J + QStringLiteral("@0"),
+                                   J + QStringLiteral("@0+") + J}) {
+            CHECK(QKeyMapper_Worker::parseJoy2vJoyMappingSegment(dup).targetMask == 0u);
+            CHECK(!checkRow(J, {dup}, {}).isValid);
+        }
+
+        // Class 12: index range and malformed '@' suffixes
+        for (const QString &badIdx : {QStringLiteral("@4"), QStringLiteral("@00"), QStringLiteral("@-1"),
+                                      QStringLiteral("@a"), QStringLiteral("@"), QStringLiteral("@@0"), QStringLiteral("@0@1")}) {
+            CHECK(!checkRow(J, {J + badIdx}, {}).isValid);
+        }
+        CHECK(checkRow(J + QStringLiteral("@9"), {J + QStringLiteral("@3")}, {}).isValid);
+        CHECK(!checkRow(J + QStringLiteral("@10"), {J + QStringLiteral("@3")}, {}).isValid);
+
+        // Class 13: cross-type non-existent base keys
+        CHECK(!checkRow(QStringLiteral("A"), {QStringLiteral("Joy-LS_2vJoyLT")}, {}).isValid);
+        CHECK(!checkRow(QStringLiteral("A"), {QStringLiteral("Joy-Key11(LT)_2vJoyRT")}, {}).isValid);
+        {
+            QString crossTypeSeg = QStringLiteral("Joy-LS_2vJoyLT");
+            CHECK(!QKeyMapper::validateMappingKeyString(crossTypeSeg).isValid);
+        }
+        CHECK(!checkRow(QStringLiteral("Joy-LS_2vJoyLT"), {J}, {}).isValid);
+
+        // Class 14: 7 prefixes + raw LF/CRLF/trailing newline (Q8536 MultilineOption closure)
+        for (const char *pfx : {PREFIX_SEND_DOWN, PREFIX_SEND_UP, PREFIX_SEND_TOGGLE,
+                                PREFIX_SEND_FORCE_UP, PREFIX_SEND_FORCE_TOGGLE, PREFIX_SEND_BOTH, PREFIX_SEND_EXCLUSION}) {
+            CHECK(!checkRow(J, {QString::fromUtf8(pfx) + J}, {}).isValid);
+        }
+        {
+            const QString rawLfSendText = J + QStringLiteral("\nSendText(ok)");
+            const QString rawCrlf = J + QStringLiteral("\r\n");
+            const QString rawTrailingLf = J + QStringLiteral("\n");
+            const QString validMultilineSendText = QStringLiteral("SendText(a\nb)");
+            CHECK(!QKeyMapper::validateMappingKeyString(rawLfSendText, splitMappingKeyString(rawLfSendText, SPLIT_WITH_NEXT), INITIAL_ROW_INDEX).isValid);
+            CHECK(!QKeyMapper::validateMappingKeyString(rawCrlf, splitMappingKeyString(rawCrlf, SPLIT_WITH_NEXT), INITIAL_ROW_INDEX).isValid);
+            CHECK(!QKeyMapper::validateMappingKeyString(rawTrailingLf, splitMappingKeyString(rawTrailingLf, SPLIT_WITH_NEXT), INITIAL_ROW_INDEX).isValid);
+            CHECK(QKeyMapper::validateMappingKeyString(validMultilineSendText, splitMappingKeyString(validMultilineSendText, SPLIT_WITH_NEXT), INITIAL_ROW_INDEX).isValid);
+        }
+
+        // Classes 15-16: wait times and push values
+        for (const QString &badWaitPush : {J + QStringLiteral("⏱50"),
+                                           J + QStringLiteral("@0⏱(50~70)"),
+                                           J + QStringLiteral("@0+") + J + QStringLiteral("@1⏱50"),
+                                           J + QStringLiteral("[100]"),
+                                           J + QStringLiteral("[100]@0"),
+                                           J + QStringLiteral("@0[100]"),
+                                           J + QStringLiteral("@0+") + J + QStringLiteral("[100]@1")}) {
+            CHECK(!checkRow(J, {badWaitPush}, {}).isValid);
+        }
+
+        // Classes 17-18: mixed ordinary and cross-channel combinations
+        for (const QString &mixed : {J + QStringLiteral("@0+A"), QStringLiteral("A+") + J + QStringLiteral("@0"),
+                                     K + QStringLiteral("@0+") + LS2RS + QStringLiteral("@1"),
+                                     K + QStringLiteral("@0+") + J + QStringLiteral("@1"),
+                                     K + QStringLiteral("@0+") + LT + QStringLiteral("@1")}) {
+            CHECK(!checkRow(J, {mixed}, {}).isValid);
+            CHECK(!checkRow(K, {mixed}, {}).isValid);
+        }
+
+        // Class 19: multi-segment sequences + empty segment non-empty placeholder
+        for (const QString &seqBad : {J + QStringLiteral("@0") + NEXT + J + QStringLiteral("@1"),
+                                      J + NEXT + NEXT + J,
+                                      QStringLiteral("A") + NEXT + J,
+                                      J + NEXT + QStringLiteral("A"),
+                                      J + QStringLiteral("@0") + NEXT,
+                                      NEXT + J + QStringLiteral("@0")}) {
+            const QStringList segs = splitMappingKeyString(seqBad, SPLIT_WITH_NEXT);
+            const ValidationResult vr = QKeyMapper::validateMappingKeyString(seqBad, segs, INITIAL_ROW_INDEX, J);
+            CHECK(!vr.isValid);
+            CHECK(!vr.errorMessage.contains(QStringLiteral("\"\"")));
+        }
+
+        // Class 20: Repeat / OnlyOnce wrappers + ordinary positive control
+        CHECK(!checkRow(J, {QStringLiteral("Repeat{A}x2")}, {}).isValid);
+        CHECK(!checkRow(J, {QStringLiteral("OnlyOnce{A}")}, {}).isValid);
+        CHECK(!checkRow(QStringLiteral("A"), {QStringLiteral("Repeat{") + J + QStringLiteral("}x2")}, {}).isValid);
+        CHECK(!checkRow(QStringLiteral("A"), {QStringLiteral("OnlyOnce{") + J + QStringLiteral("}")}, {}).isValid);
+        CHECK(!checkRow(QStringLiteral("A"), {QStringLiteral("Repeat{Repeat{") + J + QStringLiteral("@0}x2}x2")}, {}).isValid);
+        CHECK(checkRow(QStringLiteral("A"), {QStringLiteral("Repeat{B}x2")}, {}).isValid);
+
+        // Class 21: Macro / SendText mixing + macro content validation + positive controls
+        for (const QString &macroMix : {J + QStringLiteral("@0+Macro(M1)"),
+                                        QStringLiteral("Macro(M1)+") + J + QStringLiteral("@0"),
+                                        QStringLiteral("UniversalMacro(M1)+") + J + QStringLiteral("@0"),
+                                        J + QStringLiteral("@0+SendText(hi)"),
+                                        QStringLiteral("SendText(hi)+") + J + QStringLiteral("@0")}) {
+            CHECK(!checkRow(J, {macroMix}, {}).isValid);
+        }
+        QString badMacro = J + QStringLiteral("@0+") + J + QStringLiteral("@1");
+        CHECK(!QKeyMapper::validateMacroContentString(badMacro).isValid);
+        QString goodMacro = QStringLiteral("SendText(") + J + QStringLiteral(")");
+        CHECK(QKeyMapper::validateMacroContentString(goodMacro).isValid);
+        CHECK(checkRow(QStringLiteral("A"), {QStringLiteral("Macro(M1)")}, {}).isValid);
+
+        // Class 22: bidirectional mismatch + KeyUp-only Joy mismatch + ordinary combo positive control
+        CHECK(!checkRow(J, {QStringLiteral("A")}, {}).isValid);
+        CHECK(!checkRow(J, {QStringLiteral("A+B")}, {}).isValid);
+        CHECK(!checkRow(J, {K + QStringLiteral("@0")}, {}).isValid);
+        CHECK(!checkRow(QStringLiteral("A"), {J + QStringLiteral("@0")}, {}).isValid);
+        CHECK(!checkRow(QStringLiteral("A"), {J + QStringLiteral("@0+") + J + QStringLiteral("@1")}, {}).isValid);
+        CHECK(!checkRow(QStringLiteral("A+B"), {J + QStringLiteral("@0+") + J + QStringLiteral("@1")}, {}).isValid);
+        CHECK(!checkRow(QStringLiteral("A"), {QStringLiteral("B")}, {J + QStringLiteral("@0"), J + QStringLiteral("@1")}).isValid);
+        CHECK(checkRow(QStringLiteral("A+B"), {QStringLiteral("A+B")}, {}).isValid);
+
+        // Class 23: combo original key containing Joy2vJoy (both orders)
+        CHECK(!QKeyMapper::validateOriginalKeyString(J + QStringLiteral("@0+A"), INITIAL_ROW_INDEX, QStringLiteral("B")).isValid);
+        CHECK(!QKeyMapper::validateOriginalKeyString(QStringLiteral("A+") + J + QStringLiteral("@0"), INITIAL_ROW_INDEX, QStringLiteral("B")).isValid);
+
+        // Class 24: timed suffixes on 6-channel original keys
+        for (const QString &timed : {J + QStringLiteral("⏲500"), J + QStringLiteral("✖300"),
+                                     J + QStringLiteral("@0⏲500"), J + QStringLiteral("@9✖300")}) {
+            CHECK(!QKeyMapper::validateOriginalKeyString(timed, INITIAL_ROW_INDEX, J).isValid);
+        }
+
+        // Decoupled hidden KeyUp auto-backfill policy & mechanism (D5)
+        CHECK(QKeyMapper::hiddenKeyUpAutoBackfillPolicyForRow(J, SENDTIMING_NORMAL) == QKeyMapper::HiddenKeyUpAutoBackfillPolicy::Joy2vJoySameBase);
+        CHECK(QKeyMapper::hiddenKeyUpAutoBackfillPolicyForRow(J, SENDTIMING_KEYUP) == QKeyMapper::HiddenKeyUpAutoBackfillPolicy::None);
+        CHECK(QKeyMapper::hiddenKeyUpAutoBackfillPolicyForRow(QStringLiteral("vJoy-Mouse2LS"), SENDTIMING_NORMAL) == QKeyMapper::HiddenKeyUpAutoBackfillPolicy::None);
+        CHECK(QKeyMapper::hiddenKeyUpAutoBackfillPolicyForRow(QStringLiteral("A"), SENDTIMING_NORMAL) == QKeyMapper::HiddenKeyUpAutoBackfillPolicy::None);
+        // Same-base legal legacy KeyUp with different mask -> DO NOT overwrite (D5)
+        CHECK(!QKeyMapper::shouldAutoBackfillHiddenKeyUp(J, {J + QStringLiteral("@0+") + J + QStringLiteral("@1")}, {J + QStringLiteral("@2")}, SENDTIMING_NORMAL));
+        // Cross-base or invalid legacy KeyUp -> DO backfill
+        CHECK(QKeyMapper::shouldAutoBackfillHiddenKeyUp(J, {J + QStringLiteral("@0+") + J + QStringLiteral("@1")}, {K + QStringLiteral("@0")}, SENDTIMING_NORMAL));
+        CHECK(QKeyMapper::shouldAutoBackfillHiddenKeyUp(J, {J + QStringLiteral("@0+") + J + QStringLiteral("@1")}, {QStringLiteral("A+B")}, SENDTIMING_NORMAL));
+        CHECK(!QKeyMapper::shouldAutoBackfillHiddenKeyUp(J, {J + QStringLiteral("@0+") + J + QStringLiteral("@1")}, {QStringLiteral("A+B")}, SENDTIMING_KEYUP));
+
+        MAP_KEYDATA bfRow;
+        bfRow.Original_Key = J;
+        bfRow.Mapping_Keys = {J + QStringLiteral("@0+") + J + QStringLiteral("@2")};
+        bfRow.MappingKeys_KeyUp = {QStringLiteral("A+B")};
+        bfRow.MappingKeys_KeyUp_Comments = {QStringLiteral("stale")};
+        QKeyMapper::syncMappingRowPureKeys(bfRow);
+        QKeyMapper::applyKeyUpBackfillFromPressMapping(bfRow);
+        CHECK(bfRow.MappingKeys_KeyUp == bfRow.Mapping_Keys);
+        CHECK(bfRow.Pure_MappingKeys_KeyUp == bfRow.Pure_MappingKeys);
+        CHECK(bfRow.MappingKeys_KeyUp_Comments.isEmpty());
+
+        // isJoy2vJoyRowActivatable distinguishes D9 press-only Joy rows vs isolated KeyUp-only ordinary rows
+        MAP_KEYDATA d9Row;
+        d9Row.Original_Key = J;
+        d9Row.Mapping_Keys = {J + QStringLiteral("@0")};
+        d9Row.MappingKeys_KeyUp = {J + QStringLiteral("@0"), J + QStringLiteral("@1")};
+        CHECK(QKeyMapper::isJoy2vJoyRowActivatable(d9Row));
+
+        MAP_KEYDATA ordBadUpRow;
+        ordBadUpRow.Original_Key = QStringLiteral("A");
+        ordBadUpRow.Mapping_Keys = {QStringLiteral("B")};
+        ordBadUpRow.MappingKeys_KeyUp = {J + QStringLiteral("@0"), J + QStringLiteral("@1")};
+        CHECK(!QKeyMapper::isJoy2vJoyRowActivatable(ordBadUpRow));
+
+        MAP_KEYDATA ordSendTextUpRow = ordBadUpRow;
+        ordSendTextUpRow.MappingKeys_KeyUp = {QStringLiteral("SendText(") + J + QStringLiteral("@0)")};
+        CHECK(QKeyMapper::isJoy2vJoyRowActivatable(ordSendTextUpRow));
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. Routing build (all 15 masks x 6 channels, wildcard priority, disabled/invalid guards),
+    //    independent Worker/IbInput scanner positive & negative controls (R4-P2-04 / R5-P2-03),
+    //    and Acceptance Criterion 2 routing check
+    // -------------------------------------------------------------------------
+    {
+        auto makeMaskMapping = [](const QString &base, quint8 mask) {
+            QStringList tokens;
+            for (int gp = 0; gp < VIRTUAL_GAMEPAD_NUMBER_MAX; ++gp) {
+                if ((mask & static_cast<quint8>(1u << gp)) != 0) {
+                    tokens.append(QStringLiteral("%1@%2").arg(base).arg(gp));
+                }
+            }
+            return tokens.join(QStringLiteral("+"));
+        };
+
+        const QStringList all6{K, J, LS2RS, RS2LS, LT, RT};
+        for (quint8 mask = 1; mask <= 0x0Fu; ++mask) {
+            QList<MAP_KEYDATA> rows;
+            for (const QString &base : all6) {
+                MAP_KEYDATA r;
+                r.Original_Key = base;
+                r.Mapping_Keys = {makeMaskMapping(base, mask)};
+                rows.append(r);
+            }
+            const auto map = QKeyMapper_Worker::buildJoy2vJoyEnableStateMapFromList(rows);
+            CHECK(map.contains(INITIAL_PLAYER_INDEX));
+            const auto &st = map.value(INITIAL_PLAYER_INDEX);
+            CHECK(st.ls2ls_target_mask == mask && st.rs2rs_target_mask == mask
+                && st.ls2rs_target_mask == mask && st.rs2ls_target_mask == mask
+                && st.lt_target_mask == mask && st.rt_target_mask == mask);
+        }
+
+        // Disabled, empty, invalid wildcard MUST NOT shadow specific @0; valid wildcard takes whole-state priority.
+        MAP_KEYDATA badWild;
+        badWild.Original_Key = J;
+        badWild.Mapping_Keys = {QStringLiteral("A+B")};
+        MAP_KEYDATA emptyWild;
+        emptyWild.Original_Key = K;
+        emptyWild.Mapping_Keys = {};
+        MAP_KEYDATA disWild;
+        disWild.Original_Key = LT;
+        disWild.Mapping_Keys = {LT + QStringLiteral("@1")};
+        disWild.Disabled = true;
+        MAP_KEYDATA p0Valid;
+        p0Valid.Original_Key = J + QStringLiteral("@0");
+        p0Valid.Mapping_Keys = {J + QStringLiteral("@2")};
+
+        const auto mapNoWild = QKeyMapper_Worker::buildJoy2vJoyEnableStateMapFromList({badWild, emptyWild, disWild, p0Valid});
+        CHECK(!mapNoWild.contains(INITIAL_PLAYER_INDEX));
+        int resolvedPlayer = -99;
+        QKeyMapper_Worker::Joy2vJoyState resolvedState;
+        CHECK(QKeyMapper_Worker::resolveJoy2vJoyTargetForPlayer(mapNoWild, 0, resolvedPlayer, resolvedState));
+        CHECK(resolvedPlayer == 0 && resolvedState.rs2rs_target_mask == 0x04u);
+
+        // Adding a valid wildcard on LT shadows p0's whole state (D2 whole-state wildcard priority).
+        MAP_KEYDATA validWild;
+        validWild.Original_Key = LT;
+        validWild.Mapping_Keys = {LT + QStringLiteral("@3")};
+        const auto mapWithWild = QKeyMapper_Worker::buildJoy2vJoyEnableStateMapFromList({validWild, p0Valid});
+        CHECK(QKeyMapper_Worker::resolveJoy2vJoyTargetForPlayer(mapWithWild, 0, resolvedPlayer, resolvedState));
+        CHECK(resolvedPlayer == INITIAL_PLAYER_INDEX && resolvedState.lt_target_mask == 0x08u && resolvedState.rs2rs_target_mask == 0u);
+
+        // Independent Worker/IbInput scanner positive & negative controls (separate fixtures per R5-P2-03)
+        QList<MAP_KEYDATA> *savedListPtr = QKeyMapper::KeyMappingDataList;
+        auto restoreListPtr = qScopeGuard([&]() {
+            QKeyMapper::KeyMappingDataList = savedListPtr;
+        });
+
+        // (a) Gyro2Mouse-Move / Gyro2Mouse-Hold in legacy KeyUp of Joy row MUST be ignored (returns true = always active)
+        QKeyMapper_Worker *gyroWorker = QKeyMapper_Worker::getInstance();
+        MAP_KEYDATA joyWithGyroMoveUp;
+        joyWithGyroMoveUp.Original_Key = J;
+        joyWithGyroMoveUp.Mapping_Keys = {J + QStringLiteral("@0")};
+        joyWithGyroMoveUp.MappingKeys_KeyUp = {QString::fromLatin1(GYRO2MOUSE_MOVE_KEY_STR)};
+        QKeyMapper::syncMappingRowPureKeys(joyWithGyroMoveUp);
+        QList<MAP_KEYDATA> gyroNegFixture1{joyWithGyroMoveUp};
+        QKeyMapper::KeyMappingDataList = &gyroNegFixture1;
+        CHECK(gyroWorker->checkGyro2MouseMoveActiveState());
+
+        MAP_KEYDATA joyWithGyroHoldUp = joyWithGyroMoveUp;
+        joyWithGyroHoldUp.MappingKeys_KeyUp = {QString::fromLatin1(GYRO2MOUSE_HOLD_KEY_STR)};
+        QKeyMapper::syncMappingRowPureKeys(joyWithGyroHoldUp);
+        QList<MAP_KEYDATA> gyroNegFixture2{joyWithGyroHoldUp};
+        QKeyMapper::KeyMappingDataList = &gyroNegFixture2;
+        CHECK(gyroWorker->checkGyro2MouseMoveActiveState());
+
+        // (b) Separate positive control: ordinary enabled row with Gyro2Mouse-Move MUST return false
+        MAP_KEYDATA ordGyroMove;
+        ordGyroMove.Original_Key = QStringLiteral("F1");
+        ordGyroMove.Mapping_Keys = {QString::fromLatin1(GYRO2MOUSE_MOVE_KEY_STR)};
+        QKeyMapper::syncMappingRowPureKeys(ordGyroMove);
+        QList<MAP_KEYDATA> gyroPosFixture{ordGyroMove};
+        QKeyMapper::KeyMappingDataList = &gyroPosFixture;
+        CHECK(!gyroWorker->checkGyro2MouseMoveActiveState());
+
+        // (c) IbInput enabled ordinary row positive control + Joy row retaining legacy KeyUp=Key2Mouse-Up
+        MAP_KEYDATA joyWithK2mUp;
+        joyWithK2mUp.Original_Key = J;
+        joyWithK2mUp.Mapping_Keys = {J + QStringLiteral("@0")};
+        joyWithK2mUp.MappingKeys_KeyUp = {QString::fromLatin1(KEY2MOUSE_UP_STR)};
+        joyWithK2mUp.SendMappingKeyMethod = SENDMAPPINGKEY_METHOD_SENDINPUT;
+        QKeyMapper::syncMappingRowPureKeys(joyWithK2mUp);
+        CHECK(!QKeyMapper_Worker::rowSupportsMouseMoveSpeedOverride(joyWithK2mUp));
+
+        MAP_KEYDATA ibOrdRow;
+        ibOrdRow.Original_Key = QStringLiteral("F1");
+        ibOrdRow.Mapping_Keys = {QString::fromLatin1(KEY2MOUSE_UP_STR)};
+        ibOrdRow.MappingKeys_KeyUp = {QString::fromLatin1(KEY2MOUSE_UP_STR)};
+        ibOrdRow.SendMappingKeyMethod = SENDMAPPINGKEY_METHOD_IBINPUT;
+        QKeyMapper::syncMappingRowPureKeys(ibOrdRow);
+
+        const QList<MAP_KEYDATA> expandedWithJoy = QkmIbInputValidation::expandedRows({ibOrdRow, joyWithK2mUp});
+        CHECK(expandedWithJoy.size() == 2);
+        CHECK(QkmIbInputValidation::movementGroup(expandedWithJoy.at(1)) < 0);
+        CHECK(QkmIbInputValidation::mixedMovementError(expandedWithJoy, {}).isEmpty());
+
+        // Positive control for mixedMovementError: ordinary SENDINPUT Key2Mouse row DOES trigger mixedMovementError
+        MAP_KEYDATA ordSendInputK2m;
+        ordSendInputK2m.Original_Key = QStringLiteral("F2");
+        ordSendInputK2m.Mapping_Keys = {QString::fromLatin1(KEY2MOUSE_UP_STR)};
+        ordSendInputK2m.SendMappingKeyMethod = SENDMAPPINGKEY_METHOD_SENDINPUT;
+        QKeyMapper::syncMappingRowPureKeys(ordSendInputK2m);
+        const QList<MAP_KEYDATA> expandedMixed = QkmIbInputValidation::expandedRows({ibOrdRow, ordSendInputK2m});
+        CHECK(!QkmIbInputValidation::mixedMovementError(expandedMixed, {}).isEmpty());
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. Offline ViGEm fixture: targetAvailable, submitCounts, 3 trigger modes,
+    //    Acceptance Criterion 2 routing, F13 same-condition positive control,
+    //    and public slot disconnect/update/remap/blacklist recenter + teardown order
+    // -------------------------------------------------------------------------
+    {
+        QKeyMapper_Worker *worker = QKeyMapper_Worker::getInstance();
+        const auto savedMap = QKeyMapper_Worker::s_Joy2vJoy_EnableStateMap;
+        const auto savedCfg = worker->gamepadRuntimeConfigSnapshot();
+        const bool savedClosed = QKeyMapper_Worker::s_MappingInputClosed.loadAcquire();
+        QList<MAP_KEYDATA> *savedListPtr = QKeyMapper::KeyMappingDataList;
+
+        // Containers constructed BEFORE the cleanup scope guard (strict teardown order).
+        QList<ViGEm_ReportData> reports(4);
+        QList<int> submitCounts(4, 0);
+        QList<bool> targetAvailable{true, true, true, true};
+
+        QkmGamepadDevice dev0;
+        dev0.instanceId = 9101U;
+        dev0.playerIndex = 0;
+        dev0.isGamepad = true;
+        dev0.blacklisted = false;
+        dev0.name = QStringLiteral("Joy2vJoyTestPad0");
+
+        QkmGamepadDevice devBlack;
+        devBlack.instanceId = 9102U;
+        devBlack.playerIndex = 1;
+        devBlack.isGamepad = true;
+        devBlack.blacklisted = true;
+        devBlack.name = QStringLiteral("Joy2vJoyTestBlackPad1");
+
+        auto cleanupOffline = qScopeGuard([&]() {
+            // Stop sources / recenter first, NEVER hold ViGEm mutex while draining, then clear fixture pointers.
+            worker->onJoystickRemoved(dev0);
+            worker->onJoystickRemoved(devBlack);
+            QCoreApplication::processEvents();
+            QKeyMapper_Worker::setViGEmOfflineTestReports(Q_NULLPTR);
+            QKeyMapper_Worker::s_Joy2vJoy_EnableStateMap = savedMap;
+            worker->updateGamepadRuntimeConfig(savedCfg);
+            QKeyMapper_Worker::s_MappingInputClosed.storeRelease(savedClosed);
+            QKeyMapper::KeyMappingDataList = savedListPtr;
+        });
+
+        QKeyMapper_Worker::s_MappingInputClosed.storeRelease(false);
+
+        // Acceptance Criterion 2 routing check: source press=J@0, Up=J@1 -> active routing uses press (@0 only)
+        MAP_KEYDATA ac2Row;
+        ac2Row.Original_Key = J;
+        ac2Row.Mapping_Keys = {J + QStringLiteral("@0")};
+        ac2Row.MappingKeys_KeyUp = {J + QStringLiteral("@1")};
+        QKeyMapper::syncMappingRowPureKeys(ac2Row);
+        QKeyMapper_Worker::s_Joy2vJoy_EnableStateMap = QKeyMapper_Worker::buildJoy2vJoyEnableStateMapFromList({ac2Row});
+        QKeyMapper_Worker::setViGEmOfflineTestReports(&reports, &submitCounts, &targetAvailable);
+
+        worker->onJoystickAdded(dev0);
+        worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_RS_HORIZONTAL, 1.0, GameControllerEvent, dev0});
+        CHECK(reports[0].xusb_report.sThumbRX == 32767 && submitCounts[0] == 1);
+        CHECK(reports[1].xusb_report.sThumbRX == 0 && submitCounts[1] == 0);
+        worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_RS_HORIZONTAL, 0.0, GameControllerEvent, dev0});
+        CHECK(reports[0].xusb_report.sThumbRX == 0 && submitCounts[0] == 2);
+
+        // Multi-target fanout with middle targets unavailable: {false, true, false, true}
+        MAP_KEYDATA fanoutRS;
+        fanoutRS.Original_Key = J;
+        fanoutRS.Mapping_Keys = {J + QStringLiteral("@0+") + J + QStringLiteral("@1+") + J + QStringLiteral("@2+") + J + QStringLiteral("@3")};
+        MAP_KEYDATA fanoutLS;
+        fanoutLS.Original_Key = K;
+        fanoutLS.Mapping_Keys = {K + QStringLiteral("@0+") + K + QStringLiteral("@1+") + K + QStringLiteral("@3")};
+        MAP_KEYDATA fanoutLT;
+        fanoutLT.Original_Key = LT;
+        fanoutLT.Mapping_Keys = {LT + QStringLiteral("@0+") + LT + QStringLiteral("@1+") + LT + QStringLiteral("@2+") + LT + QStringLiteral("@3")};
+        MAP_KEYDATA fanoutRT;
+        fanoutRT.Original_Key = RT;
+        fanoutRT.Mapping_Keys = {RT + QStringLiteral("@1+") + RT + QStringLiteral("@3")};
+        QKeyMapper_Worker::s_Joy2vJoy_EnableStateMap = QKeyMapper_Worker::buildJoy2vJoyEnableStateMapFromList({fanoutRS, fanoutLS, fanoutLT, fanoutRT});
+
+        reports = QList<ViGEm_ReportData>(4);
+        submitCounts = QList<int>(4, 0);
+        targetAvailable = QList<bool>{false, true, false, true};
+        QKeyMapper_Worker::setViGEmOfflineTestReports(&reports, &submitCounts, &targetAvailable);
+
+        // Single X event increments submitCount by exactly 1 on available targets (@1, @3); Y inversion exact.
+        worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_RS_HORIZONTAL, 1.0, GameControllerEvent, dev0});
+        CHECK(submitCounts == QList<int>({0, 1, 0, 1}));
+        CHECK(reports[0].xusb_report.sThumbRX == 0 && reports[1].xusb_report.sThumbRX == 32767
+            && reports[2].xusb_report.sThumbRX == 0 && reports[3].xusb_report.sThumbRX == 32767);
+
+        worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_RS_VERTICAL, 1.0, GameControllerEvent, dev0});
+        CHECK(submitCounts == QList<int>({0, 2, 0, 2}));
+        // Y axis is inverted on XUSB thumbsticks (+1.0 down -> -32767)
+        CHECK(reports[1].xusb_report.sThumbRY == -32767 && reports[3].xusb_report.sThumbRY == -32767);
+
+        // Short reports/counts/targetAvailable boundary safety (lengths 0..2, nullptr counts/avail)
+        {
+            QList<ViGEm_ReportData> emptyReports;
+            QKeyMapper_Worker::setViGEmOfflineTestReports(&emptyReports, Q_NULLPTR, Q_NULLPTR);
+            worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_RS_HORIZONTAL, -1.0, GameControllerEvent, dev0});
+
+            QList<ViGEm_ReportData> twoReports(2);
+            QList<int> oneCount(1, 0);
+            QList<bool> oneAvail{true};
+            QKeyMapper_Worker::setViGEmOfflineTestReports(&twoReports, &oneCount, &oneAvail);
+            worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_RS_HORIZONTAL, -1.0, GameControllerEvent, dev0});
+            CHECK(twoReports[0].xusb_report.sThumbRX == -32767 && oneCount[0] == 1);
+            CHECK(twoReports[1].xusb_report.sThumbRX == 0); // Beyond targetAvailable size -> treated as unavailable
+
+            // Old setter clears submitCounts & targetAvailable pointers cleanly
+            QKeyMapper_Worker::setMouse2vJoyOfflineTestReports(&twoReports);
+            worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_RS_HORIZONTAL, 1.0, GameControllerEvent, dev0});
+            CHECK(twoReports[0].xusb_report.sThumbRX == 32767 && twoReports[1].xusb_report.sThumbRX == 32767);
+            CHECK(oneCount[0] == 1); // Old submitCounts pointer was cleared
+        }
+
+        // Restore 4-target fixture & test all 3 trigger modes + clamping + ordinary PressButton non-shortcut
+        reports = QList<ViGEm_ReportData>(4);
+        submitCounts = QList<int>(4, 0);
+        targetAvailable = QList<bool>{true, true, true, true};
+        QKeyMapper_Worker::setViGEmOfflineTestReports(&reports, &submitCounts, &targetAvailable);
+
+        // Mode 1: GameControllerEvent (0.0 -> 1.0)
+        worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_LT_BUTTON, 0.5, GameControllerEvent, dev0});
+        CHECK(reports[0].xusb_report.bLeftTrigger == 128 && reports[3].xusb_report.bLeftTrigger == 128);
+        CHECK(submitCounts == QList<int>({1, 1, 1, 1}));
+
+        // Mode 2: Raw JoystickEvent (-1.0 -> 1.0)
+        worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_RT_BUTTON, 0.0, JoystickEvent, dev0});
+        CHECK(reports[0].xusb_report.bRightTrigger == 0 && reports[1].xusb_report.bRightTrigger == 128
+            && reports[3].xusb_report.bRightTrigger == 128);
+
+        // Mode 3: Raw centered trigger (rawLtRestNearZero = true -> converted to 0..1 GameControllerEvent)
+        QkmGamepadDevice centeredRawDev = dev0;
+        centeredRawDev.rawLtRestNearZero = true;
+        worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_LT_BUTTON, 1.0, JoystickEvent, centeredRawDev});
+        CHECK(reports[0].xusb_report.bLeftTrigger == 255 && reports[3].xusb_report.bLeftTrigger == 255);
+        worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_LT_BUTTON, 0.0, JoystickEvent, centeredRawDev});
+        CHECK(reports[0].xusb_report.bLeftTrigger == 0 && reports[3].xusb_report.bLeftTrigger == 0);
+
+        // Ordinary ViGEmClient_PressButton ("vJoy-Key1(A)") must NOT hit Joy2vJoy trigger shortcut
+        const QList<int> countsBeforeOrdinaryBtn = submitCounts;
+        worker->ViGEmClient_PressButton(QStringLiteral("vJoy-Key1(A)"), AUTO_ADJUST_NONE, 0, INITIAL_PLAYER_INDEX);
+        CHECK(submitCounts == countsBeforeOrdinaryBtn);
+
+        // F13 same-condition positive control (no OS input):
+        // Step A: without Joy2vJoy route, pushing LS right activates logical digital "Joy-LS-Right"
+        MAP_KEYDATA f13Row;
+        f13Row.Original_Key = QStringLiteral("Joy-LS-Right");
+        f13Row.Mapping_Keys = {QStringLiteral("F13")};
+        QList<MAP_KEYDATA> f13Table{f13Row};
+        QKeyMapper::KeyMappingDataList = &f13Table;
+        const auto savedRouteForF13 = QKeyMapper_Worker::s_Joy2vJoy_EnableStateMap;
+        QKeyMapper_Worker::s_Joy2vJoy_EnableStateMap.clear();
+
+        worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_LS_HORIZONTAL, 1.0, GameControllerEvent, dev0});
+        CHECK(QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-LS-Right@0")));
+        CHECK(QKeyMapper_Worker::getPressedRealKeysListRemoveMultiInputSnapshot().contains(QStringLiteral("Joy-LS-Right")));
+        worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_LS_HORIZONTAL, 0.0, GameControllerEvent, dev0});
+        CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-LS-Right@0")));
+        CHECK(!QKeyMapper_Worker::getPressedRealKeysListRemoveMultiInputSnapshot().contains(QStringLiteral("Joy-LS-Right")));
+
+        // Step B: with valid LS route AND ALL targets unavailable, SAME axis event is consumed (does NOT fall back to digital F13!)
+        QKeyMapper_Worker::s_Joy2vJoy_EnableStateMap = savedRouteForF13;
+        targetAvailable = QList<bool>{false, false, false, false};
+        submitCounts = QList<int>(4, 0);
+        worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_LS_HORIZONTAL, 1.0, GameControllerEvent, dev0});
+        CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-LS-Right@0")));
+        CHECK(!QKeyMapper_Worker::getPressedRealKeysListRemoveMultiInputSnapshot().contains(QStringLiteral("Joy-LS-Right")));
+        CHECK(submitCounts == QList<int>({0, 0, 0, 0}));
+        worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_LS_HORIZONTAL, 0.0, GameControllerEvent, dev0});
+
+        // Public slot disconnect / update / remap recenter + blacklist policy isolation + s_MappingInputClosed guard
+        targetAvailable = QList<bool>{true, true, true, true};
+        reports = QList<ViGEm_ReportData>(4);
+        submitCounts = QList<int>(4, 0);
+
+        // onJoystickRemoved recenters all routed targets
+        worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_LS_HORIZONTAL, 1.0, GameControllerEvent, dev0});
+        worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_LT_BUTTON, 1.0, GameControllerEvent, dev0});
+        CHECK(reports[0].xusb_report.sThumbLX == 32767 && reports[3].xusb_report.sThumbLX == 32767);
+        CHECK(reports[0].xusb_report.bLeftTrigger == 255 && reports[3].xusb_report.bLeftTrigger == 255);
+        worker->onJoystickRemoved(dev0);
+        CHECK(reports[0].xusb_report.sThumbLX == 0 && reports[1].xusb_report.sThumbLX == 0 && reports[3].xusb_report.sThumbLX == 0);
+        CHECK(reports[0].xusb_report.bLeftTrigger == 0 && reports[3].xusb_report.bLeftTrigger == 0);
+
+        // onJoystickUpdated & onJoystickRemapped recenter all routed targets
+        worker->onJoystickAdded(dev0);
+        worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_RS_HORIZONTAL, 1.0, GameControllerEvent, dev0});
+        CHECK(reports[0].xusb_report.sThumbRX == 32767 && reports[3].xusb_report.sThumbRX == 32767);
+        QkmGamepadDevice dev0Updated = dev0;
+        dev0Updated.playerIndex = 2;
+        worker->onJoystickUpdated(dev0Updated);
+        CHECK(reports[0].xusb_report.sThumbRX == 0 && reports[3].xusb_report.sThumbRX == 0);
+
+        worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_RS_HORIZONTAL, -1.0, GameControllerEvent, dev0Updated});
+        CHECK(reports[0].xusb_report.sThumbRX == -32767 && reports[3].xusb_report.sThumbRX == -32767);
+        worker->onJoystickRemapped(dev0Updated);
+        CHECK(reports[0].xusb_report.sThumbRX == 0 && reports[3].xusb_report.sThumbRX == 0);
+        worker->onJoystickRemoved(dev0Updated);
+
+        // Blacklist policy toggle recenters ONLY blacklisted device (non-overlapping targets @0 vs @2)
+        MAP_KEYDATA p0Route;
+        p0Route.Original_Key = K + QStringLiteral("@0");
+        p0Route.Mapping_Keys = {K + QStringLiteral("@0")};
+        MAP_KEYDATA p1Route;
+        p1Route.Original_Key = K + QStringLiteral("@1");
+        p1Route.Mapping_Keys = {K + QStringLiteral("@2")};
+        QKeyMapper_Worker::s_Joy2vJoy_EnableStateMap = QKeyMapper_Worker::buildJoy2vJoyEnableStateMapFromList({p0Route, p1Route});
+        auto cfg = savedCfg;
+        cfg.acceptVirtualGamepadInput = true;
+        worker->updateGamepadRuntimeConfig(cfg);
+
+        worker->onJoystickAdded(dev0);
+        worker->onJoystickAdded(devBlack);
+        worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_LS_HORIZONTAL, 1.0, GameControllerEvent, dev0});
+        worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_LS_HORIZONTAL, -1.0, GameControllerEvent, devBlack});
+        CHECK(reports[0].xusb_report.sThumbLX == 32767 && reports[2].xusb_report.sThumbLX == -32767);
+
+        cfg.acceptVirtualGamepadInput = false;
+        worker->updateGamepadRuntimeConfig(cfg);
+        // Blacklisted devBlack (@2) recentered; non-blacklisted dev0 (@0) stays untouched!
+        CHECK(reports[2].xusb_report.sThumbLX == 0);
+        CHECK(reports[0].xusb_report.sThumbLX == 32767);
+
+        // s_MappingInputClosed blocks new Joy2vJoy reports
+        const int countBeforeClosed = submitCounts[0];
+        QKeyMapper_Worker::s_MappingInputClosed.storeRelease(true);
+        worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_LS_HORIZONTAL, -1.0, GameControllerEvent, dev0});
+        CHECK(submitCounts[0] == countBeforeClosed && reports[0].xusb_report.sThumbLX == 32767);
+        QKeyMapper_Worker::s_MappingInputClosed.storeRelease(false);
+    }
+}
 #endif
 
 } // namespace
@@ -5048,6 +5718,7 @@ int main(int argc, char *argv[])
 
     QString vigemFeederPath;
     QString rawInputSetting;
+    bool joy2vJoyOnly = false;
     for (int i = 1; i < argc; ++i) {
         const QString arg = QString::fromLocal8Bit(argv[i]);
         if (arg == QStringLiteral("--vigem-e2e") && i + 1 < argc) {
@@ -5055,6 +5726,9 @@ int main(int argc, char *argv[])
         }
         else if (arg == QStringLiteral("--rawinput") && i + 1 < argc) {
             rawInputSetting = QString::fromLocal8Bit(argv[++i]);
+        }
+        else if (arg == QStringLiteral("--joy2vjoy-only")) {
+            joy2vJoyOnly = true;
         }
     }
 
@@ -5065,6 +5739,26 @@ int main(int argc, char *argv[])
             return 1;
         }
         std::printf("QKeyMapperGamepadTest (--vigem-e2e) PASSED (all assertions green).\n");
+        return 0;
+    }
+
+    if (joy2vJoyOnly) {
+        CHECK(!QkmGamepadManager::isSdlInitialized());
+#ifdef VIGEM_CLIENT_SUPPORT
+        testJoy2vJoyMultiTargetValidationAndDispatch();
+        testMouse2vJoySingleRowRoutingAndCompute();
+        testMouse2vJoyDynamicSpeedAndAdsCombo();
+        testMouse2vJoyHookSessionIsolationAndDriverlessFixture();
+#endif
+        CHECK(!QkmGamepadManager::isSdlInitialized());
+        QKeyMapper_Worker *worker = QKeyMapper_Worker::getInstance();
+        worker->stopGamepadInputForShutdown();
+        QMetaObject::invokeMethod(worker, "shutdownSendInputTasks", Qt::DirectConnection);
+        if (g_failures > 0) {
+            std::fprintf(stderr, "QKeyMapperGamepadTest (--joy2vjoy-only) FAILED with %d failure(s).\n", g_failures);
+            return 1;
+        }
+        std::printf("QKeyMapperGamepadTest (--joy2vjoy-only) PASSED (all assertions green, zero SDL init).\n");
         return 0;
     }
 
@@ -5082,6 +5776,7 @@ int main(int argc, char *argv[])
     testKey2MouseDynamicSpeedOverride();
     testKey2MouseReviewFixesMso02AndMso03();
 #ifdef VIGEM_CLIENT_SUPPORT
+    testJoy2vJoyMultiTargetValidationAndDispatch();
     testMouse2vJoySingleRowRoutingAndCompute();
     testMouse2vJoyDynamicSpeedAndAdsCombo();
     testMouse2vJoyHookSessionIsolationAndDriverlessFixture();

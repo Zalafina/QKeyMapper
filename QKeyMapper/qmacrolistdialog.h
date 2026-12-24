@@ -143,6 +143,8 @@ public:
     // MacroList export and import methods
     void exportMacroListToFile(void);
     void importMacroListFromFile(void);
+    bool importMacroListFromFilePath(const QString &importFilename, bool showPopups = true,
+                                     int *importedCountOut = Q_NULLPTR, int *rejectedCountOut = Q_NULLPTR);
 
     // Macro list highlight selection operations
     void highlightSelectUp(void);

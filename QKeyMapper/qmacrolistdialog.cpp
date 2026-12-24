@@ -850,7 +850,9 @@ void QMacroListDialog::on_macroContent_SequenceEditButton_clicked()
     QMappingSequenceEdit *mappingSequenceEdit = QKeyMapper::getInstance()->m_MappingSequenceEdit;
 
     if (mappingSequenceEdit) {
-        mappingSequenceEdit->reopenMappingSequenceEditConfirm();
+        if (!mappingSequenceEdit->reopenMappingSequenceEditConfirm()) {
+            return;
+        }
 
         QString title =  tr("Mapping Sequence Edit") + " : " + tr("Macro");
         mappingSequenceEdit->setTitle(title);
@@ -1008,42 +1010,78 @@ void QMacroListDialog::importMacroListFromFile()
         return;
     }
 
+    importMacroListFromFilePath(import_filename, true);
+}
+
+bool QMacroListDialog::importMacroListFromFilePath(const QString &importFilename, bool showPopups,
+                                                   int *importedCountOut, int *rejectedCountOut)
+{
+    if (importedCountOut) {
+        *importedCountOut = 0;
+    }
+    if (rejectedCountOut) {
+        *rejectedCountOut = 0;
+    }
+
+    MacroListDataTableWidget *macroDataTable = getCurrentMacroDataTable();
+    OrderedMap<QString, MappingMacroData> *macroDataList = getCurrentMacroDataList();
+
+    if (!macroDataTable || !macroDataList || importFilename.isEmpty()) {
+        return false;
+    }
+
 #ifdef DEBUG_LOGOUT_ON
-    qDebug().nospace() << "[importMacroListFromFile] import_filename: " << import_filename;
+    qDebug().nospace() << "[importMacroListFromFilePath] import_filename: " << importFilename;
 #endif
 
     // Load from INI file
-    QSettings importFile(import_filename, QSettings::IniFormat);
+    QSettings importFile(importFilename, QSettings::IniFormat);
     QKeyMapperQtCompat::setIniCodecUtf8(importFile);
 
     if (!importFile.contains(MACROLIST_EXPORT)) {
-        // No MacroList_Export key found in file
-        QString popupMessage = tr("No macro data found in the selected file.");
-        QString popupMessageColor = FAILURE_COLOR;
-        int popupMessageDisplayTime = 3000;
-        emit QKeyMapper::getInstance()->showPopupMessage_Signal(popupMessage, popupMessageColor, popupMessageDisplayTime);
-        return;
+        if (showPopups) {
+            emit QKeyMapper::getInstance()->showPopupMessage_Signal(
+                tr("No macro data found in the selected file."), FAILURE_COLOR, 3000);
+        }
+        return false;
     }
 
     // Load macro list from INI file
     QVariant macroListVar = importFile.value(MACROLIST_EXPORT);
     if (!macroListVar.isValid() || !macroListVar.canConvert<QVariantList>()) {
-        QString popupMessage = tr("Invalid macro data format in the selected file.");
-        QString popupMessageColor = FAILURE_COLOR;
-        int popupMessageDisplayTime = 3000;
-        emit QKeyMapper::getInstance()->showPopupMessage_Signal(popupMessage, popupMessageColor, popupMessageDisplayTime);
-        return;
+        if (showPopups) {
+            emit QKeyMapper::getInstance()->showPopupMessage_Signal(
+                tr("Invalid macro data format in the selected file."), FAILURE_COLOR, 3000);
+        }
+        return false;
     }
 
+    OrderedMap<QString, MappingMacroData> rawImportMacroList;
+    QKeyMapper::deserializeMappingMacros(macroListVar.toList(), rawImportMacroList);
+
     OrderedMap<QString, MappingMacroData> importMacroList;
-    QKeyMapper::deserializeMappingMacros(macroListVar.toList(), importMacroList);
+    int rejectedCount = 0;
+    for (auto it = rawImportMacroList.begin(); it != rawImportMacroList.end(); ++it) {
+        MappingMacroData entry = it.value();
+        QString content = entry.MappingMacro;
+        const ValidationResult val = QKeyMapper::validateMacroContentString(content);
+        if (!val.isValid) {
+            ++rejectedCount;
+            continue;
+        }
+        entry.MappingMacro = content;
+        importMacroList.insert(it.key(), entry);
+    }
+    if (rejectedCountOut) {
+        *rejectedCountOut = rejectedCount;
+    }
 
     if (importMacroList.isEmpty()) {
-        QString popupMessage = tr("No valid macro data found in the selected file.");
-        QString popupMessageColor = FAILURE_COLOR;
-        int popupMessageDisplayTime = 3000;
-        emit QKeyMapper::getInstance()->showPopupMessage_Signal(popupMessage, popupMessageColor, popupMessageDisplayTime);
-        return;
+        if (showPopups) {
+            emit QKeyMapper::getInstance()->showPopupMessage_Signal(
+                tr("No valid macro data found in the selected file."), FAILURE_COLOR, 3000);
+        }
+        return false;
     }
 
     const auto duplicateNames = macroImportConflicts(*macroDataList, importMacroList);
@@ -1068,13 +1106,16 @@ void QMacroListDialog::importMacroListFromFile()
     }
 
     const int importedCount = int(appendImportedMacros(*macroDataList, importMacroList, overwriteDuplicates).size());
+    if (importedCountOut) {
+        *importedCountOut = importedCount;
+    }
 
     if (importedCount == 0) {
-        QString popupMessage = tr("No new macro data was imported.");
-        QString popupMessageColor = FAILURE_COLOR;
-        int popupMessageDisplayTime = 3000;
-        emit QKeyMapper::getInstance()->showPopupMessage_Signal(popupMessage, popupMessageColor, popupMessageDisplayTime);
-        return;
+        if (showPopups) {
+            emit QKeyMapper::getInstance()->showPopupMessage_Signal(
+                tr("No new macro data was imported."), FAILURE_COLOR, 3000);
+        }
+        return false;
     }
 
     refreshMacroListTabWidget(macroDataTable, *macroDataList);
@@ -1097,16 +1138,18 @@ void QMacroListDialog::importMacroListFromFile()
         macroDataTable->scrollToItem(macroDataTable->item(importStartRow, 0));
     }
 
-    // Show success popup message
-    QString popupMessage = tr("Successfully imported %1 macro(s).").arg(importedCount);
-    QString popupMessageColor = SUCCESS_COLOR;
-    int popupMessageDisplayTime = 3000;
     notifySaveSettingDirty();
-    emit QKeyMapper::getInstance()->showPopupMessage_Signal(popupMessage, popupMessageColor, popupMessageDisplayTime);
+    if (showPopups) {
+        emit QKeyMapper::getInstance()->showPopupMessage_Signal(
+            tr("Successfully imported %1 macro(s).").arg(importedCount), SUCCESS_COLOR, 3000);
+    }
 
 #ifdef DEBUG_LOGOUT_ON
-    qDebug().nospace() << "[importMacroListFromFile] Imported " << importedCount << " macros, selection range: " << importStartRow << " - " << importEndRow;
+    qDebug().nospace() << "[importMacroListFromFilePath] Imported " << importedCount
+                       << " macros, rejected " << rejectedCount
+                       << ", selection range: " << importStartRow << " - " << importEndRow;
 #endif
+    return true;
 }
 
 QStringList QMacroListDialog::macroImportConflicts(const OrderedMap<QString, MappingMacroData> &list,
@@ -1319,7 +1362,7 @@ ValidationResult QMacroListDialog::validateMacroInput(const QString &name, QStri
 {
     if (name.isEmpty()) return {false, tr("Macro name cannot be empty.")};
     if (name.contains(QLatin1Char(')'))) return {false, tr("Macro name cannot contain ')' character.")};
-    auto result = QKeyMapper::validateMappingKeyString(content);
+    auto result = QKeyMapper::validateMacroContentString(content);
     if (!result.isValid) result.errorMessage = tr("Macro") + QStringLiteral(" -> ") + result.errorMessage;
     return result;
 }
@@ -2198,7 +2241,9 @@ void MacroListDataTableWidget::contextMenuEvent(QContextMenuEvent *event)
                             QMappingSequenceEdit *seqEdit = QKeyMapper::getInstance()->m_MappingSequenceEdit;
                             if (!seqEdit) return;
 
-                            seqEdit->reopenMappingSequenceEditConfirm();
+                            if (!seqEdit->reopenMappingSequenceEditConfirm()) {
+                                return;
+                            }
 
                             const MappingMacroData &macroData = macroDataList->value(macroName);
                             QStringList oldSegs = splitMappingKeyString(
@@ -2654,7 +2699,7 @@ void QMacroListDialog::macroTableCellChanged(int row, int column)
         QString newMacroContent = macroContentItem->text();
         QString macroContent = macroDataList->value(macroName).MappingMacro;
         if (newMacroContent != macroContent) {
-            ValidationResult result = QKeyMapper::validateMappingKeyString(newMacroContent);
+            ValidationResult result = QKeyMapper::validateMacroContentString(newMacroContent);
             if (!result.isValid) {
                 QString popupMessage;
                 QString popupMessageColor;
@@ -3506,11 +3551,24 @@ int QMacroListDialog::insertMacroDataFromCopiedListAtAbsoluteRow(int insertRow)
     }
 
     // Build list of macro data to insert, handling duplicate names via shared helper.
-    const OrderedMap<QString, MappingMacroData> insertMacroDataList =
+    OrderedMap<QString, MappingMacroData> insertMacroDataList =
         buildDuplicatedMacros(*macroDataList, s_CopiedMacroData, tr("_copy"));
 
     if (insertMacroDataList.isEmpty()) {
         return 0;
+    }
+
+    // Reject pasting any legacy/invalid macro that fails current macro validation (zero mutation).
+    for (auto it = insertMacroDataList.begin(); it != insertMacroDataList.end(); ++it) {
+        QString content = it.value().MappingMacro;
+        const ValidationResult val = QKeyMapper::validateMacroContentString(content);
+        if (!val.isValid) {
+            const QString popupMessage = tr("Macro") + QStringLiteral(" -> ") + val.errorMessage;
+            emit QKeyMapper::getInstance()->showPopupMessage_Signal(
+                popupMessage, FAILURE_COLOR, POPUP_MESSAGE_DISPLAY_TIME_DEFAULT);
+            return 0;
+        }
+        it.value().MappingMacro = content;
     }
 
     const int boundedInsertRow = qBound(0, insertRow, macroDataList->size());

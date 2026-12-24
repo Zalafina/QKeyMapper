@@ -56,12 +56,6 @@
 using namespace QKeyMapperConstants;
 using namespace Gdiplus;
 
-enum class OriginalKeyTriggerType {
-    Normal = 0,
-    LongPress,
-    DoublePress,
-};
-
 namespace {
 
 QWidget *activeMainWindowModal(QWidget *mainWindow)
@@ -586,7 +580,18 @@ SettingSelectDisplayData buildSettingSelectDisplayData(QSettings &settingFile, c
     return displayData;
 }
 
+struct NormalTabExclusiveGroupConflict
+{
+    int TabIndex = -1;
+    QList<int> Rows;
+};
+
 QString normalizeOriginalKeyForExclusiveGroup(const QString &originalKey);
+bool hasCommonExclusiveGroupPresenceForTab(int tabIndex, const QString &groupKey);
+QList<NormalTabExclusiveGroupConflict> collectEnabledNormalTabExclusiveGroupConflicts(const QString &groupKey);
+QString batchCommonConflictConfirmationMessage(const QStringList &originalKeys,
+                                              int disabledRowCount,
+                                              int affectedTabCount);
 QString mappingAdditionContextError(bool stale);
 
 QString floatingButtonMoveHintText()
@@ -1970,6 +1975,10 @@ static bool hasDuplicateExclusiveGroupInRows(const QList<MAP_KEYDATA> *mappingDa
         if (row < 0 || row >= mappingDataList->size()) {
             continue;
         }
+        // Proposed-to-be-enabled rows may currently be Disabled; check activatable eligibility only.
+        if (!QKeyMapper::isJoy2vJoyRowActivatable(mappingDataList->at(row))) {
+            continue;
+        }
 
         const QString groupKey = normalizeOriginalKeyForExclusiveGroup(mappingDataList->at(row).Original_Key);
         if (groupKeys.contains(groupKey)) {
@@ -2094,7 +2103,7 @@ static void appendActiveKeyMappingRowsFromTab(int tabIndex, QSet<QString> &enabl
 
     for (int rowindex = 0; rowindex < mappingDataList->size(); ++rowindex) {
         const MAP_KEYDATA &keymapdata = mappingDataList->at(rowindex);
-        if (keymapdata.Disabled) {
+        if (!QKeyMapper::isRowExclusiveGroupEligible(keymapdata)) {
             continue;
         }
 
@@ -2104,7 +2113,13 @@ static void appendActiveKeyMappingRowsFromTab(int tabIndex, QSet<QString> &enabl
         }
 
         enabledGroups.insert(groupKey);
-        rows.append(keymapdata);
+        MAP_KEYDATA activeRow = keymapdata;
+        if (QKeyMapper_Worker::parseJoy2vJoyOriginalKey(activeRow.Original_Key)) {
+            QKeyMapper::normalizeJoy2vJoyIneligibleRowAttributes(activeRow);
+            activeRow.MappingKeys_KeyUp = activeRow.Mapping_Keys;
+            activeRow.Pure_MappingKeys_KeyUp = activeRow.Pure_MappingKeys;
+        }
+        rows.append(activeRow);
 
         ActiveKeyMappingRowSourceInfo sourceInfo;
         sourceInfo.SourceTabIndex = tabIndex;
@@ -2224,6 +2239,9 @@ static void syncRuntimeKeyMappingStateToSourceRow(const ActiveKeyMappingRowSourc
     }
 
     MAP_KEYDATA &tabData = (*mappingDataList)[sourceInfo.SourceRow];
+    if (QKeyMapper_Worker::parseJoy2vJoyOriginalKey(tabData.Original_Key)) {
+        return;
+    }
     tabData.Burst = runtimeData.Burst;
     tabData.Lock = runtimeData.Lock;
     tabData.LockState = runtimeData.LockState;
@@ -2657,8 +2675,22 @@ static int applyBatchMappingStateChange(QKeyMapper *keymapper, KeyMappingDataTab
                 if (state == checked) continue;
                 state = checked;
                 emit keymapper->keyMappingTableItemCheckStateChanged_Signal(sourceInfo.SourceRow, column, checked);
-            } else if (!keymapper->setMappingSourceRowMode(rows, sourceInfo.SourceRow, column, checked)) {
-                continue;
+            } else {
+                if (checked) {
+                    bool burstEligible = false;
+                    bool lockEligible = false;
+                    QKeyMapper::computeBurstAndLockEligibility(rows.at(sourceInfo.SourceRow), burstEligible, lockEligible);
+                    if ((column == BURST_MODE_COLUMN && !burstEligible)
+                        || (column == LOCK_COLUMN && !lockEligible)) {
+                        continue;
+                    }
+                }
+                if (!keymapper->setMappingSourceRowMode(rows, sourceInfo.SourceRow, column, checked)) {
+                    continue;
+                }
+                if (column == LOCK_COLUMN && !checked) {
+                    rows[sourceInfo.SourceRow].LockState = LOCK_STATE_LOCKOFF;
+                }
             }
             if (currentDisplayAlreadyUpdated) {
                 keymapper->updateTableWidgetItem(sourceInfo.SourceTabIndex, sourceInfo.SourceRow, column);
@@ -3019,50 +3051,298 @@ int QKeyMapper::applyOriginalKeyTriggerChange(KeyMappingDataTableWidget *mapping
         return 0;
     }
 
-    QList<QPair<int, QString>> updatedOriginalKeys;
-    updatedOriginalKeys.reserve(rows.size());
-
+    const int tabIndex = QKeyMapper::s_KeyMappingTabWidgetCurrentIndex;
+    QList<int> sortedRows;
+    sortedRows.reserve(rows.size());
     for (int row : rows) {
-        if (row < 0 || row >= mappingDataList->size()) {
-            continue;
+        if (row >= 0 && row < mappingDataList->size() && !sortedRows.contains(row)) {
+            sortedRows.append(row);
         }
-
-        const MAP_KEYDATA &keymapdata = mappingDataList->at(row);
-        const ValidationResult validationResult = validateOriginalKeyTriggerChange(keymapdata, row, triggerType, pressTime);
-        if (!validationResult.isValid) {
-            if (errorMessage) {
-                *errorMessage = validationResult.errorMessage;
-            }
-            return 0;
-        }
-
-        const OriginalKeyTriggerInfo triggerInfo = parseOriginalKeyTriggerInfo(keymapdata.Original_Key);
-        const QString baseKey = triggerInfo.isValid ? triggerInfo.baseKey : keymapdata.Original_Key;
-        updatedOriginalKeys.append(qMakePair(row, buildOriginalKeyTriggerString(baseKey, triggerType, pressTime)));
     }
+    if (sortedRows.isEmpty()) {
+        return 0;
+    }
+    // Always order by ascending source row index so selection click order never alters winners.
+    std::sort(sortedRows.begin(), sortedRows.end());
 
-    if (updatedOriginalKeys.isEmpty()) {
+    struct BatchTriggerPlan {
+        bool valid = false;
+        int changedCount = 0;
+        QList<MAP_KEYDATA> candidates;
+        QHash<int, QSet<int>> conflictingRowsByTab;
+        QStringList conflictingOriginalKeys;
+        int conflictingNormalRowCount = 0;
+        QString errorMessage;
+    };
+
+    auto buildBatchTriggerPlan = [&]() -> BatchTriggerPlan {
+        BatchTriggerPlan plan;
+        QList<MAP_KEYDATA> *liveList = getCurrentKeyMappingDataList();
+        if (!liveList) {
+            return plan;
+        }
+        plan.candidates = *liveList;
+        const bool targetIsCommon = isCommonMappingTabIndex(tabIndex);
+
+        // Step 1: Build complete candidates in copy, validate all 3 fields, sync all 3 pure-key lists.
+        for (int row : std::as_const(sortedRows)) {
+            if (row < 0 || row >= liveList->size()) {
+                return plan;
+            }
+            const MAP_KEYDATA &before = liveList->at(row);
+            const ValidationResult triggerValidation = validateOriginalKeyTriggerChange(before, row, triggerType, pressTime);
+            if (!triggerValidation.isValid) {
+                plan.errorMessage = triggerValidation.errorMessage;
+                return plan;
+            }
+
+            const OriginalKeyTriggerInfo triggerInfo = parseOriginalKeyTriggerInfo(before.Original_Key);
+            const QString baseKey = triggerInfo.isValid ? triggerInfo.baseKey : before.Original_Key;
+            const QString newOriginalKey = buildOriginalKeyTriggerString(baseKey, triggerType, pressTime);
+
+            MAP_KEYDATA &cand = plan.candidates[row];
+            cand.Original_Key = newOriginalKey;
+            syncMappingRowPureKeys(cand);
+
+            if (rowTouchesJoy2vJoyChannel(cand.Original_Key, cand.Mapping_Keys, cand.MappingKeys_KeyUp)) {
+                const ValidationResult rowVal = validateCompleteMappingRowKeys(
+                    cand.Original_Key, cand.Mapping_Keys, cand.MappingKeys_KeyUp, INITIAL_ROW_INDEX, false);
+                if (!rowVal.isValid) {
+                    plan.errorMessage = rowVal.errorMessage;
+                    return plan;
+                }
+                normalizeJoy2vJoyIneligibleRowAttributes(cand);
+            }
+        }
+
+        // Step 2: Determine deterministic winner per exclusive group.
+        QHash<QString, QList<int>> competingByGroup;
+        for (int row : std::as_const(sortedRows)) {
+            const MAP_KEYDATA &before = liveList->at(row);
+            const MAP_KEYDATA &after = plan.candidates.at(row);
+            if (shouldRecomputeExclusiveGroupConflict(before, after)) {
+                const QString groupKey = normalizeOriginalKeyForExclusiveGroup(after.Original_Key);
+                if (!groupKey.isEmpty()) {
+                    competingByGroup[groupKey].append(row); // Already sorted ascending by source row index.
+                }
+            }
+        }
+
+        QSet<QString> winningCommonGroups;
+        for (auto it = competingByGroup.constBegin(); it != competingByGroup.constEnd(); ++it) {
+            const QString &groupKey = it.key();
+            const QList<int> &competingRows = it.value();
+
+            // Check whether an existing valid occupant stays active in this group after the batch.
+            bool hasExistingSameTabOccupant = false;
+            for (int k = 0; k < plan.candidates.size(); ++k) {
+                if (!isRowExclusiveGroupEligible(plan.candidates.at(k))) {
+                    continue;
+                }
+                if (normalizeOriginalKeyForExclusiveGroup(plan.candidates.at(k).Original_Key) != groupKey) {
+                    continue;
+                }
+                if (isRowExclusiveGroupEligible(liveList->at(k))
+                    && normalizeOriginalKeyForExclusiveGroup(liveList->at(k).Original_Key) == groupKey) {
+                    hasExistingSameTabOccupant = true;
+                    break;
+                }
+            }
+
+            const bool blockedByCommon = !targetIsCommon && hasCommonExclusiveGroupPresenceForTab(tabIndex, groupKey);
+            if (hasExistingSameTabOccupant || blockedByCommon) {
+                for (int r : competingRows) {
+                    plan.candidates[r].Disabled = true;
+                }
+            }
+            else if (!competingRows.isEmpty()) {
+                // Highest source row index wins; all earlier competing candidates are disabled.
+                const int winnerRow = competingRows.constLast();
+                for (int r : competingRows) {
+                    if (r != winnerRow) {
+                        plan.candidates[r].Disabled = true;
+                    }
+                }
+                if (targetIsCommon && isRowExclusiveGroupEligible(plan.candidates.at(winnerRow))) {
+                    winningCommonGroups.insert(groupKey);
+                }
+            }
+        }
+
+        // Step 3: Collect deduplicated cross-table conflicts ONLY from effective winning Common rows.
+        if (targetIsCommon && !winningCommonGroups.isEmpty()) {
+            QSet<QString> addedKeyLabels;
+            for (int row : std::as_const(sortedRows)) {
+                const MAP_KEYDATA &cand = plan.candidates.at(row);
+                if (!isRowExclusiveGroupEligible(cand)) {
+                    continue;
+                }
+                const QString groupKey = normalizeOriginalKeyForExclusiveGroup(cand.Original_Key);
+                if (!winningCommonGroups.contains(groupKey)) {
+                    continue;
+                }
+                const QList<NormalTabExclusiveGroupConflict> conflicts = collectEnabledNormalTabExclusiveGroupConflicts(groupKey);
+                if (conflicts.isEmpty()) {
+                    continue;
+                }
+                if (!addedKeyLabels.contains(groupKey)) {
+                    addedKeyLabels.insert(groupKey);
+                    plan.conflictingOriginalKeys.append(cand.Original_Key);
+                }
+                for (const NormalTabExclusiveGroupConflict &conflict : conflicts) {
+                    if (conflict.TabIndex < 0 || conflict.TabIndex >= s_KeyMappingTabInfoList.size()) {
+                        continue;
+                    }
+                    QSet<int> &rowsInTab = plan.conflictingRowsByTab[conflict.TabIndex];
+                    for (int conflictRow : conflict.Rows) {
+                        if (conflictRow >= 0) {
+                            rowsInTab.insert(conflictRow);
+                        }
+                    }
+                }
+            }
+            for (auto it = plan.conflictingRowsByTab.constBegin(); it != plan.conflictingRowsByTab.constEnd(); ++it) {
+                plan.conflictingNormalRowCount += it.value().size();
+            }
+        }
+
+        for (int row : std::as_const(sortedRows)) {
+            if (!(plan.candidates.at(row) == liveList->at(row))) {
+                ++plan.changedCount;
+            }
+        }
+        plan.valid = true;
+        return plan;
+    };
+
+    BatchTriggerPlan plan = buildBatchTriggerPlan();
+    if (!plan.valid) {
+        if (errorMessage && !plan.errorMessage.isEmpty()) {
+            *errorMessage = plan.errorMessage;
+        }
+        return 0;
+    }
+    if (plan.changedCount == 0 && plan.conflictingNormalRowCount == 0) {
         return 0;
     }
 
-    const int tabIndex = QKeyMapper::s_KeyMappingTabWidgetCurrentIndex;
+    // Step 4: Confirm before any live-table mutation; re-verify after modal confirmation.
+    while (plan.conflictingNormalRowCount > 0) {
+        QList<MAP_KEYDATA> confirmedSelectedRows;
+        if (QList<MAP_KEYDATA> *preConfirmList = getCurrentKeyMappingDataList()) {
+            confirmedSelectedRows.reserve(sortedRows.size());
+            for (int r : std::as_const(sortedRows)) {
+                if (r >= 0 && r < preConfirmList->size()) {
+                    confirmedSelectedRows.append(preConfirmList->at(r));
+                }
+            }
+        }
+        const QString message = batchCommonConflictConfirmationMessage(
+            plan.conflictingOriginalKeys,
+            plan.conflictingNormalRowCount,
+            plan.conflictingRowsByTab.size());
+        const auto reply = QkmMessageBox::warning(this, PROGRAM_NAME, message,
+                                                  QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (reply != QMessageBox::Yes) {
+            return 0;
+        }
+
+        const QHash<int, QSet<int>> confirmedConflicts = plan.conflictingRowsByTab;
+        const BatchTriggerPlan reverified = buildBatchTriggerPlan();
+        if (!reverified.valid) {
+            if (errorMessage && !reverified.errorMessage.isEmpty()) {
+                *errorMessage = reverified.errorMessage;
+            }
+            return 0;
+        }
+        bool selectedRowsChanged = false;
+        if (QList<MAP_KEYDATA> *postConfirmList = getCurrentKeyMappingDataList()) {
+            if (confirmedSelectedRows.size() != sortedRows.size()) {
+                selectedRowsChanged = true;
+            }
+            else {
+                for (int i = 0; i < sortedRows.size(); ++i) {
+                    const int r = sortedRows.at(i);
+                    if (r < 0 || r >= postConfirmList->size() || !(postConfirmList->at(r) == confirmedSelectedRows.at(i))) {
+                        selectedRowsChanged = true;
+                        break;
+                    }
+                }
+            }
+        }
+        else {
+            selectedRowsChanged = true;
+        }
+        plan = reverified;
+        if (selectedRowsChanged) {
+            if (plan.conflictingNormalRowCount == 0) {
+                // Selected rows changed while waiting and authorization scope changed; abort safely.
+                return 0;
+            }
+            continue;
+        }
+        if (plan.conflictingRowsByTab == confirmedConflicts) {
+            break;
+        }
+        if (plan.conflictingNormalRowCount == 0) {
+            break;
+        }
+        // Conflict set changed while waiting for confirmation; re-confirm with updated set.
+    }
+
+    mappingDataList = getCurrentKeyMappingDataList();
+    if (!mappingDataList) {
+        return 0;
+    }
+
     QSignalBlocker blocker(mappingDataTable);
     int changedCount = 0;
 
-    for (const auto &updatedOriginalKey : std::as_const(updatedOriginalKeys)) {
-        const int row = updatedOriginalKey.first;
-        const QString &newOriginalKey = updatedOriginalKey.second;
-
-        if ((*mappingDataList)[row].Original_Key == newOriginalKey) {
+    // Atomically disable deduplicated cross-table conflicts.
+    for (auto it = plan.conflictingRowsByTab.constBegin(); it != plan.conflictingRowsByTab.constEnd(); ++it) {
+        const int conflictTab = it.key();
+        if (conflictTab < 0 || conflictTab >= s_KeyMappingTabInfoList.size()) {
             continue;
         }
+        QList<MAP_KEYDATA> *conflictTabData = s_KeyMappingTabInfoList.at(conflictTab).KeyMappingData;
+        if (!conflictTabData) {
+            continue;
+        }
+        for (int conflictRow : it.value()) {
+            if (conflictRow < 0 || conflictRow >= conflictTabData->size()) {
+                continue;
+            }
+            if (!isRowExclusiveGroupEligible(conflictTabData->at(conflictRow))) {
+                continue;
+            }
+            (*conflictTabData)[conflictRow].Disabled = true;
+            emit keyMappingTableItemCheckStateChanged_Signal(conflictRow, DISABLED_COLUMN, true);
+        }
+    }
 
-        (*mappingDataList)[row].Original_Key = newOriginalKey;
+    // Atomically publish all candidate rows.
+    for (int row : std::as_const(sortedRows)) {
+        if (row < 0 || row >= mappingDataList->size()) {
+            continue;
+        }
+        const MAP_KEYDATA &before = mappingDataList->at(row);
+        const MAP_KEYDATA &after = plan.candidates.at(row);
+        if (before == after) {
+            continue;
+        }
+        const bool disabledChanged = (before.Disabled != after.Disabled);
+        (*mappingDataList)[row] = after;
         updateTableWidgetItem(tabIndex, row, ORIGINAL_KEY_COLUMN);
+        updateTableWidgetItem(tabIndex, row, BURST_MODE_COLUMN);
+        updateTableWidgetItem(tabIndex, row, LOCK_COLUMN);
+        if (disabledChanged) {
+            emit keyMappingTableItemCheckStateChanged_Signal(row, DISABLED_COLUMN, after.Disabled);
+            updateTableWidgetItem(tabIndex, row, DISABLED_COLUMN);
+        }
         changedCount += 1;
     }
 
-    if (changedCount > 0) {
+    if (changedCount > 0 || plan.conflictingNormalRowCount > 0) {
         if (isCommonMappingTabIndex(tabIndex)) refreshTabsForSourceTabChange(tabIndex);
         else ++m_AutomationSourceEpoch;
         requestSaveSettingDirty();
@@ -7952,7 +8232,10 @@ ValidationResult QKeyMapper::validateOriginalKeyString(const QString &originalke
     if (orikeylist.size() > 1) {
         // Check if any key is a special key or a VButton (VButton cannot be part of a combination)
         for (const QString &orikey : std::as_const(orikeylist)) {
+            QString orikeyNoIndex = orikey;
+            orikeyNoIndex.remove(removeindex_regex);
             if (QKeyMapper_Worker::SpecialOriginalKeysList.contains(orikey)
+                || QKeyMapper_Worker::isJoy2vJoyBaseKey(orikeyNoIndex)
                 || QKeyMapper_Worker::SendOnOriginalKeysList.contains(orikey)
                 || vbutton_regex.match(orikey).hasMatch()) {
                 result.isValid = false;
@@ -7972,32 +8255,6 @@ ValidationResult QKeyMapper::validateOriginalKeyString(const QString &originalke
     else {
         const QString orikey = orikeylist.constFirst();
 
-        if (!mappingkeystr_matched.isEmpty()
-            || (0 <= update_rowindex && update_rowindex < QKeyMapper::KeyMappingDataList->size())) {
-            QString orikey_noindex = orikey;
-            QStringList mappingkeys;
-            if (!mappingkeystr_matched.isEmpty()) {
-                mappingkeys = splitMappingKeyString(mappingkeystr_matched, SPLIT_WITH_NEXT);
-            }
-            else {
-                mappingkeys = QKeyMapper::KeyMappingDataList->at(update_rowindex).Mapping_Keys;
-            }
-
-            if (mappingkeys.size() == 1
-                && false == mappingkeys.constFirst().contains(SEPARATOR_PLUS)) {
-                QString mapkey_noindex = mappingkeys.constFirst();
-                orikey_noindex.remove(removeindex_regex);
-                mapkey_noindex.remove(removeindex_regex);
-
-                if (QKeyMapper_Worker::SpecialOriginalKeysList.contains(mapkey_noindex)
-                    && mapkey_noindex != orikey_noindex) {
-                    result.isValid = false;
-                    result.errorMessage = tr("Originalkey \"%1\" does not match special mappingkey \"%2\"").arg(orikey_noindex, mapkey_noindex);
-                    return result;
-                }
-            }
-        }
-
         // For double-press and long-press keys, skip duplicate check in validateSingleOriginalKeyWithoutTimeSuffix
         // since we will handle them with special logic later
         int validation_rowindex = (!doublePressTimeString.isEmpty() || !longPressTimeString.isEmpty()) ? -1 : update_rowindex;
@@ -8013,6 +8270,16 @@ ValidationResult QKeyMapper::validateOriginalKeyString(const QString &originalke
     if (!longPressTimeString.isEmpty() || !doublePressTimeString.isEmpty()) {
         isLongPress = !longPressTimeString.isEmpty();
         isDoublePress = !doublePressTimeString.isEmpty();
+
+        QString origJoyBase;
+        if (QKeyMapper_Worker::parseJoy2vJoyOriginalKey(key_without_suffix, &origJoyBase)) {
+            result.isValid = false;
+            result.errorMessage = tr("Original key \"%1\" does not support trigger type \"%2\".")
+                                      .arg(origJoyBase,
+                                           originalKeyTriggerTypeDisplayName(isLongPress ? OriginalKeyTriggerType::LongPress
+                                                                                         : OriginalKeyTriggerType::DoublePress));
+            return result;
+        }
 
         if (isLongPress || isDoublePress) {
             bool ok;
@@ -8034,13 +8301,66 @@ ValidationResult QKeyMapper::validateOriginalKeyString(const QString &originalke
     // Mutual exclusion is enforced when enabling items, and active list building does runtime dedupe.
 
     if (!mappingkeystr_matched.isEmpty()
-        || (0 <= update_rowindex && update_rowindex < QKeyMapper::KeyMappingDataList->size())) {
+        || (0 <= update_rowindex && QKeyMapper::KeyMappingDataList != Q_NULLPTR && update_rowindex < QKeyMapper::KeyMappingDataList->size())) {
         QStringList mappingkeys;
         if (!mappingkeystr_matched.isEmpty()) {
             mappingkeys = splitMappingKeyString(mappingkeystr_matched, SPLIT_WITH_NEXT);
         }
         else {
             mappingkeys = QKeyMapper::KeyMappingDataList->at(update_rowindex).Mapping_Keys;
+        }
+
+        QString origJoyBase;
+        const bool origIsJoy2vJoy = (orikeylist.size() == 1)
+            && !isLongPress && !isDoublePress
+            && QKeyMapper_Worker::parseJoy2vJoyOriginalKey(orikeylist.constFirst(), &origJoyBase);
+
+        if (origIsJoy2vJoy) {
+            if (mappingkeys.size() != 1) {
+                result.isValid = false;
+                result.errorMessage = tr("Mappingkey \"%1\" does not match special originalkey \"%2\"")
+                                          .arg(mappingkeys.join(SEPARATOR_NEXTARROW), origJoyBase);
+                return result;
+            }
+            const auto parsed = QKeyMapper_Worker::parseJoy2vJoyMappingSegment(mappingkeys.constFirst());
+            if (parsed.status != QKeyMapper_Worker::SpecialVJoyParseStatus::Valid
+                || parsed.baseKey != origJoyBase) {
+                result.isValid = false;
+                result.errorMessage = tr("Mappingkey \"%1\" does not match special originalkey \"%2\"")
+                                          .arg(mappingkeys.constFirst(), origJoyBase);
+                return result;
+            }
+        }
+        else if (!mappingkeys.isEmpty()) {
+            if (mappingkeys.size() == 1) {
+                const auto parsed = QKeyMapper_Worker::parseJoy2vJoyMappingSegment(mappingkeys.constFirst());
+                if (parsed.status == QKeyMapper_Worker::SpecialVJoyParseStatus::Valid) {
+                    QString orikeyDisplay = key_without_suffix;
+                    if (orikeylist.size() == 1) {
+                        orikeyDisplay.remove(removeindex_regex);
+                    }
+                    result.isValid = false;
+                    result.errorMessage = tr("Originalkey \"%1\" does not match special mappingkey \"%2\"")
+                                              .arg(orikeyDisplay, parsed.baseKey);
+                    return result;
+                }
+            }
+
+            if (orikeylist.size() == 1
+                && mappingkeys.size() == 1
+                && false == mappingkeys.constFirst().contains(SEPARATOR_PLUS)) {
+                QString orikey_noindex = orikeylist.constFirst();
+                QString mapkey_noindex = mappingkeys.constFirst();
+                orikey_noindex.remove(removeindex_regex);
+                mapkey_noindex.remove(removeindex_regex);
+
+                if (QKeyMapper_Worker::SpecialOriginalKeysList.contains(mapkey_noindex)
+                    && mapkey_noindex != orikey_noindex) {
+                    result.isValid = false;
+                    result.errorMessage = tr("Originalkey \"%1\" does not match special mappingkey \"%2\"").arg(orikey_noindex, mapkey_noindex);
+                    return result;
+                }
+            }
         }
 
         if (mappingkeys.size() == 1 && mappingkeys.constFirst() == KEY_BLOCKED_STR) {
@@ -8212,40 +8532,109 @@ static bool isSequenceWrapperMappingKey(const QString &mappingkeys)
 
 ValidationResult QKeyMapper::validateMappingKeyString(const QString &mappingkeystr, const QStringList &mappingkeyseqlist, int update_rowindex, const QString &originalkeystr_matched, int nesting_level)
 {
-    Q_UNUSED(mappingkeystr);
+    return validateMappingKeyStringImpl(mappingkeystr, mappingkeyseqlist, update_rowindex, originalkeystr_matched, nesting_level, true);
+}
+
+ValidationResult QKeyMapper::validateMappingKeyStringImpl(
+    const QString &mappingkeystr,
+    const QStringList &mappingkeyseqlist,
+    int update_rowindex,
+    const QString &originalkeystr_matched,
+    int nesting_level,
+    bool allowJoy2vJoyRouting)
+{
     ValidationResult result;
     result.isValid = true;
 
     if (mappingkeystr.isEmpty() || mappingkeyseqlist.isEmpty()) {
         result.isValid = false;
-        result.errorMessage = tr("MappingKeys cannot be empty.");
+        result.errorMessage = QKeyMapper::tr("MappingKeys cannot be empty.");
         return result;
     }
     else if (mappingkeyseqlist.size() >= KEY_SEQUENCE_MAX) {
         result.isValid = false;
-        result.errorMessage = tr("Mapping key sequence exceeds the maximum length!");
+        result.errorMessage = QKeyMapper::tr("Mapping key sequence exceeds the maximum length!");
         return result;
     }
     else if (mappingkeyseqlist.size() > 1 && mappingkeystr.contains(PREFIX_SEND_EXCLUSION)) {
         result.isValid = false;
-        result.errorMessage = tr("After override prefix \"%1\" could not be used in keysequence").arg(PREFIX_SEND_EXCLUSION);
+        result.errorMessage = QKeyMapper::tr("After override prefix \"%1\" could not be used in keysequence").arg(PREFIX_SEND_EXCLUSION);
         return result;
     }
 
     static QRegularExpression removeindex_regex("@\\d$");
 
+    // Step 1: Whole-string empty-segment and Joy2vJoy segment format scan before context/pairing checks.
+    bool hasAnyValidJoy2vJoySegment = false;
+    QString firstValidJoy2vJoySegment;
+    QString firstValidJoy2vJoyBase;
+
+    for (const QString &mappingkeys : mappingkeyseqlist) {
+        if (mappingkeys.isEmpty()) {
+            result.isValid = false;
+            result.errorMessage = QKeyMapper::tr("Invalid format \"%1\"").arg(mappingkeystr);
+            return result;
+        }
+
+        const auto joyParsed = QKeyMapper_Worker::parseJoy2vJoyMappingSegment(mappingkeys);
+        switch (joyParsed.status) {
+        case QKeyMapper_Worker::SpecialVJoyParseStatus::NotSpecial:
+            break;
+        case QKeyMapper_Worker::SpecialVJoyParseStatus::EmptyToken:
+            result.isValid = false;
+            result.errorMessage = QKeyMapper::tr("Invalid format \"%1\"").arg(joyParsed.invalidToken);
+            return result;
+        case QKeyMapper_Worker::SpecialVJoyParseStatus::InvalidToken:
+            result.isValid = false;
+            result.errorMessage = QKeyMapper::tr("Invalid key \"%1\"").arg(joyParsed.invalidToken);
+            return result;
+        case QKeyMapper_Worker::SpecialVJoyParseStatus::MixedTokens:
+            result.isValid = false;
+            result.errorMessage = QKeyMapper::tr("MappingCombinationKeys contains specialkey \"%1\"").arg(joyParsed.invalidToken);
+            return result;
+        case QKeyMapper_Worker::SpecialVJoyParseStatus::DuplicateTarget:
+            result.isValid = false;
+            result.errorMessage = QKeyMapper::tr("MappingKeys contains duplicate key \"%1\"").arg(mappingkeys);
+            return result;
+        case QKeyMapper_Worker::SpecialVJoyParseStatus::Valid:
+            if (!hasAnyValidJoy2vJoySegment) {
+                hasAnyValidJoy2vJoySegment = true;
+                firstValidJoy2vJoySegment = mappingkeys;
+                firstValidJoy2vJoyBase = joyParsed.baseKey;
+            }
+            break;
+        }
+    }
+
+    // Step 2: Context bans (macro/wrapper disallow Joy2vJoy routing; multi-segment sequences disallow Joy2vJoy).
+    if (hasAnyValidJoy2vJoySegment) {
+        if (!allowJoy2vJoyRouting || mappingkeyseqlist.size() > 1) {
+            result.isValid = false;
+            result.errorMessage = QKeyMapper::tr("Invalid key \"%1\"").arg(firstValidJoy2vJoySegment);
+            return result;
+        }
+    }
+
+    QString effectiveOriginalKey;
+    if (!originalkeystr_matched.isEmpty()) {
+        effectiveOriginalKey = originalkeystr_matched;
+    }
+    else if (0 <= update_rowindex
+             && QKeyMapper::KeyMappingDataList != Q_NULLPTR
+             && update_rowindex < QKeyMapper::KeyMappingDataList->size()) {
+        effectiveOriginalKey = QKeyMapper::KeyMappingDataList->at(update_rowindex).Original_Key;
+    }
+
     for (const QString& mappingkeys : mappingkeyseqlist) {
         result.isValid = true;
 
-        // Empty segment (e.g. trailing/duplicate key-sequence separators like "A" + SEPARATOR_NEXTARROW
-        // or consecutive SEPARATOR_NEXTARROW) should be treated as an invalid empty key and reuse
-        // validateSingleMappingKey("") error handling.
-        if (mappingkeys.isEmpty()) {
-            return validateSingleMappingKey(QString(), nesting_level);
+        // Valid single-segment Joy2vJoy multi-target combination already passed strict validation above.
+        if (hasAnyValidJoy2vJoySegment && mappingkeyseqlist.size() == 1 && allowJoy2vJoyRouting) {
+            continue;
         }
 
         if (isSequenceWrapperMappingKey(mappingkeys)) {
-            result = validateSingleMappingKey(mappingkeys, nesting_level);
+            result = validateSingleMappingKeyImpl(mappingkeys, nesting_level, false);
             if (result.isValid == false) {
                 return result;
             }
@@ -8257,13 +8646,15 @@ ValidationResult QKeyMapper::validateMappingKeyString(const QString &mappingkeys
         // splitMappingKeyString("") may return an empty QStringList (by design). Guard against that here
         // and reuse the existing invalid-format path for empty key.
         if (Mapping_Keys.isEmpty()) {
-            return validateSingleMappingKey(QString(), nesting_level);
+            result.isValid = false;
+            result.errorMessage = QKeyMapper::tr("Invalid format \"%1\"").arg(mappingkeystr);
+            return result;
         }
 
         int duplicatesRemoved = Mapping_Keys.removeDuplicates();
         if (duplicatesRemoved > 0) {
             result.isValid = false;
-            result.errorMessage = tr("MappingKeys contains duplicate key \"%1\"").arg(mappingkeys);
+            result.errorMessage = QKeyMapper::tr("MappingKeys contains duplicate key \"%1\"").arg(mappingkeys);
             return result;
         }
 
@@ -8271,7 +8662,7 @@ ValidationResult QKeyMapper::validateMappingKeyString(const QString &mappingkeys
         int pure_duplicatesRemoved = pure_Mapping_Keys.removeDuplicates();
         if (pure_duplicatesRemoved > 0) {
             result.isValid = false;
-            result.errorMessage = tr("MappingKeys contains duplicate key \"%1\"").arg(mappingkeys);
+            result.errorMessage = QKeyMapper::tr("MappingKeys contains duplicate key \"%1\"").arg(mappingkeys);
             return result;
         }
 
@@ -8321,33 +8712,33 @@ ValidationResult QKeyMapper::validateMappingKeyString(const QString &mappingkeys
             }
             if (foundRepeatMappingKey) {
                 result.isValid = false;
-                result.errorMessage = tr("MappingCombinationKeys contains Repeat{...}");
+                result.errorMessage = QKeyMapper::tr("MappingCombinationKeys contains Repeat{...}");
                 return result;
             }
             if (foundOnlyOnceMappingKey) {
                 result.isValid = false;
-                result.errorMessage = tr("MappingCombinationKeys contains OnlyOnce{...}");
+                result.errorMessage = QKeyMapper::tr("MappingCombinationKeys contains OnlyOnce{...}");
                 return result;
             }
             if (foundMacroMappingKey) {
                 result.isValid = false;
-                result.errorMessage = tr("MappingCombinationKeys contains Macro(...)");
+                result.errorMessage = QKeyMapper::tr("MappingCombinationKeys contains Macro(...)");
                 return result;
             }
             if (!foundSpecialMappingKey.isEmpty()) {
                 result.isValid = false;
-                result.errorMessage = tr("MappingKeys contains specialkey \"%1\"").arg(foundSpecialMappingKey);
+                result.errorMessage = QKeyMapper::tr("MappingKeys contains specialkey \"%1\"").arg(foundSpecialMappingKey);
                 return result;
             }
             if (!foundSpecialOriginalKey.isEmpty()) {
                 result.isValid = false;
-                result.errorMessage = tr("MappingCombinationKeys contains specialkey \"%1\"").arg(foundSpecialOriginalKey);
+                result.errorMessage = QKeyMapper::tr("MappingCombinationKeys contains specialkey \"%1\"").arg(foundSpecialOriginalKey);
                 return result;
             }
 
             for (const QString& mapkey : std::as_const(Mapping_Keys))
             {
-                result = validateSingleMappingKey(mapkey, nesting_level);
+                result = validateSingleMappingKeyImpl(mapkey, nesting_level, allowJoy2vJoyRouting);
                 if (result.isValid == false) {
                     return result;
                 }
@@ -8356,56 +8747,65 @@ ValidationResult QKeyMapper::validateMappingKeyString(const QString &mappingkeys
         else {
             const QString mapkey = Mapping_Keys.constFirst();
 
-            if (!originalkeystr_matched.isEmpty()
-                || (0 <= update_rowindex && update_rowindex < QKeyMapper::KeyMappingDataList->size())) {
-                QString orikey_noindex;
-                if (!originalkeystr_matched.isEmpty()) {
-                    orikey_noindex = originalkeystr_matched;
-                }
-                else {
-                    orikey_noindex = QKeyMapper::KeyMappingDataList->at(update_rowindex).Original_Key;
-                }
+            if (!effectiveOriginalKey.isEmpty()) {
+                QString orikey_noindex = effectiveOriginalKey;
                 QString mapkey_noindex = mapkey;
 
-                if (false == orikey_noindex.contains(SEPARATOR_PLUS)) {
+                if (false == orikey_noindex.contains(SEPARATOR_PLUS)
+                    && !QKeyMapper_Worker::parseJoy2vJoyOriginalKey(effectiveOriginalKey)) {
                     orikey_noindex.remove(removeindex_regex);
                     mapkey_noindex.remove(removeindex_regex);
 
                     if (QKeyMapper_Worker::SpecialOriginalKeysList.contains(orikey_noindex)
                         && mapkey_noindex != orikey_noindex) {
                         result.isValid = false;
-                        result.errorMessage = tr("Mappingkey \"%1\" does not match special originalkey \"%2\"").arg(mapkey_noindex, orikey_noindex);
+                        result.errorMessage = QKeyMapper::tr("Mappingkey \"%1\" does not match special originalkey \"%2\"").arg(mapkey_noindex, orikey_noindex);
                         return result;
                     }
                 }
             }
 
-            result = validateSingleMappingKey(mapkey, nesting_level);
+            result = validateSingleMappingKeyImpl(mapkey, nesting_level, allowJoy2vJoyRouting);
             if (result.isValid == false) {
                 return result;
             }
         }
     }
 
-    if (!originalkeystr_matched.isEmpty()
-        || (0 <= update_rowindex && update_rowindex < QKeyMapper::KeyMappingDataList->size())) {
-        QString originalkeystr;
-        if (!originalkeystr_matched.isEmpty()) {
-            originalkeystr = originalkeystr_matched;
+    // Step 3: OriginalKey <-> MappingKey pairing checks (after format & context checks).
+    if (!effectiveOriginalKey.isEmpty()) {
+        QString origJoyBase;
+        if (QKeyMapper_Worker::parseJoy2vJoyOriginalKey(effectiveOriginalKey, &origJoyBase)) {
+            if (!hasAnyValidJoy2vJoySegment || mappingkeyseqlist.size() != 1 || firstValidJoy2vJoyBase != origJoyBase) {
+                result.isValid = false;
+                result.errorMessage = QKeyMapper::tr("Mappingkey \"%1\" does not match special originalkey \"%2\"")
+                                          .arg(mappingkeystr, origJoyBase);
+                return result;
+            }
         }
-        else {
-            originalkeystr = QKeyMapper::KeyMappingDataList->at(update_rowindex).Original_Key;
+        else if (hasAnyValidJoy2vJoySegment) {
+            QString origDisplay = QKeyMapper::getOriginalKeyStringWithoutSuffix(effectiveOriginalKey);
+            if (origDisplay.isEmpty()) {
+                origDisplay = effectiveOriginalKey;
+            }
+            if (!origDisplay.contains(SEPARATOR_PLUS)) {
+                origDisplay.remove(removeindex_regex);
+            }
+            result.isValid = false;
+            result.errorMessage = QKeyMapper::tr("Originalkey \"%1\" does not match special mappingkey \"%2\"")
+                                      .arg(origDisplay, firstValidJoy2vJoyBase);
+            return result;
         }
 
         if (mappingkeystr == KEY_BLOCKED_STR) {
-            if (originalkeystr.contains(JOY_KEY_PREFIX)) {
+            if (effectiveOriginalKey.contains(JOY_KEY_PREFIX)) {
                 result.isValid = false;
-                result.errorMessage = tr("Game controller keys could not be blocked!");
+                result.errorMessage = QKeyMapper::tr("Game controller keys could not be blocked!");
                 return result;
             }
-            else if (originalkeystr.contains(SEPARATOR_LONGPRESS) || originalkeystr.contains(SEPARATOR_DOUBLEPRESS)) {
+            else if (effectiveOriginalKey.contains(SEPARATOR_LONGPRESS) || effectiveOriginalKey.contains(SEPARATOR_DOUBLEPRESS)) {
                 result.isValid = false;
-                result.errorMessage = tr("Could not block original key with time suffix!");
+                result.errorMessage = QKeyMapper::tr("Could not block original key with time suffix!");
                 return result;
             }
         }
@@ -8415,6 +8815,11 @@ ValidationResult QKeyMapper::validateMappingKeyString(const QString &mappingkeys
 }
 
 ValidationResult QKeyMapper::validateSingleMappingKey(const QString &mapkey, int nesting_level)
+{
+    return validateSingleMappingKeyImpl(mapkey, nesting_level, true);
+}
+
+ValidationResult QKeyMapper::validateSingleMappingKeyImpl(const QString &mapkey, int nesting_level, bool allowJoy2vJoyRouting)
 {
     ValidationResult result;
     result.isValid = true;
@@ -8427,7 +8832,7 @@ ValidationResult QKeyMapper::validateSingleMappingKey(const QString &mapkey, int
         // Check nesting level limit
         if (nesting_level >= QKeyMapperConstants::WRAPPER_NESTING_LEVEL_MAX) {
             result.isValid = false;
-            result.errorMessage = tr("Repeat{...} nesting level is too deep, please do not exceed %1 levels").arg(QKeyMapperConstants::WRAPPER_NESTING_LEVEL_MAX);
+            result.errorMessage = QKeyMapper::tr("Repeat{...} nesting level is too deep, please do not exceed %1 levels").arg(QKeyMapperConstants::WRAPPER_NESTING_LEVEL_MAX);
             return result;
         }
 
@@ -8440,13 +8845,13 @@ ValidationResult QKeyMapper::validateSingleMappingKey(const QString &mapkey, int
         // Validate repeat count
         if (!ok || repeat_count_str.startsWith('0') || repeat_count < QKeyMapperConstants::REPEAT_COUNT_MIN || repeat_count > QKeyMapperConstants::REPEAT_COUNT_MAX) {
             result.isValid = false;
-            result.errorMessage = tr("Invalid repeat count \"%1\", valid range is %2~%3").arg(repeat_count_str).arg(QKeyMapperConstants::REPEAT_COUNT_MIN).arg(QKeyMapperConstants::REPEAT_COUNT_MAX);
+            result.errorMessage = QKeyMapper::tr("Invalid repeat count \"%1\", valid range is %2~%3").arg(repeat_count_str).arg(QKeyMapperConstants::REPEAT_COUNT_MIN).arg(QKeyMapperConstants::REPEAT_COUNT_MAX);
             return result;
         }
 
-        // Recursively validate the content inside Repeat{...}
+        // Recursively validate the content inside Repeat{...} (Joy2vJoy routing forbidden inside wrappers)
         QStringList innerKeySeqList = splitMappingKeyString(repeat_content, SPLIT_WITH_NEXT);
-        result = validateMappingKeyString(repeat_content, innerKeySeqList, INITIAL_ROW_INDEX, QString(), nesting_level + 1);
+        result = validateMappingKeyStringImpl(repeat_content, innerKeySeqList, INITIAL_ROW_INDEX, QString(), nesting_level + 1, false);
 
         return result;
     }
@@ -8459,7 +8864,7 @@ ValidationResult QKeyMapper::validateSingleMappingKey(const QString &mapkey, int
         // Check nesting level limit
         if (nesting_level >= QKeyMapperConstants::WRAPPER_NESTING_LEVEL_MAX) {
             result.isValid = false;
-            result.errorMessage = tr("OnlyOnce{...} nesting level is too deep, please do not exceed %1 levels").arg(QKeyMapperConstants::WRAPPER_NESTING_LEVEL_MAX);
+            result.errorMessage = QKeyMapper::tr("OnlyOnce{...} nesting level is too deep, please do not exceed %1 levels").arg(QKeyMapperConstants::WRAPPER_NESTING_LEVEL_MAX);
             return result;
         }
 
@@ -8472,16 +8877,53 @@ ValidationResult QKeyMapper::validateSingleMappingKey(const QString &mapkey, int
             int onlyonce_count = onlyonce_count_str.toInt(&ok);
             if (!ok || onlyonce_count_str.startsWith('0') || onlyonce_count < QKeyMapperConstants::REPEAT_COUNT_MIN || onlyonce_count > QKeyMapperConstants::REPEAT_COUNT_MAX) {
                 result.isValid = false;
-                result.errorMessage = tr("Invalid repeat count \"%1\", valid range is %2~%3").arg(onlyonce_count_str).arg(QKeyMapperConstants::REPEAT_COUNT_MIN).arg(QKeyMapperConstants::REPEAT_COUNT_MAX);
+                result.errorMessage = QKeyMapper::tr("Invalid repeat count \"%1\", valid range is %2~%3").arg(onlyonce_count_str).arg(QKeyMapperConstants::REPEAT_COUNT_MIN).arg(QKeyMapperConstants::REPEAT_COUNT_MAX);
                 return result;
             }
         }
 
-        // Recursively validate the content inside OnlyOnce{...}
+        // Recursively validate the content inside OnlyOnce{...} (Joy2vJoy routing forbidden inside wrappers)
         QStringList innerKeySeqList = splitMappingKeyString(onlyonce_content, SPLIT_WITH_NEXT);
-        result = validateMappingKeyString(onlyonce_content, innerKeySeqList, INITIAL_ROW_INDEX, QString(), nesting_level + 1);
+        result = validateMappingKeyStringImpl(onlyonce_content, innerKeySeqList, INITIAL_ROW_INDEX, QString(), nesting_level + 1, false);
 
         return result;
+    }
+
+    // Intercept raw Joy2vJoy tokens before prefix/wait-time stripping and whitelist lookup.
+    const auto rawJoyParsed = QKeyMapper_Worker::parseJoy2vJoyMappingSegment(mapkey);
+    if (rawJoyParsed.status != QKeyMapper_Worker::SpecialVJoyParseStatus::NotSpecial) {
+        if (!allowJoy2vJoyRouting) {
+            result.isValid = false;
+            result.errorMessage = QKeyMapper::tr("Invalid key \"%1\"").arg(mapkey);
+            return result;
+        }
+        switch (rawJoyParsed.status) {
+        case QKeyMapper_Worker::SpecialVJoyParseStatus::Valid:
+            if (mapkey.contains(SEPARATOR_PLUS)) {
+                result.isValid = false;
+                result.errorMessage = QKeyMapper::tr("Invalid format \"%1\"").arg(mapkey);
+                return result;
+            }
+            return result;
+        case QKeyMapper_Worker::SpecialVJoyParseStatus::EmptyToken:
+            result.isValid = false;
+            result.errorMessage = QKeyMapper::tr("Invalid format \"%1\"").arg(rawJoyParsed.invalidToken);
+            return result;
+        case QKeyMapper_Worker::SpecialVJoyParseStatus::DuplicateTarget:
+            result.isValid = false;
+            result.errorMessage = QKeyMapper::tr("MappingKeys contains duplicate key \"%1\"").arg(mapkey);
+            return result;
+        case QKeyMapper_Worker::SpecialVJoyParseStatus::MixedTokens:
+            result.isValid = false;
+            result.errorMessage = QKeyMapper::tr("MappingCombinationKeys contains specialkey \"%1\"").arg(rawJoyParsed.invalidToken);
+            return result;
+        case QKeyMapper_Worker::SpecialVJoyParseStatus::InvalidToken:
+            result.isValid = false;
+            result.errorMessage = QKeyMapper::tr("Invalid key \"%1\"").arg(rawJoyParsed.invalidToken);
+            return result;
+        case QKeyMapper_Worker::SpecialVJoyParseStatus::NotSpecial:
+            break;
+        }
     }
 
     // Support both fixed wait time (A⏱50) and random range (A⏱(50~70))
@@ -8527,16 +8969,15 @@ ValidationResult QKeyMapper::validateSingleMappingKey(const QString &mapkey, int
 
         if (!QItemSetupDialog::s_valiedMappingKeyList.contains(mapping_key)) {
             static QRegularExpression vjoy_regex("^(vJoy-[^@]+)(?:@([0-3]))?$");
-            static QRegularExpression joy2vjoy_mapkey_regex(R"(^(Joy-(LS|RS|Key11\(LT\)|Key12\(RT\))_2vJoy(LS|RS|LT|RT))(?:@([0-3]))?$)");
+            static QRegularExpression joy2vjoy_mapkey_regex(
+                QStringLiteral(R"(\A(Joy-(?:LS_2vJoy(?:LS|RS)|RS_2vJoy(?:LS|RS)|Key11\(LT\)_2vJoyLT|Key12\(RT\)_2vJoyRT))(?:@([0-3]))?\z)"));
             static QRegularExpression mousepoint_regex(R"(^Mouse-(L|R|M|X1|X2|Move)(:W)?(:BG)?\((-?\d+),(-?\d+)\)$)");
             // Relative mouse move: "Mouse-Move:R(delta_x,delta_y)" (no :W / :BG support by design)
             static QRegularExpression mousemove_relative_regex(R"(^Mouse-Move:R\((-?\d+),(-?\d+)\)$)");
             static QRegularExpression gamepad_touchpad_mapping_key_regex(QKeyMapperConstants::REGEX_PATTERN_GAMEPAD_TOUCHPAD_MAPPING_KEY);
-            // Use non-greedy matching and multiline support for SendText
-            static QRegularExpression sendtext_regex(
-                REGEX_PATTERN_SENDTEXT,
-                QRegularExpression::MultilineOption
-            );
+            // Whole-token anchored SendText/PasteText without MultilineOption ([\s\S]* allows newlines inside parentheses)
+            static const QRegularExpression sendtext_regex(
+                QStringLiteral(R"(\A(SendText|PasteText)\(([\s\S]*)\)\z)"));
             static QRegularExpression runcmd_regex(REGEX_PATTERN_RUN);
             static QRegularExpression switchtab_regex(REGEX_PATTERN_SWITCHTAB);
             static QRegularExpression keysequencebreak_regex(REGEX_PATTERN_KEYSEQUENCEBREAK);
@@ -8866,7 +9307,7 @@ ValidationResult QKeyMapper::validateSingleMappingKey(const QString &mapkey, int
                     result.errorMessage = tr("Invalid vJoy-Move spec \"%1\".\nValid range is -255~255, and format like [X=-60,Y=100] or [RX=6,RY=10].").arg(mapping_key);
                 }
             }
-            else if (joy2vjoy_mapkey_match.hasMatch()) {
+            else if (allowJoy2vJoyRouting && joy2vjoy_mapkey_match.hasMatch()) {
                 result.isValid = true;
             }
             else if (gamepad_touchpad_mapping_key_match.hasMatch()) {
@@ -9227,6 +9668,296 @@ ValidationResult QKeyMapper::validateMappingKeyString(QString &mappingkeystr)
     return result;
 }
 
+ValidationResult QKeyMapper::validateMacroContentString(QString &macroContent)
+{
+    macroContent = QKeyMapper::getTrimmedMappingKeyString(macroContent);
+    const QStringList mappingKeySeqList = splitMappingKeyString(macroContent, SPLIT_WITH_NEXT);
+    return validateMappingKeyStringImpl(macroContent, mappingKeySeqList, INITIAL_ROW_INDEX, QString(), 0, false);
+}
+
+ValidationResult QKeyMapper::validateCompleteMappingRowKeys(
+    const QString &originalKey,
+    const QStringList &mappingKeys,
+    const QStringList &mappingKeysKeyUp,
+    int update_rowindex,
+    bool allowEmptyKeyUp)
+{
+    Q_UNUSED(update_rowindex);
+    ValidationResult result;
+    result.isValid = true;
+
+    if (mappingKeys.isEmpty()) {
+        result.isValid = false;
+        result.errorMessage = tr("MappingKeys cannot be empty.");
+        return result;
+    }
+
+    const QString mapStr = mappingKeys.join(SEPARATOR_NEXTARROW);
+    if (mapStr.isEmpty()) {
+        result.isValid = false;
+        result.errorMessage = tr("MappingKeys cannot be empty.");
+        return result;
+    }
+
+    for (const QString &seg : mappingKeys) {
+        if (seg.isEmpty()) {
+            result.isValid = false;
+            result.errorMessage = tr("Invalid format \"%1\"").arg(mapStr);
+            return result;
+        }
+    }
+
+    result = validateOriginalKeyString(originalKey, INITIAL_ROW_INDEX, mapStr);
+    if (!result.isValid) {
+        return result;
+    }
+
+    result = validateMappingKeyString(mapStr, mappingKeys, INITIAL_ROW_INDEX, originalKey);
+    if (!result.isValid) {
+        return result;
+    }
+
+    if (mappingKeysKeyUp.isEmpty()) {
+        if (!allowEmptyKeyUp) {
+            result.isValid = false;
+            result.errorMessage = tr("MappingKeys cannot be empty.");
+        }
+        return result;
+    }
+
+    const QString keyUpStr = mappingKeysKeyUp.join(SEPARATOR_NEXTARROW);
+    if (keyUpStr.isEmpty()) {
+        result.isValid = false;
+        result.errorMessage = tr("MappingKeys cannot be empty.");
+        return result;
+    }
+
+    for (const QString &seg : mappingKeysKeyUp) {
+        if (seg.isEmpty()) {
+            result.isValid = false;
+            result.errorMessage = tr("Invalid format \"%1\"").arg(keyUpStr);
+            return result;
+        }
+    }
+
+    result = validateMappingKeyString(keyUpStr, mappingKeysKeyUp, INITIAL_ROW_INDEX, originalKey);
+    return result;
+}
+
+QKeyMapper::HiddenKeyUpAutoBackfillPolicy QKeyMapper::hiddenKeyUpAutoBackfillPolicyForRow(const QString &originalKey, int sendTiming)
+{
+    if (sendTiming == SENDTIMING_NORMAL && QKeyMapper_Worker::parseJoy2vJoyOriginalKey(originalKey)) {
+        return HiddenKeyUpAutoBackfillPolicy::Joy2vJoySameBase;
+    }
+    return HiddenKeyUpAutoBackfillPolicy::None;
+}
+
+bool QKeyMapper::shouldAutoBackfillHiddenKeyUp(
+    const QString &originalKey,
+    const QStringList &candidateMappingKeys,
+    const QStringList &candidateKeyUpKeys,
+    int sendTiming)
+{
+    if (hiddenKeyUpAutoBackfillPolicyForRow(originalKey, sendTiming) != HiddenKeyUpAutoBackfillPolicy::Joy2vJoySameBase) {
+        return false;
+    }
+
+    QString origBase;
+    if (!QKeyMapper_Worker::parseJoy2vJoyOriginalKey(originalKey, &origBase)) {
+        return false;
+    }
+
+    // Candidate press mapping itself must be a valid same-base Joy2vJoy single-segment mapping.
+    if (candidateMappingKeys.size() != 1) {
+        return false;
+    }
+    const auto pressParsed = QKeyMapper_Worker::parseJoy2vJoyMappingSegment(candidateMappingKeys.constFirst());
+    if (pressParsed.status != QKeyMapper_Worker::SpecialVJoyParseStatus::Valid
+        || pressParsed.baseKey != origBase
+        || pressParsed.targetMask == 0) {
+        return false;
+    }
+
+    // Preserve any existing valid same-base Joy2vJoy KeyUp (even with a different target mask).
+    if (candidateKeyUpKeys.size() == 1) {
+        const auto upParsed = QKeyMapper_Worker::parseJoy2vJoyMappingSegment(candidateKeyUpKeys.constFirst());
+        if (upParsed.status == QKeyMapper_Worker::SpecialVJoyParseStatus::Valid
+            && upParsed.baseKey == origBase
+            && upParsed.targetMask != 0) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+void QKeyMapper::applyKeyUpBackfillFromPressMapping(MAP_KEYDATA &candidateRow)
+{
+    candidateRow.MappingKeys_KeyUp = candidateRow.Mapping_Keys;
+    candidateRow.Pure_MappingKeys_KeyUp = candidateRow.Pure_MappingKeys;
+    candidateRow.MappingKeys_KeyUp_Comments.clear();
+}
+
+void QKeyMapper::syncMappingRowPureKeys(MAP_KEYDATA &row)
+{
+    row.Pure_OriginalKeys = splitOriginalKeyString(row.Original_Key, true);
+    row.Pure_OriginalKeys.removeDuplicates();
+
+    const QString mappingKeysText = row.Mapping_Keys.join(SEPARATOR_NEXTARROW);
+    row.Pure_MappingKeys = splitMappingKeyString(mappingKeysText, SPLIT_WITH_PLUSANDNEXT, true);
+    row.Pure_MappingKeys.removeDuplicates();
+
+    if (row.MappingKeys_KeyUp.isEmpty()) {
+        row.Pure_MappingKeys_KeyUp.clear();
+    }
+    else {
+        const QString keyUpText = row.MappingKeys_KeyUp.join(SEPARATOR_NEXTARROW);
+        row.Pure_MappingKeys_KeyUp = splitMappingKeyString(keyUpText, SPLIT_WITH_PLUSANDNEXT, true);
+        row.Pure_MappingKeys_KeyUp.removeDuplicates();
+    }
+}
+
+bool QKeyMapper::originalKeyTouchesJoy2vJoyChannel(const QString &originalKey)
+{
+    if (originalKey.isEmpty()) {
+        return false;
+    }
+    QString keyWithoutSuffix = getOriginalKeyStringWithoutSuffix(originalKey);
+    if (keyWithoutSuffix.isEmpty()) {
+        keyWithoutSuffix = originalKey;
+    }
+    while (keyWithoutSuffix.endsWith(QStringLiteral("⏲")) || keyWithoutSuffix.endsWith(QStringLiteral("✖"))) {
+        keyWithoutSuffix.chop(1);
+    }
+
+    static const QRegularExpression s_removeAnyAtDigits(QStringLiteral(R"(@\d+\z)"));
+    static const QRegularExpression s_legacyJoyOriRegex(
+        QStringLiteral(R"(\AJoy-(?:LS|RS|Key11\(LT\)|Key12\(RT\))_2vJoy(?:LS|RS|LT|RT)(?:\z|@.*))"));
+
+    const QStringList members = keyWithoutSuffix.split(SEPARATOR_PLUS);
+    for (const QString &member : members) {
+        QString stripped = member;
+        stripped.remove(s_removeAnyAtDigits);
+        if (QKeyMapper_Worker::isJoy2vJoyBaseKey(stripped)
+            || s_legacyJoyOriRegex.match(member).hasMatch()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool QKeyMapper::mappingKeysTouchJoy2vJoyChannel(const QStringList &mappingKeys, int nesting_level)
+{
+    if (mappingKeys.isEmpty() || nesting_level > QKeyMapperConstants::WRAPPER_NESTING_LEVEL_MAX) {
+        return false;
+    }
+
+    static const QRegularExpression s_sendTextRegex(QStringLiteral(R"(\A(SendText|PasteText)\(([\s\S]*)\)\z)"));
+    static const QRegularExpression s_macroRegex(QString::fromLatin1(REGEX_PATTERN_MACRO));
+    static const QRegularExpression s_repeatRegex(QString::fromLatin1(REGEX_PATTERN_REPEAT));
+    static const QRegularExpression s_onlyOnceRegex(QString::fromLatin1(REGEX_PATTERN_ONLYONCE));
+    static const QRegularExpression s_legacyJoyMapRegex(
+        QStringLiteral(R"(\A[↓↑↕⇧⇳⇵！]*Joy-(?:LS|RS|Key11\(LT\)|Key12\(RT\))_2vJoy(?:LS|RS|LT|RT)(?:\z|[@⏱\[\s][\s\S]*))"));
+
+    for (const QString &segment : mappingKeys) {
+        if (segment.isEmpty()) {
+            continue;
+        }
+
+        // Reuse balanced-parenthesis tokenizer (never raw QString::split) so SendText(x+J@0+y) stays opaque.
+        const QStringList tokens = splitMappingKeyString(segment, SPLIT_WITH_PLUS, false);
+        for (const QString &token : tokens) {
+            if (token.isEmpty()) {
+                continue;
+            }
+            if (s_sendTextRegex.match(token).hasMatch() || s_macroRegex.match(token).hasMatch()) {
+                continue;
+            }
+            const QRegularExpressionMatch repeatMatch = s_repeatRegex.match(token);
+            if (repeatMatch.hasMatch()) {
+                const QStringList innerSegs = splitMappingKeyString(repeatMatch.captured(1), SPLIT_WITH_NEXT, false);
+                if (mappingKeysTouchJoy2vJoyChannel(innerSegs, nesting_level + 1)) {
+                    return true;
+                }
+                continue;
+            }
+            const QRegularExpressionMatch onlyOnceMatch = s_onlyOnceRegex.match(token);
+            if (onlyOnceMatch.hasMatch()) {
+                const QStringList innerSegs = splitMappingKeyString(onlyOnceMatch.captured(1), SPLIT_WITH_NEXT, false);
+                if (mappingKeysTouchJoy2vJoyChannel(innerSegs, nesting_level + 1)) {
+                    return true;
+                }
+                continue;
+            }
+            if (QKeyMapper_Worker::parseJoy2vJoyMappingSegment(token).status != QKeyMapper_Worker::SpecialVJoyParseStatus::NotSpecial
+                || s_legacyJoyMapRegex.match(token).hasMatch()) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool QKeyMapper::rowTouchesJoy2vJoyChannel(
+    const QString &originalKey,
+    const QStringList &mappingKeys,
+    const QStringList &mappingKeysKeyUp)
+{
+    return originalKeyTouchesJoy2vJoyChannel(originalKey)
+        || mappingKeysTouchJoy2vJoyChannel(mappingKeys)
+        || (!mappingKeysKeyUp.isEmpty() && mappingKeysTouchJoy2vJoyChannel(mappingKeysKeyUp));
+}
+
+bool QKeyMapper::isJoy2vJoyRowActivatable(const MAP_KEYDATA &row)
+{
+    if (!rowTouchesJoy2vJoyChannel(row.Original_Key, row.Mapping_Keys, row.MappingKeys_KeyUp)) {
+        return true;
+    }
+
+    // D9 press-only activation applies strictly to true 6-channel Joy rows with valid paired press keys.
+    QString origBase;
+    if (!QKeyMapper_Worker::parseJoy2vJoyOriginalKey(row.Original_Key, &origBase)) {
+        return false;
+    }
+    if (row.Mapping_Keys.size() != 1) {
+        return false;
+    }
+    const auto parsed = QKeyMapper_Worker::parseJoy2vJoyMappingSegment(row.Mapping_Keys.constFirst());
+    return parsed.status == QKeyMapper_Worker::SpecialVJoyParseStatus::Valid
+        && parsed.baseKey == origBase
+        && parsed.targetMask != 0;
+}
+
+bool QKeyMapper::isRowExclusiveGroupEligible(const MAP_KEYDATA &row)
+{
+    return !row.Disabled && isJoy2vJoyRowActivatable(row);
+}
+
+void QKeyMapper::normalizeJoy2vJoyIneligibleRowAttributes(MAP_KEYDATA &row)
+{
+    if (!QKeyMapper_Worker::parseJoy2vJoyOriginalKey(row.Original_Key)) {
+        return;
+    }
+    row.SendTiming = SENDTIMING_NORMAL;
+    row.Burst = false;
+    row.Lock = false;
+    row.LockState = LOCK_STATE_LOCKOFF;
+    row.KeySeqHoldDown = false;
+    row.RepeatMode = REPEAT_MODE_NONE;
+}
+
+bool QKeyMapper::shouldRecomputeExclusiveGroupConflict(const MAP_KEYDATA &before, const MAP_KEYDATA &after)
+{
+    if (after.Disabled || !isJoy2vJoyRowActivatable(after)) {
+        return false;
+    }
+    const QString beforeGroup = normalizeOriginalKeyForExclusiveGroup(before.Original_Key);
+    const QString afterGroup = normalizeOriginalKeyForExclusiveGroup(after.Original_Key);
+    return (beforeGroup != afterGroup)
+        || before.Disabled
+        || !isJoy2vJoyRowActivatable(before);
+}
+
 bool QKeyMapper::isAutomationSendOnOriginalKey(const QString &originalKey)
 {
     static const QRegularExpression fullKeyRegex(QStringLiteral(R"(^(.+?)(?:⏲(\d+)|✖(\d+))?$)"));
@@ -9504,12 +10235,7 @@ void QKeyMapper::computeBurstAndLockEligibility(const MAP_KEYDATA &keymapdata, b
         disable_lock = true;
     }
 
-    if (keymapdata.Original_Key == JOY_LS2VJOYLS_STR
-        || keymapdata.Original_Key == JOY_RS2VJOYRS_STR
-        || keymapdata.Original_Key == JOY_LS2VJOYRS_STR
-        || keymapdata.Original_Key == JOY_RS2VJOYLS_STR
-        || keymapdata.Original_Key == JOY_LT2VJOYLT_STR
-        || keymapdata.Original_Key == JOY_RT2VJOYRT_STR) {
+    if (QKeyMapper_Worker::isJoy2vJoyBaseKey(normalizedOriginalKey)) {
         disable_burst = true;
         disable_lock = true;
     }
@@ -9805,7 +10531,7 @@ QSet<QString> collectEnabledExclusiveGroups(const QList<MAP_KEYDATA> &mappingDat
 {
     QSet<QString> enabledGroups;
     for (const MAP_KEYDATA &keymapdata : mappingData) {
-        if (keymapdata.Disabled) {
+        if (!QKeyMapper::isRowExclusiveGroupEligible(keymapdata)) {
             continue;
         }
         enabledGroups.insert(normalizeOriginalKeyForExclusiveGroup(keymapdata.Original_Key));
@@ -9820,7 +10546,7 @@ bool hasEnabledExclusiveGroupConflict(const QList<MAP_KEYDATA> &mappingData, con
             continue;
         }
         const MAP_KEYDATA &data = mappingData.at(i);
-        if (data.Disabled) {
+        if (!QKeyMapper::isRowExclusiveGroupEligible(data)) {
             continue;
         }
         if (normalizeOriginalKeyForExclusiveGroup(data.Original_Key) == groupKey) {
@@ -9829,12 +10555,6 @@ bool hasEnabledExclusiveGroupConflict(const QList<MAP_KEYDATA> &mappingData, con
     }
     return false;
 }
-
-struct NormalTabExclusiveGroupConflict
-{
-    int TabIndex = -1;
-    QList<int> Rows;
-};
 
 // bool hasAnyExclusiveGroupMatch(const QList<MAP_KEYDATA> &mappingData, const QString &groupKey, int excludeRow)
 // {
@@ -9893,7 +10613,7 @@ QList<NormalTabExclusiveGroupConflict> collectEnabledNormalTabExclusiveGroupConf
         conflict.TabIndex = tabIndex;
         for (int rowindex = 0; rowindex < mappingDataList->size(); ++rowindex) {
             const MAP_KEYDATA &keymapdata = mappingDataList->at(rowindex);
-            if (keymapdata.Disabled) {
+            if (!QKeyMapper::isRowExclusiveGroupEligible(keymapdata)) {
                 continue;
             }
             if (normalizeOriginalKeyForExclusiveGroup(keymapdata.Original_Key) != groupKey) {
@@ -10140,9 +10860,12 @@ void showCopiedMappingInsertResultPopup(QKeyMapper *keymapper,
 
     const int copiedCount = QKeyMapper::s_CopiedMappingData.size();
     if (insertedCount == 0) {
-        const QString message = QCoreApplication::translate("QKeyMapper",
-                                                            "%1 copied mapping data failed to insert!")
+        QString message = QCoreApplication::translate("QKeyMapper",
+                                                      "%1 copied mapping data failed to insert!")
             .arg(copiedCount);
+        if (summary.ValidationRejected && !summary.RejectedErrorMessage.isEmpty()) {
+            message += QLatin1Char('\n') + summary.RejectedErrorMessage;
+        }
         keymapper->showFailurePopup(message);
         return;
     }
@@ -10604,6 +11327,26 @@ QKeyMapper::MappingCodeApplyResult parseAndApplyMappingCode(const QString &mappi
         if (!seenKnownKeys.contains(knownKey)) {
             result.missingKeys.append(knownKey);
         }
+    }
+
+    auto hasEmptyOrBlankSegment = [](const QStringList &list) {
+        if (list.isEmpty()) {
+            return true;
+        }
+        for (const QString &seg : list) {
+            if (QKeyMapper::getTrimmedMappingKeyString(seg).isEmpty()) {
+                return true;
+            }
+        }
+        return false;
+    };
+    if (seenKnownKeys.contains(QString::fromLatin1(KEYMAPDATA_MAPPINGKEYS))
+        && hasEmptyOrBlankSegment(updatedData.Mapping_Keys)) {
+        result.rawMappingKeysExplicitlyEmptyOrBlank = true;
+    }
+    if (seenKnownKeys.contains(QString::fromLatin1(KEYMAPDATA_MAPPINGKEYS_KEYUP))
+        && hasEmptyOrBlankSegment(updatedData.MappingKeys_KeyUp)) {
+        result.rawKeyUpExplicitlyEmptyOrBlank = true;
     }
 
     updatedData.Disabled = currentData.Disabled;
@@ -11409,17 +12152,59 @@ QKeyMapper::MappingCodeApplyResult QKeyMapper::applyMappingCodeToSourceRow(int s
         return result;
     }
 
-    (*mappingDataList)[sourceRow] = updatedData;
+    if (result.rawMappingKeysExplicitlyEmptyOrBlank || result.rawKeyUpExplicitlyEmptyOrBlank) {
+        result.success = false;
+        result.errorMessage = tr("MappingKeys cannot be empty.");
+        return result;
+    }
 
-    ExclusiveGroupConflictResolutionResult conflictResult = ExclusiveGroupConflictResolutionResult::NoConflict;
-    if (!previousData.Disabled) {
-        conflictResult = autoDisableRowIfExclusiveGroupConflict(sourceTabIndex, sourceRow, true, false);
-        if (conflictResult == ExclusiveGroupConflictResolutionResult::ChangeCancelled) {
-            (*mappingDataList)[sourceRow] = previousData;
+    const bool origProvided = !result.missingKeys.contains(QString::fromLatin1(KEYMAPDATA_ORIGINALKEYS));
+    const bool mapProvided = !result.missingKeys.contains(QString::fromLatin1(KEYMAPDATA_MAPPINGKEYS));
+    const bool keyUpProvided = !result.missingKeys.contains(QString::fromLatin1(KEYMAPDATA_MAPPINGKEYS_KEYUP));
+    const bool origChanged = (updatedData.Original_Key != previousData.Original_Key);
+    const bool mapChanged = (updatedData.Mapping_Keys != previousData.Mapping_Keys);
+    const bool keyUpChanged = (updatedData.MappingKeys_KeyUp != previousData.MappingKeys_KeyUp);
+
+    if (origProvided || mapProvided || keyUpProvided || origChanged || mapChanged || keyUpChanged) {
+        const QString normalizedMap = getTrimmedMappingKeyString(updatedData.Mapping_Keys.join(SEPARATOR_NEXTARROW));
+        if (normalizedMap.isEmpty()) {
             result.success = false;
-            result.errorMessage = tr("Applying the mapping code was cancelled.");
+            result.errorMessage = tr("MappingKeys cannot be empty.");
             return result;
         }
+        updateMappingKeyValues(updatedData, normalizedMap, false);
+
+        const QString normalizedUp = getTrimmedMappingKeyString(updatedData.MappingKeys_KeyUp.join(SEPARATOR_NEXTARROW));
+        if (normalizedUp.isEmpty()) {
+            result.success = false;
+            result.errorMessage = tr("MappingKeys cannot be empty.");
+            return result;
+        }
+        updateMappingKeyValues(updatedData, normalizedUp, true);
+        syncMappingRowPureKeys(updatedData);
+
+        const ValidationResult rowVal = validateCompleteMappingRowKeys(
+            updatedData.Original_Key,
+            updatedData.Mapping_Keys,
+            updatedData.MappingKeys_KeyUp,
+            INITIAL_ROW_INDEX,
+            false);
+        if (!rowVal.isValid) {
+            result.success = false;
+            result.errorMessage = rowVal.errorMessage;
+            return result;
+        }
+    }
+
+    normalizeJoy2vJoyIneligibleRowAttributes(updatedData);
+    syncMappingRowPureKeys(updatedData);
+
+    const ExclusiveGroupConflictResolutionResult conflictResult = commitCandidateRowWithConflictResolution(
+        sourceTabIndex, sourceRow, updatedData, true, false);
+    if (conflictResult == ExclusiveGroupConflictResolutionResult::ChangeCancelled) {
+        result.success = false;
+        result.errorMessage = tr("Applying the mapping code was cancelled.");
+        return result;
     }
 
     refreshTabsForSourceTabChange(sourceTabIndex);
@@ -12685,7 +13470,7 @@ int QKeyMapper::findFloatingButtonRowIndexByOriginalKey(const QString &originalK
 
     for (int rowindex = 0; rowindex < mappingDataList.size(); ++rowindex) {
         const MAP_KEYDATA &keymapdata = mappingDataList.at(rowindex);
-        if (keymapdata.Disabled || !keymapdata.FloatingButton_Enable) {
+        if (!isRowExclusiveGroupEligible(keymapdata) || !keymapdata.FloatingButton_Enable) {
             continue;
         }
 
@@ -12742,7 +13527,7 @@ int QKeyMapper::findCurrentTabEnabledRowIndexByOriginalKey(const QString &origin
 
     for (int rowindex = 0; rowindex < mappingDataList->size(); ++rowindex) {
         const MAP_KEYDATA &keymapdata = mappingDataList->at(rowindex);
-        if (keymapdata.Disabled) {
+        if (!isRowExclusiveGroupEligible(keymapdata)) {
             continue;
         }
 
@@ -12810,6 +13595,9 @@ void QKeyMapper::syncRuntimeKeyMappingStateToCurrentTab(int rowindex, const MAP_
 #endif
 
     MAP_KEYDATA &tabData = (*currentTabData)[rowindex];
+    if (QKeyMapper_Worker::parseJoy2vJoyOriginalKey(tabData.Original_Key)) {
+        return;
+    }
     tabData.Burst = runtimeData.Burst;
     tabData.Lock = runtimeData.Lock;
     tabData.LockState = runtimeData.LockState;
@@ -12887,7 +13675,7 @@ bool QKeyMapper::setFloatingButtonVisibilityForSource(const ActiveKeyMappingRowS
     }
 
     const MAP_KEYDATA &keymapdata = sourceDataList->at(sourceInfo.SourceRow);
-    if (keymapdata.Disabled || !keymapdata.FloatingButton_Enable) {
+    if (!isRowExclusiveGroupEligible(keymapdata) || !keymapdata.FloatingButton_Enable) {
         return false;
     }
 
@@ -14490,6 +15278,7 @@ struct MappingTableImportRows
     QList<MAP_KEYDATA> rows;
     int inputCount = 0;
     int keyUpFallbackCount = 0;
+    bool hasBlockedAutomationCapabilityRow = false;
 };
 
 static MappingTableImportRows decodeMappingTableRows(const QVariantMap &keyMappingDataFile)
@@ -15706,22 +16495,61 @@ static MappingTableImportRows decodeMappingTableRows(const QVariantMap &keyMappi
                     ori_key.remove(0, 1);
                 }
 
-                bool checkoriginalstr = QKeyMapper::checkOriginalkeyStr(ori_key);
-                bool checkmappingstr = QKeyMapper::checkMappingkeyStr(mapping_keys[loadindex]);
+                // Preserve blocked SendOn/Run evidence BEFORE Joy filtering can skip mismatched rows (e.g. J -> Run(calc)).
+                const QStringList rawMapSegs = splitMappingKeyString(mapping_keys[loadindex], SPLIT_WITH_NEXT);
+                const QString rawKeyUpStr = mappingkeys_keyup[loadindex];
+                const QStringList rawUpSegs = rawKeyUpStr.isEmpty() ? QStringList() : splitMappingKeyString(rawKeyUpStr, SPLIT_WITH_NEXT);
+                const auto rawMapAnalysis = QKeyMapper::analyzeAutomationMappingSequence(
+                    rawMapSegs, QKeyMapper::s_MappingMacroList, QKeyMapper::s_UniversalMappingMacroList);
+                const auto rawUpAnalysis = QKeyMapper::analyzeAutomationMappingSequence(
+                    rawUpSegs, QKeyMapper::s_MappingMacroList, QKeyMapper::s_UniversalMappingMacroList);
+                if (QKeyMapper::isAutomationSendOnOriginalKey(ori_key)
+                    || rawMapAnalysis.blocked()
+                    || rawUpAnalysis.blocked()) {
+                    decoded.hasBlockedAutomationCapabilityRow = true;
+                }
+
+                const bool keyUpWasExplicitNonEmpty = !replaceKeyUpList && !rawKeyUpStr.isEmpty();
+                const bool touchesJoy = QKeyMapper::rowTouchesJoy2vJoyChannel(
+                    ori_key,
+                    rawMapSegs,
+                    keyUpWasExplicitNonEmpty ? rawUpSegs : QStringList());
+
+                bool rowAccepted = false;
                 bool keyUpFallback = replaceKeyUpList;
 
-                if (mappingkeys_keyup[loadindex].isEmpty()) {
-                    mappingkeys_keyup[loadindex] = mapping_keys[loadindex];
-                    keyUpFallback = true;
+                if (touchesJoy) {
+                    if (keyUpWasExplicitNonEmpty) {
+                        // Equal-length explicit non-empty KeyUp: validate original 3 fields without fallback overwrite.
+                        const ValidationResult val = QKeyMapper::validateCompleteMappingRowKeys(
+                            ori_key, rawMapSegs, rawUpSegs, INITIAL_ROW_INDEX, false);
+                        rowAccepted = val.isValid;
+                    }
+                    else {
+                        mappingkeys_keyup[loadindex] = mapping_keys[loadindex];
+                        keyUpFallback = true;
+                        const ValidationResult val = QKeyMapper::validateCompleteMappingRowKeys(
+                            ori_key, rawMapSegs, rawMapSegs, INITIAL_ROW_INDEX, false);
+                        rowAccepted = val.isValid;
+                    }
                 }
-                bool checkmapping_keyupstr = QKeyMapper::checkMappingkeyStr(mappingkeys_keyup[loadindex]);
-                if (!checkmapping_keyupstr) {
-                    mappingkeys_keyup[loadindex] = mapping_keys[loadindex];
-                    keyUpFallback = true;
+                else {
+                    bool checkoriginalstr = QKeyMapper::checkOriginalkeyStr(ori_key);
+                    bool checkmappingstr = QKeyMapper::checkMappingkeyStr(mapping_keys[loadindex]);
+
+                    if (mappingkeys_keyup[loadindex].isEmpty()) {
+                        mappingkeys_keyup[loadindex] = mapping_keys[loadindex];
+                        keyUpFallback = true;
+                    }
+                    bool checkmapping_keyupstr = QKeyMapper::checkMappingkeyStr(mappingkeys_keyup[loadindex]);
+                    if (!checkmapping_keyupstr) {
+                        mappingkeys_keyup[loadindex] = mapping_keys[loadindex];
+                        keyUpFallback = true;
+                    }
+                    rowAccepted = (checkoriginalstr && checkmappingstr);
                 }
 
-                if (true == checkoriginalstr
-                    && true == checkmappingstr) {
+                if (rowAccepted) {
                     if (keyUpFallback) ++decoded.keyUpFallbackCount;
                     loadkeymapdata.append(MAP_KEYDATA(ori_key,
                                                       mapping_keys.at(loadindex),
@@ -15808,6 +16636,9 @@ static MappingTableImportRows decodeMappingTableRows(const QVariantMap &keyMappi
                     }
                     if (loadindex < mappingKeysKeyUpCommentsList.size()) {
                         loadedData.MappingKeys_KeyUp_Comments = mappingKeysKeyUpCommentsList.at(loadindex);
+                    }
+                    if (touchesJoy) {
+                        QKeyMapper::normalizeJoy2vJoyIneligibleRowAttributes(loadedData);
                     }
                 }
 
@@ -16001,12 +16832,7 @@ bool QKeyMapper::validateSendTimingByKeyMapData(const MAP_KEYDATA &keymapdata)
         disable_sendtiming = true;
     }
 
-    if (keymapdata.Original_Key == JOY_LS2VJOYLS_STR
-        || keymapdata.Original_Key == JOY_RS2VJOYRS_STR
-        || keymapdata.Original_Key == JOY_LS2VJOYRS_STR
-        || keymapdata.Original_Key == JOY_RS2VJOYLS_STR
-        || keymapdata.Original_Key == JOY_LT2VJOYLT_STR
-        || keymapdata.Original_Key == JOY_RT2VJOYRT_STR) {
+    if (QKeyMapper_Worker::isJoy2vJoyBaseKey(normalizedOriginalKey)) {
         disable_sendtiming = true;
     }
 
@@ -21381,6 +22207,48 @@ int QKeyMapper::insertKeyMappingDataFromCopiedList(int insertMode, MappingDataIn
     return insertCopiedKeyMappingDataAtTargetRow(targetTabIndex, insertRow, insertSummary);
 }
 
+static bool validateCopiedMappingBatchForNewWrite(
+    const QList<MAP_KEYDATA> &sourceRows,
+    QList<MAP_KEYDATA> &preparedRowsOut,
+    QList<int> &rejectedRowIndexesOut,
+    QString &firstErrorOut)
+{
+    preparedRowsOut.clear();
+    rejectedRowIndexesOut.clear();
+    firstErrorOut.clear();
+    preparedRowsOut.reserve(sourceRows.size());
+
+    for (int i = 0; i < sourceRows.size(); ++i) {
+        MAP_KEYDATA candidate = sourceRows.at(i);
+        if (QKeyMapper::rowTouchesJoy2vJoyChannel(candidate.Original_Key, candidate.Mapping_Keys, candidate.MappingKeys_KeyUp)) {
+            const ValidationResult val = QKeyMapper::validateCompleteMappingRowKeys(
+                candidate.Original_Key,
+                candidate.Mapping_Keys,
+                candidate.MappingKeys_KeyUp,
+                INITIAL_ROW_INDEX,
+                false);
+            if (!val.isValid) {
+                rejectedRowIndexesOut.append(i + 1);
+                if (firstErrorOut.isEmpty()) {
+                    firstErrorOut = QStringLiteral("#%1 [%2]: %3")
+                        .arg(i + 1)
+                        .arg(candidate.Original_Key, val.errorMessage);
+                }
+                continue;
+            }
+            QKeyMapper::normalizeJoy2vJoyIneligibleRowAttributes(candidate);
+            QKeyMapper::syncMappingRowPureKeys(candidate);
+        }
+        preparedRowsOut.append(candidate);
+    }
+
+    if (!rejectedRowIndexesOut.isEmpty()) {
+        preparedRowsOut.clear();
+        return false;
+    }
+    return true;
+}
+
 int QKeyMapper::insertCopiedKeyMappingDataAtTargetRow(int targetTabIndex, int insertRow, MappingDataInsertSummary *insertSummary)
 {
     if (insertSummary) {
@@ -21401,13 +22269,26 @@ int QKeyMapper::insertCopiedKeyMappingDataAtTargetRow(int targetTabIndex, int in
         return inserted_count;
     }
 
+    // D8 new-write whole-batch validation before any conflict confirmation or live-table mutation.
+    QList<MAP_KEYDATA> validatedCopiedRows;
+    QList<int> rejectedIndexes;
+    QString rejectedError;
+    if (!validateCopiedMappingBatchForNewWrite(s_CopiedMappingData, validatedCopiedRows, rejectedIndexes, rejectedError)) {
+        if (insertSummary) {
+            insertSummary->ValidationRejected = true;
+            insertSummary->RejectedRowIndexes = rejectedIndexes;
+            insertSummary->RejectedErrorMessage = rejectedError;
+        }
+        return 0;
+    }
+
 #ifdef CLOSE_SETUPDIALOG_ONDATACHANGED
     closeSetupDialog_OnDataChanged();
 #endif
 
     QList<MAP_KEYDATA> insertMappingDataList;
     MappingDataInsertSummary preparedSummary = prepareMappingDataForInsertion(targetTabIndex,
-                                                                              s_CopiedMappingData,
+                                                                              validatedCopiedRows,
                                                                               &insertMappingDataList);
     if (insertSummary) {
         *insertSummary = preparedSummary;
@@ -22091,7 +22972,6 @@ void QKeyMapper::cellChanged_slot(int row, int col)
     else if (col == ORIGINAL_KEY_COLUMN) {
         QString originalkey_new = m_KeyMappingDataTable->item(row, col)->text();
         QString originalkey = sourceMappingDataList->at(sourceRow).Original_Key;
-        QString mappingkeys_str = sourceMappingDataList->at(sourceRow).Mapping_Keys.join(SEPARATOR_NEXTARROW);
         QString mapdata_note = sourceMappingDataList->at(sourceRow).Note;
         QString originalkey_withnote;
         if (m_ShowNotes && !mapdata_note.isEmpty()) {
@@ -22119,103 +22999,158 @@ void QKeyMapper::cellChanged_slot(int row, int col)
                 }
             }
 
-            bool isValid = QItemSetupDialog::updateOriginalKey(originalkey_new, mappingkeys_str, sourceRow);
-            if (isValid) {
-                const QString previousOriginalKey = sourceMappingDataList->at(sourceRow).Original_Key;
-                (*sourceMappingDataList)[sourceRow].Original_Key = originalkey_new;
-
-                ExclusiveGroupConflictResolutionResult conflictResult = autoDisableRowIfExclusiveGroupConflict(sourceTabIndex,
-                                                                                                               sourceRow,
-                                                                                                               true,
-                                                                                                               sourceTabIndex == s_KeyMappingTabWidgetCurrentIndex);
-                if (conflictResult == ExclusiveGroupConflictResolutionResult::ChangeCancelled) {
-                    (*sourceMappingDataList)[sourceRow].Original_Key = previousOriginalKey;
-                    m_KeyMappingDataTable->item(row, col)->setText(originalkey_withnote);
-                    return;
-                }
-
+            // Pure Note-only edit on ORIGINAL_KEY_COLUMN: never trigger KeyUp backfill or block on legacy bad KeyUp.
+            if (originalkey_new == originalkey) {
                 if (note_new != mapdata_note && update_withnote) {
                     (*sourceMappingDataList)[sourceRow].Note = note_new;
+                    settingChanged = true;
+                    if (sourceTabIndex == s_KeyMappingTabWidgetCurrentIndex) {
+                        updateKeyMappingDataTableItem(m_KeyMappingDataTable, sourceMappingDataList, sourceRow, ORIGINAL_KEY_COLUMN);
+                    }
+                    else {
+                        refreshTabsForSourceTabChange(sourceTabIndex);
+                    }
+                    closeItemSetupDialog(row);
                 }
+            }
+            else {
+                MAP_KEYDATA candidate = sourceMappingDataList->at(sourceRow);
+                candidate.Original_Key = originalkey_new;
+                if (note_new != mapdata_note && update_withnote) {
+                    candidate.Note = note_new;
+                }
+                syncMappingRowPureKeys(candidate);
+
+                const ValidationResult rowVal = validateCompleteMappingRowKeys(
+                    candidate.Original_Key, candidate.Mapping_Keys, candidate.MappingKeys_KeyUp, INITIAL_ROW_INDEX, true);
+                if (rowVal.isValid) {
+                    normalizeJoy2vJoyIneligibleRowAttributes(candidate);
+                    {
+                        bool burstEnabled = false;
+                        bool lockEnabled = false;
+                        QKeyMapper::computeBurstAndLockEligibility(candidate, burstEnabled, lockEnabled);
+                        if (!burstEnabled && candidate.Burst) {
+                            candidate.Burst = false;
+                        }
+                        if (!lockEnabled && candidate.Lock) {
+                            candidate.Lock = false;
+                            candidate.LockState = LOCK_STATE_LOCKOFF;
+                        }
+                    }
+
+                    const ExclusiveGroupConflictResolutionResult conflictResult = commitCandidateRowWithConflictResolution(
+                        sourceTabIndex,
+                        sourceRow,
+                        candidate,
+                        true,
+                        sourceTabIndex == s_KeyMappingTabWidgetCurrentIndex);
+                    if (conflictResult == ExclusiveGroupConflictResolutionResult::ChangeCancelled) {
+                        m_KeyMappingDataTable->item(row, col)->setText(originalkey_withnote);
+                        return;
+                    }
+
+                    settingChanged = true;
+                    if (sourceTabIndex == s_KeyMappingTabWidgetCurrentIndex) {
+                        updateKeyMappingDataTableItem(m_KeyMappingDataTable, sourceMappingDataList, sourceRow, ORIGINAL_KEY_COLUMN);
+                        updateKeyMappingDataTableItem(m_KeyMappingDataTable, sourceMappingDataList, sourceRow, BURST_MODE_COLUMN);
+                        updateKeyMappingDataTableItem(m_KeyMappingDataTable, sourceMappingDataList, sourceRow, LOCK_COLUMN);
+                    }
+                    else {
+                        refreshTabsForSourceTabChange(sourceTabIndex);
+                    }
+                    closeItemSetupDialog(row);
+
+#ifdef DEBUG_LOGOUT_ON
+                    if (note_new != mapdata_note && update_withnote) {
+                        QString debugmessage = QString("[%1] display row(%2), source row(%3) OriginalKey column changed, OriginalKey: \"%4\", Note: \"%5\"").arg(__func__).arg(row).arg(sourceRow).arg(originalkey_new, note_new);
+                        qDebug().noquote().nospace() << debugmessage;
+                    }
+                    else {
+                        QString debugmessage = QString("[%1] display row(%2), source row(%3) OriginalKey column changed, OriginalKey: \"%4\"").arg(__func__).arg(row).arg(sourceRow).arg(originalkey_new);
+                        qDebug().noquote().nospace() << debugmessage;
+                    }
+#endif
+                }
+                else {
+                    showFailurePopup(rowVal.errorMessage);
+                    m_KeyMappingDataTable->item(row, col)->setText(originalkey_withnote);
+
+#ifdef DEBUG_LOGOUT_ON
+                    QString debugmessage = QString("[%1] row(%2) Invalid OriginalKey: \"%3\"").arg(__func__).arg(row).arg(originalkey_new);
+                    qDebug().noquote().nospace() << debugmessage;
+#endif
+                }
+            }
+        }
+    }
+    else if (col == MAPPING_KEY_COLUMN) {
+        QString mappingkeys_str_new = m_KeyMappingDataTable->item(row, col)->text();
+        QString mappingkeys_str = sourceMappingDataList->at(sourceRow).Mapping_Keys.join(SEPARATOR_NEXTARROW);
+        if (mappingkeys_str_new != mappingkeys_str) {
+            const QString normalizedNew = getTrimmedMappingKeyString(mappingkeys_str_new);
+            MAP_KEYDATA candidate = sourceMappingDataList->at(sourceRow);
+            const QString normalizedOld = getTrimmedMappingKeyString(mappingkeys_str);
+            const bool pressKeyChanged = (normalizedNew != normalizedOld);
+            if (!normalizedNew.isEmpty()) {
+                QKeyMapper::updateMappingKeyValues(candidate, normalizedNew, false);
+            }
+            else {
+                candidate.Mapping_Keys.clear();
+                candidate.Pure_MappingKeys.clear();
+            }
+
+            if (pressKeyChanged
+                && shouldAutoBackfillHiddenKeyUp(candidate.Original_Key, candidate.Mapping_Keys, candidate.MappingKeys_KeyUp, candidate.SendTiming)) {
+                applyKeyUpBackfillFromPressMapping(candidate);
+            }
+            syncMappingRowPureKeys(candidate);
+
+            const ValidationResult rowVal = validateCompleteMappingRowKeys(
+                candidate.Original_Key, candidate.Mapping_Keys, candidate.MappingKeys_KeyUp, INITIAL_ROW_INDEX, true);
+            if (rowVal.isValid) {
+                normalizeJoy2vJoyIneligibleRowAttributes(candidate);
                 {
                     bool burstEnabled = false;
                     bool lockEnabled = false;
-                    QKeyMapper::computeBurstAndLockEligibility(sourceMappingDataList->at(sourceRow), burstEnabled, lockEnabled);
-                    if (!burstEnabled && (*sourceMappingDataList)[sourceRow].Burst) {
-                        (*sourceMappingDataList)[sourceRow].Burst = false;
+                    QKeyMapper::computeBurstAndLockEligibility(candidate, burstEnabled, lockEnabled);
+                    if (!burstEnabled && candidate.Burst) {
+                        candidate.Burst = false;
                     }
-                    if (!lockEnabled && (*sourceMappingDataList)[sourceRow].Lock) {
-                        (*sourceMappingDataList)[sourceRow].Lock = false;
-                        (*sourceMappingDataList)[sourceRow].LockState = LOCK_STATE_LOCKOFF;
+                    if (!lockEnabled && candidate.Lock) {
+                        candidate.Lock = false;
+                        candidate.LockState = LOCK_STATE_LOCKOFF;
                     }
                 }
-                settingChanged = true;
+
+                const ExclusiveGroupConflictResolutionResult conflictResult = commitCandidateRowWithConflictResolution(
+                    sourceTabIndex,
+                    sourceRow,
+                    candidate,
+                    true,
+                    sourceTabIndex == s_KeyMappingTabWidgetCurrentIndex);
+                if (conflictResult == ExclusiveGroupConflictResolutionResult::ChangeCancelled) {
+                    m_KeyMappingDataTable->item(row, col)->setText(mappingkeys_str);
+                    return;
+                }
+
                 if (sourceTabIndex == s_KeyMappingTabWidgetCurrentIndex) {
-                    updateKeyMappingDataTableItem(m_KeyMappingDataTable, sourceMappingDataList, sourceRow, ORIGINAL_KEY_COLUMN);
+                    updateKeyMappingDataTableItem(m_KeyMappingDataTable, sourceMappingDataList, sourceRow, MAPPING_KEY_COLUMN);
                     updateKeyMappingDataTableItem(m_KeyMappingDataTable, sourceMappingDataList, sourceRow, BURST_MODE_COLUMN);
                     updateKeyMappingDataTableItem(m_KeyMappingDataTable, sourceMappingDataList, sourceRow, LOCK_COLUMN);
                 }
                 else {
                     refreshTabsForSourceTabChange(sourceTabIndex);
                 }
-                closeItemSetupDialog(row);
-
-#ifdef DEBUG_LOGOUT_ON
-                if (note_new != mapdata_note && update_withnote) {
-                    QString debugmessage = QString("[%1] display row(%2), source row(%3) OriginalKey column changed, OriginalKey: \"%4\", Note: \"%5\"").arg(__func__).arg(row).arg(sourceRow).arg(originalkey_new, note_new);
-                    qDebug().noquote().nospace() << debugmessage;
-                }
-                else {
-                    QString debugmessage = QString("[%1] display row(%2), source row(%3) OriginalKey column changed, OriginalKey: \"%4\"").arg(__func__).arg(row).arg(sourceRow).arg(originalkey_new);
-                    qDebug().noquote().nospace() << debugmessage;
-                }
-#endif
-            }
-            else {
-                m_KeyMappingDataTable->item(row, col)->setText(originalkey_withnote);
-
-#ifdef DEBUG_LOGOUT_ON
-                QString debugmessage = QString("[%1] row(%2) Invalid OriginalKey: \"%3\"").arg(__func__).arg(row).arg(originalkey_new);
-                qDebug().noquote().nospace() << debugmessage;
-#endif
-            }
-        }
-    }
-    else if (col == MAPPING_KEY_COLUMN) {
-        QString originalkey = sourceMappingDataList->at(sourceRow).Original_Key;
-        QString mappingkeys_str_new = m_KeyMappingDataTable->item(row, col)->text();
-        QString mappingkeys_str = sourceMappingDataList->at(sourceRow).Mapping_Keys.join(SEPARATOR_NEXTARROW);
-        if (mappingkeys_str_new != mappingkeys_str) {
-            bool isValid = QItemSetupDialog::updateMappingKey(mappingkeys_str_new, originalkey, sourceRow);
-
-            if (isValid) {
-                QKeyMapper::updateMappingKeyValues((*sourceMappingDataList)[sourceRow], mappingkeys_str_new, false);
-                {
-                    bool burstEnabled = false;
-                    bool lockEnabled = false;
-                    QKeyMapper::computeBurstAndLockEligibility(sourceMappingDataList->at(sourceRow), burstEnabled, lockEnabled);
-                    if (!burstEnabled && (*sourceMappingDataList)[sourceRow].Burst) {
-                        (*sourceMappingDataList)[sourceRow].Burst = false;
-                    }
-                    if (!lockEnabled && (*sourceMappingDataList)[sourceRow].Lock) {
-                        (*sourceMappingDataList)[sourceRow].Lock = false;
-                        (*sourceMappingDataList)[sourceRow].LockState = LOCK_STATE_LOCKOFF;
-                    }
-                }
-                if (sourceTabIndex == s_KeyMappingTabWidgetCurrentIndex) {
-                    updateKeyMappingDataTableItem(m_KeyMappingDataTable, sourceMappingDataList, sourceRow, MAPPING_KEY_COLUMN);
-                    updateKeyMappingDataTableItem(m_KeyMappingDataTable, sourceMappingDataList, sourceRow, BURST_MODE_COLUMN);
-                    updateKeyMappingDataTableItem(m_KeyMappingDataTable, sourceMappingDataList, sourceRow, LOCK_COLUMN);
-                }
                 settingChanged = true;
                 closeItemSetupDialog(row);
 
 #ifdef DEBUG_LOGOUT_ON
-                QString debugmessage = QString("[%1] display row(%2), source row(%3) MappingKey changed : \"%4\"").arg(__func__).arg(row).arg(sourceRow).arg(mappingkeys_str_new);
+                QString debugmessage = QString("[%1] display row(%2), source row(%3) MappingKey changed : \"%4\"").arg(__func__).arg(row).arg(sourceRow).arg(normalizedNew);
                 qDebug().noquote().nospace() << debugmessage;
 #endif
             }
             else {
+                showFailurePopup(rowVal.errorMessage);
                 m_KeyMappingDataTable->item(row, col)->setText(mappingkeys_str);
 
 #ifdef DEBUG_LOGOUT_ON
@@ -22224,7 +23159,6 @@ void QKeyMapper::cellChanged_slot(int row, int col)
 #endif
             }
         }
-
     }
 
     if (settingChanged) {
@@ -22246,7 +23180,7 @@ int QKeyMapper::applyExclusiveEnableMutualExclusion(int tabindex, int enabledRow
         return 0;
     }
 
-    if (mappingDataList->at(enabledRow).Disabled) {
+    if (!isRowExclusiveGroupEligible(mappingDataList->at(enabledRow))) {
         return 0;
     }
 
@@ -22287,7 +23221,7 @@ int QKeyMapper::applyExclusiveEnableMutualExclusion(int tabindex, int enabledRow
                     if (conflictRow < 0 || conflictRow >= conflictTabData->size()) {
                         continue;
                     }
-                    if (conflictTabData->at(conflictRow).Disabled) {
+                    if (!isRowExclusiveGroupEligible(conflictTabData->at(conflictRow))) {
                         continue;
                     }
                     if (normalizeOriginalKeyForExclusiveGroup(conflictTabData->at(conflictRow).Original_Key) != groupKey) {
@@ -22324,7 +23258,7 @@ int QKeyMapper::applyExclusiveEnableMutualExclusion(int tabindex, int enabledRow
         if (i == enabledRow) {
             continue;
         }
-        if (mappingDataList->at(i).Disabled) {
+        if (!isRowExclusiveGroupEligible(mappingDataList->at(i))) {
             continue;
         }
         if (normalizeOriginalKeyForExclusiveGroup(mappingDataList->at(i).Original_Key) != groupKey) {
@@ -22358,6 +23292,9 @@ QKeyMapper::OriginalKeyConflictAnalysis QKeyMapper::analyzeOriginalKeyConflict(i
     const auto *rows = candidateRows ? candidateRows : s_KeyMappingTabInfoList.at(tabindex).KeyMappingData;
     if (!rows || row < 0 || row >= rows->size()) return analysis;
     analysis.sourceAvailable = true;
+    if (disabled || !isJoy2vJoyRowActivatable(rows->at(row))) {
+        return analysis;
+    }
     const QString group = normalizeOriginalKeyForExclusiveGroup(originalKey);
     if (isCommonMappingTabIndex(tabindex)) {
         const auto conflicts = collectEnabledNormalTabExclusiveGroupConflicts(group);
@@ -22378,6 +23315,10 @@ QKeyMapper::OriginalKeyConflictAnalysis QKeyMapper::analyzeExclusiveEnableConfli
     const auto *rows = s_KeyMappingTabInfoList.at(tabindex).KeyMappingData;
     if (!rows || row < 0 || row >= rows->size()) return analysis;
     analysis.sourceAvailable = true;
+    // Proposed-to-be-enabled source row may still be Disabled in live table; check activatable eligibility only.
+    if (!isJoy2vJoyRowActivatable(rows->at(row))) {
+        return analysis;
+    }
     const QString &originalKey = rows->at(row).Original_Key;
     const QString group = normalizeOriginalKeyForExclusiveGroup(originalKey);
     if (group.isEmpty()) return analysis;
@@ -22398,11 +23339,151 @@ QKeyMapper::OriginalKeyConflictAnalysis QKeyMapper::analyzeExclusiveEnableConfli
     }
 
     for (int i = 0; i < rows->size(); ++i) {
-        if (i == row || rows->at(i).Disabled) continue;
+        if (i == row || !isRowExclusiveGroupEligible(rows->at(i))) continue;
         if (normalizeOriginalKeyForExclusiveGroup(rows->at(i).Original_Key) != group) continue;
         analysis.disableOtherRows.append(qMakePair(tabindex, i));
     }
     return analysis;
+}
+
+QKeyMapper::ExclusiveGroupConflictResolutionResult QKeyMapper::commitCandidateRowWithConflictResolution(
+    int tabindex, int row, MAP_KEYDATA &candidateRow, bool showPopup, bool updateTableWidget)
+{
+    if (tabindex < 0 || tabindex >= s_KeyMappingTabInfoList.size()) {
+        return ExclusiveGroupConflictResolutionResult::NoConflict;
+    }
+    QList<MAP_KEYDATA> *mappingDataList = s_KeyMappingTabInfoList.at(tabindex).KeyMappingData;
+    if (!mappingDataList || row < 0 || row >= mappingDataList->size()) {
+        return ExclusiveGroupConflictResolutionResult::NoConflict;
+    }
+
+    if (!shouldRecomputeExclusiveGroupConflict(mappingDataList->at(row), candidateRow)) {
+        (*mappingDataList)[row] = candidateRow;
+        return ExclusiveGroupConflictResolutionResult::NoConflict;
+    }
+
+    const bool targetIsCommon = isCommonMappingTabIndex(tabindex);
+    auto runReadOnlyAnalysis = [&]() -> OriginalKeyConflictAnalysis {
+        QList<MAP_KEYDATA> *liveList = s_KeyMappingTabInfoList.at(tabindex).KeyMappingData;
+        if (!liveList || row < 0 || row >= liveList->size()) {
+            return OriginalKeyConflictAnalysis{};
+        }
+        QList<MAP_KEYDATA> candidateRows = *liveList;
+        candidateRows[row] = candidateRow;
+        return analyzeOriginalKeyConflict(tabindex, row, candidateRow.Original_Key, candidateRow.Disabled, &candidateRows);
+    };
+
+    OriginalKeyConflictAnalysis analysis = runReadOnlyAnalysis();
+    if (!analysis.sourceAvailable) {
+        return ExclusiveGroupConflictResolutionResult::ChangeCancelled;
+    }
+
+    // Confirm BEFORE mutating any live table row; re-verify after modal confirmation.
+    while (targetIsCommon && !analysis.disableOtherRows.isEmpty()) {
+        const MAP_KEYDATA confirmedSourceRow = s_KeyMappingTabInfoList.at(tabindex).KeyMappingData->at(row);
+        const auto reply = QkmMessageBox::warning(this,
+                                                  PROGRAM_NAME,
+                                                  analysis.confirmationMessage,
+                                                  QMessageBox::Yes | QMessageBox::No,
+                                                  QMessageBox::No);
+        if (reply != QMessageBox::Yes) {
+            return ExclusiveGroupConflictResolutionResult::ChangeCancelled;
+        }
+        const auto confirmedOtherRows = analysis.disableOtherRows;
+        analysis = runReadOnlyAnalysis();
+        if (!analysis.sourceAvailable) {
+            return ExclusiveGroupConflictResolutionResult::ChangeCancelled;
+        }
+        const QList<MAP_KEYDATA> *recheckList = s_KeyMappingTabInfoList.at(tabindex).KeyMappingData;
+        const bool sourceRowChanged = (!recheckList || row < 0 || row >= recheckList->size()
+            || !(recheckList->at(row) == confirmedSourceRow));
+        if (sourceRowChanged) {
+            if (analysis.disableOtherRows.isEmpty()) {
+                return ExclusiveGroupConflictResolutionResult::ChangeCancelled;
+            }
+            continue;
+        }
+        if (analysis.disableOtherRows == confirmedOtherRows || analysis.disableOtherRows.isEmpty()) {
+            break;
+        }
+    }
+
+    mappingDataList = s_KeyMappingTabInfoList.at(tabindex).KeyMappingData;
+    if (!mappingDataList || row < 0 || row >= mappingDataList->size()) {
+        return ExclusiveGroupConflictResolutionResult::ChangeCancelled;
+    }
+
+    int otherRowsDisabled = 0;
+    QSet<int> affectedTabs;
+    for (const auto &conflictPair : std::as_const(analysis.disableOtherRows)) {
+        const int conflictTab = conflictPair.first;
+        const int conflictRow = conflictPair.second;
+        if (conflictTab < 0 || conflictTab >= s_KeyMappingTabInfoList.size()) {
+            continue;
+        }
+        QList<MAP_KEYDATA> *conflictTabData = s_KeyMappingTabInfoList.at(conflictTab).KeyMappingData;
+        if (!conflictTabData || conflictRow < 0 || conflictRow >= conflictTabData->size()) {
+            continue;
+        }
+        if (!isRowExclusiveGroupEligible(conflictTabData->at(conflictRow))) {
+            continue;
+        }
+        (*conflictTabData)[conflictRow].Disabled = true;
+        emit keyMappingTableItemCheckStateChanged_Signal(conflictRow, DISABLED_COLUMN, true);
+        affectedTabs.insert(conflictTab);
+        ++otherRowsDisabled;
+    }
+    if (otherRowsDisabled > 0) {
+        refreshTabsForSourceTabChange(tabindex);
+    }
+
+    const QString groupKey = normalizeOriginalKeyForExclusiveGroup(candidateRow.Original_Key);
+    const bool disabledByCommon = analysis.disableCurrentRow
+        && !targetIsCommon
+        && hasCommonExclusiveGroupPresenceForTab(tabindex, groupKey);
+
+    if (analysis.disableCurrentRow) {
+        candidateRow.Disabled = true;
+    }
+
+    (*mappingDataList)[row] = candidateRow;
+    if (analysis.disableCurrentRow) {
+        emit keyMappingTableItemCheckStateChanged_Signal(row, DISABLED_COLUMN, true);
+        if (updateTableWidget) {
+            updateTableWidgetItem(tabindex, row, DISABLED_COLUMN);
+        }
+    }
+
+    const int affectedTabCount = affectedTabs.size();
+    const QString currentOriKey = candidateRow.Original_Key;
+    if (showPopup) {
+        if (analysis.disableCurrentRow && otherRowsDisabled > 0) {
+            showWarningPopup(commonConflictRowsDisabledAndCurrentDisabledMessage(currentOriKey, affectedTabCount));
+        }
+        else if (analysis.disableCurrentRow) {
+            if (disabledByCommon) {
+                showWarningPopup(originalKeyUpdatedDisabledByCommonMappingMessage(currentOriKey));
+            }
+            else {
+                QString message = tr("OriginalKey was updated to \"%1\"").arg(currentOriKey) + tr(". But the mapping was disabled due to a conflict.");
+                showWarningPopup(message);
+            }
+        }
+        else if (otherRowsDisabled > 0) {
+            showWarningPopup(commonConflictRowsDisabledMessage(currentOriKey, affectedTabCount));
+        }
+    }
+
+    if (analysis.disableCurrentRow && otherRowsDisabled > 0) {
+        return ExclusiveGroupConflictResolutionResult::CurrentRowDisabledAndOtherRowsDisabled;
+    }
+    if (analysis.disableCurrentRow) {
+        return ExclusiveGroupConflictResolutionResult::CurrentRowDisabled;
+    }
+    if (otherRowsDisabled > 0) {
+        return ExclusiveGroupConflictResolutionResult::OtherRowsDisabled;
+    }
+    return ExclusiveGroupConflictResolutionResult::NoConflict;
 }
 
 QKeyMapper::ExclusiveGroupConflictResolutionResult QKeyMapper::autoDisableRowIfExclusiveGroupConflict(int tabindex, int row, bool showPopup, bool updateTableWidget)
@@ -22415,6 +23496,9 @@ QKeyMapper::ExclusiveGroupConflictResolutionResult QKeyMapper::autoDisableRowIfE
         return ExclusiveGroupConflictResolutionResult::NoConflict;
     }
     if (row < 0 || row >= mappingDataList->size()) {
+        return ExclusiveGroupConflictResolutionResult::NoConflict;
+    }
+    if (!isRowExclusiveGroupEligible(mappingDataList->at(row))) {
         return ExclusiveGroupConflictResolutionResult::NoConflict;
     }
 
@@ -22451,7 +23535,7 @@ QKeyMapper::ExclusiveGroupConflictResolutionResult QKeyMapper::autoDisableRowIfE
                     if (conflictRow < 0 || conflictRow >= conflictTabData->size()) {
                         continue;
                     }
-                    if (conflictTabData->at(conflictRow).Disabled) {
+                    if (!isRowExclusiveGroupEligible(conflictTabData->at(conflictRow))) {
                         continue;
                     }
                     if (normalizeOriginalKeyForExclusiveGroup(conflictTabData->at(conflictRow).Original_Key) != groupKey) {
@@ -22534,7 +23618,7 @@ QList<QPair<int, int>> QKeyMapper::collectCommonPriorityConflicts(const QList<MA
         if (isCommonMappingTab(tab) || !tab.IncludeCommonMappingTable || !rows) continue;
         for (int row = 0; row < rows->size(); ++row) {
             const auto &mapping = rows->at(row);
-            if (mapping.Disabled) continue;
+            if (!isRowExclusiveGroupEligible(mapping)) continue;
             const QString group = normalizeOriginalKeyForExclusiveGroup(mapping.Original_Key);
             if (!group.isEmpty() && commonGroups.contains(group))
                 conflicts.append(qMakePair(tabIndex, row));
@@ -22627,7 +23711,7 @@ QKeyMapper::MappingDataInsertSummary QKeyMapper::prepareMappingDataForInsertion(
         QSet<QString> processedGroupKeys;
 
         for (const MAP_KEYDATA &keymapdata : std::as_const(sourceMappingData)) {
-            if (keymapdata.Disabled) {
+            if (!isRowExclusiveGroupEligible(keymapdata)) {
                 continue;
             }
 
@@ -22712,7 +23796,7 @@ QKeyMapper::MappingDataInsertSummary QKeyMapper::prepareMappingDataForInsertion(
     QSet<QString> enabledGroups = collectEnabledExclusiveGroups(*targetMappingDataList);
     for (const MAP_KEYDATA &keymapdata : std::as_const(sourceMappingData)) {
         MAP_KEYDATA toInsert = keymapdata;
-        if (!toInsert.Disabled) {
+        if (isRowExclusiveGroupEligible(toInsert)) {
             const QString groupKey = normalizeOriginalKeyForExclusiveGroup(toInsert.Original_Key);
             if (enabledGroups.contains(groupKey)) {
                 toInsert.Disabled = true;
@@ -24189,6 +25273,7 @@ QList<MAP_KEYDATA> QKeyMapper::collectMappingRowsForSave(int tabIndex) const
         if (data.Original_Key.isEmpty() || source.SourceTabIndex != tabIndex
             || source.SourceRow < 0 || source.SourceRow >= rows.size()) continue;
         auto &row = rows[source.SourceRow];
+        if (QKeyMapper_Worker::parseJoy2vJoyOriginalKey(row.Original_Key)) continue;
         row.Burst = data.Burst;
         row.Lock = data.Lock;
         row.LockState = data.LockState;
@@ -30302,6 +31387,146 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
                             floatingbutton_syncgroupidList.append(syncGroupId);
                         }
 
+                        auto checkOriginalKeyLegacyForJoyTightening = [](const QString &oriKey) -> bool {
+                            if (oriKey.isEmpty()) {
+                                return false;
+                            }
+                            static const QRegularExpression fullKeyRegex(QStringLiteral(R"(^(.+?)(?:⏲(\d+)|✖(\d+))?$)"));
+                            const QRegularExpressionMatch fullMatch = fullKeyRegex.match(oriKey);
+                            if (!fullMatch.hasMatch()) {
+                                return false;
+                            }
+                            const QString keyWithoutSuffix = fullMatch.captured(1);
+                            const QString longPressStr = fullMatch.captured(2);
+                            const QString doublePressStr = fullMatch.captured(3);
+                            static const QRegularExpression vbuttonRegex(QKeyMapperConstants::VBUTTON_REGEX_PATTERN);
+                            if (vbuttonRegex.match(keyWithoutSuffix).hasMatch()) {
+                                return false;
+                            }
+                            if (!longPressStr.isEmpty() || !doublePressStr.isEmpty()) {
+                                const QString &tStr = !longPressStr.isEmpty() ? longPressStr : doublePressStr;
+                                bool ok = false;
+                                const int pressTime = tStr.toInt(&ok);
+                                if (!ok || tStr.startsWith('0') || pressTime < PRESSTIME_MIN || pressTime > PRESSTIME_MAX) {
+                                    return false;
+                                }
+                            }
+                            QStringList members = keyWithoutSuffix.split(SEPARATOR_PLUS);
+                            if (members.isEmpty() || members.removeDuplicates() > 0) {
+                                return false;
+                            }
+                            if (members.size() > 1) {
+                                for (const QString &m : std::as_const(members)) {
+                                    if (QKeyMapper_Worker::SpecialOriginalKeysList.contains(m)
+                                        || QKeyMapper_Worker::SendOnOriginalKeysList.contains(m)
+                                        || vbuttonRegex.match(m).hasMatch()) {
+                                        return false;
+                                    }
+                                }
+                            }
+                            for (const QString &m : std::as_const(members)) {
+                                if (!QKeyMapper::validateSingleOriginalKeyWithoutTimeSuffix(m, -1).isValid) {
+                                    return false;
+                                }
+                            }
+                            return true;
+                        };
+
+                        std::function<bool(const QString &, int)> checkMappingKeyLegacyForJoyTightening;
+                        checkMappingKeyLegacyForJoyTightening = [&](const QString &mapStr, int depth) -> bool {
+                            if (mapStr.isEmpty() || depth > WRAPPER_NESTING_LEVEL_MAX) {
+                                return false;
+                            }
+                            const QStringList segs = splitMappingKeyString(mapStr, SPLIT_WITH_NEXT);
+                            if (segs.isEmpty() || segs.size() >= KEY_SEQUENCE_MAX) {
+                                return false;
+                            }
+                            static const QRegularExpression repeatRegex(QString::fromLatin1(REGEX_PATTERN_REPEAT));
+                            static const QRegularExpression onlyOnceRegex(QString::fromLatin1(REGEX_PATTERN_ONLYONCE));
+                            static const QRegularExpression mapKeyRegex(QString::fromLatin1(REGEX_PATTERN_MAPKEY));
+                            static const QRegularExpression legacyJoyRegex(
+                                QStringLiteral(R"(\A(Joy-(?:LS|RS|Key11\(LT\)|Key12\(RT\))_2vJoy(?:LS|RS|LT|RT))(?:@([0-3]))?\z)"));
+
+                            for (const QString &seg : segs) {
+                                if (seg.isEmpty()) {
+                                    return false;
+                                }
+                                const QRegularExpressionMatch repMatch = repeatRegex.match(seg);
+                                if (repMatch.hasMatch()) {
+                                    bool ok = false;
+                                    const QString countStr = repMatch.captured(2);
+                                    const int count = countStr.toInt(&ok);
+                                    if (!ok || countStr.startsWith('0') || count < REPEAT_COUNT_MIN || count > REPEAT_COUNT_MAX
+                                        || depth >= WRAPPER_NESTING_LEVEL_MAX) {
+                                        return false;
+                                    }
+                                    if (!checkMappingKeyLegacyForJoyTightening(repMatch.captured(1), depth + 1)) {
+                                        return false;
+                                    }
+                                    continue;
+                                }
+                                const QRegularExpressionMatch onceMatch = onlyOnceRegex.match(seg);
+                                if (onceMatch.hasMatch()) {
+                                    const QString countStr = onceMatch.captured(2);
+                                    if (!countStr.isEmpty()) {
+                                        bool ok = false;
+                                        const int count = countStr.toInt(&ok);
+                                        if (!ok || countStr.startsWith('0') || count < REPEAT_COUNT_MIN || count > REPEAT_COUNT_MAX) {
+                                            return false;
+                                        }
+                                    }
+                                    if (depth >= WRAPPER_NESTING_LEVEL_MAX
+                                        || !checkMappingKeyLegacyForJoyTightening(onceMatch.captured(1), depth + 1)) {
+                                        return false;
+                                    }
+                                    continue;
+                                }
+                                const QStringList parts = splitMappingKeyString(seg, SPLIT_WITH_PLUS);
+                                if (parts.isEmpty()) {
+                                    return false;
+                                }
+                                if (parts.size() == 1) {
+                                    if (QKeyMapper::validateSingleMappingKey(parts.constFirst(), depth).isValid) {
+                                        continue;
+                                    }
+                                    const QRegularExpressionMatch mkMatch = mapKeyRegex.match(parts.constFirst());
+                                    if (mkMatch.hasMatch() && legacyJoyRegex.match(mkMatch.captured(2)).hasMatch()) {
+                                        const QString minStr = mkMatch.captured(3);
+                                        const QString maxStr = mkMatch.captured(4);
+                                        const QString fixedStr = mkMatch.captured(5);
+                                        if (!minStr.isEmpty() && !maxStr.isEmpty()) {
+                                            bool ok1 = false, ok2 = false;
+                                            const int v1 = minStr.toInt(&ok1);
+                                            const int v2 = maxStr.toInt(&ok2);
+                                            if (ok1 && ok2 && !minStr.startsWith('0') && !maxStr.startsWith('0')
+                                                && v1 > MAPPING_WAITTIME_MIN && v1 <= MAPPING_WAITTIME_MAX
+                                                && v2 > MAPPING_WAITTIME_MIN && v2 <= MAPPING_WAITTIME_MAX
+                                                && v1 <= v2) {
+                                                continue;
+                                            }
+                                        }
+                                        else if (!fixedStr.isEmpty()) {
+                                            bool ok = false;
+                                            const int v = fixedStr.toInt(&ok);
+                                            if (ok && !fixedStr.startsWith('0') && v > MAPPING_WAITTIME_MIN && v <= MAPPING_WAITTIME_MAX) {
+                                                continue;
+                                            }
+                                        }
+                                        else {
+                                            continue;
+                                        }
+                                    }
+                                    return false;
+                                }
+                                else {
+                                    if (!QKeyMapper::validateMappingKeyString(seg, QStringList{seg}, INITIAL_ROW_INDEX, QString(), depth).isValid) {
+                                        return false;
+                                    }
+                                }
+                            }
+                            return true;
+                        };
+
                         int loadindex = 0;
                         for (const QString &ori_key_nochange : std::as_const(original_keys)){
                             QString ori_key = ori_key_nochange;
@@ -30315,18 +31540,54 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
                             QString unescaped_mapping_keys = unescapeSendTextForLoading(mapping_keys[loadindex]);
                             bool checkmappingstr = checkMappingkeyStr(unescaped_mapping_keys);
 
-                            if (mappingkeys_keyup[loadindex].isEmpty()) {
+                            const bool rawKeyUpWasEmpty = mappingkeys_keyup[loadindex].isEmpty();
+                            if (rawKeyUpWasEmpty) {
                                 mappingkeys_keyup[loadindex] = mapping_keys[loadindex];
                             }
                             // Unescape SendText content in keyup mapping keys for safe loading
                             QString unescaped_mappingkeys_keyup = unescapeSendTextForLoading(mappingkeys_keyup[loadindex]);
                             bool checkmapping_keyupstr = checkMappingkeyStr(unescaped_mappingkeys_keyup);
+
+                            const QStringList pressSegs = splitMappingKeyString(unescaped_mapping_keys, SPLIT_WITH_NEXT);
+                            const QStringList keyUpSegs = splitMappingKeyString(unescaped_mappingkeys_keyup, SPLIT_WITH_NEXT);
+                            const bool rowTouchesJoy = QKeyMapper::rowTouchesJoy2vJoyChannel(ori_key, pressSegs, keyUpSegs);
+
+                            bool preservedLegacyTighteningKeyUp = false;
                             if (!checkmapping_keyupstr) {
-                                mappingkeys_keyup[loadindex] = mapping_keys[loadindex];
-                                unescaped_mappingkeys_keyup = unescaped_mapping_keys;
+                                if (!rawKeyUpWasEmpty
+                                    && rowTouchesJoy
+                                    && checkMappingKeyLegacyForJoyTightening(unescaped_mappingkeys_keyup, 0)) {
+                                    // Preserve original non-empty legacy KeyUp that only failed due to 6-channel tightening.
+                                    preservedLegacyTighteningKeyUp = true;
+                                    qWarning().nospace() << "[loadKeyMapSetting] Preserved legacy Joy2vJoy KeyUp (tab="
+                                                         << index << ", row=" << loadindex
+                                                         << ", OriKey=" << ori_key
+                                                         << ", KeyUp=" << unescaped_mappingkeys_keyup << ")";
+                                }
+                                else {
+                                    mappingkeys_keyup[loadindex] = mapping_keys[loadindex];
+                                    unescaped_mappingkeys_keyup = unescaped_mapping_keys;
+                                }
                             }
 
-                            if (true == checkoriginalstr && true == checkmappingstr) {
+                            bool legacyTighteningOrigOrMapExempt = false;
+                            if ((!checkoriginalstr || !checkmappingstr) && rowTouchesJoy) {
+                                const bool origOkOrLegacy = checkoriginalstr
+                                    || (QKeyMapper::originalKeyTouchesJoy2vJoyChannel(ori_key)
+                                        && checkOriginalKeyLegacyForJoyTightening(ori_key));
+                                const bool mapOkOrLegacy = checkmappingstr
+                                    || (QKeyMapper::mappingKeysTouchJoy2vJoyChannel(pressSegs)
+                                        && checkMappingKeyLegacyForJoyTightening(unescaped_mapping_keys, 0));
+                                if (origOkOrLegacy && mapOkOrLegacy) {
+                                    legacyTighteningOrigOrMapExempt = true;
+                                    qWarning().nospace() << "[loadKeyMapSetting] Preserved legacy Joy2vJoy tightened row (tab="
+                                                         << index << ", row=" << loadindex
+                                                         << ", OriKey=" << ori_key
+                                                         << ", MapKeys=" << unescaped_mapping_keys << ")";
+                                }
+                            }
+
+                            if ((true == checkoriginalstr && true == checkmappingstr) || legacyTighteningOrigOrMapExempt) {
                                 loadkeymapdata.append(MAP_KEYDATA(ori_key,
                                                                   unescaped_mapping_keys,
                                                                   unescaped_mappingkeys_keyup,
@@ -30413,6 +31674,15 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
                                 }
                                 if (loadindex < mappingKeysKeyUpCommentsList.size()) {
                                     loadedData.MappingKeys_KeyUp_Comments = mappingKeysKeyUpCommentsList.at(loadindex);
+                                }
+
+                                if (!legacyTighteningOrigOrMapExempt && !preservedLegacyTighteningKeyUp
+                                    && !QKeyMapper::isJoy2vJoyRowActivatable(loadedData)) {
+                                    qWarning().nospace() << "[loadKeyMapSetting] Isolated incompatible Joy2vJoy row (tab="
+                                                         << index << ", row=" << loadindex
+                                                         << ", OriKey=" << loadedData.Original_Key
+                                                         << ", MapKeys=" << loadedData.Mapping_Keys
+                                                         << ", KeyUp=" << loadedData.MappingKeys_KeyUp << ")";
                                 }
                             }
                             else{
@@ -31579,7 +32849,27 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
                 d.FloatingButton_Y_Offset = m.value(KEYMAPDATA_FLOATINGBUTTON_Y_OFFSET).toInt();
                 d.FloatingButton_DragToMove = m.value(KEYMAPDATA_FLOATINGBUTTON_DRAGTOMOVE).toBool();
                 d.FloatingButton_SyncGroupId = m.value(KEYMAPDATA_FLOATINGBUTTON_SYNCGROUPID, FLOATINGBUTTON_SYNCGROUPID_DEFAULT).toInt();
+                if (d.Original_Key.isEmpty() || d.Mapping_Keys.isEmpty()) {
+                    qWarning().nospace() << "[loadKeyMapSetting] Skipped empty Common mapping row (OriKey="
+                                         << d.Original_Key << ", MapKeys=" << d.Mapping_Keys << ")";
+                    continue;
+                }
                 refreshMappingDerivedKeys(d);
+                if (!QKeyMapper::isJoy2vJoyRowActivatable(d)) {
+                    qWarning().nospace() << "[loadKeyMapSetting] Isolated incompatible Common Joy2vJoy row (row="
+                                         << m_CommonMappingData.size()
+                                         << ", OriKey=" << d.Original_Key
+                                         << ", MapKeys=" << d.Mapping_Keys
+                                         << ", KeyUp=" << d.MappingKeys_KeyUp << ")";
+                }
+                else if (QKeyMapper_Worker::parseJoy2vJoyOriginalKey(d.Original_Key)
+                         && !QKeyMapper::validateCompleteMappingRowKeys(
+                                d.Original_Key, d.Mapping_Keys, d.MappingKeys_KeyUp, INITIAL_ROW_INDEX, false).isValid) {
+                    qWarning().nospace() << "[loadKeyMapSetting] Preserved legacy Common Joy2vJoy KeyUp (row="
+                                         << m_CommonMappingData.size()
+                                         << ", OriKey=" << d.Original_Key
+                                         << ", KeyUp=" << d.MappingKeys_KeyUp << ")";
+                }
                 m_CommonMappingData.append(d);
             }
         }
@@ -31788,7 +33078,7 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
             }
         }
 
-        const CommonPriorityRepairSummary repairSummary = reconcileCommonPriorityConflicts();
+        const CommonPriorityRepairSummary repairSummary = reconcileCommonPriorityConflicts(true);
         if (repairSummary.hasChanges()) {
             if (loadSetting_flag) {
                 queuePendingCommonPriorityRepairSummary(repairSummary);
@@ -39565,12 +40855,7 @@ void QKeyMapper::updateKeyMappingDataTableItem(KeyMappingDataTableWidget *mappin
         disable_lock = true;
     }
 
-    if (keymapdata.Original_Key == JOY_LS2VJOYLS_STR
-        || keymapdata.Original_Key == JOY_RS2VJOYRS_STR
-        || keymapdata.Original_Key == JOY_LS2VJOYRS_STR
-        || keymapdata.Original_Key == JOY_RS2VJOYLS_STR
-        || keymapdata.Original_Key == JOY_LT2VJOYLT_STR
-        || keymapdata.Original_Key == JOY_RT2VJOYRT_STR) {
+    if (QKeyMapper_Worker::isJoy2vJoyBaseKey(normalizedOriginalKey)) {
         disable_burst = true;
         disable_lock = true;
     }
@@ -44083,6 +45368,11 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             return;
         }
         const auto decoded = decodeMappingTableRows(backup.values);
+        if (decoded.hasBlockedAutomationCapabilityRow) {
+            reject(QStringLiteral("unsupported_capability"),
+                QStringLiteral("Table backups containing SendOnMapping* or Run(...) actions (direct or transitive) cannot be imported via MCP; use the GUI."));
+            return;
+        }
         if (decoded.rows.isEmpty()) {
             reject(QStringLiteral("no_valid_mapping_rows"), QStringLiteral("None of the backup rows has a valid original and mapping key."));
             return;
@@ -44373,7 +45663,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                     reject(QStringLiteral("invalid_mapping"), QStringLiteral("Macro content must not be empty."));
                     return;
                 }
-                const auto validated = QKeyMapper::validateMappingKeyString(checkedContent);
+                const auto validated = QKeyMapper::validateMacroContentString(checkedContent);
                 if (!validated.isValid) {
                     reject(QStringLiteral("invalid_mapping"), validated.errorMessage);
                     return;
@@ -44451,7 +45741,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 reject(QStringLiteral("invalid_mapping"), QStringLiteral("Macro content must not be empty."));
                 return;
             }
-            const auto validatedContent = QKeyMapper::validateMappingKeyString(checkedContent);
+            const auto validatedContent = QKeyMapper::validateMacroContentString(checkedContent);
             if (!validatedContent.isValid) {
                 reject(QStringLiteral("invalid_mapping"), validatedContent.errorMessage);
                 return;
@@ -45300,7 +46590,8 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
         const bool batchTrigger = triggerUpdate && !update.batchRows.isEmpty();
         const bool duplicatingRow = updating && !update.copyPosition.isEmpty();
         const bool mappingCodeUpdate = updating && update.mappingCode.has_value();
-        if ((validation.confirmConflicts && !update.originalKey.has_value() && !changingCommonFeature && !duplicatingRow
+        if ((validation.confirmConflicts && !update.originalKey.has_value() && !update.mappingKey.has_value() && !update.keyUpMappingKey.has_value()
+                && !changingCommonFeature && !duplicatingRow
                 && !(update.disabled.has_value() && !*update.disabled) && !mappingCodeUpdate)
             || (validation.confirmScope && !batchTrigger && !restoringProcessPath) || validation.confirmOverwrite || (validation.confirmDelete && !removingTabData)) {
             reject(QStringLiteral("invalid_arguments"), QStringLiteral("Other operation confirmations cannot authorize a settings update."));
@@ -46745,8 +48036,15 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 }
                 copiedRows.append(srcRow);
             }
-            const auto summary = prepareMappingDataForInsertion(tab, copiedRows, &duplicateRows, &conflictRows);
-            if (summary.Cancelled || duplicateRows.size() != copiedRows.size()) {
+            QList<MAP_KEYDATA> validatedCopiedRows;
+            QList<int> rejectedCopyIndexes;
+            QString rejectedCopyError;
+            if (!validateCopiedMappingBatchForNewWrite(copiedRows, validatedCopiedRows, rejectedCopyIndexes, rejectedCopyError)) {
+                reject(QStringLiteral("invalid_mapping"), rejectedCopyError);
+                return;
+            }
+            const auto summary = prepareMappingDataForInsertion(tab, validatedCopiedRows, &duplicateRows, &conflictRows);
+            if (summary.Cancelled || duplicateRows.size() != validatedCopiedRows.size()) {
                 reject(QStringLiteral("invalid_mapping"), QStringLiteral("The selected rows could not be prepared for insertion."));
                 return;
             }
@@ -46935,6 +48233,13 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                     }
                 }
             }
+            if (applyResult.rawMappingKeysExplicitlyEmptyOrBlank || applyResult.rawKeyUpExplicitlyEmptyOrBlank) {
+                reject(QStringLiteral("invalid_mapping"), QStringLiteral("Mapping_Keys and MappingKeys_KeyUp cannot be empty."));
+                return;
+            }
+            const bool origProvided = !applyResult.missingKeys.contains(QString::fromLatin1(KEYMAPDATA_ORIGINALKEYS));
+            const bool mapProvided = !applyResult.missingKeys.contains(QString::fromLatin1(KEYMAPDATA_MAPPINGKEYS));
+            const bool keyUpProvided = !applyResult.missingKeys.contains(QString::fromLatin1(KEYMAPDATA_MAPPINGKEYS_KEYUP));
             const bool origChanged = (after.Original_Key != before.Original_Key);
             const bool mapChanged = (after.Mapping_Keys != before.Mapping_Keys);
             const bool keyUpChanged = (after.MappingKeys_KeyUp != before.MappingKeys_KeyUp);
@@ -46949,13 +48254,13 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
             }
             AutomationKeySyntaxAnalysis afterMapAnalysis;
             AutomationKeySyntaxAnalysis afterUpAnalysis;
-            if (origChanged || mapChanged || keyUpChanged) {
+            if (origProvided || mapProvided || keyUpProvided || origChanged || mapChanged || keyUpChanged) {
                 if (isAutomationSendOnOriginalKey(after.Original_Key)) {
                     reject(QStringLiteral("unsupported_capability"),
                         QStringLiteral("SendOnMappingStart, SendOnMappingStop, and SendOnSwitchTab rows cannot be configured via MCP; use the GUI."));
                     return;
                 }
-                if (mapChanged) {
+                if (mapProvided || mapChanged) {
                     const QString normalizedMap = getTrimmedMappingKeyString(after.Mapping_Keys.join(SEPARATOR_NEXTARROW));
                     if (normalizedMap.isEmpty()) {
                         reject(QStringLiteral("invalid_mapping"), QStringLiteral("Mapping_Keys cannot be empty."));
@@ -46963,7 +48268,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                     }
                     updateMappingKeyValues(after, normalizedMap, false);
                 }
-                if (keyUpChanged) {
+                if (keyUpProvided || keyUpChanged) {
                     const QString normalizedUp = getTrimmedMappingKeyString(after.MappingKeys_KeyUp.join(SEPARATOR_NEXTARROW));
                     if (normalizedUp.isEmpty()) {
                         reject(QStringLiteral("invalid_mapping"), QStringLiteral("MappingKeys_KeyUp cannot be empty."));
@@ -46971,15 +48276,11 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                     }
                     updateMappingKeyValues(after, normalizedUp, true);
                 }
-                const auto originalValidation = validateOriginalKeyString(after.Original_Key, update.sourceRow,
-                    after.Mapping_Keys.join(SEPARATOR_NEXTARROW));
-                const auto mappingValidation = validateMappingKeyString(after.Mapping_Keys.join(SEPARATOR_NEXTARROW),
-                    after.Mapping_Keys, update.sourceRow, after.Original_Key);
-                const auto upValidation = validateMappingKeyString(after.MappingKeys_KeyUp.join(SEPARATOR_NEXTARROW),
-                    after.MappingKeys_KeyUp, update.sourceRow, after.Original_Key);
-                if (!originalValidation.isValid || !mappingValidation.isValid || !upValidation.isValid) {
-                    reject(QStringLiteral("invalid_mapping"), !originalValidation.isValid ? originalValidation.errorMessage
-                        : !mappingValidation.isValid ? mappingValidation.errorMessage : upValidation.errorMessage);
+                syncMappingRowPureKeys(after);
+                const auto rowValidation = validateCompleteMappingRowKeys(
+                    after.Original_Key, after.Mapping_Keys, after.MappingKeys_KeyUp, INITIAL_ROW_INDEX, false);
+                if (!rowValidation.isValid) {
+                    reject(QStringLiteral("invalid_mapping"), rowValidation.errorMessage);
                     return;
                 }
                 afterMapAnalysis = analyzeAutomationMappingSequence(after.Mapping_Keys, s_MappingMacroList, s_UniversalMappingMacroList);
@@ -47173,8 +48474,10 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 reject(QStringLiteral("invalid_mapping"), QStringLiteral("CheckCombKeyOrder requires an original key combination."));
                 return;
             }
-            if (!before.Disabled && origChanged) {
-                const auto analysis = analyzeOriginalKeyConflict(tab, update.sourceRow, after.Original_Key, after.Disabled);
+            if (shouldRecomputeExclusiveGroupConflict(before, after)) {
+                auto candidateRows = *KeyMappingDataList;
+                candidateRows[update.sourceRow] = after;
+                const auto analysis = analyzeOriginalKeyConflict(tab, update.sourceRow, after.Original_Key, after.Disabled, &candidateRows);
                 if (!analysis.sourceAvailable) {
                     reject(QStringLiteral("context_busy"), QStringLiteral("The source row is no longer available."));
                     return;
@@ -47253,8 +48556,12 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                         QStringLiteral("Existing Run(...) or SendOnMapping* rows cannot have their trigger modified via MCP; use the GUI."));
                     return;
                 }
+                const auto original = parseOriginalKeyTriggerInfo(before.Original_Key);
+                const bool clearingExistingTimedSuffix = original.isValid
+                    && originalKeyTriggerTypeUsesDuration(original.triggerType)
+                    && triggerType == OriginalKeyTriggerType::Normal;
                 QString supportError;
-                if (!batchTrigger && !originalKeySupportsTimedTrigger(before, row, &supportError)) {
+                if (!batchTrigger && !clearingExistingTimedSuffix && !originalKeySupportsTimedTrigger(before, row, &supportError)) {
                     reject(QStringLiteral("unsupported_capability"), supportError);
                     return;
                 }
@@ -47263,16 +48570,25 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                     reject(QStringLiteral("invalid_mapping"), validation.errorMessage);
                     return;
                 }
-                const auto original = parseOriginalKeyTriggerInfo(before.Original_Key);
                 candidates[row].Original_Key = buildOriginalKeyTriggerString(original.baseKey, triggerType, triggerTime);
+                syncMappingRowPureKeys(candidates[row]);
+                if (rowTouchesJoy2vJoyChannel(candidates[row].Original_Key, candidates[row].Mapping_Keys, candidates[row].MappingKeys_KeyUp)) {
+                    const auto rowVal = validateCompleteMappingRowKeys(
+                        candidates[row].Original_Key, candidates[row].Mapping_Keys, candidates[row].MappingKeys_KeyUp, INITIAL_ROW_INDEX, false);
+                    if (!rowVal.isValid) {
+                        reject(QStringLiteral("invalid_mapping"), rowVal.errorMessage);
+                        return;
+                    }
+                    normalizeJoy2vJoyIneligibleRowAttributes(candidates[row]);
+                }
             }
             const auto refs = target.value(QStringLiteral("source_refs")).toArray();
             for (int i = 0; i < selectedRows.size(); ++i) {
                 const int row = selectedRows.at(i);
                 const auto &before = currentRows.at(row);
                 const auto &after = candidates.at(row);
-                if (normalizeOriginalKeyForExclusiveGroup(after.Original_Key) != normalizeOriginalKeyForExclusiveGroup(before.Original_Key)) {
-                    const auto analysis = analyzeOriginalKeyConflict(tab, row, after.Original_Key, before.Disabled, &candidates);
+                if (shouldRecomputeExclusiveGroupConflict(before, after)) {
+                    const auto analysis = analyzeOriginalKeyConflict(tab, row, after.Original_Key, after.Disabled, &candidates);
                     if (!analysis.sourceAvailable) {
                         reject(QStringLiteral("context_busy"), QStringLiteral("The source row is no longer available."));
                         return;
@@ -47283,7 +48599,7 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                         return;
                     }
                 }
-                modified |= after.Original_Key != before.Original_Key;
+                modified |= !(after == before);
                 QJsonObject rowChange{{QStringLiteral("kind"), QStringLiteral("update_original_trigger")},
                     {QStringLiteral("before"), automationSourceRow(before)}, {QStringLiteral("after"), automationSourceRow(after)}};
                 if (batchTrigger) rowChange.insert(QStringLiteral("source_ref"), refs.at(i));
@@ -47460,15 +48776,11 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                         }
                     }
                 }
-                const auto originalValidation = validateOriginalKeyString(after.Original_Key, update.sourceRow,
-                    after.Mapping_Keys.join(SEPARATOR_NEXTARROW));
-                const auto mappingValidation = validateMappingKeyString(after.Mapping_Keys.join(SEPARATOR_NEXTARROW),
-                    after.Mapping_Keys, update.sourceRow, after.Original_Key);
-                const auto upValidation = validateMappingKeyString(after.MappingKeys_KeyUp.join(SEPARATOR_NEXTARROW),
-                    after.MappingKeys_KeyUp, update.sourceRow, after.Original_Key);
-                if (!originalValidation.isValid || !mappingValidation.isValid || !upValidation.isValid) {
-                    reject(QStringLiteral("invalid_mapping"), !originalValidation.isValid ? originalValidation.errorMessage
-                        : !mappingValidation.isValid ? mappingValidation.errorMessage : upValidation.errorMessage);
+                syncMappingRowPureKeys(after);
+                const auto rowValidation = validateCompleteMappingRowKeys(
+                    after.Original_Key, after.Mapping_Keys, after.MappingKeys_KeyUp, INITIAL_ROW_INDEX, false);
+                if (!rowValidation.isValid) {
+                    reject(QStringLiteral("invalid_mapping"), rowValidation.errorMessage);
                     return;
                 }
                 afterMapAnalysis = analyzeAutomationMappingSequence(after.Mapping_Keys, s_MappingMacroList, s_UniversalMappingMacroList);
@@ -47502,8 +48814,10 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                     reject(QStringLiteral("invalid_mapping"), QStringLiteral("The updated keys do not support Lock mode; disable Lock first."));
                     return;
                 }
-                if (after.Original_Key != before.Original_Key) {
-                    const auto analysis = analyzeOriginalKeyConflict(tab, update.sourceRow, after.Original_Key, after.Disabled);
+                if (shouldRecomputeExclusiveGroupConflict(before, after)) {
+                    auto candidateRows = *KeyMappingDataList;
+                    candidateRows[update.sourceRow] = after;
+                    const auto analysis = analyzeOriginalKeyConflict(tab, update.sourceRow, after.Original_Key, after.Disabled, &candidateRows);
                     if (!analysis.sourceAvailable) {
                         reject(QStringLiteral("context_busy"), QStringLiteral("The source row is no longer available."));
                         return;
@@ -51369,7 +52683,7 @@ void QKeyMapper::showFloatingButtonStartForSource(const ActiveKeyMappingRowSourc
     }
 
     const MAP_KEYDATA &keymapdata = sourceDataList->at(sourceInfo.SourceRow);
-    if (keymapdata.Disabled || !keymapdata.FloatingButton_Enable) {
+    if (!isRowExclusiveGroupEligible(keymapdata) || !keymapdata.FloatingButton_Enable) {
         showFloatingButtonStopForSource(sourceInfo, displayRowindex, floatingbutton_keystr);
         return;
     }

@@ -44,7 +44,9 @@ QList<MAP_KEYDATA> expandedRows(const QList<MAP_KEYDATA> &source) {
     for (auto &row:rows) {
         if (row.Disabled) continue;
         row.Pure_MappingKeys=expandedPureKeys(row.Mapping_Keys);
-        row.Pure_MappingKeys_KeyUp=expandedPureKeys(row.MappingKeys_KeyUp);
+        row.Pure_MappingKeys_KeyUp=QKeyMapper_Worker::parseJoy2vJoyOriginalKey(row.Original_Key)
+            ? row.Pure_MappingKeys
+            : expandedPureKeys(row.MappingKeys_KeyUp);
     }
     return rows;
 }
@@ -76,6 +78,8 @@ Q_GLOBAL_STATIC(Mouse2vJoyRuntimeState, s_Mouse2vJoyRuntimeState)
 
 #ifdef VIGEM_CLIENT_SUPPORT
 QList<ViGEm_ReportData> *s_Mouse2vJoyOfflineTestReports = Q_NULLPTR;
+QList<int> *s_ViGEmOfflineSubmitCounts = Q_NULLPTR;
+const QList<bool> *s_ViGEmOfflineTargetAvailable = Q_NULLPTR;
 
 inline QList<ViGEm_ReportData> &activeViGEmReportList()
 {
@@ -270,7 +274,8 @@ QStringList collectExpandedPureKeysList(const QStringList &keys, int depth = 0)
 QStringList collectExpandedPureKeysForRow(const MAP_KEYDATA &row)
 {
     QStringList result = collectExpandedPureKeysList(row.Mapping_Keys);
-    if (!row.MappingKeys_KeyUp.isEmpty()) {
+    if (!row.MappingKeys_KeyUp.isEmpty()
+        && !QKeyMapper_Worker::parseJoy2vJoyOriginalKey(row.Original_Key)) {
         result.append(collectExpandedPureKeysList(row.MappingKeys_KeyUp));
         result.removeDuplicates();
     }
@@ -4149,10 +4154,232 @@ bool QKeyMapper_Worker::rowContainsKey2MouseDirection(const MAP_KEYDATA &row)
 
 bool QKeyMapper_Worker::rowSupportsMouseMoveSpeedOverride(const MAP_KEYDATA &row)
 {
-    if (isMouse2vJoyOriginalKey(row.Original_Key)) {
+    if (isMouse2vJoyOriginalKey(row.Original_Key)
+        || parseJoy2vJoyOriginalKey(row.Original_Key)) {
         return false;
     }
     return isJoy2MouseOriginalKey(row.Original_Key) || rowContainsKey2MouseDirection(row);
+}
+
+const QStringList &QKeyMapper_Worker::joy2vJoyBaseKeys()
+{
+    static const QStringList s_baseKeys = {
+        QStringLiteral("Joy-LS_2vJoyLS"),
+        QStringLiteral("Joy-RS_2vJoyRS"),
+        QStringLiteral("Joy-LS_2vJoyRS"),
+        QStringLiteral("Joy-RS_2vJoyLS"),
+        QStringLiteral("Joy-Key11(LT)_2vJoyLT"),
+        QStringLiteral("Joy-Key12(RT)_2vJoyRT")
+    };
+    return s_baseKeys;
+}
+
+bool QKeyMapper_Worker::isJoy2vJoyBaseKey(const QString &key)
+{
+    return joy2vJoyBaseKeys().contains(key);
+}
+
+bool QKeyMapper_Worker::parseJoy2vJoyOriginalKey(const QString &originalKey, QString *outBaseKey, int *outPlayerIndex)
+{
+    static const QRegularExpression s_joy2vjoyOriRegex(
+        QStringLiteral(R"(\A(Joy-(?:LS_2vJoy(?:LS|RS)|RS_2vJoy(?:LS|RS)|Key11\(LT\)_2vJoyLT|Key12\(RT\)_2vJoyRT))(?:@([0-9]))?\z)"));
+    const QRegularExpressionMatch match = s_joy2vjoyOriRegex.match(originalKey);
+    if (!match.hasMatch()) {
+        return false;
+    }
+    if (outBaseKey != Q_NULLPTR) {
+        *outBaseKey = match.captured(1);
+    }
+    if (outPlayerIndex != Q_NULLPTR) {
+        const QString idxText = match.captured(2);
+        *outPlayerIndex = idxText.isEmpty() ? INITIAL_PLAYER_INDEX : idxText.toInt();
+    }
+    return true;
+}
+
+QKeyMapper_Worker::SpecialVJoyMultiTargetParseResult QKeyMapper_Worker::parseSpecialVJoyMultiTargetSegment(
+    const QString &mappingSegment,
+    const QStringList &allowedBaseKeys)
+{
+    SpecialVJoyMultiTargetParseResult result;
+    if (mappingSegment.isEmpty() || allowedBaseKeys.isEmpty()) {
+        return result;
+    }
+
+    const QStringList tokens = splitMappingKeyString(mappingSegment, SPLIT_WITH_PLUS, false);
+    if (tokens.isEmpty()) {
+        return result;
+    }
+
+    auto buildPatternRegexes = [](const QStringList &bases, QRegularExpression &strictOut, QRegularExpression &suspectedOut) {
+        QStringList escapedBases;
+        escapedBases.reserve(bases.size());
+        for (const QString &base : bases) {
+            if (!base.isEmpty()) {
+                escapedBases.append(QRegularExpression::escape(base));
+            }
+        }
+        if (escapedBases.isEmpty()) {
+            return false;
+        }
+        const QString alternation = escapedBases.join(QLatin1Char('|'));
+        strictOut = QRegularExpression(QStringLiteral(R"(\A(%1)(?:@([0-3]))?\z)").arg(alternation));
+        suspectedOut = QRegularExpression(
+            QStringLiteral(R"(\A[↓↑↕⇧⇳⇵！]*(%1)(?:\z|[@⏱\[\s][\s\S]*))").arg(alternation));
+        return true;
+    };
+
+    const QRegularExpression *strictRegexPtr = Q_NULLPTR;
+    const QRegularExpression *suspectedRegexPtr = Q_NULLPTR;
+    QRegularExpression customStrictRegex;
+    QRegularExpression customSuspectedRegex;
+
+    if (allowedBaseKeys == joy2vJoyBaseKeys()) {
+        static const QRegularExpression s_joyStrictRegex(
+            QStringLiteral(R"(\A(Joy-LS_2vJoyLS|Joy-RS_2vJoyRS|Joy-LS_2vJoyRS|Joy-RS_2vJoyLS|Joy-Key11\(LT\)_2vJoyLT|Joy-Key12\(RT\)_2vJoyRT)(?:@([0-3]))?\z)"));
+        static const QRegularExpression s_joySuspectedRegex(
+            QStringLiteral(R"(\A[↓↑↕⇧⇳⇵！]*(Joy-LS_2vJoyLS|Joy-RS_2vJoyRS|Joy-LS_2vJoyRS|Joy-RS_2vJoyLS|Joy-Key11\(LT\)_2vJoyLT|Joy-Key12\(RT\)_2vJoyRT)(?:\z|[@⏱\[\s][\s\S]*))"));
+        strictRegexPtr = &s_joyStrictRegex;
+        suspectedRegexPtr = &s_joySuspectedRegex;
+    }
+    else {
+        if (!buildPatternRegexes(allowedBaseKeys, customStrictRegex, customSuspectedRegex)) {
+            return result;
+        }
+        strictRegexPtr = &customStrictRegex;
+        suspectedRegexPtr = &customSuspectedRegex;
+    }
+
+    struct ParsedTokenInfo {
+        enum Kind : quint8 { Empty = 0, Strict, SuspectedInvalid, Other };
+        Kind kind = Other;
+        QString rawToken;
+        QString baseKey;
+        int targetIndex = 0;
+    };
+
+    QList<ParsedTokenInfo> parsedTokens;
+    parsedTokens.reserve(tokens.size());
+    bool hasSpecialOrSuspected = false;
+    bool hasEmptyToken = false;
+    QString firstBaseKey;
+    QString firstStrictToken;
+    QString firstSuspectedToken;
+    QString firstSuspectedBase;
+
+    for (const QString &token : tokens) {
+        ParsedTokenInfo info;
+        info.rawToken = token;
+        if (token.isEmpty()) {
+            info.kind = ParsedTokenInfo::Empty;
+            hasEmptyToken = true;
+        }
+        else {
+            const QRegularExpressionMatch strictMatch = strictRegexPtr->match(token);
+            if (strictMatch.hasMatch()) {
+                info.kind = ParsedTokenInfo::Strict;
+                info.baseKey = strictMatch.captured(1);
+                const QString idxText = strictMatch.captured(2);
+                info.targetIndex = idxText.isEmpty() ? 0 : idxText.toInt();
+                hasSpecialOrSuspected = true;
+                if (firstBaseKey.isEmpty()) {
+                    firstBaseKey = info.baseKey;
+                }
+                if (firstStrictToken.isEmpty()) {
+                    firstStrictToken = token;
+                }
+            }
+            else {
+                const QRegularExpressionMatch suspectedMatch = suspectedRegexPtr->match(token);
+                if (suspectedMatch.hasMatch()) {
+                    info.kind = ParsedTokenInfo::SuspectedInvalid;
+                    info.baseKey = suspectedMatch.captured(1);
+                    hasSpecialOrSuspected = true;
+                    if (firstSuspectedToken.isEmpty()) {
+                        firstSuspectedToken = token;
+                        firstSuspectedBase = info.baseKey;
+                    }
+                    if (firstBaseKey.isEmpty()) {
+                        firstBaseKey = info.baseKey;
+                    }
+                }
+            }
+        }
+        parsedTokens.append(info);
+    }
+
+    if (!hasSpecialOrSuspected) {
+        return result;
+    }
+
+    // Priority 1: Empty '+' token (e.g. "+J@0", "J@0+", "J@0++J@1")
+    if (hasEmptyToken) {
+        result.status = SpecialVJoyParseStatus::EmptyToken;
+        result.baseKey = firstBaseKey;
+        result.invalidToken = mappingSegment;
+        result.targetMask = 0;
+        return result;
+    }
+
+    // Priority 2: Malformed / prefixed / timed / out-of-range special token
+    if (!firstSuspectedToken.isEmpty()) {
+        result.status = SpecialVJoyParseStatus::InvalidToken;
+        result.baseKey = firstSuspectedBase;
+        result.invalidToken = firstSuspectedToken;
+        result.targetMask = 0;
+        return result;
+    }
+
+    // Priority 3: Mixed with ordinary key/action or different allowed base key
+    for (const ParsedTokenInfo &info : std::as_const(parsedTokens)) {
+        if (info.kind == ParsedTokenInfo::Other) {
+            result.status = SpecialVJoyParseStatus::MixedTokens;
+            result.baseKey = firstBaseKey;
+            result.invalidToken = firstStrictToken;
+            result.targetMask = 0;
+            return result;
+        }
+        if (info.kind == ParsedTokenInfo::Strict && info.baseKey != firstBaseKey) {
+            result.status = SpecialVJoyParseStatus::MixedTokens;
+            result.baseKey = firstBaseKey;
+            result.invalidToken = info.rawToken;
+            result.targetMask = 0;
+            return result;
+        }
+    }
+
+    // Priority 4: Duplicate target index (including J+J@0, J@0+J, J+J)
+    quint8 accMask = 0;
+    for (const ParsedTokenInfo &info : std::as_const(parsedTokens)) {
+        if (info.targetIndex < 0 || info.targetIndex >= VIRTUAL_GAMEPAD_NUMBER_MAX) {
+            result.status = SpecialVJoyParseStatus::InvalidToken;
+            result.baseKey = firstBaseKey;
+            result.invalidToken = info.rawToken;
+            result.targetMask = 0;
+            return result;
+        }
+        const quint8 bit = static_cast<quint8>(1u << info.targetIndex);
+        if ((accMask & bit) != 0) {
+            result.status = SpecialVJoyParseStatus::DuplicateTarget;
+            result.baseKey = firstBaseKey;
+            result.duplicateIndex = info.targetIndex;
+            result.invalidToken = info.rawToken;
+            result.targetMask = 0;
+            return result;
+        }
+        accMask |= bit;
+    }
+
+    // Priority 5: Valid
+    result.status = SpecialVJoyParseStatus::Valid;
+    result.baseKey = firstBaseKey;
+    result.targetMask = accMask;
+    return result;
+}
+
+QKeyMapper_Worker::Joy2vJoyMappingParseResult QKeyMapper_Worker::parseJoy2vJoyMappingSegment(const QString &mappingSegment)
+{
+    return parseSpecialVJoyMultiTargetSegment(mappingSegment, joy2vJoyBaseKeys());
 }
 
 bool QKeyMapper_Worker::parseMouse2vJoyOriginalKey(const QString &originalKey, bool *isLeft, int *mouseIndex)
@@ -10487,6 +10714,11 @@ void QKeyMapper_Worker::ViGEmClient_PressButton(const QString &joystickButton, i
 
     {
     QMutexLocker locker(&s_ViGEmClient_Mutex);
+    if (joystickButton.isEmpty() && (autoAdjust == AUTO_ADJUST_LT || autoAdjust == AUTO_ADJUST_RT)) {
+        const Joystick_AxisState axisState = s_JoyAxisStateMap.value(player_index);
+        updateJoy2vJoyTriggerLocked(autoAdjust, gamepad_index, axisState, event_type);
+        return;
+    }
     int gamepad_count = s_ViGEmTargetList.size();
     int gamepad_report_count = s_ViGEmTarget_ReportList.size();
 
@@ -11619,7 +11851,218 @@ bool QKeyMapper_Worker::computeMouse2vJoyReportUpdate(
 
 void QKeyMapper_Worker::setMouse2vJoyOfflineTestReports(QList<ViGEm_ReportData> *reports)
 {
+    setViGEmOfflineTestReports(reports, Q_NULLPTR, Q_NULLPTR);
+}
+
+void QKeyMapper_Worker::setViGEmOfflineTestReports(
+    QList<ViGEm_ReportData> *reports,
+    QList<int> *submitCounts,
+    const QList<bool> *targetAvailable)
+{
+    QMutexLocker locker(&s_ViGEmClient_Mutex);
     s_Mouse2vJoyOfflineTestReports = reports;
+    s_ViGEmOfflineSubmitCounts = submitCounts;
+    s_ViGEmOfflineTargetAvailable = targetAvailable;
+}
+
+bool QKeyMapper_Worker::applyJoy2vJoyStickAxisToReport(
+    const Joy2vJoyState &joy2vjoystate,
+    int sticktype,
+    int gamepad_index,
+    const Joystick_AxisState &axisState,
+    ViGEm_ReportData &reportData)
+{
+    if (gamepad_index < 0 || gamepad_index >= VIRTUAL_GAMEPAD_NUMBER_MAX) {
+        return false;
+    }
+    const quint8 targetBit = static_cast<quint8>(1u << gamepad_index);
+    auto toThumbShort = [](qreal axisValue, bool invert) -> short {
+        int val = static_cast<int>(32767.0 * axisValue);
+        if (invert) {
+            val = -val;
+        }
+        return static_cast<short>(qBound(-32767, val, 32767));
+    };
+
+    XUSB_REPORT &report = reportData.xusb_report;
+    bool updated = false;
+    if (sticktype == JOY2VJOY_LEFTSTICK_X) {
+        const short leftX = toThumbShort(axisState.left_x, false);
+        if ((joy2vjoystate.ls2ls_target_mask & targetBit) != 0) {
+            report.sThumbLX = leftX;
+            updated = true;
+        }
+        if ((joy2vjoystate.ls2rs_target_mask & targetBit) != 0) {
+            report.sThumbRX = leftX;
+            updated = true;
+        }
+    }
+    else if (sticktype == JOY2VJOY_LEFTSTICK_Y) {
+        const short leftY = toThumbShort(axisState.left_y, true);
+        if ((joy2vjoystate.ls2ls_target_mask & targetBit) != 0) {
+            report.sThumbLY = leftY;
+            updated = true;
+        }
+        if ((joy2vjoystate.ls2rs_target_mask & targetBit) != 0) {
+            report.sThumbRY = leftY;
+            updated = true;
+        }
+    }
+    else if (sticktype == JOY2VJOY_RIGHTSTICK_X) {
+        const short rightX = toThumbShort(axisState.right_x, false);
+        if ((joy2vjoystate.rs2ls_target_mask & targetBit) != 0) {
+            report.sThumbLX = rightX;
+            updated = true;
+        }
+        if ((joy2vjoystate.rs2rs_target_mask & targetBit) != 0) {
+            report.sThumbRX = rightX;
+            updated = true;
+        }
+    }
+    else if (sticktype == JOY2VJOY_RIGHTSTICK_Y) {
+        const short rightY = toThumbShort(axisState.right_y, true);
+        if ((joy2vjoystate.rs2ls_target_mask & targetBit) != 0) {
+            report.sThumbLY = rightY;
+            updated = true;
+        }
+        if ((joy2vjoystate.rs2rs_target_mask & targetBit) != 0) {
+            report.sThumbRY = rightY;
+            updated = true;
+        }
+    }
+    return updated;
+}
+
+bool QKeyMapper_Worker::applyJoy2vJoyTriggerAxisToReport(
+    int autoAdjust,
+    const Joystick_AxisState &axisState,
+    QkmGamepadEventType event_type,
+    ViGEm_ReportData &reportData)
+{
+    if (autoAdjust == AUTO_ADJUST_LT) {
+        BYTE leftTrigger = 0;
+        if (event_type == GameControllerEvent) {
+            const qreal clamped = qBound<qreal>(0.0, axisState.left_trigger, 1.0);
+            leftTrigger = static_cast<BYTE>(clamped * 255.0 + 0.5);
+        }
+        else {
+            const qreal clamped = qBound<qreal>(-1.0, axisState.left_trigger, 1.0);
+            leftTrigger = static_cast<BYTE>((clamped + 1.0) * 127.5 + 0.5);
+        }
+        reportData.xusb_report.bLeftTrigger = clampTriggerValue(reportData, true, leftTrigger);
+        return true;
+    }
+    if (autoAdjust == AUTO_ADJUST_RT) {
+        BYTE rightTrigger = 0;
+        if (event_type == GameControllerEvent) {
+            const qreal clamped = qBound<qreal>(0.0, axisState.right_trigger, 1.0);
+            rightTrigger = static_cast<BYTE>(clamped * 255.0 + 0.5);
+        }
+        else {
+            const qreal clamped = qBound<qreal>(-1.0, axisState.right_trigger, 1.0);
+            rightTrigger = static_cast<BYTE>((clamped + 1.0) * 127.5 + 0.5);
+        }
+        reportData.xusb_report.bRightTrigger = clampTriggerValue(reportData, false, rightTrigger);
+        return true;
+    }
+    return false;
+}
+
+void QKeyMapper_Worker::updateJoy2vJoyTriggerLocked(
+    int autoAdjust,
+    int gamepad_index,
+    const Joystick_AxisState &axisState,
+    QkmGamepadEventType event_type)
+{
+    if (autoAdjust != AUTO_ADJUST_LT && autoAdjust != AUTO_ADJUST_RT) {
+        return;
+    }
+
+    // Offline test fixture shortcut: strictly independent bounds and zero real-ViGEm fallback.
+    if (s_Mouse2vJoyOfflineTestReports != Q_NULLPTR) {
+        if (gamepad_index < 0
+            || gamepad_index >= VIRTUAL_GAMEPAD_NUMBER_MAX
+            || gamepad_index >= s_Mouse2vJoyOfflineTestReports->size()) {
+            return;
+        }
+        if (s_ViGEmOfflineTargetAvailable != Q_NULLPTR
+            && (gamepad_index >= s_ViGEmOfflineTargetAvailable->size()
+                || !s_ViGEmOfflineTargetAvailable->at(gamepad_index))) {
+            return;
+        }
+        if (applyJoy2vJoyTriggerAxisToReport(autoAdjust, axisState, event_type, (*s_Mouse2vJoyOfflineTestReports)[gamepad_index])
+            && s_ViGEmOfflineSubmitCounts != Q_NULLPTR
+            && gamepad_index < s_ViGEmOfflineSubmitCounts->size()) {
+            ++(*s_ViGEmOfflineSubmitCounts)[gamepad_index];
+        }
+        return;
+    }
+
+    const int gamepad_count = s_ViGEmTargetList.size();
+    const int gamepad_report_count = s_ViGEmTarget_ReportList.size();
+    if (gamepad_index < 0 || gamepad_index >= gamepad_count || gamepad_index >= gamepad_report_count) {
+#ifdef DEBUG_LOGOUT_ON
+        qWarning() << "[ViGEmClient_UpdateJoy2vJoyTrigger]" << "VirtualGamepad Index Error! ->" << gamepad_index;
+#endif
+        return;
+    }
+
+    if (s_ViGEmClient == Q_NULLPTR || s_ViGEmClient_ConnectState != VIGEMCLIENT_CONNECT_SUCCESS) {
+        return;
+    }
+
+    PVIGEM_TARGET ViGEmTarget = s_ViGEmTargetList.at(gamepad_index);
+    if (ViGEmTarget == Q_NULLPTR || vigem_target_is_attached(ViGEmTarget) != TRUE) {
+        return;
+    }
+
+    ViGEm_ReportData &reportData = s_ViGEmTarget_ReportList[gamepad_index];
+    if (!applyJoy2vJoyTriggerAxisToReport(autoAdjust, axisState, event_type, reportData)) {
+        return;
+    }
+
+    XUSB_REPORT &ViGEmTarget_Report = reportData.xusb_report;
+    VIGEM_ERROR error;
+#ifdef DEBUG_LOGOUT_ON
+    QElapsedTimer vigemSubmitTimer;
+    vigemSubmitTimer.start();
+#endif
+    if (DualShock4Wired == vigem_target_get_type(ViGEmTarget)) {
+        DS4_REPORT ds4_report;
+        DS4_REPORT_INIT(&ds4_report);
+        XUSB_TO_DS4_REPORT(&ViGEmTarget_Report, &ds4_report);
+        error = vigem_target_ds4_update(s_ViGEmClient, ViGEmTarget, ds4_report);
+    }
+    else {
+        error = vigem_target_x360_update(s_ViGEmClient, ViGEmTarget, ViGEmTarget_Report);
+    }
+#ifdef DEBUG_LOGOUT_ON
+    recordViGEmSubmitUs(static_cast<quint64>(qMax<qint64>(0, vigemSubmitTimer.nsecsElapsed() / 1000)));
+#endif
+    Q_UNUSED(error);
+#ifdef DEBUG_LOGOUT_ON
+    if (error != VIGEM_ERROR_NONE) {
+        qDebug("[ViGEmClient_UpdateJoy2vJoyTrigger](%d) Trigger Update ErrorCode: 0x%08X", gamepad_index, error);
+    }
+#ifdef JOYSTICK_VERBOSE_LOG
+    else {
+        qDebug("[ViGEmClient_UpdateJoy2vJoyTrigger](%d) LeftTrigger[%d], RightTrigger[%d]", gamepad_index, ViGEmTarget_Report.bLeftTrigger, ViGEmTarget_Report.bRightTrigger);
+    }
+#endif
+#endif
+}
+
+void QKeyMapper_Worker::ViGEmClient_UpdateJoy2vJoyTrigger(
+    int autoAdjust,
+    int gamepad_index,
+    const Joystick_AxisState &axisState,
+    QkmGamepadEventType event_type)
+{
+    if (autoAdjust != AUTO_ADJUST_LT && autoAdjust != AUTO_ADJUST_RT) {
+        return;
+    }
+    QMutexLocker locker(&s_ViGEmClient_Mutex);
+    updateJoy2vJoyTriggerLocked(autoAdjust, gamepad_index, axisState, event_type);
 }
 
 QHash<int, QKeyMapper_Worker::Mouse2vJoyData> QKeyMapper_Worker::ViGEmClient_checkMouse2JoystickEnableStateMap()
@@ -11748,162 +12191,106 @@ void QKeyMapper_Worker::ViGEmClient_Mouse2JoystickUpdate(int delta_x, int delta_
 
 void QKeyMapper_Worker::ViGEmClient_Joy2vJoystickUpdate(const Joy2vJoyState &joy2vjoystate, int sticktype, int gamepad_index, int player_index)
 {
-    if (s_ViGEmClient_ConnectState != VIGEMCLIENT_CONNECT_SUCCESS) {
-        return;
-    }
+    const Joystick_AxisState axisState = s_JoyAxisStateMap.value(player_index);
+    ViGEmClient_Joy2vJoystickUpdate(joy2vjoystate, sticktype, gamepad_index, axisState, player_index);
+}
 
-    if (s_ViGEmClient == Q_NULLPTR) {
-        return;
-    }
-
-    int gamepad_count = s_ViGEmTargetList.size();
-    int gamepad_report_count = s_ViGEmTarget_ReportList.size();
-
-    if (gamepad_index >= gamepad_count || gamepad_index >= gamepad_report_count) {
+void QKeyMapper_Worker::ViGEmClient_Joy2vJoystickUpdate(
+    const Joy2vJoyState &joy2vjoystate,
+    int sticktype,
+    int gamepad_index,
+    const Joystick_AxisState &axisState,
+    int player_index)
+{
+    if (gamepad_index < 0 || gamepad_index >= VIRTUAL_GAMEPAD_NUMBER_MAX) {
 #ifdef DEBUG_LOGOUT_ON
-        qWarning() << "[ViGEmClient_Mouse2JoystickUpdate]" << "VirtualGamepad Index Error! ->" << gamepad_index;
+        qWarning() << "[ViGEmClient_Joy2vJoystickUpdate]" << "VirtualGamepad Index Error! ->" << gamepad_index;
 #endif
         return;
     }
 
-    PVIGEM_TARGET ViGEmTarget = s_ViGEmTargetList.at(gamepad_index);
-    ViGEm_ReportData& reportData = s_ViGEmTarget_ReportList[gamepad_index];
-    XUSB_REPORT& ViGEmTarget_Report = reportData.xusb_report;
+    VIGEM_ERROR error = VIGEM_ERROR_NONE;
+    bool submittedReal = false;
+    XUSB_REPORT logSnapshot{};
 
-    if (ViGEmTarget == Q_NULLPTR || vigem_target_is_attached(ViGEmTarget) != TRUE) {
-        return;
-    }
-
-    // Convert the joystick axis values from qreal to short
-    int leftX_int = 0;
-    int leftY_int = 0;
-    int rightX_int = 0;
-    int rightY_int = 0;
-    short leftX = 0;
-    short leftY = 0;
-    short rightX = 0;
-    short rightY = 0;
-
-    if (sticktype == JOY2VJOY_LEFTSTICK_X || sticktype == JOY2VJOY_LEFTSTICK_Y) {
-        Joystick_AxisState JoyAxisState = s_JoyAxisStateMap.value(player_index);
-        leftX_int = (int)(32767.0 * JoyAxisState.left_x);
-        leftY_int = -(int)(32767.0 * JoyAxisState.left_y);
-        if (leftX_int < -32767) {
-            leftX_int = -32767;
-        }
-        if (leftX_int > 32767) {
-            leftX_int = 32767;
-        }
-        if (leftY_int < -32767) {
-            leftY_int = -32767;
-        }
-        if (leftY_int > 32767) {
-            leftY_int = 32767;
-        }
-        leftX = (short)leftX_int;
-        leftY = (short)leftY_int;
-        // ViGEmClient_CalculateThumbValue(&leftX, &leftY);
-    }
-    else if (sticktype == JOY2VJOY_RIGHTSTICK_X || sticktype == JOY2VJOY_RIGHTSTICK_Y) {
-        Joystick_AxisState JoyAxisState = s_JoyAxisStateMap.value(player_index);
-        rightX_int = (int)(32767.0 * JoyAxisState.right_x);
-        rightY_int = -(int)(32767.0 * JoyAxisState.right_y);
-        if (rightX_int < -32767) {
-            rightX_int = -32767;
-        }
-        if (rightX_int > 32767) {
-            rightX_int = 32767;
-        }
-        if (rightY_int < -32767) {
-            rightY_int = -32767;
-        }
-        if (rightY_int > 32767) {
-            rightY_int = 32767;
-        }
-        rightX = (short)rightX_int;
-        rightY = (short)rightY_int;
-        // ViGEmClient_CalculateThumbValue(&rightX, &rightY);
-    }
-
-    // Update the virtual joystick's state based on the physical joystick's state
-    if (sticktype == JOY2VJOY_LEFTSTICK_X) {
-        if (joy2vjoystate.ls_state == JOY2VJOY_LS_2LSRS_BOTH) {
-            ViGEmTarget_Report.sThumbLX = leftX;
-            ViGEmTarget_Report.sThumbRX = leftX;
-        }
-        else if (joy2vjoystate.ls_state == JOY2VJOY_LS_2LS) {
-            ViGEmTarget_Report.sThumbLX = leftX;
-        }
-        else if (joy2vjoystate.ls_state == JOY2VJOY_LS_2RS) {
-            ViGEmTarget_Report.sThumbRX = leftX;
-        }
-    }
-    else if (sticktype == JOY2VJOY_LEFTSTICK_Y) {
-        if (joy2vjoystate.ls_state == JOY2VJOY_LS_2LSRS_BOTH) {
-            ViGEmTarget_Report.sThumbLY = leftY;
-            ViGEmTarget_Report.sThumbRY = leftY;
-        }
-        else if (joy2vjoystate.ls_state == JOY2VJOY_LS_2LS) {
-            ViGEmTarget_Report.sThumbLY = leftY;
-        }
-        else if (joy2vjoystate.ls_state == JOY2VJOY_LS_2RS) {
-            ViGEmTarget_Report.sThumbRY = leftY;
-        }
-    }
-    else if (sticktype == JOY2VJOY_RIGHTSTICK_X) {
-        if (joy2vjoystate.rs_state == JOY2VJOY_RS_2LSRS_BOTH) {
-            ViGEmTarget_Report.sThumbLX = rightX;
-            ViGEmTarget_Report.sThumbRX = rightX;
-        }
-        else if (joy2vjoystate.rs_state == JOY2VJOY_RS_2LS) {
-            ViGEmTarget_Report.sThumbLX = rightX;
-        }
-        else if (joy2vjoystate.rs_state == JOY2VJOY_RS_2RS) {
-            ViGEmTarget_Report.sThumbRX = rightX;
-        }
-    }
-    else if (sticktype == JOY2VJOY_RIGHTSTICK_Y) {
-        if (joy2vjoystate.rs_state == JOY2VJOY_RS_2LSRS_BOTH) {
-            ViGEmTarget_Report.sThumbLY = rightY;
-            ViGEmTarget_Report.sThumbRY = rightY;
-        }
-        else if (joy2vjoystate.rs_state == JOY2VJOY_RS_2LS) {
-            ViGEmTarget_Report.sThumbLY = rightY;
-        }
-        else if (joy2vjoystate.rs_state == JOY2VJOY_RS_2RS) {
-            ViGEmTarget_Report.sThumbRY = rightY;
-        }
-    }
-
-    VIGEM_ERROR error;
     {
-    QMutexLocker locker(&s_ViGEmClient_Mutex);
+        QMutexLocker locker(&s_ViGEmClient_Mutex);
+
+        if (s_Mouse2vJoyOfflineTestReports != Q_NULLPTR) {
+            if (gamepad_index >= s_Mouse2vJoyOfflineTestReports->size()) {
+                return;
+            }
+            if (s_ViGEmOfflineTargetAvailable != Q_NULLPTR
+                && (gamepad_index >= s_ViGEmOfflineTargetAvailable->size()
+                    || !s_ViGEmOfflineTargetAvailable->at(gamepad_index))) {
+                return;
+            }
+            if (applyJoy2vJoyStickAxisToReport(joy2vjoystate, sticktype, gamepad_index, axisState, (*s_Mouse2vJoyOfflineTestReports)[gamepad_index])
+                && s_ViGEmOfflineSubmitCounts != Q_NULLPTR
+                && gamepad_index < s_ViGEmOfflineSubmitCounts->size()) {
+                ++(*s_ViGEmOfflineSubmitCounts)[gamepad_index];
+            }
+            return;
+        }
+
+        if (s_ViGEmClient_ConnectState != VIGEMCLIENT_CONNECT_SUCCESS || s_ViGEmClient == Q_NULLPTR) {
+            return;
+        }
+
+        const int gamepad_count = s_ViGEmTargetList.size();
+        const int gamepad_report_count = s_ViGEmTarget_ReportList.size();
+        if (gamepad_index >= gamepad_count || gamepad_index >= gamepad_report_count) {
 #ifdef DEBUG_LOGOUT_ON
-    QElapsedTimer vigemSubmitTimer;
-    vigemSubmitTimer.start();
+            qWarning() << "[ViGEmClient_Joy2vJoystickUpdate]" << "VirtualGamepad Index Error! ->" << gamepad_index;
 #endif
-    if (DualShock4Wired == vigem_target_get_type(ViGEmTarget)) {
-        DS4_REPORT ds4_report;
-        DS4_REPORT_INIT(&ds4_report);
-        XUSB_TO_DS4_REPORT(&ViGEmTarget_Report, &ds4_report);
-        error = vigem_target_ds4_update(s_ViGEmClient, ViGEmTarget, ds4_report);
-    }
-    else {
-        error = vigem_target_x360_update(s_ViGEmClient, ViGEmTarget, ViGEmTarget_Report);
-    }
+            return;
+        }
+
+        PVIGEM_TARGET ViGEmTarget = s_ViGEmTargetList.at(gamepad_index);
+        if (ViGEmTarget == Q_NULLPTR || vigem_target_is_attached(ViGEmTarget) != TRUE) {
+            return;
+        }
+
+        ViGEm_ReportData &reportData = s_ViGEmTarget_ReportList[gamepad_index];
+        if (!applyJoy2vJoyStickAxisToReport(joy2vjoystate, sticktype, gamepad_index, axisState, reportData)) {
+            return;
+        }
+
+        XUSB_REPORT &ViGEmTarget_Report = reportData.xusb_report;
 #ifdef DEBUG_LOGOUT_ON
-    recordViGEmSubmitUs(static_cast<quint64>(qMax<qint64>(0, vigemSubmitTimer.nsecsElapsed() / 1000)));
+        QElapsedTimer vigemSubmitTimer;
+        vigemSubmitTimer.start();
 #endif
+        if (DualShock4Wired == vigem_target_get_type(ViGEmTarget)) {
+            DS4_REPORT ds4_report;
+            DS4_REPORT_INIT(&ds4_report);
+            XUSB_TO_DS4_REPORT(&ViGEmTarget_Report, &ds4_report);
+            error = vigem_target_ds4_update(s_ViGEmClient, ViGEmTarget, ds4_report);
+        }
+        else {
+            error = vigem_target_x360_update(s_ViGEmClient, ViGEmTarget, ViGEmTarget_Report);
+        }
+#ifdef DEBUG_LOGOUT_ON
+        recordViGEmSubmitUs(static_cast<quint64>(qMax<qint64>(0, vigemSubmitTimer.nsecsElapsed() / 1000)));
+#endif
+        logSnapshot = ViGEmTarget_Report;
+        submittedReal = true;
     }
+
     Q_UNUSED(error);
+    Q_UNUSED(submittedReal);
+    Q_UNUSED(logSnapshot);
+    Q_UNUSED(player_index);
 #ifdef DEBUG_LOGOUT_ON
-    if (error != VIGEM_ERROR_NONE) {
-        qDebug("[ViGEmClient_Joy2vJoystickUpdate](%d) Joy2vJoystick Update ErrorCode: 0x%08X", gamepad_index, error);
-    }
-    else {
+    if (submittedReal) {
+        if (error != VIGEM_ERROR_NONE) {
+            qDebug("[ViGEmClient_Joy2vJoystickUpdate](%d) Joy2vJoystick Update ErrorCode: 0x%08X", gamepad_index, error);
+        }
+        else {
 #ifdef JOYSTICK_VERBOSE_LOG
-        qDebug("[ViGEmClient_Joy2vJoystickUpdate]Joy(%d), vJoy(%d), Current ThumbLX[%d], ThumbLY[%d], ThumbRX[%d], ThumbRY[%d]", player_index, gamepad_index, ViGEmTarget_Report.sThumbLX, ViGEmTarget_Report.sThumbLY, ViGEmTarget_Report.sThumbRX, ViGEmTarget_Report.sThumbRY);
+            qDebug("[ViGEmClient_Joy2vJoystickUpdate]Joy(%d), vJoy(%d), Current ThumbLX[%d], ThumbLY[%d], ThumbRX[%d], ThumbRY[%d]", player_index, gamepad_index, logSnapshot.sThumbLX, logSnapshot.sThumbLY, logSnapshot.sThumbRX, logSnapshot.sThumbRY);
 #endif
+        }
     }
 #endif
 }
@@ -13592,65 +13979,98 @@ QKeyMapper_Worker::Joy2vJoyState QKeyMapper_Worker::checkJoy2vJoyState()
 }
 #endif
 
-QHash<int, QKeyMapper_Worker::Joy2vJoyState> QKeyMapper_Worker::checkJoy2vJoyEnableStateMap()
+QHash<int, QKeyMapper_Worker::Joy2vJoyState> QKeyMapper_Worker::buildJoy2vJoyEnableStateMapFromList(const QList<MAP_KEYDATA> &mappingList)
 {
     QHash<int, Joy2vJoyState> Joy2vJoy_EnableStateMap;
 
-    static QRegularExpression joy2vjoy_orikey_regex(R"(^(Joy-(LS|RS|Key11\(LT\)|Key12\(RT\))_2vJoy(LS|RS|LT|RT))(?:@([0-9]))?$)");
-    static QRegularExpression joy2vjoy_mapkey_regex(R"(^(Joy-(LS|RS|Key11\(LT\)|Key12\(RT\))_2vJoy(LS|RS|LT|RT))(?:@([0-3]))?$)");
-    for (const MAP_KEYDATA &keymapdata : std::as_const(*QKeyMapper::KeyMappingDataList)) {
-        QRegularExpressionMatch joy2vjoy_orikey_match = joy2vjoy_orikey_regex.match(keymapdata.Original_Key);
-
-        if (joy2vjoy_orikey_match.hasMatch()) {
-            QString originalkey_withoutindex = joy2vjoy_orikey_match.captured(1);
-            QString controlType = joy2vjoy_orikey_match.captured(2);
-            QString target = joy2vjoy_orikey_match.captured(3);
-            QString playerIndexStr = joy2vjoy_orikey_match.captured(4);
-            int playerIndex = playerIndexStr.isEmpty() ? INITIAL_PLAYER_INDEX : playerIndexStr.toInt();
-
-            Joy2vJoyState &joy2vjoystate = Joy2vJoy_EnableStateMap[playerIndex];
-
-            if (controlType == "Key11(LT)" && target == "LT") {
-                joy2vjoystate.trigger_state |= JOY2VJOY_TRIGGER_LT;
-            }
-            else if (controlType == "Key12(RT)" && target == "RT") {
-                joy2vjoystate.trigger_state |= JOY2VJOY_TRIGGER_RT;
-            }
-            else if (controlType == "LS" && target == "LS") {
-                joy2vjoystate.ls_state |= JOY2VJOY_LS_2LS;
-            }
-            else if (controlType == "LS" && target == "RS") {
-                joy2vjoystate.ls_state |= JOY2VJOY_LS_2RS;
-            }
-            else if (controlType == "RS" && target == "LS") {
-                joy2vjoystate.rs_state |= JOY2VJOY_RS_2LS;
-            }
-            else if (controlType == "RS" && target == "RS") {
-                joy2vjoystate.rs_state |= JOY2VJOY_RS_2RS;
-            }
-
-            int gamepad_index = 0;
-            QString mappingkey_withoutindex;
-            QString mappingkey = keymapdata.Mapping_Keys.constFirst();
-            QRegularExpressionMatch joy2vjoy_mapkey_match = joy2vjoy_mapkey_regex.match(mappingkey);
-            if (joy2vjoy_mapkey_match.hasMatch()) {
-                mappingkey_withoutindex = joy2vjoy_mapkey_match.captured(1);
-                QString gamepadIndexStr = joy2vjoy_mapkey_match.captured(4);
-                gamepad_index = gamepadIndexStr.isEmpty() ? 0 : gamepadIndexStr.toInt();
-            }
-
-            if (gamepad_index > 0 && joy2vjoystate.gamepad_index == 0) {
-                joy2vjoystate.gamepad_index = gamepad_index;
-            }
-
-            Q_UNUSED(originalkey_withoutindex);
-            Q_UNUSED(mappingkey_withoutindex);
-#ifdef DEBUG_LOGOUT_ON
-            if (originalkey_withoutindex != mappingkey_withoutindex) {
-                qDebug() << "[checkJoy2vJoyEnableStateMap]" << "OriginalKey and MappingKey unmatched! ->" << "OriKey: " << originalkey_withoutindex << "MapKey: " << mappingkey_withoutindex;
-            }
-#endif
+    for (const MAP_KEYDATA &keymapdata : mappingList) {
+        if (keymapdata.Disabled) {
+            continue;
         }
+
+        QString origBaseKey;
+        int playerIndex = INITIAL_PLAYER_INDEX;
+        if (!parseJoy2vJoyOriginalKey(keymapdata.Original_Key, &origBaseKey, &playerIndex)) {
+            continue;
+        }
+
+        if (keymapdata.Mapping_Keys.size() != 1) {
+            continue;
+        }
+
+        const Joy2vJoyMappingParseResult parsed = parseJoy2vJoyMappingSegment(keymapdata.Mapping_Keys.constFirst());
+        if (parsed.status != SpecialVJoyParseStatus::Valid
+            || parsed.baseKey != origBaseKey
+            || parsed.targetMask == 0) {
+#ifdef DEBUG_LOGOUT_ON
+            qDebug() << "[buildJoy2vJoyEnableStateMapFromList] Skip invalid/mismatched Joy2vJoy row -> OriKey:"
+                     << keymapdata.Original_Key << "MapKeys:" << keymapdata.Mapping_Keys;
+#endif
+            continue;
+        }
+
+        Joy2vJoyState &joy2vjoystate = Joy2vJoy_EnableStateMap[playerIndex];
+        if (origBaseKey == QLatin1String("Joy-Key11(LT)_2vJoyLT")) {
+            joy2vjoystate.lt_target_mask |= parsed.targetMask;
+        }
+        else if (origBaseKey == QLatin1String("Joy-Key12(RT)_2vJoyRT")) {
+            joy2vjoystate.rt_target_mask |= parsed.targetMask;
+        }
+        else if (origBaseKey == QLatin1String("Joy-LS_2vJoyLS")) {
+            joy2vjoystate.ls2ls_target_mask |= parsed.targetMask;
+        }
+        else if (origBaseKey == QLatin1String("Joy-LS_2vJoyRS")) {
+            joy2vjoystate.ls2rs_target_mask |= parsed.targetMask;
+        }
+        else if (origBaseKey == QLatin1String("Joy-RS_2vJoyLS")) {
+            joy2vjoystate.rs2ls_target_mask |= parsed.targetMask;
+        }
+        else if (origBaseKey == QLatin1String("Joy-RS_2vJoyRS")) {
+            joy2vjoystate.rs2rs_target_mask |= parsed.targetMask;
+        }
+    }
+
+    return Joy2vJoy_EnableStateMap;
+}
+
+bool QKeyMapper_Worker::resolveJoy2vJoyTargetForPlayer(
+    const QHash<int, Joy2vJoyState> &stateMap,
+    int inputPlayerIndex,
+    int &resolvedPlayerIndex,
+    Joy2vJoyState &outState)
+{
+    if (stateMap.contains(INITIAL_PLAYER_INDEX)) {
+        const Joy2vJoyState state = stateMap.value(INITIAL_PLAYER_INDEX);
+        if (state.hasAnyTarget()) {
+            resolvedPlayerIndex = INITIAL_PLAYER_INDEX;
+            outState = state;
+            return true;
+        }
+    }
+
+    int normalizedPlayer = inputPlayerIndex;
+    if (normalizedPlayer < JOYSTICK_PLAYER_INDEX_MIN || normalizedPlayer > JOYSTICK_PLAYER_INDEX_MAX) {
+        normalizedPlayer = INITIAL_PLAYER_INDEX;
+    }
+
+    if (normalizedPlayer != INITIAL_PLAYER_INDEX && stateMap.contains(normalizedPlayer)) {
+        const Joy2vJoyState state = stateMap.value(normalizedPlayer);
+        if (state.hasAnyTarget()) {
+            resolvedPlayerIndex = normalizedPlayer;
+            outState = state;
+            return true;
+        }
+    }
+
+    outState = Joy2vJoyState();
+    return false;
+}
+
+QHash<int, QKeyMapper_Worker::Joy2vJoyState> QKeyMapper_Worker::checkJoy2vJoyEnableStateMap()
+{
+    QHash<int, Joy2vJoyState> Joy2vJoy_EnableStateMap;
+    if (QKeyMapper::KeyMappingDataList != Q_NULLPTR) {
+        Joy2vJoy_EnableStateMap = buildJoy2vJoyEnableStateMapFromList(*QKeyMapper::KeyMappingDataList);
     }
 
 #ifdef DEBUG_LOGOUT_ON
@@ -14682,37 +15102,26 @@ void QKeyMapper_Worker::checkJoystickAxis(const QkmGamepadAxisEvent &e)
         m_deviceNonNeutralAxes[e.device.instanceId].insert(e.axis);
     }
 
-    bool joy2vjoy_update = false;
-    int player_index = e.device.playerIndex;
-    if (player_index < JOYSTICK_PLAYER_INDEX_MIN || player_index > JOYSTICK_PLAYER_INDEX_MAX) {
-        player_index = INITIAL_PLAYER_INDEX;
+    int real_player_index = e.device.playerIndex;
+    if (real_player_index < JOYSTICK_PLAYER_INDEX_MIN || real_player_index > JOYSTICK_PLAYER_INDEX_MAX) {
+        real_player_index = INITIAL_PLAYER_INDEX;
     }
-    s_LastJoyAxisPlayerIndex = player_index;
-    int gamepad_index = 0;
-    Joy2vJoyState Joy2vJoy_EnableState = Joy2vJoyState();
-    if (s_Joy2vJoy_EnableStateMap.contains(INITIAL_PLAYER_INDEX)) {
-        player_index = -1;
-        joy2vjoy_update = true;
-    }
-    else if (s_Joy2vJoy_EnableStateMap.contains(player_index)) {
-        joy2vjoy_update = true;
-    }
+    s_LastJoyAxisPlayerIndex = real_player_index;
 
-    if (joy2vjoy_update) {
-        Joy2vJoy_EnableState = s_Joy2vJoy_EnableStateMap.value(player_index);
-        gamepad_index = Joy2vJoy_EnableState.gamepad_index;
-    }
+    int joy2vjoy_player_index = real_player_index;
+    Joy2vJoyState Joy2vJoy_EnableState = Joy2vJoyState();
+    resolveJoy2vJoyTargetForPlayer(s_Joy2vJoy_EnableStateMap, real_player_index, joy2vjoy_player_index, Joy2vJoy_EnableState);
     if (s_MappingInputClosed.loadAcquire()) {
         Joy2vJoy_EnableState = Joy2vJoyState();
     }
 
     if (e.device.blacklisted) {
         s_JoyAxisStateMap[INITIAL_PLAYER_INDEX].isvirtual = true;
-        s_JoyAxisStateMap[player_index].isvirtual = true;
+        s_JoyAxisStateMap[real_player_index].isvirtual = true;
     }
     else {
         s_JoyAxisStateMap[INITIAL_PLAYER_INDEX].isvirtual = false;
-        s_JoyAxisStateMap[player_index].isvirtual = false;
+        s_JoyAxisStateMap[real_player_index].isvirtual = false;
     }
 
     Joystick_AxisState &deviceAxisState = m_deviceAxisStateMap[e.device.instanceId];
@@ -14724,10 +15133,14 @@ void QKeyMapper_Worker::checkJoystickAxis(const QkmGamepadAxisEvent &e)
         const QkmGamepadEventType triggerEventType = isRawCenteredTrigger ? GameControllerEvent : e.eventType;
         deviceAxisState.left_trigger = triggerValue;
         s_JoyAxisStateMap[INITIAL_PLAYER_INDEX].left_trigger = triggerValue;
-        s_JoyAxisStateMap[player_index].left_trigger = triggerValue;
-        if (JOY2VJOY_TRIGGER_LT == Joy2vJoy_EnableState.trigger_state || JOY2VJOY_TRIGGER_LTRT_BOTH == Joy2vJoy_EnableState.trigger_state) {
-            QString autoadjustEmptyStr;
-            ViGEmClient_PressButton(autoadjustEmptyStr, AUTO_ADJUST_LT, gamepad_index, player_index, triggerEventType);
+        s_JoyAxisStateMap[real_player_index].left_trigger = triggerValue;
+        if (Joy2vJoy_EnableState.lt_target_mask != 0) {
+            const Joystick_AxisState axisSnapshot = s_JoyAxisStateMap.value(real_player_index);
+            for (int gp = 0; gp < VIRTUAL_GAMEPAD_NUMBER_MAX; ++gp) {
+                if ((Joy2vJoy_EnableState.lt_target_mask & static_cast<quint8>(1u << gp)) != 0) {
+                    ViGEmClient_UpdateJoy2vJoyTrigger(AUTO_ADJUST_LT, gp, axisSnapshot, triggerEventType);
+                }
+            }
         }
         else {
             joystickLTRTButtonProc(e);
@@ -14739,10 +15152,14 @@ void QKeyMapper_Worker::checkJoystickAxis(const QkmGamepadAxisEvent &e)
         const QkmGamepadEventType triggerEventType = isRawCenteredTrigger ? GameControllerEvent : e.eventType;
         deviceAxisState.right_trigger = triggerValue;
         s_JoyAxisStateMap[INITIAL_PLAYER_INDEX].right_trigger = triggerValue;
-        s_JoyAxisStateMap[player_index].right_trigger = triggerValue;
-        if (JOY2VJOY_TRIGGER_RT == Joy2vJoy_EnableState.trigger_state || JOY2VJOY_TRIGGER_LTRT_BOTH == Joy2vJoy_EnableState.trigger_state) {
-            QString autoadjustEmptyStr;
-            ViGEmClient_PressButton(autoadjustEmptyStr, AUTO_ADJUST_RT, gamepad_index, player_index, triggerEventType);
+        s_JoyAxisStateMap[real_player_index].right_trigger = triggerValue;
+        if (Joy2vJoy_EnableState.rt_target_mask != 0) {
+            const Joystick_AxisState axisSnapshot = s_JoyAxisStateMap.value(real_player_index);
+            for (int gp = 0; gp < VIRTUAL_GAMEPAD_NUMBER_MAX; ++gp) {
+                if ((Joy2vJoy_EnableState.rt_target_mask & static_cast<quint8>(1u << gp)) != 0) {
+                    ViGEmClient_UpdateJoy2vJoyTrigger(AUTO_ADJUST_RT, gp, axisSnapshot, triggerEventType);
+                }
+            }
         }
         else {
             joystickLTRTButtonProc(e);
@@ -14752,9 +15169,15 @@ void QKeyMapper_Worker::checkJoystickAxis(const QkmGamepadAxisEvent &e)
         // s_JoyAxisState.left_x = e.value;
         deviceAxisState.left_x = e.value;
         s_JoyAxisStateMap[INITIAL_PLAYER_INDEX].left_x = e.value;
-        s_JoyAxisStateMap[player_index].left_x = e.value;
-        if (Joy2vJoy_EnableState.ls_state != JOY2VJOY_LS_NONE) {
-            ViGEmClient_Joy2vJoystickUpdate(Joy2vJoy_EnableState, JOY2VJOY_LEFTSTICK_X, gamepad_index, player_index);
+        s_JoyAxisStateMap[real_player_index].left_x = e.value;
+        const quint8 lsMask = Joy2vJoy_EnableState.lsTargetMask();
+        if (lsMask != 0) {
+            const Joystick_AxisState axisSnapshot = s_JoyAxisStateMap.value(real_player_index);
+            for (int gp = 0; gp < VIRTUAL_GAMEPAD_NUMBER_MAX; ++gp) {
+                if ((lsMask & static_cast<quint8>(1u << gp)) != 0) {
+                    ViGEmClient_Joy2vJoystickUpdate(Joy2vJoy_EnableState, JOY2VJOY_LEFTSTICK_X, gp, axisSnapshot, joy2vjoy_player_index);
+                }
+            }
         }
         else {
             joystickLSHorizontalProc(e);
@@ -14764,9 +15187,15 @@ void QKeyMapper_Worker::checkJoystickAxis(const QkmGamepadAxisEvent &e)
         // s_JoyAxisState.left_y = e.value;
         deviceAxisState.left_y = e.value;
         s_JoyAxisStateMap[INITIAL_PLAYER_INDEX].left_y = e.value;
-        s_JoyAxisStateMap[player_index].left_y = e.value;
-        if (Joy2vJoy_EnableState.ls_state != JOY2VJOY_LS_NONE) {
-            ViGEmClient_Joy2vJoystickUpdate(Joy2vJoy_EnableState, JOY2VJOY_LEFTSTICK_Y, gamepad_index, player_index);
+        s_JoyAxisStateMap[real_player_index].left_y = e.value;
+        const quint8 lsMask = Joy2vJoy_EnableState.lsTargetMask();
+        if (lsMask != 0) {
+            const Joystick_AxisState axisSnapshot = s_JoyAxisStateMap.value(real_player_index);
+            for (int gp = 0; gp < VIRTUAL_GAMEPAD_NUMBER_MAX; ++gp) {
+                if ((lsMask & static_cast<quint8>(1u << gp)) != 0) {
+                    ViGEmClient_Joy2vJoystickUpdate(Joy2vJoy_EnableState, JOY2VJOY_LEFTSTICK_Y, gp, axisSnapshot, joy2vjoy_player_index);
+                }
+            }
         }
         else {
             joystickLSVerticalProc(e);
@@ -14776,9 +15205,15 @@ void QKeyMapper_Worker::checkJoystickAxis(const QkmGamepadAxisEvent &e)
         // s_JoyAxisState.right_x = e.value;
         deviceAxisState.right_x = e.value;
         s_JoyAxisStateMap[INITIAL_PLAYER_INDEX].right_x = e.value;
-        s_JoyAxisStateMap[player_index].right_x = e.value;
-        if (Joy2vJoy_EnableState.rs_state != JOY2VJOY_RS_NONE) {
-            ViGEmClient_Joy2vJoystickUpdate(Joy2vJoy_EnableState, JOY2VJOY_RIGHTSTICK_X, gamepad_index, player_index);
+        s_JoyAxisStateMap[real_player_index].right_x = e.value;
+        const quint8 rsMask = Joy2vJoy_EnableState.rsTargetMask();
+        if (rsMask != 0) {
+            const Joystick_AxisState axisSnapshot = s_JoyAxisStateMap.value(real_player_index);
+            for (int gp = 0; gp < VIRTUAL_GAMEPAD_NUMBER_MAX; ++gp) {
+                if ((rsMask & static_cast<quint8>(1u << gp)) != 0) {
+                    ViGEmClient_Joy2vJoystickUpdate(Joy2vJoy_EnableState, JOY2VJOY_RIGHTSTICK_X, gp, axisSnapshot, joy2vjoy_player_index);
+                }
+            }
         }
         else {
             joystickRSHorizontalProc(e);
@@ -14788,9 +15223,15 @@ void QKeyMapper_Worker::checkJoystickAxis(const QkmGamepadAxisEvent &e)
         // s_JoyAxisState.right_y = e.value;
         deviceAxisState.right_y = e.value;
         s_JoyAxisStateMap[INITIAL_PLAYER_INDEX].right_y = e.value;
-        s_JoyAxisStateMap[player_index].right_y = e.value;
-        if (Joy2vJoy_EnableState.rs_state != JOY2VJOY_RS_NONE) {
-            ViGEmClient_Joy2vJoystickUpdate(Joy2vJoy_EnableState, JOY2VJOY_RIGHTSTICK_Y, gamepad_index, player_index);
+        s_JoyAxisStateMap[real_player_index].right_y = e.value;
+        const quint8 rsMask = Joy2vJoy_EnableState.rsTargetMask();
+        if (rsMask != 0) {
+            const Joystick_AxisState axisSnapshot = s_JoyAxisStateMap.value(real_player_index);
+            for (int gp = 0; gp < VIRTUAL_GAMEPAD_NUMBER_MAX; ++gp) {
+                if ((rsMask & static_cast<quint8>(1u << gp)) != 0) {
+                    ViGEmClient_Joy2vJoystickUpdate(Joy2vJoy_EnableState, JOY2VJOY_RIGHTSTICK_Y, gp, axisSnapshot, joy2vjoy_player_index);
+                }
+            }
         }
         else {
             joystickRSVerticalProc(e);
@@ -15133,16 +15574,24 @@ bool QKeyMapper_Worker::checkGyro2MouseMoveActiveState()
 {
     bool gyro2mouse_moveactivestate = true;
 
-    for (const MAP_KEYDATA &keymapdata : std::as_const(*QKeyMapper::KeyMappingDataList)) {
-        if (keymapdata.Mapping_Keys.constFirst().contains(GYRO2MOUSE_MOVE_KEY_STR)
-            || keymapdata.MappingKeys_KeyUp.constFirst().contains(GYRO2MOUSE_MOVE_KEY_STR)) {
-            gyro2mouse_moveactivestate = false;
-            break;
-        }
-        else if (keymapdata.Mapping_Keys.constFirst().contains(GYRO2MOUSE_HOLD_KEY_STR)
-            || keymapdata.MappingKeys_KeyUp.constFirst().contains(GYRO2MOUSE_HOLD_KEY_STR)) {
-            gyro2mouse_moveactivestate = true;
-            break;
+    if (QKeyMapper::KeyMappingDataList != Q_NULLPTR) {
+        for (const MAP_KEYDATA &keymapdata : std::as_const(*QKeyMapper::KeyMappingDataList)) {
+            if (keymapdata.Disabled) {
+                continue;
+            }
+            const bool hasPress = !keymapdata.Mapping_Keys.isEmpty();
+            const bool checkKeyUp = !keymapdata.MappingKeys_KeyUp.isEmpty()
+                && !parseJoy2vJoyOriginalKey(keymapdata.Original_Key);
+            if ((hasPress && keymapdata.Mapping_Keys.constFirst().contains(GYRO2MOUSE_MOVE_KEY_STR))
+                || (checkKeyUp && keymapdata.MappingKeys_KeyUp.constFirst().contains(GYRO2MOUSE_MOVE_KEY_STR))) {
+                gyro2mouse_moveactivestate = false;
+                break;
+            }
+            else if ((hasPress && keymapdata.Mapping_Keys.constFirst().contains(GYRO2MOUSE_HOLD_KEY_STR))
+                || (checkKeyUp && keymapdata.MappingKeys_KeyUp.constFirst().contains(GYRO2MOUSE_HOLD_KEY_STR))) {
+                gyro2mouse_moveactivestate = true;
+                break;
+            }
         }
     }
 

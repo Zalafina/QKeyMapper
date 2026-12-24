@@ -18,6 +18,7 @@ class KeyStringLineEdit;
 class QItemSetupDialog : public QDialog
 {
     Q_OBJECT
+    friend class QkmMappingAdditionTestAccess;
 
 public:
     explicit QItemSetupDialog(QWidget *parent = nullptr);
@@ -115,6 +116,10 @@ private:
     void refreshAllRelatedUI(void);
     void refreshAxisOverrideUI(void);
     void updateKeyUpMappingEnabledState(void);
+    static QString normalizeDialogOriginalKeyText(QString originalKey);
+    static QString normalizeDialogMappingKeyText(QString mappingKey);
+    void resetKeyUpEditSessionBaseline(const QString &displayedKeyUp, const QStringList &keyUpComments);
+    bool isKeyUpEditedInSession(const QString &normalizedKeyUp) const;
 
     // Unified update system helper methods
 public:
@@ -122,7 +127,8 @@ public:
     static bool updateMappingKey(QString &mappingKey, const QString &originalKey, int rowindex);
     static bool updateMappingKeyKeyUp(QString &mappingKey, const QString &originalKey, int rowindex);
 private:
-    int updateAllMappingInfoFinally(const QString &originalKey, const QString &mappingKey, const QString &mappingKey_KeyUp);
+    int updateAllMappingInfoFinally(const QString &originalKey, const QString &mappingKey,
+                                    const QString &mappingKey_KeyUp, bool didAutoBackfillHiddenKeyUp = false);
 
 private:
     static QItemSetupDialog *m_instance;
@@ -134,6 +140,10 @@ private:
     QStringList m_PendingMappingKeyUpComments;
     QStringList m_PendingMappingKeysSegments;      // Segments at time of setPendingMappingComments
     QStringList m_PendingMappingKeyUpSegments;     // Segments at time of setPendingMappingKeyUpComments
+    QString m_InitialKeyUpNormalized;
+    QStringList m_InitialKeyUpComments;
+    bool m_KeyUpEditedInSession = false;
+    bool m_IsRefreshingPassiveUI = false;
     AxisOverrideUIMode m_AxisOverrideUIMode = AxisOverrideUIMode::Key2MouseSpeed;
 
 public:

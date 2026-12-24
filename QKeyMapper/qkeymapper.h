@@ -119,7 +119,11 @@ class QKeyMapper;
 // class QFrame;
 // class QLabel;
 class QSplitterHandle;
-enum class OriginalKeyTriggerType;
+enum class OriginalKeyTriggerType {
+    Normal = 0,
+    LongPress,
+    DoublePress,
+};
 
 struct MAP_PROCESSINFO
 {
@@ -1590,6 +1594,36 @@ public:
     static ValidationResult validateSingleMappingKey(const QString &mapkey, int nesting_level = 0);
     static ValidationResult validateUnlockOriginalKeyString(const QString &originalkeystr);
     static ValidationResult validateMappingKeyString(QString &mappingkeystr);
+    static ValidationResult validateMacroContentString(QString &macroContent);
+    static ValidationResult validateCompleteMappingRowKeys(
+        const QString &originalKey,
+        const QStringList &mappingKeys,
+        const QStringList &mappingKeysKeyUp,
+        int update_rowindex = QKeyMapperConstants::INITIAL_ROW_INDEX,
+        bool allowEmptyKeyUp = true);
+
+    enum class HiddenKeyUpAutoBackfillPolicy : quint8 {
+        None = 0,
+        Joy2vJoySameBase
+    };
+    static HiddenKeyUpAutoBackfillPolicy hiddenKeyUpAutoBackfillPolicyForRow(const QString &originalKey, int sendTiming);
+    static bool shouldAutoBackfillHiddenKeyUp(
+        const QString &originalKey,
+        const QStringList &candidateMappingKeys,
+        const QStringList &candidateKeyUpKeys,
+        int sendTiming);
+    static void applyKeyUpBackfillFromPressMapping(MAP_KEYDATA &candidateRow);
+    static void syncMappingRowPureKeys(MAP_KEYDATA &row);
+    static bool originalKeyTouchesJoy2vJoyChannel(const QString &originalKey);
+    static bool mappingKeysTouchJoy2vJoyChannel(const QStringList &mappingKeys, int nesting_level = 0);
+    static bool rowTouchesJoy2vJoyChannel(
+        const QString &originalKey,
+        const QStringList &mappingKeys,
+        const QStringList &mappingKeysKeyUp);
+    static bool isJoy2vJoyRowActivatable(const MAP_KEYDATA &row);
+    static bool isRowExclusiveGroupEligible(const MAP_KEYDATA &row);
+    static void normalizeJoy2vJoyIneligibleRowAttributes(MAP_KEYDATA &row);
+    static bool shouldRecomputeExclusiveGroupConflict(const MAP_KEYDATA &before, const MAP_KEYDATA &after);
     struct AutomationKeySyntaxAnalysis {
         bool containsDirectRun = false;
         bool containsTransitiveRun = false;
@@ -1635,6 +1669,8 @@ public:
         bool partial = false;
         int appliedFieldCount = 0;
         bool disabledStatePreserved = true;
+        bool rawMappingKeysExplicitlyEmptyOrBlank = false;
+        bool rawKeyUpExplicitlyEmptyOrBlank = false;
         QString errorMessage;
         QStringList missingKeys;
         QStringList ignoredKeys;
@@ -3011,6 +3047,9 @@ public:
         int ExclusiveConflictDisabledNewRowCount = 0;
         int CommonConflictDisabledNewRowCount = 0;
         bool Cancelled = false;
+        bool ValidationRejected = false;
+        QList<int> RejectedRowIndexes;
+        QString RejectedErrorMessage;
         CommonPriorityRepairSummary CommonPriorityRepair;
 
         bool hasInsertedRows(void) const
@@ -3034,14 +3073,21 @@ public:
             ExclusiveConflictDisabledNewRowCount = 0;
             CommonConflictDisabledNewRowCount = 0;
             Cancelled = false;
+            ValidationRejected = false;
+            RejectedRowIndexes.clear();
+            RejectedErrorMessage.clear();
             CommonPriorityRepair.clear();
         }
     };
 
     int applyExclusiveEnableMutualExclusion(int tabindex, int enabledRow, bool showPopup = true);
     ExclusiveGroupConflictResolutionResult autoDisableRowIfExclusiveGroupConflict(int tabindex, int row, bool showPopup = true, bool updateTableWidget = true);
+    ExclusiveGroupConflictResolutionResult commitCandidateRowWithConflictResolution(int tabindex, int row, MAP_KEYDATA &candidateRow, bool showPopup = true, bool updateTableWidget = true);
 
 private:
+    static ValidationResult validateMappingKeyStringImpl(const QString &mappingkeystr, const QStringList &mappingkeyseqlist, int update_rowindex, const QString &originalkeystr_matched, int nesting_level, bool allowJoy2vJoyRouting);
+    static ValidationResult validateSingleMappingKeyImpl(const QString &mapkey, int nesting_level, bool allowJoy2vJoyRouting);
+
     struct OriginalKeyConflictAnalysis {
         bool sourceAvailable = false;
         bool disableCurrentRow = false;
