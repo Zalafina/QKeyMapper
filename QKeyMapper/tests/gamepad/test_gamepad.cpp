@@ -5324,9 +5324,9 @@ void testJoy2vJoyMultiTargetValidationAndDispatch()
 
         MAP_KEYDATA bfRow;
         bfRow.Original_Key = J;
-        bfRow.Mapping_Keys = {J + QStringLiteral("@0+") + J + QStringLiteral("@2")};
-        bfRow.MappingKeys_KeyUp = {QStringLiteral("A+B")};
-        bfRow.MappingKeys_KeyUp_Comments = {QStringLiteral("stale")};
+        bfRow.Mapping_Keys = QStringList{J + QStringLiteral("@0+") + J + QStringLiteral("@2")};
+        bfRow.MappingKeys_KeyUp = QStringList{QStringLiteral("A+B")};
+        bfRow.MappingKeys_KeyUp_Comments = QStringList{QStringLiteral("stale")};
         QKeyMapper::syncMappingRowPureKeys(bfRow);
         QKeyMapper::applyKeyUpBackfillFromPressMapping(bfRow);
         CHECK(bfRow.MappingKeys_KeyUp == bfRow.Mapping_Keys);
@@ -5336,18 +5336,18 @@ void testJoy2vJoyMultiTargetValidationAndDispatch()
         // isJoy2vJoyRowActivatable distinguishes D9 press-only Joy rows vs isolated KeyUp-only ordinary rows
         MAP_KEYDATA d9Row;
         d9Row.Original_Key = J;
-        d9Row.Mapping_Keys = {J + QStringLiteral("@0")};
-        d9Row.MappingKeys_KeyUp = {J + QStringLiteral("@0"), J + QStringLiteral("@1")};
+        d9Row.Mapping_Keys = QStringList{J + QStringLiteral("@0")};
+        d9Row.MappingKeys_KeyUp = QStringList{J + QStringLiteral("@0"), J + QStringLiteral("@1")};
         CHECK(QKeyMapper::isJoy2vJoyRowActivatable(d9Row));
 
         MAP_KEYDATA ordBadUpRow;
         ordBadUpRow.Original_Key = QStringLiteral("A");
-        ordBadUpRow.Mapping_Keys = {QStringLiteral("B")};
-        ordBadUpRow.MappingKeys_KeyUp = {J + QStringLiteral("@0"), J + QStringLiteral("@1")};
+        ordBadUpRow.Mapping_Keys = QStringList{QStringLiteral("B")};
+        ordBadUpRow.MappingKeys_KeyUp = QStringList{J + QStringLiteral("@0"), J + QStringLiteral("@1")};
         CHECK(!QKeyMapper::isJoy2vJoyRowActivatable(ordBadUpRow));
 
         MAP_KEYDATA ordSendTextUpRow = ordBadUpRow;
-        ordSendTextUpRow.MappingKeys_KeyUp = {QStringLiteral("SendText(") + J + QStringLiteral("@0)")};
+        ordSendTextUpRow.MappingKeys_KeyUp = QStringList{QStringLiteral("SendText(") + J + QStringLiteral("@0)")};
         CHECK(QKeyMapper::isJoy2vJoyRowActivatable(ordSendTextUpRow));
     }
 
@@ -5373,7 +5373,7 @@ void testJoy2vJoyMultiTargetValidationAndDispatch()
             for (const QString &base : all6) {
                 MAP_KEYDATA r;
                 r.Original_Key = base;
-                r.Mapping_Keys = {makeMaskMapping(base, mask)};
+                r.Mapping_Keys = QStringList{makeMaskMapping(base, mask)};
                 rows.append(r);
             }
             const auto map = QKeyMapper_Worker::buildJoy2vJoyEnableStateMapFromList(rows);
@@ -5387,17 +5387,17 @@ void testJoy2vJoyMultiTargetValidationAndDispatch()
         // Disabled, empty, invalid wildcard MUST NOT shadow specific @0; valid wildcard takes whole-state priority.
         MAP_KEYDATA badWild;
         badWild.Original_Key = J;
-        badWild.Mapping_Keys = {QStringLiteral("A+B")};
+        badWild.Mapping_Keys = QStringList{QStringLiteral("A+B")};
         MAP_KEYDATA emptyWild;
         emptyWild.Original_Key = K;
-        emptyWild.Mapping_Keys = {};
+        emptyWild.Mapping_Keys = QStringList{};
         MAP_KEYDATA disWild;
         disWild.Original_Key = LT;
-        disWild.Mapping_Keys = {LT + QStringLiteral("@1")};
+        disWild.Mapping_Keys = QStringList{LT + QStringLiteral("@1")};
         disWild.Disabled = true;
         MAP_KEYDATA p0Valid;
         p0Valid.Original_Key = J + QStringLiteral("@0");
-        p0Valid.Mapping_Keys = {J + QStringLiteral("@2")};
+        p0Valid.Mapping_Keys = QStringList{J + QStringLiteral("@2")};
 
         const auto mapNoWild = QKeyMapper_Worker::buildJoy2vJoyEnableStateMapFromList({badWild, emptyWild, disWild, p0Valid});
         CHECK(!mapNoWild.contains(INITIAL_PLAYER_INDEX));
@@ -5409,7 +5409,7 @@ void testJoy2vJoyMultiTargetValidationAndDispatch()
         // Adding a valid wildcard on LT shadows p0's whole state (D2 whole-state wildcard priority).
         MAP_KEYDATA validWild;
         validWild.Original_Key = LT;
-        validWild.Mapping_Keys = {LT + QStringLiteral("@3")};
+        validWild.Mapping_Keys = QStringList{LT + QStringLiteral("@3")};
         const auto mapWithWild = QKeyMapper_Worker::buildJoy2vJoyEnableStateMapFromList({validWild, p0Valid});
         CHECK(QKeyMapper_Worker::resolveJoy2vJoyTargetForPlayer(mapWithWild, 0, resolvedPlayer, resolvedState));
         CHECK(resolvedPlayer == INITIAL_PLAYER_INDEX && resolvedState.lt_target_mask == 0x08u && resolvedState.rs2rs_target_mask == 0u);
@@ -5424,15 +5424,15 @@ void testJoy2vJoyMultiTargetValidationAndDispatch()
         QKeyMapper_Worker *gyroWorker = QKeyMapper_Worker::getInstance();
         MAP_KEYDATA joyWithGyroMoveUp;
         joyWithGyroMoveUp.Original_Key = J;
-        joyWithGyroMoveUp.Mapping_Keys = {J + QStringLiteral("@0")};
-        joyWithGyroMoveUp.MappingKeys_KeyUp = {QString::fromLatin1(GYRO2MOUSE_MOVE_KEY_STR)};
+        joyWithGyroMoveUp.Mapping_Keys = QStringList{J + QStringLiteral("@0")};
+        joyWithGyroMoveUp.MappingKeys_KeyUp = QStringList{QString::fromLatin1(GYRO2MOUSE_MOVE_KEY_STR)};
         QKeyMapper::syncMappingRowPureKeys(joyWithGyroMoveUp);
         QList<MAP_KEYDATA> gyroNegFixture1{joyWithGyroMoveUp};
         QKeyMapper::KeyMappingDataList = &gyroNegFixture1;
         CHECK(gyroWorker->checkGyro2MouseMoveActiveState());
 
         MAP_KEYDATA joyWithGyroHoldUp = joyWithGyroMoveUp;
-        joyWithGyroHoldUp.MappingKeys_KeyUp = {QString::fromLatin1(GYRO2MOUSE_HOLD_KEY_STR)};
+        joyWithGyroHoldUp.MappingKeys_KeyUp = QStringList{QString::fromLatin1(GYRO2MOUSE_HOLD_KEY_STR)};
         QKeyMapper::syncMappingRowPureKeys(joyWithGyroHoldUp);
         QList<MAP_KEYDATA> gyroNegFixture2{joyWithGyroHoldUp};
         QKeyMapper::KeyMappingDataList = &gyroNegFixture2;
@@ -5441,7 +5441,7 @@ void testJoy2vJoyMultiTargetValidationAndDispatch()
         // (b) Separate positive control: ordinary enabled row with Gyro2Mouse-Move MUST return false
         MAP_KEYDATA ordGyroMove;
         ordGyroMove.Original_Key = QStringLiteral("F1");
-        ordGyroMove.Mapping_Keys = {QString::fromLatin1(GYRO2MOUSE_MOVE_KEY_STR)};
+        ordGyroMove.Mapping_Keys = QStringList{QString::fromLatin1(GYRO2MOUSE_MOVE_KEY_STR)};
         QKeyMapper::syncMappingRowPureKeys(ordGyroMove);
         QList<MAP_KEYDATA> gyroPosFixture{ordGyroMove};
         QKeyMapper::KeyMappingDataList = &gyroPosFixture;
@@ -5450,16 +5450,16 @@ void testJoy2vJoyMultiTargetValidationAndDispatch()
         // (c) IbInput enabled ordinary row positive control + Joy row retaining legacy KeyUp=Key2Mouse-Up
         MAP_KEYDATA joyWithK2mUp;
         joyWithK2mUp.Original_Key = J;
-        joyWithK2mUp.Mapping_Keys = {J + QStringLiteral("@0")};
-        joyWithK2mUp.MappingKeys_KeyUp = {QString::fromLatin1(KEY2MOUSE_UP_STR)};
+        joyWithK2mUp.Mapping_Keys = QStringList{J + QStringLiteral("@0")};
+        joyWithK2mUp.MappingKeys_KeyUp = QStringList{QString::fromLatin1(KEY2MOUSE_UP_STR)};
         joyWithK2mUp.SendMappingKeyMethod = SENDMAPPINGKEY_METHOD_SENDINPUT;
         QKeyMapper::syncMappingRowPureKeys(joyWithK2mUp);
         CHECK(!QKeyMapper_Worker::rowSupportsMouseMoveSpeedOverride(joyWithK2mUp));
 
         MAP_KEYDATA ibOrdRow;
         ibOrdRow.Original_Key = QStringLiteral("F1");
-        ibOrdRow.Mapping_Keys = {QString::fromLatin1(KEY2MOUSE_UP_STR)};
-        ibOrdRow.MappingKeys_KeyUp = {QString::fromLatin1(KEY2MOUSE_UP_STR)};
+        ibOrdRow.Mapping_Keys = QStringList{QString::fromLatin1(KEY2MOUSE_UP_STR)};
+        ibOrdRow.MappingKeys_KeyUp = QStringList{QString::fromLatin1(KEY2MOUSE_UP_STR)};
         ibOrdRow.SendMappingKeyMethod = SENDMAPPINGKEY_METHOD_IBINPUT;
         QKeyMapper::syncMappingRowPureKeys(ibOrdRow);
 
@@ -5471,7 +5471,7 @@ void testJoy2vJoyMultiTargetValidationAndDispatch()
         // Positive control for mixedMovementError: ordinary SENDINPUT Key2Mouse row DOES trigger mixedMovementError
         MAP_KEYDATA ordSendInputK2m;
         ordSendInputK2m.Original_Key = QStringLiteral("F2");
-        ordSendInputK2m.Mapping_Keys = {QString::fromLatin1(KEY2MOUSE_UP_STR)};
+        ordSendInputK2m.Mapping_Keys = QStringList{QString::fromLatin1(KEY2MOUSE_UP_STR)};
         ordSendInputK2m.SendMappingKeyMethod = SENDMAPPINGKEY_METHOD_SENDINPUT;
         QKeyMapper::syncMappingRowPureKeys(ordSendInputK2m);
         const QList<MAP_KEYDATA> expandedMixed = QkmIbInputValidation::expandedRows({ibOrdRow, ordSendInputK2m});
@@ -5490,9 +5490,27 @@ void testJoy2vJoyMultiTargetValidationAndDispatch()
         const bool savedClosed = QKeyMapper_Worker::s_MappingInputClosed.loadAcquire();
         QList<MAP_KEYDATA> *savedListPtr = QKeyMapper::KeyMappingDataList;
 
+        // Qt 5.15.2 / Qt 6.8.3 portable QList builders (Qt 5 QList has no (size) or (size, value) constructors).
+        auto makeZeroReports = [](int count) {
+            QList<ViGEm_ReportData> list;
+            list.reserve(count);
+            for (int i = 0; i < count; ++i) {
+                list.append(ViGEm_ReportData{});
+            }
+            return list;
+        };
+        auto makeZeroCounts = [](int count) {
+            QList<int> list;
+            list.reserve(count);
+            for (int i = 0; i < count; ++i) {
+                list.append(0);
+            }
+            return list;
+        };
+
         // Containers constructed BEFORE the cleanup scope guard (strict teardown order).
-        QList<ViGEm_ReportData> reports(4);
-        QList<int> submitCounts(4, 0);
+        QList<ViGEm_ReportData> reports = makeZeroReports(4);
+        QList<int> submitCounts = makeZeroCounts(4);
         QList<bool> targetAvailable{true, true, true, true};
 
         QkmGamepadDevice dev0;
@@ -5526,8 +5544,8 @@ void testJoy2vJoyMultiTargetValidationAndDispatch()
         // Acceptance Criterion 2 routing check: source press=J@0, Up=J@1 -> active routing uses press (@0 only)
         MAP_KEYDATA ac2Row;
         ac2Row.Original_Key = J;
-        ac2Row.Mapping_Keys = {J + QStringLiteral("@0")};
-        ac2Row.MappingKeys_KeyUp = {J + QStringLiteral("@1")};
+        ac2Row.Mapping_Keys = QStringList{J + QStringLiteral("@0")};
+        ac2Row.MappingKeys_KeyUp = QStringList{J + QStringLiteral("@1")};
         QKeyMapper::syncMappingRowPureKeys(ac2Row);
         QKeyMapper_Worker::s_Joy2vJoy_EnableStateMap = QKeyMapper_Worker::buildJoy2vJoyEnableStateMapFromList({ac2Row});
         QKeyMapper_Worker::setViGEmOfflineTestReports(&reports, &submitCounts, &targetAvailable);
@@ -5542,20 +5560,20 @@ void testJoy2vJoyMultiTargetValidationAndDispatch()
         // Multi-target fanout with middle targets unavailable: {false, true, false, true}
         MAP_KEYDATA fanoutRS;
         fanoutRS.Original_Key = J;
-        fanoutRS.Mapping_Keys = {J + QStringLiteral("@0+") + J + QStringLiteral("@1+") + J + QStringLiteral("@2+") + J + QStringLiteral("@3")};
+        fanoutRS.Mapping_Keys = QStringList{J + QStringLiteral("@0+") + J + QStringLiteral("@1+") + J + QStringLiteral("@2+") + J + QStringLiteral("@3")};
         MAP_KEYDATA fanoutLS;
         fanoutLS.Original_Key = K;
-        fanoutLS.Mapping_Keys = {K + QStringLiteral("@0+") + K + QStringLiteral("@1+") + K + QStringLiteral("@3")};
+        fanoutLS.Mapping_Keys = QStringList{K + QStringLiteral("@0+") + K + QStringLiteral("@1+") + K + QStringLiteral("@3")};
         MAP_KEYDATA fanoutLT;
         fanoutLT.Original_Key = LT;
-        fanoutLT.Mapping_Keys = {LT + QStringLiteral("@0+") + LT + QStringLiteral("@1+") + LT + QStringLiteral("@2+") + LT + QStringLiteral("@3")};
+        fanoutLT.Mapping_Keys = QStringList{LT + QStringLiteral("@0+") + LT + QStringLiteral("@1+") + LT + QStringLiteral("@2+") + LT + QStringLiteral("@3")};
         MAP_KEYDATA fanoutRT;
         fanoutRT.Original_Key = RT;
-        fanoutRT.Mapping_Keys = {RT + QStringLiteral("@1+") + RT + QStringLiteral("@3")};
+        fanoutRT.Mapping_Keys = QStringList{RT + QStringLiteral("@1+") + RT + QStringLiteral("@3")};
         QKeyMapper_Worker::s_Joy2vJoy_EnableStateMap = QKeyMapper_Worker::buildJoy2vJoyEnableStateMapFromList({fanoutRS, fanoutLS, fanoutLT, fanoutRT});
 
-        reports = QList<ViGEm_ReportData>(4);
-        submitCounts = QList<int>(4, 0);
+        reports = makeZeroReports(4);
+        submitCounts = makeZeroCounts(4);
         targetAvailable = QList<bool>{false, true, false, true};
         QKeyMapper_Worker::setViGEmOfflineTestReports(&reports, &submitCounts, &targetAvailable);
 
@@ -5576,8 +5594,8 @@ void testJoy2vJoyMultiTargetValidationAndDispatch()
             QKeyMapper_Worker::setViGEmOfflineTestReports(&emptyReports, Q_NULLPTR, Q_NULLPTR);
             worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_RS_HORIZONTAL, -1.0, GameControllerEvent, dev0});
 
-            QList<ViGEm_ReportData> twoReports(2);
-            QList<int> oneCount(1, 0);
+            QList<ViGEm_ReportData> twoReports = makeZeroReports(2);
+            QList<int> oneCount = makeZeroCounts(1);
             QList<bool> oneAvail{true};
             QKeyMapper_Worker::setViGEmOfflineTestReports(&twoReports, &oneCount, &oneAvail);
             worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_RS_HORIZONTAL, -1.0, GameControllerEvent, dev0});
@@ -5592,8 +5610,8 @@ void testJoy2vJoyMultiTargetValidationAndDispatch()
         }
 
         // Restore 4-target fixture & test all 3 trigger modes + clamping + ordinary PressButton non-shortcut
-        reports = QList<ViGEm_ReportData>(4);
-        submitCounts = QList<int>(4, 0);
+        reports = makeZeroReports(4);
+        submitCounts = makeZeroCounts(4);
         targetAvailable = QList<bool>{true, true, true, true};
         QKeyMapper_Worker::setViGEmOfflineTestReports(&reports, &submitCounts, &targetAvailable);
 
@@ -5621,36 +5639,43 @@ void testJoy2vJoyMultiTargetValidationAndDispatch()
         CHECK(submitCounts == countsBeforeOrdinaryBtn);
 
         // F13 same-condition positive control (no OS input):
-        // Step A: without Joy2vJoy route, pushing LS right activates logical digital "Joy-LS-Right"
-        MAP_KEYDATA f13Row;
-        f13Row.Original_Key = QStringLiteral("Joy-LS-Right");
-        f13Row.Mapping_Keys = {QStringLiteral("F13")};
-        QList<MAP_KEYDATA> f13Table{f13Row};
-        QKeyMapper::KeyMappingDataList = &f13Table;
-        const auto savedRouteForF13 = QKeyMapper_Worker::s_Joy2vJoy_EnableStateMap;
-        QKeyMapper_Worker::s_Joy2vJoy_EnableStateMap.clear();
+        // Dedicated inner scope ensures KeyMappingDataList is restored BEFORE f13Table is destroyed.
+        {
+            MAP_KEYDATA f13Row;
+            f13Row.Original_Key = QStringLiteral("Joy-LS-Right");
+            f13Row.Mapping_Keys = QStringList{QStringLiteral("F13")};
+            QList<MAP_KEYDATA> f13Table{f13Row};
+            QKeyMapper::KeyMappingDataList = &f13Table;
+            const auto savedRouteForF13 = QKeyMapper_Worker::s_Joy2vJoy_EnableStateMap;
+            auto restoreF13Binding = qScopeGuard([&]() {
+                QKeyMapper::KeyMappingDataList = savedListPtr;
+                QKeyMapper_Worker::s_Joy2vJoy_EnableStateMap = savedRouteForF13;
+            });
 
-        worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_LS_HORIZONTAL, 1.0, GameControllerEvent, dev0});
-        CHECK(QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-LS-Right@0")));
-        CHECK(QKeyMapper_Worker::getPressedRealKeysListRemoveMultiInputSnapshot().contains(QStringLiteral("Joy-LS-Right")));
-        worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_LS_HORIZONTAL, 0.0, GameControllerEvent, dev0});
-        CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-LS-Right@0")));
-        CHECK(!QKeyMapper_Worker::getPressedRealKeysListRemoveMultiInputSnapshot().contains(QStringLiteral("Joy-LS-Right")));
+            // Step A: without Joy2vJoy route, pushing LS right activates logical digital "Joy-LS-Right"
+            QKeyMapper_Worker::s_Joy2vJoy_EnableStateMap.clear();
+            worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_LS_HORIZONTAL, 1.0, GameControllerEvent, dev0});
+            CHECK(QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-LS-Right@0")));
+            CHECK(QKeyMapper_Worker::getPressedRealKeysListRemoveMultiInputSnapshot().contains(QStringLiteral("Joy-LS-Right")));
+            worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_LS_HORIZONTAL, 0.0, GameControllerEvent, dev0});
+            CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-LS-Right@0")));
+            CHECK(!QKeyMapper_Worker::getPressedRealKeysListRemoveMultiInputSnapshot().contains(QStringLiteral("Joy-LS-Right")));
 
-        // Step B: with valid LS route AND ALL targets unavailable, SAME axis event is consumed (does NOT fall back to digital F13!)
-        QKeyMapper_Worker::s_Joy2vJoy_EnableStateMap = savedRouteForF13;
-        targetAvailable = QList<bool>{false, false, false, false};
-        submitCounts = QList<int>(4, 0);
-        worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_LS_HORIZONTAL, 1.0, GameControllerEvent, dev0});
-        CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-LS-Right@0")));
-        CHECK(!QKeyMapper_Worker::getPressedRealKeysListRemoveMultiInputSnapshot().contains(QStringLiteral("Joy-LS-Right")));
-        CHECK(submitCounts == QList<int>({0, 0, 0, 0}));
-        worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_LS_HORIZONTAL, 0.0, GameControllerEvent, dev0});
+            // Step B: with valid LS route AND ALL targets unavailable, SAME axis event is consumed (does NOT fall back to digital F13!)
+            QKeyMapper_Worker::s_Joy2vJoy_EnableStateMap = savedRouteForF13;
+            targetAvailable = QList<bool>{false, false, false, false};
+            submitCounts = makeZeroCounts(4);
+            worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_LS_HORIZONTAL, 1.0, GameControllerEvent, dev0});
+            CHECK(!QKeyMapper_Worker::getPressedRealKeysListSnapshot().contains(QStringLiteral("Joy-LS-Right@0")));
+            CHECK(!QKeyMapper_Worker::getPressedRealKeysListRemoveMultiInputSnapshot().contains(QStringLiteral("Joy-LS-Right")));
+            CHECK(submitCounts == QList<int>({0, 0, 0, 0}));
+            worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_LS_HORIZONTAL, 0.0, GameControllerEvent, dev0});
+        }
 
         // Public slot disconnect / update / remap recenter + blacklist policy isolation + s_MappingInputClosed guard
         targetAvailable = QList<bool>{true, true, true, true};
-        reports = QList<ViGEm_ReportData>(4);
-        submitCounts = QList<int>(4, 0);
+        reports = makeZeroReports(4);
+        submitCounts = makeZeroCounts(4);
 
         // onJoystickRemoved recenters all routed targets
         worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_LS_HORIZONTAL, 1.0, GameControllerEvent, dev0});
@@ -5679,10 +5704,10 @@ void testJoy2vJoyMultiTargetValidationAndDispatch()
         // Blacklist policy toggle recenters ONLY blacklisted device (non-overlapping targets @0 vs @2)
         MAP_KEYDATA p0Route;
         p0Route.Original_Key = K + QStringLiteral("@0");
-        p0Route.Mapping_Keys = {K + QStringLiteral("@0")};
+        p0Route.Mapping_Keys = QStringList{K + QStringLiteral("@0")};
         MAP_KEYDATA p1Route;
         p1Route.Original_Key = K + QStringLiteral("@1");
-        p1Route.Mapping_Keys = {K + QStringLiteral("@2")};
+        p1Route.Mapping_Keys = QStringList{K + QStringLiteral("@2")};
         QKeyMapper_Worker::s_Joy2vJoy_EnableStateMap = QKeyMapper_Worker::buildJoy2vJoyEnableStateMapFromList({p0Route, p1Route});
         auto cfg = savedCfg;
         cfg.acceptVirtualGamepadInput = true;

@@ -9853,9 +9853,9 @@ bool QKeyMapper::mappingKeysTouchJoy2vJoyChannel(const QStringList &mappingKeys,
     }
 
     static const QRegularExpression s_sendTextRegex(QStringLiteral(R"(\A(SendText|PasteText)\(([\s\S]*)\)\z)"));
-    static const QRegularExpression s_macroRegex(QString::fromLatin1(REGEX_PATTERN_MACRO));
-    static const QRegularExpression s_repeatRegex(QString::fromLatin1(REGEX_PATTERN_REPEAT));
-    static const QRegularExpression s_onlyOnceRegex(QString::fromLatin1(REGEX_PATTERN_ONLYONCE));
+    static const QRegularExpression s_macroRegex(QString::fromUtf8(REGEX_PATTERN_MACRO));
+    static const QRegularExpression s_repeatRegex(QString::fromUtf8(REGEX_PATTERN_REPEAT));
+    static const QRegularExpression s_onlyOnceRegex(QString::fromUtf8(REGEX_PATTERN_ONLYONCE));
     static const QRegularExpression s_legacyJoyMapRegex(
         QStringLiteral(R"(\A[↓↑↕⇧⇳⇵！]*Joy-(?:LS|RS|Key11\(LT\)|Key12\(RT\))_2vJoy(?:LS|RS|LT|RT)(?:\z|[@⏱\[\s][\s\S]*))"));
 
@@ -31432,8 +31432,46 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
                             return true;
                         };
 
+                        auto checkSingleMappingKeyLegacy = [](const QString &token, int tokenDepth) -> bool {
+                            if (QKeyMapper::validateSingleMappingKey(token, tokenDepth).isValid) {
+                                return true;
+                            }
+                            static const QRegularExpression mapKeyRegex(QString::fromUtf8(REGEX_PATTERN_MAPKEY));
+                            static const QRegularExpression legacyJoyRegex(
+                                QStringLiteral(R"(\A(Joy-(?:LS|RS|Key11\(LT\)|Key12\(RT\))_2vJoy(?:LS|RS|LT|RT))(?:@([0-3]))?\z)"));
+                            const QRegularExpressionMatch mkMatch = mapKeyRegex.match(token);
+                            if (!mkMatch.hasMatch() || !legacyJoyRegex.match(mkMatch.captured(2)).hasMatch()) {
+                                return false;
+                            }
+                            const QString minStr = mkMatch.captured(3);
+                            const QString maxStr = mkMatch.captured(4);
+                            const QString fixedStr = mkMatch.captured(5);
+                            if (!minStr.isEmpty() && !maxStr.isEmpty()) {
+                                bool ok1 = false;
+                                bool ok2 = false;
+                                const int v1 = minStr.toInt(&ok1);
+                                const int v2 = maxStr.toInt(&ok2);
+                                return ok1 && ok2
+                                    && !minStr.startsWith(QLatin1Char('0')) && !maxStr.startsWith(QLatin1Char('0'))
+                                    && v1 > MAPPING_WAITTIME_MIN && v1 <= MAPPING_WAITTIME_MAX
+                                    && v2 > MAPPING_WAITTIME_MIN && v2 <= MAPPING_WAITTIME_MAX
+                                    && v1 <= v2;
+                            }
+                            if (!fixedStr.isEmpty()) {
+                                bool ok = false;
+                                const int v = fixedStr.toInt(&ok);
+                                return ok
+                                    && !fixedStr.startsWith(QLatin1Char('0'))
+                                    && v > MAPPING_WAITTIME_MIN && v <= MAPPING_WAITTIME_MAX;
+                            }
+                            return true;
+                        };
+
                         std::function<bool(const QString &, int)> checkMappingKeyLegacyForJoyTightening;
                         checkMappingKeyLegacyForJoyTightening = [&](const QString &mapStr, int depth) -> bool {
+                            // Faithfully mirror pre-tightening (96b99872) validateMappingKeyString semantics so legacy
+                            // normal INI rows that previously loaded are preserved without accepting previously invalid
+                            // strings such as multi-segment override-prefix sequences.
                             if (mapStr.isEmpty() || depth > WRAPPER_NESTING_LEVEL_MAX) {
                                 return false;
                             }
@@ -31441,11 +31479,13 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
                             if (segs.isEmpty() || segs.size() >= KEY_SEQUENCE_MAX) {
                                 return false;
                             }
-                            static const QRegularExpression repeatRegex(QString::fromLatin1(REGEX_PATTERN_REPEAT));
-                            static const QRegularExpression onlyOnceRegex(QString::fromLatin1(REGEX_PATTERN_ONLYONCE));
-                            static const QRegularExpression mapKeyRegex(QString::fromLatin1(REGEX_PATTERN_MAPKEY));
-                            static const QRegularExpression legacyJoyRegex(
-                                QStringLiteral(R"(\A(Joy-(?:LS|RS|Key11\(LT\)|Key12\(RT\))_2vJoy(?:LS|RS|LT|RT))(?:@([0-3]))?\z)"));
+                            if (segs.size() > 1 && mapStr.contains(QString::fromUtf8(PREFIX_SEND_EXCLUSION))) {
+                                return false;
+                            }
+                            static const QRegularExpression removeIndexRegex(QStringLiteral("@\\d$"));
+                            static const QRegularExpression repeatRegex(QString::fromUtf8(REGEX_PATTERN_REPEAT));
+                            static const QRegularExpression onlyOnceRegex(QString::fromUtf8(REGEX_PATTERN_ONLYONCE));
+                            static const QRegularExpression macroRegex(QString::fromUtf8(REGEX_PATTERN_MACRO));
 
                             for (const QString &seg : segs) {
                                 if (seg.isEmpty()) {
@@ -31456,7 +31496,8 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
                                     bool ok = false;
                                     const QString countStr = repMatch.captured(2);
                                     const int count = countStr.toInt(&ok);
-                                    if (!ok || countStr.startsWith('0') || count < REPEAT_COUNT_MIN || count > REPEAT_COUNT_MAX
+                                    if (!ok || countStr.startsWith(QLatin1Char('0'))
+                                        || count < REPEAT_COUNT_MIN || count > REPEAT_COUNT_MAX
                                         || depth >= WRAPPER_NESTING_LEVEL_MAX) {
                                         return false;
                                     }
@@ -31471,7 +31512,8 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
                                     if (!countStr.isEmpty()) {
                                         bool ok = false;
                                         const int count = countStr.toInt(&ok);
-                                        if (!ok || countStr.startsWith('0') || count < REPEAT_COUNT_MIN || count > REPEAT_COUNT_MAX) {
+                                        if (!ok || countStr.startsWith(QLatin1Char('0'))
+                                            || count < REPEAT_COUNT_MIN || count > REPEAT_COUNT_MAX) {
                                             return false;
                                         }
                                     }
@@ -31481,45 +31523,40 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
                                     }
                                     continue;
                                 }
-                                const QStringList parts = splitMappingKeyString(seg, SPLIT_WITH_PLUS);
-                                if (parts.isEmpty()) {
+                                QStringList parts = splitMappingKeyString(seg, SPLIT_WITH_PLUS);
+                                if (parts.isEmpty() || parts.removeDuplicates() > 0) {
                                     return false;
                                 }
-                                if (parts.size() == 1) {
-                                    if (QKeyMapper::validateSingleMappingKey(parts.constFirst(), depth).isValid) {
-                                        continue;
-                                    }
-                                    const QRegularExpressionMatch mkMatch = mapKeyRegex.match(parts.constFirst());
-                                    if (mkMatch.hasMatch() && legacyJoyRegex.match(mkMatch.captured(2)).hasMatch()) {
-                                        const QString minStr = mkMatch.captured(3);
-                                        const QString maxStr = mkMatch.captured(4);
-                                        const QString fixedStr = mkMatch.captured(5);
-                                        if (!minStr.isEmpty() && !maxStr.isEmpty()) {
-                                            bool ok1 = false, ok2 = false;
-                                            const int v1 = minStr.toInt(&ok1);
-                                            const int v2 = maxStr.toInt(&ok2);
-                                            if (ok1 && ok2 && !minStr.startsWith('0') && !maxStr.startsWith('0')
-                                                && v1 > MAPPING_WAITTIME_MIN && v1 <= MAPPING_WAITTIME_MAX
-                                                && v2 > MAPPING_WAITTIME_MIN && v2 <= MAPPING_WAITTIME_MAX
-                                                && v1 <= v2) {
-                                                continue;
-                                            }
-                                        }
-                                        else if (!fixedStr.isEmpty()) {
-                                            bool ok = false;
-                                            const int v = fixedStr.toInt(&ok);
-                                            if (ok && !fixedStr.startsWith('0') && v > MAPPING_WAITTIME_MIN && v <= MAPPING_WAITTIME_MAX) {
-                                                continue;
-                                            }
-                                        }
-                                        else {
-                                            continue;
-                                        }
-                                    }
+                                QStringList pureParts = splitMappingKeyString(seg, SPLIT_WITH_PLUS, true);
+                                if (pureParts.removeDuplicates() > 0) {
                                     return false;
+                                }
+                                if (parts.size() > 1) {
+                                    // Match 96b99872 combination rules: strip trailing @\d only (not send prefixes)
+                                    // before checking special key lists, then validate each token individually.
+                                    for (const QString &part : std::as_const(parts)) {
+                                        QString partNoIndex = part;
+                                        partNoIndex.remove(removeIndexRegex);
+                                        if (repeatRegex.match(part).hasMatch()
+                                            || onlyOnceRegex.match(part).hasMatch()
+                                            || macroRegex.match(part).hasMatch()
+                                            || QKeyMapper_Worker::SpecialMappingKeysList.contains(partNoIndex)
+                                            || partNoIndex.contains(VJOY_LT_BRAKE_STR)
+                                            || partNoIndex.contains(VJOY_RT_BRAKE_STR)
+                                            || partNoIndex.contains(VJOY_LT_ACCEL_STR)
+                                            || partNoIndex.contains(VJOY_RT_ACCEL_STR)
+                                            || QKeyMapper_Worker::SpecialOriginalKeysList.contains(partNoIndex)) {
+                                            return false;
+                                        }
+                                    }
+                                    for (const QString &part : std::as_const(parts)) {
+                                        if (!checkSingleMappingKeyLegacy(part, depth)) {
+                                            return false;
+                                        }
+                                    }
                                 }
                                 else {
-                                    if (!QKeyMapper::validateMappingKeyString(seg, QStringList{seg}, INITIAL_ROW_INDEX, QString(), depth).isValid) {
+                                    if (!checkSingleMappingKeyLegacy(parts.constFirst(), depth)) {
                                         return false;
                                     }
                                 }
@@ -31682,6 +31719,15 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
                                                          << index << ", row=" << loadindex
                                                          << ", OriKey=" << loadedData.Original_Key
                                                          << ", MapKeys=" << loadedData.Mapping_Keys
+                                                         << ", KeyUp=" << loadedData.MappingKeys_KeyUp << ")";
+                                }
+                                else if (!legacyTighteningOrigOrMapExempt && !preservedLegacyTighteningKeyUp
+                                         && QKeyMapper_Worker::parseJoy2vJoyOriginalKey(loadedData.Original_Key)
+                                         && !QKeyMapper::validateCompleteMappingRowKeys(
+                                                loadedData.Original_Key, loadedData.Mapping_Keys, loadedData.MappingKeys_KeyUp, INITIAL_ROW_INDEX, false).isValid) {
+                                    qWarning().nospace() << "[loadKeyMapSetting] Preserved legacy Joy2vJoy KeyUp (tab="
+                                                         << index << ", row=" << loadindex
+                                                         << ", OriKey=" << loadedData.Original_Key
                                                          << ", KeyUp=" << loadedData.MappingKeys_KeyUp << ")";
                                 }
                             }

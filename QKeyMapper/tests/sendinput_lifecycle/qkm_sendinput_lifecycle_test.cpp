@@ -9351,6 +9351,59 @@ QJsonObject QkmMappingAdditionTestAccess::joy2vjoyMultiControl(QKeyMapper *mappe
             && colNormRow->MappingKeys_KeyUp_Comments == QStringList{QStringLiteral("normal_orig")},
             "Legacy Collision cold reload: Common D9 priority and both rows' original KeyUp/comments/Disabled preserved");
 
+        // 8c. Cold verify r1 review fixes (J2V-01 prefixed combo preservation, J2V-02 override-prefix fallback, J2V-04 valid non-paired KeyUp)
+        mapper->loadKeyMapSetting(QStringLiteral("Joy2vJoy_Legacy_R1Fixes"), false, true);
+        const int r1Normal = QKeyMapper::firstNormalMappingTabIndex();
+        const auto *r1NormRows = (r1Normal >= 0) ? QKeyMapper::s_KeyMappingTabInfoList.at(r1Normal).KeyMappingData : nullptr;
+        check(r1NormRows && r1NormRows->size() == 5,
+            "Legacy R1Fixes cold reload: all 5 Normal rows survive save and cold reload without whole-table wipe");
+        if (r1NormRows && r1NormRows->size() == 5) {
+            const QString prefixedCombo = QStringLiteral("B+") + QString::fromUtf8(PREFIX_SEND_DOWN) + J + QStringLiteral("@1");
+            check(r1NormRows->at(0).Original_Key == QStringLiteral("C")
+                && r1NormRows->at(0).Mapping_Keys == QStringList{QStringLiteral("D")}
+                && QKeyMapper::isJoy2vJoyRowActivatable(r1NormRows->at(0)),
+                "Legacy R1Fixes cold reload (J2V-01): unrelated C->D row preserved and activatable");
+            check(r1NormRows->at(1).Original_Key == QStringLiteral("A")
+                && r1NormRows->at(1).Mapping_Keys == QStringList{prefixedCombo}
+                && r1NormRows->at(1).MappingKeys_KeyUp == QStringList{QStringLiteral("B")}
+                && !QKeyMapper::isJoy2vJoyRowActivatable(r1NormRows->at(1))
+                && !r1NormRows->at(1).Disabled,
+                "Legacy R1Fixes cold reload (J2V-01): A->B+downJ@1 preserved raw and isolated without mutating Disabled");
+            check(r1NormRows->at(2).Original_Key == J
+                && r1NormRows->at(2).Mapping_Keys == QStringList{J + QStringLiteral("@0")}
+                && r1NormRows->at(2).MappingKeys_KeyUp == QStringList{prefixedCombo}
+                && r1NormRows->at(2).MappingKeys_KeyUp_Comments == QStringList{QStringLiteral("r1_j2v01_up")}
+                && QKeyMapper::isJoy2vJoyRowActivatable(r1NormRows->at(2)),
+                "Legacy R1Fixes cold reload (J2V-01): true Joy row preserves B+downJ@1 KeyUp & comment and stays activatable");
+            check(r1NormRows->at(3).Original_Key == QStringLiteral("E")
+                && r1NormRows->at(3).Mapping_Keys == QStringList{QStringLiteral("F")}
+                && r1NormRows->at(3).MappingKeys_KeyUp == QStringList{QStringLiteral("F")}
+                && QKeyMapper::isJoy2vJoyRowActivatable(r1NormRows->at(3)),
+                "Legacy R1Fixes cold reload (J2V-02): E->F after override-prefix KeyUp fallback persists KeyUp=F and stays activatable");
+            check(r1NormRows->at(4).Original_Key == K
+                && r1NormRows->at(4).Mapping_Keys == QStringList{K + QStringLiteral("@0")}
+                && r1NormRows->at(4).MappingKeys_KeyUp == QStringList{QStringLiteral("A+B")}
+                && QKeyMapper::isJoy2vJoyRowActivatable(r1NormRows->at(4)),
+                "Legacy R1Fixes cold reload (J2V-04): K->K@0 / Up=A+B preserves legacy KeyUp and stays activatable");
+
+            mapper->forceSwitchKeyMappingTabWidgetIndex(r1Normal);
+            mapper->buildActiveKeyMappingDataList();
+            bool hasC = false, hasA = false, hasJMirror = false, hasEF = false, hasKMirror = false;
+            for (const MAP_KEYDATA &act : std::as_const(QKeyMapper::s_ActiveKeyMappingDataList)) {
+                if (act.Original_Key == QStringLiteral("C") && act.Mapping_Keys == QStringList{QStringLiteral("D")}) hasC = true;
+                if (act.Original_Key == QStringLiteral("A")) hasA = true;
+                if (act.Original_Key == J && act.Mapping_Keys == QStringList{J + QStringLiteral("@0")}
+                    && act.MappingKeys_KeyUp == QStringList{J + QStringLiteral("@0")}
+                    && act.Pure_MappingKeys_KeyUp == QStringList{J + QStringLiteral("@0")}) hasJMirror = true;
+                if (act.Original_Key == QStringLiteral("E") && act.Mapping_Keys == QStringList{QStringLiteral("F")}
+                    && act.MappingKeys_KeyUp == QStringList{QStringLiteral("F")}) hasEF = true;
+                if (act.Original_Key == K && act.Mapping_Keys == QStringList{K + QStringLiteral("@0")}
+                    && act.MappingKeys_KeyUp == QStringList{K + QStringLiteral("@0")}) hasKMirror = true;
+            }
+            check(hasC && !hasA && hasJMirror && hasEF && hasKMirror,
+                "Legacy R1Fixes cold reload: active list includes C->D, E->F(Up=F), mirrored J@0 & K@0 and excludes isolated A->B+downJ@1");
+        }
+
         mapper->clearSaveSettingDirty();
         return {{QStringLiteral("passed"), passed}, {QStringLiteral("checks"), checks}, {QStringLiteral("cold"), true},
             {QStringLiteral("formal_mcp"), false}, {QStringLiteral("system_input"), false}};
@@ -9429,9 +9482,24 @@ QJsonObject QkmMappingAdditionTestAccess::joy2vjoyMultiControl(QKeyMapper *mappe
         nameEdit->setText(profileName);
         mapper->markSaveSettingDirty();
         QKeyMapper::SettingSaveResult saveRes;
-        clickSaveAsNewPromptIfShown(mapper, [&]() {
-            saveRes = mapper->saveKeyMapSettingWithResult(false);
+        QPointer<QMessageBox> lastHandledBox;
+        QTimer answer;
+        QObject::connect(&answer, &QTimer::timeout, &answer, [&]() {
+            auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            if (!box || box == lastHandledBox) return;
+            if (box->objectName() == QLatin1String("settingRenameSaveConfirmBox")) {
+                if (auto *saveAs = box->findChild<QPushButton *>(QStringLiteral("saveAsNewButton"))) {
+                    lastHandledBox = box;
+                    clickMappingButton(saveAs);
+                }
+            } else if (auto *yesBtn = box->button(QMessageBox::Yes)) {
+                lastHandledBox = box;
+                clickMappingButton(yesBtn);
+            }
         });
+        answer.start(10);
+        saveRes = mapper->saveKeyMapSettingWithResult(false);
+        answer.stop();
         QCoreApplication::processEvents();
         return saveRes.failure == QKeyMapper::SettingSaveResult::Failure::None
             && saveRes.diskSaved
@@ -10684,6 +10752,183 @@ QJsonObject QkmMappingAdditionTestAccess::joy2vjoyMultiControl(QKeyMapper *mappe
             && colNR->MappingKeys_KeyUp == QStringList{J + QStringLiteral("@1")},
             "Legacy Collision live load: Common D9 wins over Normal row while preserving both rows' KeyUp/comments");
         check(saveProfileAs(colGroup), "Legacy Collision live: re-save via real save path succeeded");
+
+        // 8c. R1 legacy fidelity fixes: J2V-01 (prefixed Joy combo preserved without whole-table wipe),
+        //     J2V-02 (override-prefix multi-segment KeyUp falls back to press key instead of isolating ordinary row),
+        //     J2V-04 (valid non-paired KeyUp on true Joy row emits diagnostic warning),
+        //     plus true-corrupt & GUI/MCP new-write rejection contrasts.
+        {
+            const QString r1Group = QStringLiteral("Joy2vJoy_Legacy_R1Fixes");
+            const QString prefixedCombo = QStringLiteral("B+") + QString::fromUtf8(PREFIX_SEND_DOWN) + J + QStringLiteral("@1");
+            const QString overrideBadKeyUp = QString::fromUtf8(PREFIX_SEND_EXCLUSION) + QStringLiteral("F") + NEXT + J + QStringLiteral("@1");
+            {
+                QSettings ini(QString::fromLatin1(CONFIG_FILENAME), QSettings::IniFormat);
+                QKeyMapperQtCompat::setIniCodecUtf8(ini);
+                ini.remove(r1Group);
+                ini.beginGroup(r1Group);
+                ini.setValue(QStringLiteral("MappingTable_TabNameList"), QStringList{QStringLiteral("Normal")});
+                ini.setValue(QStringLiteral("MappingTable_TabInternalNameList"), QStringList{QStringLiteral("LegacyR1Normal")});
+                ini.setValue(QStringLiteral("KeyMapData_OriginalKeys"), QStringList{
+                    QStringLiteral("C"),
+                    QStringLiteral("A"),
+                    J,
+                    QStringLiteral("E"),
+                    K,
+                }.join(QLatin1Char('#')));
+                ini.setValue(QStringLiteral("KeyMapData_MappingKeys"), QStringList{
+                    QStringLiteral("D"),
+                    prefixedCombo,
+                    J + QStringLiteral("@0"),
+                    QStringLiteral("F"),
+                    K + QStringLiteral("@0"),
+                }.join(QLatin1Char('#')));
+                ini.setValue(QStringLiteral("KeyMapData_MappingKeys_KeyUp"), QStringList{
+                    QStringLiteral("D"),
+                    QStringLiteral("B"),
+                    prefixedCombo,
+                    overrideBadKeyUp,
+                    QStringLiteral("A+B"),
+                }.join(QLatin1Char('#')));
+                QVariantList r1UpComments;
+                r1UpComments.append(QVariant(QStringList{}));
+                r1UpComments.append(QVariant(QStringList{}));
+                r1UpComments.append(QVariant(QStringList{QStringLiteral("r1_j2v01_up")}));
+                r1UpComments.append(QVariant(QStringList{}));
+                r1UpComments.append(QVariant(QStringList{}));
+                ini.setValue(QStringLiteral("KeyMapData_MappingKeys_KeyUp_Comments"), QVariantList{QVariant(r1UpComments)});
+                ini.endGroup();
+                ini.sync();
+            }
+
+            static QStringList *s_r1CapturedWarnings = nullptr;
+            QStringList capturedWarnings;
+            s_r1CapturedWarnings = &capturedWarnings;
+            QtMessageHandler prevHandler = qInstallMessageHandler([](QtMsgType type, const QMessageLogContext &, const QString &msg) {
+                if (type == QtWarningMsg && s_r1CapturedWarnings != nullptr) {
+                    s_r1CapturedWarnings->append(msg);
+                }
+            });
+            {
+                auto restoreMsgHandler = qScopeGuard([&]() {
+                    qInstallMessageHandler(prevHandler);
+                    s_r1CapturedWarnings = nullptr;
+                });
+                mapper->loadKeyMapSetting(r1Group, false, true);
+            }
+
+            const int r1N = QKeyMapper::firstNormalMappingTabIndex();
+            const auto *r1Rows = (r1N >= 0) ? QKeyMapper::s_KeyMappingTabInfoList.at(r1N).KeyMappingData : nullptr;
+            bool j2v04Warned = false;
+            for (const QString &w : std::as_const(capturedWarnings)) {
+                if (w.contains(QStringLiteral("Preserved legacy Joy2vJoy KeyUp"))
+                    && w.contains(QStringLiteral("OriKey=\"") + K + QLatin1Char('"'))) {
+                    j2v04Warned = true;
+                    break;
+                }
+            }
+            const bool j2v04DiagEligible = r1Rows && r1Rows->size() == 5
+                && QKeyMapper_Worker::parseJoy2vJoyOriginalKey(r1Rows->at(4).Original_Key)
+                && !QKeyMapper::validateCompleteMappingRowKeys(
+                       r1Rows->at(4).Original_Key, r1Rows->at(4).Mapping_Keys, r1Rows->at(4).MappingKeys_KeyUp, INITIAL_ROW_INDEX, false).isValid;
+#ifdef QT_NO_WARNING_OUTPUT
+            const bool j2v04WarnCheck = j2v04DiagEligible;
+            Q_UNUSED(j2v04Warned);
+#else
+            const bool j2v04WarnCheck = j2v04DiagEligible && j2v04Warned;
+#endif
+            check(r1Rows && r1Rows->size() == 5
+                && r1Rows->at(0).Original_Key == QStringLiteral("C") && r1Rows->at(0).Mapping_Keys == QStringList{QStringLiteral("D")}
+                && r1Rows->at(1).Original_Key == QStringLiteral("A") && r1Rows->at(1).Mapping_Keys == QStringList{prefixedCombo}
+                && !QKeyMapper::isJoy2vJoyRowActivatable(r1Rows->at(1))
+                && r1Rows->at(2).Original_Key == J && r1Rows->at(2).MappingKeys_KeyUp == QStringList{prefixedCombo}
+                && r1Rows->at(2).MappingKeys_KeyUp_Comments == QStringList{QStringLiteral("r1_j2v01_up")}
+                && QKeyMapper::isJoy2vJoyRowActivatable(r1Rows->at(2))
+                && r1Rows->at(3).Original_Key == QStringLiteral("E")
+                && r1Rows->at(3).Mapping_Keys == QStringList{QStringLiteral("F")}
+                && r1Rows->at(3).MappingKeys_KeyUp == QStringList{QStringLiteral("F")}
+                && QKeyMapper::isJoy2vJoyRowActivatable(r1Rows->at(3))
+                && r1Rows->at(4).Original_Key == K && r1Rows->at(4).MappingKeys_KeyUp == QStringList{QStringLiteral("A+B")}
+                && QKeyMapper::isJoy2vJoyRowActivatable(r1Rows->at(4))
+                && j2v04WarnCheck,
+                "Legacy R1Fixes live load: J2V-01 prefixed combo preserved, J2V-02 override-prefix KeyUp falls back to F, J2V-04 warns on K/K@0/A+B");
+
+            mapper->forceSwitchKeyMappingTabWidgetIndex(r1N);
+            mapper->buildActiveKeyMappingDataList();
+            bool liveC = false, liveA = false, liveJMirror = false, liveEF = false, liveKMirror = false;
+            for (const MAP_KEYDATA &act : std::as_const(QKeyMapper::s_ActiveKeyMappingDataList)) {
+                if (act.Original_Key == QStringLiteral("C") && act.Mapping_Keys == QStringList{QStringLiteral("D")}) liveC = true;
+                if (act.Original_Key == QStringLiteral("A")) liveA = true;
+                if (act.Original_Key == J && act.Mapping_Keys == QStringList{J + QStringLiteral("@0")}
+                    && act.MappingKeys_KeyUp == QStringList{J + QStringLiteral("@0")}
+                    && act.Pure_MappingKeys_KeyUp == QStringList{J + QStringLiteral("@0")}) liveJMirror = true;
+                if (act.Original_Key == QStringLiteral("E") && act.Mapping_Keys == QStringList{QStringLiteral("F")}
+                    && act.MappingKeys_KeyUp == QStringList{QStringLiteral("F")}) liveEF = true;
+                if (act.Original_Key == K && act.Mapping_Keys == QStringList{K + QStringLiteral("@0")}
+                    && act.MappingKeys_KeyUp == QStringList{K + QStringLiteral("@0")}) liveKMirror = true;
+            }
+            check(liveC && !liveA && liveJMirror && liveEF && liveKMirror,
+                "Legacy R1Fixes live active build: keeps C->D, E->F(Up=F), mirrored J@0 & K@0 while isolating A->B+downJ@1");
+            check(saveProfileAs(r1Group), "Legacy R1Fixes live: re-save via real save path succeeded");
+
+            // GUI & MCP new-write paths MUST still strictly reject B+downJ@1
+            QString prefixedCopy = prefixedCombo;
+            const bool strictValReject = !QKeyMapper::validateMappingKeyString(prefixedCopy).isValid;
+            const bool guiAddReject = !mapper->prepareMappingAddition(r1N, 0, QStringLiteral("G"), prefixedCombo).ok();
+            bool mcpWriteReject = true;
+            if (mcpPaired) {
+                QString r1TabRef;
+                QStringList r1RowRefs;
+                if (queryTabAndRowRefs(false, r1TabRef, r1RowRefs) && !r1RowRefs.isEmpty()) {
+                    QJsonObject mcpBadComboResp;
+                    mcpWriteReject = callMcp(QStringLiteral("qkm_preview_changes"), {
+                        {QStringLiteral("action"), QStringLiteral("mapping.update")},
+                        {QStringLiteral("source_ref"), r1RowRefs.at(0)},
+                        {QStringLiteral("mapping_key"), prefixedCombo},
+                    }, mcpBadComboResp)
+                        && !mcpBadComboResp.value(QStringLiteral("ok")).toBool()
+                        && mcpBadComboResp.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")) == QStringLiteral("invalid_mapping");
+                }
+                else {
+                    mcpWriteReject = false;
+                }
+            }
+            check(strictValReject && guiAddReject && mcpWriteReject,
+                "Legacy R1Fixes new-write guard: GUI and MCP strictly reject B+downJ@1");
+
+            // True corrupt contrasts: B+NoSuchKey, B+downJ@1+NoSuchKey, and unprefixed B+J@1 (rejected in 96b99872) MUST NOT be exempted
+            const QStringList trueCorruptMaps{
+                QStringLiteral("B+NoSuchKey"),
+                prefixedCombo + QStringLiteral("+NoSuchKey"),
+                QStringLiteral("B+") + J + QStringLiteral("@1"),
+            };
+            bool allCorruptFallback = true;
+            for (int ci = 0; ci < trueCorruptMaps.size(); ++ci) {
+                const QString badGroup = QStringLiteral("Joy2vJoy_Legacy_R1Bad_%1").arg(ci);
+                {
+                    QSettings ini(QString::fromLatin1(CONFIG_FILENAME), QSettings::IniFormat);
+                    QKeyMapperQtCompat::setIniCodecUtf8(ini);
+                    ini.remove(badGroup);
+                    ini.beginGroup(badGroup);
+                    ini.setValue(QStringLiteral("MappingTable_TabNameList"), QStringList{QStringLiteral("Normal")});
+                    ini.setValue(QStringLiteral("KeyMapData_OriginalKeys"), QStringLiteral("C#A"));
+                    ini.setValue(QStringLiteral("KeyMapData_MappingKeys"), QStringLiteral("D#") + trueCorruptMaps.at(ci));
+                    ini.endGroup();
+                    ini.sync();
+                }
+                mapper->loadKeyMapSetting(badGroup, false, true);
+                const int bN = QKeyMapper::firstNormalMappingTabIndex();
+                const auto *bRows = (bN >= 0) ? QKeyMapper::s_KeyMappingTabInfoList.at(bN).KeyMappingData : nullptr;
+                if (bRows) {
+                    for (const MAP_KEYDATA &r : *bRows) {
+                        if (r.Original_Key == QStringLiteral("A") && r.Mapping_Keys == QStringList{trueCorruptMaps.at(ci)}) {
+                            allCorruptFallback = false;
+                        }
+                    }
+                }
+            }
+            check(allCorruptFallback,
+                "Legacy R1Fixes corrupt contrast: B+NoSuchKey, B+downJ@1+NoSuchKey, and unprefixed B+J@1 are NOT exempted");
+        }
     }
 
     // -------------------------------------------------------------------------
