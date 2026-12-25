@@ -11513,7 +11513,7 @@ void QKeyMapper_Worker::ViGEmClient_ReleaseButton(const QString &joystickButton,
     }
 }
 
-void QKeyMapper_Worker::ViGEmClient_CheckJoysticksReportData(int gamepad_index)
+void QKeyMapper_Worker::ViGEmClient_CheckJoysticksReportData(int gamepad_index, Mouse2vJoyStates stickFilter)
 {
     QList<ViGEm_ReportData> &reportList = activeViGEmReportList();
     if (gamepad_index < 0
@@ -11522,119 +11522,128 @@ void QKeyMapper_Worker::ViGEmClient_CheckJoysticksReportData(int gamepad_index)
         || gamepad_index >= pressedvJoyRStickKeysList.size()) {
         return;
     }
-    OrderedMap<QString, BYTE>& pressedvJoyLStickKeys_ref = pressedvJoyLStickKeysList[gamepad_index];
-    OrderedMap<QString, BYTE>& pressedvJoyRStickKeys_ref = pressedvJoyRStickKeysList[gamepad_index];
+    const bool checkLeft = (stickFilter & MOUSE2VJOY_LEFT) != 0;
+    const bool checkRight = (stickFilter & MOUSE2VJOY_RIGHT) != 0;
+    if (!checkLeft && !checkRight) {
+        return;
+    }
+
     ViGEm_ReportData& reportData = reportList[gamepad_index];
     XUSB_REPORT& ViGEmTarget_Report = reportData.xusb_report;
 
 #ifdef DEBUG_LOGOUT_ON
-    qDebug().nospace() << "[ViGEmClient_CheckJoysticksReportData](" << gamepad_index << ") vJoyLSPressedKeys ->" << pressedvJoyLStickKeys_ref;
-    qDebug().nospace() << "[ViGEmClient_CheckJoysticksReportData](" << gamepad_index << ") vJoyRSPressedKeys ->" << pressedvJoyRStickKeys_ref;
+    qDebug().nospace() << "[ViGEmClient_CheckJoysticksReportData](" << gamepad_index << ") vJoyLSPressedKeys ->" << pressedvJoyLStickKeysList[gamepad_index];
+    qDebug().nospace() << "[ViGEmClient_CheckJoysticksReportData](" << gamepad_index << ") vJoyRSPressedKeys ->" << pressedvJoyRStickKeysList[gamepad_index];
 #endif
-
-    QStringList pressedLStickKeysList = pressedvJoyLStickKeys_ref.keys();
-    QStringList pressedRStickKeysList = pressedvJoyRStickKeys_ref.keys();
 
     const int keyboardSource = static_cast<int>(VJoyStickInputSource::Keyboard);
     const int mouseSource = static_cast<int>(VJoyStickInputSource::Mouse);
-    const bool hasLKeys = !pressedLStickKeysList.isEmpty();
-    const bool hasRKeys = !pressedRStickKeysList.isEmpty();
 
-    if (hasLKeys) {
-        QKEYMAPPER_ATOMIC_STORE_RELAXED(reportData.ls_input_source, keyboardSource);
-    }
-    if (hasRKeys) {
-        QKEYMAPPER_ATOMIC_STORE_RELAXED(reportData.rs_input_source, keyboardSource);
-    }
+    if (checkLeft) {
+        const OrderedMap<QString, BYTE>& pressedvJoyLStickKeys_ref = pressedvJoyLStickKeysList[gamepad_index];
+        const QStringList pressedLStickKeysList = pressedvJoyLStickKeys_ref.keys();
+        const bool hasLKeys = !pressedLStickKeysList.isEmpty();
 
-    const bool keepLeftFromMouse = !hasLKeys && (QKEYMAPPER_ATOMIC_LOAD_RELAXED(reportData.ls_input_source) == mouseSource);
-    const bool keepRightFromMouse = !hasRKeys && (QKEYMAPPER_ATOMIC_LOAD_RELAXED(reportData.rs_input_source) == mouseSource);
-
-    // Reset thumb values only when not controlled by mouse
-    if (!keepLeftFromMouse) {
-        ViGEmTarget_Report.sThumbLX = XINPUT_THUMB_RELEASE;
-        ViGEmTarget_Report.sThumbLY = XINPUT_THUMB_RELEASE;
-    }
-    if (!keepRightFromMouse) {
-        ViGEmTarget_Report.sThumbRX = XINPUT_THUMB_RELEASE;
-        ViGEmTarget_Report.sThumbRY = XINPUT_THUMB_RELEASE;
-    }
-
-    // Update thumb values based on pressed keys
-    uint ls_radius_up = VJOY_STICK_RADIUS_MAX;
-    uint ls_radius_down = VJOY_STICK_RADIUS_MAX;
-    uint ls_radius_left = VJOY_STICK_RADIUS_MAX;
-    uint ls_radius_right = VJOY_STICK_RADIUS_MAX;
-    getVJoyRadiusLimits(reportData, true, ls_radius_up, ls_radius_down, ls_radius_left, ls_radius_right);
-    bool leftUpdatedByKeyboard = false;
-    for (const QString &key : std::as_const(pressedLStickKeysList)) {
-        if (isVJoyStickDirectionExcluded(gamepad_index, key)) {
-            continue;
+        if (hasLKeys) {
+            QKEYMAPPER_ATOMIC_STORE_RELAXED(reportData.ls_input_source, keyboardSource);
         }
 
-        int pushlevel = pressedvJoyLStickKeys_ref.value(key);
-        // Convert BYTE pushlevel (0~255) to SHORT (-32768~32767)
-        SHORT scaledValue = static_cast<SHORT>(pushlevel * XINPUT_THUMB_MAX / VJOY_PUSHLEVEL_MAX);
-
-        if (key == "LS-Up") {
-            leftUpdatedByKeyboard = true;
-            ViGEmTarget_Report.sThumbLY = scaledValue;
-        } else if (key == "LS-Down") {
-            leftUpdatedByKeyboard = true;
-            ViGEmTarget_Report.sThumbLY = (pushlevel == VJOY_PUSHLEVEL_MAX) ? XINPUT_THUMB_MIN : -scaledValue;
-        } else if (key == "LS-Left") {
-            leftUpdatedByKeyboard = true;
-            ViGEmTarget_Report.sThumbLX = (pushlevel == VJOY_PUSHLEVEL_MAX) ? XINPUT_THUMB_MIN : -scaledValue;
-        } else if (key == "LS-Right") {
-            leftUpdatedByKeyboard = true;
-            ViGEmTarget_Report.sThumbLX = scaledValue;
-        }
-    }
-
-    uint rs_radius_up = VJOY_STICK_RADIUS_MAX;
-    uint rs_radius_down = VJOY_STICK_RADIUS_MAX;
-    uint rs_radius_left = VJOY_STICK_RADIUS_MAX;
-    uint rs_radius_right = VJOY_STICK_RADIUS_MAX;
-    getVJoyRadiusLimits(reportData, false, rs_radius_up, rs_radius_down, rs_radius_left, rs_radius_right);
-    bool rightUpdatedByKeyboard = false;
-    for (const QString &key : std::as_const(pressedRStickKeysList)) {
-        if (isVJoyStickDirectionExcluded(gamepad_index, key)) {
-            continue;
+        const bool keepLeftFromMouse = !hasLKeys && (QKEYMAPPER_ATOMIC_LOAD_RELAXED(reportData.ls_input_source) == mouseSource);
+        if (!keepLeftFromMouse) {
+            ViGEmTarget_Report.sThumbLX = XINPUT_THUMB_RELEASE;
+            ViGEmTarget_Report.sThumbLY = XINPUT_THUMB_RELEASE;
         }
 
-        int pushlevel = pressedvJoyRStickKeys_ref.value(key);
-        // Convert BYTE pushlevel (0~255) to SHORT (-32768~32767)
-        SHORT scaledValue = static_cast<SHORT>(pushlevel * XINPUT_THUMB_MAX / VJOY_PUSHLEVEL_MAX);
+        uint ls_radius_up = VJOY_STICK_RADIUS_MAX;
+        uint ls_radius_down = VJOY_STICK_RADIUS_MAX;
+        uint ls_radius_left = VJOY_STICK_RADIUS_MAX;
+        uint ls_radius_right = VJOY_STICK_RADIUS_MAX;
+        getVJoyRadiusLimits(reportData, true, ls_radius_up, ls_radius_down, ls_radius_left, ls_radius_right);
+        bool leftUpdatedByKeyboard = false;
+        for (const QString &key : pressedLStickKeysList) {
+            if (isVJoyStickDirectionExcluded(gamepad_index, key)) {
+                continue;
+            }
 
-        if (key == "RS-Up") {
-            rightUpdatedByKeyboard = true;
-            ViGEmTarget_Report.sThumbRY = scaledValue;
-        } else if (key == "RS-Down") {
-            rightUpdatedByKeyboard = true;
-            ViGEmTarget_Report.sThumbRY = (pushlevel == VJOY_PUSHLEVEL_MAX) ? XINPUT_THUMB_MIN : -scaledValue;
-        } else if (key == "RS-Left") {
-            rightUpdatedByKeyboard = true;
-            ViGEmTarget_Report.sThumbRX = (pushlevel == VJOY_PUSHLEVEL_MAX) ? XINPUT_THUMB_MIN : -scaledValue;
-        } else if (key == "RS-Right") {
-            rightUpdatedByKeyboard = true;
-            ViGEmTarget_Report.sThumbRX = scaledValue;
+            int pushlevel = pressedvJoyLStickKeys_ref.value(key);
+            // Convert BYTE pushlevel (0~255) to SHORT (-32768~32767)
+            SHORT scaledValue = static_cast<SHORT>(pushlevel * XINPUT_THUMB_MAX / VJOY_PUSHLEVEL_MAX);
+
+            if (key == "LS-Up") {
+                leftUpdatedByKeyboard = true;
+                ViGEmTarget_Report.sThumbLY = scaledValue;
+            } else if (key == "LS-Down") {
+                leftUpdatedByKeyboard = true;
+                ViGEmTarget_Report.sThumbLY = (pushlevel == VJOY_PUSHLEVEL_MAX) ? XINPUT_THUMB_MIN : -scaledValue;
+            } else if (key == "LS-Left") {
+                leftUpdatedByKeyboard = true;
+                ViGEmTarget_Report.sThumbLX = (pushlevel == VJOY_PUSHLEVEL_MAX) ? XINPUT_THUMB_MIN : -scaledValue;
+            } else if (key == "LS-Right") {
+                leftUpdatedByKeyboard = true;
+                ViGEmTarget_Report.sThumbLX = scaledValue;
+            }
+        }
+
+        if (leftUpdatedByKeyboard
+            && (ViGEmTarget_Report.sThumbLX != XINPUT_THUMB_RELEASE
+                || ViGEmTarget_Report.sThumbLY != XINPUT_THUMB_RELEASE)) {
+            ViGEmClient_CalculateThumbValue(&ViGEmTarget_Report.sThumbLX, &ViGEmTarget_Report.sThumbLY,
+                            ls_radius_up, ls_radius_down, ls_radius_left, ls_radius_right);
         }
     }
 
-    if (leftUpdatedByKeyboard
-        && (ViGEmTarget_Report.sThumbLX != XINPUT_THUMB_RELEASE
-            || ViGEmTarget_Report.sThumbLY != XINPUT_THUMB_RELEASE)) {
-        ViGEmClient_CalculateThumbValue(&ViGEmTarget_Report.sThumbLX, &ViGEmTarget_Report.sThumbLY,
-                        ls_radius_up, ls_radius_down, ls_radius_left, ls_radius_right);
-    }
+    if (checkRight) {
+        const OrderedMap<QString, BYTE>& pressedvJoyRStickKeys_ref = pressedvJoyRStickKeysList[gamepad_index];
+        const QStringList pressedRStickKeysList = pressedvJoyRStickKeys_ref.keys();
+        const bool hasRKeys = !pressedRStickKeysList.isEmpty();
 
-    if (rightUpdatedByKeyboard
-        && (ViGEmTarget_Report.sThumbRX != XINPUT_THUMB_RELEASE
-            || ViGEmTarget_Report.sThumbRY != XINPUT_THUMB_RELEASE)) {
-        ViGEmClient_CalculateThumbValue(&ViGEmTarget_Report.sThumbRX, &ViGEmTarget_Report.sThumbRY,
-                        rs_radius_up, rs_radius_down, rs_radius_left, rs_radius_right);
-    }
+        if (hasRKeys) {
+            QKEYMAPPER_ATOMIC_STORE_RELAXED(reportData.rs_input_source, keyboardSource);
+        }
 
+        const bool keepRightFromMouse = !hasRKeys && (QKEYMAPPER_ATOMIC_LOAD_RELAXED(reportData.rs_input_source) == mouseSource);
+        if (!keepRightFromMouse) {
+            ViGEmTarget_Report.sThumbRX = XINPUT_THUMB_RELEASE;
+            ViGEmTarget_Report.sThumbRY = XINPUT_THUMB_RELEASE;
+        }
+
+        uint rs_radius_up = VJOY_STICK_RADIUS_MAX;
+        uint rs_radius_down = VJOY_STICK_RADIUS_MAX;
+        uint rs_radius_left = VJOY_STICK_RADIUS_MAX;
+        uint rs_radius_right = VJOY_STICK_RADIUS_MAX;
+        getVJoyRadiusLimits(reportData, false, rs_radius_up, rs_radius_down, rs_radius_left, rs_radius_right);
+        bool rightUpdatedByKeyboard = false;
+        for (const QString &key : pressedRStickKeysList) {
+            if (isVJoyStickDirectionExcluded(gamepad_index, key)) {
+                continue;
+            }
+
+            int pushlevel = pressedvJoyRStickKeys_ref.value(key);
+            // Convert BYTE pushlevel (0~255) to SHORT (-32768~32767)
+            SHORT scaledValue = static_cast<SHORT>(pushlevel * XINPUT_THUMB_MAX / VJOY_PUSHLEVEL_MAX);
+
+            if (key == "RS-Up") {
+                rightUpdatedByKeyboard = true;
+                ViGEmTarget_Report.sThumbRY = scaledValue;
+            } else if (key == "RS-Down") {
+                rightUpdatedByKeyboard = true;
+                ViGEmTarget_Report.sThumbRY = (pushlevel == VJOY_PUSHLEVEL_MAX) ? XINPUT_THUMB_MIN : -scaledValue;
+            } else if (key == "RS-Left") {
+                rightUpdatedByKeyboard = true;
+                ViGEmTarget_Report.sThumbRX = (pushlevel == VJOY_PUSHLEVEL_MAX) ? XINPUT_THUMB_MIN : -scaledValue;
+            } else if (key == "RS-Right") {
+                rightUpdatedByKeyboard = true;
+                ViGEmTarget_Report.sThumbRX = scaledValue;
+            }
+        }
+
+        if (rightUpdatedByKeyboard
+            && (ViGEmTarget_Report.sThumbRX != XINPUT_THUMB_RELEASE
+                || ViGEmTarget_Report.sThumbRY != XINPUT_THUMB_RELEASE)) {
+            ViGEmClient_CalculateThumbValue(&ViGEmTarget_Report.sThumbRX, &ViGEmTarget_Report.sThumbRY,
+                            rs_radius_up, rs_radius_down, rs_radius_left, rs_radius_right);
+        }
+    }
 }
 
 void QKeyMapper_Worker::ViGEmClient_CalculateThumbValue(SHORT *ori_ThumbX, SHORT *ori_ThumbY,
@@ -11813,14 +11822,16 @@ bool QKeyMapper_Worker::resolveMouse2vJoyTargetForMove(
     int &resolvedMouseIndex,
     Mouse2vJoyData &outEntry)
 {
-    if (stateMap.contains(INITIAL_MOUSE_INDEX)) {
+    const auto wildcardIt = stateMap.constFind(INITIAL_MOUSE_INDEX);
+    if (wildcardIt != stateMap.constEnd()) {
         resolvedMouseIndex = INITIAL_MOUSE_INDEX;
-        outEntry = stateMap.value(INITIAL_MOUSE_INDEX);
+        outEntry = wildcardIt.value();
         return true;
     }
-    if (stateMap.contains(inputMouseIndex)) {
+    const auto specificIt = stateMap.constFind(inputMouseIndex);
+    if (specificIt != stateMap.constEnd()) {
         resolvedMouseIndex = inputMouseIndex;
-        outEntry = stateMap.value(inputMouseIndex);
+        outEntry = specificIt.value();
         return true;
     }
     return false;
@@ -12212,12 +12223,18 @@ void QKeyMapper_Worker::ViGEmClient_Mouse2JoystickUpdate(int delta_x, int delta_
         return;
     }
 
-    Mouse2vJoyData filteredEntry = it.value();
+    const Mouse2vJoyData &sourceEntry = it.value();
+    const Mouse2vJoyStates targetStates = sourceEntry.statesForTarget(gamepad_index);
+    if (targetStates == MOUSE2VJOY_NONE) {
+        return;
+    }
+
     const quint8 targetBit = static_cast<quint8>(1u << gamepad_index);
-    filteredEntry.left_target_mask = static_cast<quint8>(filteredEntry.effectiveLeftTargetMask() & targetBit);
-    filteredEntry.right_target_mask = static_cast<quint8>(filteredEntry.effectiveRightTargetMask() & targetBit);
-    filteredEntry.states = filteredEntry.statesForTarget(gamepad_index);
+    Mouse2vJoyData filteredEntry = sourceEntry;
+    filteredEntry.states = targetStates;
     filteredEntry.gamepad_index = gamepad_index;
+    filteredEntry.left_target_mask = ((targetStates & MOUSE2VJOY_LEFT) != 0) ? targetBit : 0;
+    filteredEntry.right_target_mask = ((targetStates & MOUSE2VJOY_RIGHT) != 0) ? targetBit : 0;
     ViGEmClient_Mouse2JoystickUpdateForEntry(delta_x, delta_y, mouse_index, filteredEntry);
 }
 
@@ -12759,6 +12776,21 @@ void QKeyMapper_Worker::ViGEmClient_JoysticksResetForTarget(int gamepad_index, M
     bool submittedReal = false;
     XUSB_REPORT logSnapshot{};
 
+    const auto applyResetLocked = [&](ViGEm_ReportData &reportData) {
+        XUSB_REPORT &ViGEmTarget_Report = reportData.xusb_report;
+        if ((resetStates & MOUSE2VJOY_LEFT) != 0) {
+            ViGEmTarget_Report.sThumbLX = 0;
+            ViGEmTarget_Report.sThumbLY = 0;
+            QKEYMAPPER_ATOMIC_STORE_RELAXED(reportData.ls_input_source, static_cast<int>(VJoyStickInputSource::Mouse));
+        }
+        if ((resetStates & MOUSE2VJOY_RIGHT) != 0) {
+            ViGEmTarget_Report.sThumbRX = 0;
+            ViGEmTarget_Report.sThumbRY = 0;
+            QKEYMAPPER_ATOMIC_STORE_RELAXED(reportData.rs_input_source, static_cast<int>(VJoyStickInputSource::Mouse));
+        }
+        ViGEmClient_CheckJoysticksReportData(gamepad_index, resetStates);
+    };
+
     {
         QMutexLocker locker(&s_ViGEmClient_Mutex);
 
@@ -12773,18 +12805,7 @@ void QKeyMapper_Worker::ViGEmClient_JoysticksResetForTarget(int gamepad_index, M
             }
 
             ViGEm_ReportData &reportData = (*s_Mouse2vJoyOfflineTestReports)[gamepad_index];
-            XUSB_REPORT &ViGEmTarget_Report = reportData.xusb_report;
-            if ((resetStates & MOUSE2VJOY_LEFT) != 0) {
-                ViGEmTarget_Report.sThumbLX = 0;
-                ViGEmTarget_Report.sThumbLY = 0;
-                QKEYMAPPER_ATOMIC_STORE_RELAXED(reportData.ls_input_source, static_cast<int>(VJoyStickInputSource::Mouse));
-            }
-            if ((resetStates & MOUSE2VJOY_RIGHT) != 0) {
-                ViGEmTarget_Report.sThumbRX = 0;
-                ViGEmTarget_Report.sThumbRY = 0;
-                QKEYMAPPER_ATOMIC_STORE_RELAXED(reportData.rs_input_source, static_cast<int>(VJoyStickInputSource::Mouse));
-            }
-            ViGEmClient_CheckJoysticksReportData(gamepad_index);
+            applyResetLocked(reportData);
             if (s_ViGEmOfflineSubmitCounts != Q_NULLPTR && gamepad_index < s_ViGEmOfflineSubmitCounts->size()) {
                 ++(*s_ViGEmOfflineSubmitCounts)[gamepad_index];
             }
@@ -12810,19 +12831,8 @@ void QKeyMapper_Worker::ViGEmClient_JoysticksResetForTarget(int gamepad_index, M
         }
 
         ViGEm_ReportData &reportData = s_ViGEmTarget_ReportList[gamepad_index];
+        applyResetLocked(reportData);
         XUSB_REPORT &ViGEmTarget_Report = reportData.xusb_report;
-        if ((resetStates & MOUSE2VJOY_LEFT) != 0) {
-            ViGEmTarget_Report.sThumbLX = 0;
-            ViGEmTarget_Report.sThumbLY = 0;
-            QKEYMAPPER_ATOMIC_STORE_RELAXED(reportData.ls_input_source, static_cast<int>(VJoyStickInputSource::Mouse));
-        }
-        if ((resetStates & MOUSE2VJOY_RIGHT) != 0) {
-            ViGEmTarget_Report.sThumbRX = 0;
-            ViGEmTarget_Report.sThumbRY = 0;
-            QKEYMAPPER_ATOMIC_STORE_RELAXED(reportData.rs_input_source, static_cast<int>(VJoyStickInputSource::Mouse));
-        }
-
-        ViGEmClient_CheckJoysticksReportData(gamepad_index);
 
 #ifdef DEBUG_LOGOUT_ON
         QElapsedTimer vigemSubmitTimer;

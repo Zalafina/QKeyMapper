@@ -1584,7 +1584,7 @@ public:
     static void ViGEmClient_ReleaseButton(const QString &joystickButton, int gamepad_index);
     static void ViGEmClient_ReleaseButton(const QString &joystickButton, int gamepad_index, const QString &runtimeToken);
     static void ViGEmClient_MoveStick(const QString &moveKey, int gamepad_index);
-    static void ViGEmClient_CheckJoysticksReportData(int gamepad_index);
+    static void ViGEmClient_CheckJoysticksReportData(int gamepad_index, Mouse2vJoyStates stickFilter = MOUSE2VJOY_BOTH);
     static void ViGEmClient_RefreshMaskedState(int gamepad_index);
     static bool isVJoyExclusionKeySupported(const QString &joystickButton, QString *outStickDirection = Q_NULLPTR);
     static bool isVJoyButtonExcluded(int gamepad_index, const QString &joystickButton);

@@ -6081,6 +6081,181 @@ void testMouse2vJoyMultiTargetValidationAndDispatch()
         CHECK(reports[1].xusb_report.sThumbLX == 8888);
         CHECK(reports[1].xusb_report.sThumbRX == 32767 && reports[1].xusb_report.sThumbRY == 0);
         QKeyMapper_Worker::pressedvJoyRStickKeysList[1].clear();
+
+        // 3e. M2V-01 regression: Joy2vJoy writes unselected stick (default Keyboard input source) while Mouse2vJoy
+        //     controls the OTHER stick across multiple targets -> timeout reset MUST preserve unselected stick's
+        //     coordinates AND input source (both LS-mouse/RS-joy and RS-mouse/LS-joy), allow keyboard takeover on
+        //     the selected stick, submit once per hit target, and submit zero times while Hold is active.
+        {
+            const auto savedJoyRoute = QKeyMapper_Worker::s_Joy2vJoy_EnableStateMap;
+            const auto savedAxisMap = QKeyMapper_Worker::s_JoyAxisStateMap;
+            auto restoreJoy2vJoy = qScopeGuard([&]() {
+                QKeyMapper_Worker::s_Joy2vJoy_EnableStateMap = savedJoyRoute;
+                QKeyMapper_Worker::s_JoyAxisStateMap = savedAxisMap;
+                for (int i = 0; i < VIRTUAL_GAMEPAD_NUMBER_MAX; ++i) {
+                    QKeyMapper_Worker::pressedvJoyLStickKeysList[i].clear();
+                    QKeyMapper_Worker::pressedvJoyRStickKeysList[i].clear();
+                }
+            });
+
+            QkmGamepadDevice joyDev;
+            joyDev.instanceId = 9901U;
+            joyDev.playerIndex = 0;
+            joyDev.isGamepad = true;
+            joyDev.blacklisted = false;
+            joyDev.name = QStringLiteral("Mouse2vJoyM2V01Pad0");
+
+            const int kbSource = static_cast<int>(VJoyStickInputSource::Keyboard);
+            const int mouseSource = static_cast<int>(VJoyStickInputSource::Mouse);
+
+            // Direction A: Mouse controls LS -> @0+@1, physical Joy-RS_2vJoyRS drives RS -> @1.
+            {
+                QList<MAP_KEYDATA> coRows{
+                    makeRow(L, L + QStringLiteral("@0+") + L + QStringLiteral("@1"), 200, 200),
+                    makeRow(QStringLiteral("Joy-RS_2vJoyRS"), QStringLiteral("Joy-RS_2vJoyRS@1"), -1, -1),
+                };
+                QKeyMapper::KeyMappingDataList = &coRows;
+                QKeyMapper_Worker::s_Mouse2vJoy_EnableStateMap = QKeyMapper_Worker::buildMouse2vJoyEnableStateMapFromList(coRows);
+                QKeyMapper_Worker::s_Joy2vJoy_EnableStateMap = QKeyMapper_Worker::buildJoy2vJoyEnableStateMapFromList(coRows);
+                QKeyMapper_Worker::s_JoyAxisStateMap.clear();
+                for (int i = 0; i < VIRTUAL_GAMEPAD_NUMBER_MAX; ++i) {
+                    reports[i] = ViGEm_ReportData{};
+                    submitCounts[i] = 0;
+                    targetAvailable[i] = true;
+                }
+
+                // Real Joy2vJoy RS axis write on @1 (keeps rs_input_source == Keyboard).
+                worker->onJoystickAdded(joyDev);
+                worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_RS_HORIZONTAL, 0.75, GameControllerEvent, joyDev});
+                worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_RS_VERTICAL, -0.5, GameControllerEvent, joyDev});
+                const SHORT joyRx = reports[1].xusb_report.sThumbRX;
+                const SHORT joyRy = reports[1].xusb_report.sThumbRY;
+                CHECK(joyRx > 20000 && joyRy > 10000);
+                CHECK(QKEYMAPPER_ATOMIC_LOAD_RELAXED(reports[1].rs_input_source) == kbSource);
+
+                // Mouse moves LS on @0 and @1, then recenter timeout fires.
+                submitCounts = QList<int>{0, 0, 0, 0};
+                worker->onMouseMove(15, -10, INITIAL_MOUSE_INDEX, ep);
+                CHECK(submitCounts == QList<int>({1, 1, 0, 0}));
+                CHECK(reports[0].xusb_report.sThumbLX == 3000 && reports[1].xusb_report.sThumbLX == 3000);
+                CHECK(reports[1].xusb_report.sThumbRX == joyRx && reports[1].xusb_report.sThumbRY == joyRy);
+
+                // Hold suppresses timeout completely (0 submits).
+                submitCounts = QList<int>{0, 0, 0, 0};
+                QKeyMapper_Worker::s_Mouse2vJoy_Hold = true;
+                worker->onMouse2vJoyResetTimeoutForMap(INITIAL_MOUSE_INDEX);
+                CHECK(submitCounts == QList<int>({0, 0, 0, 0}));
+                CHECK(reports[0].xusb_report.sThumbLX == 3000 && reports[1].xusb_report.sThumbLX == 3000);
+                QKeyMapper_Worker::s_Mouse2vJoy_Hold = false;
+
+                // Timeout without keyboard direction: LS recenters on @0 & @1; @1 RS value & Keyboard source stay intact!
+                worker->onMouse2vJoyResetTimeoutForMap(INITIAL_MOUSE_INDEX);
+                CHECK(submitCounts == QList<int>({1, 1, 0, 0}));
+                CHECK(reports[0].xusb_report.sThumbLX == 0 && reports[0].xusb_report.sThumbLY == 0);
+                CHECK(reports[1].xusb_report.sThumbLX == 0 && reports[1].xusb_report.sThumbLY == 0);
+                CHECK(QKEYMAPPER_ATOMIC_LOAD_RELAXED(reports[1].ls_input_source) == mouseSource);
+                CHECK(reports[1].xusb_report.sThumbRX == joyRx && reports[1].xusb_report.sThumbRY == joyRy);
+                CHECK(QKEYMAPPER_ATOMIC_LOAD_RELAXED(reports[1].rs_input_source) == kbSource);
+
+                // Timeout WITH keyboard LS-Left held on @1: @1 LS yields to keyboard (-32767 after radius clamp), @1 RS still intact!
+                submitCounts = QList<int>{0, 0, 0, 0};
+                QKeyMapper_Worker::pressedvJoyLStickKeysList[1].insert(QStringLiteral("LS-Left"), 255);
+                worker->onMouse2vJoyResetTimeoutForMap(INITIAL_MOUSE_INDEX);
+                CHECK(submitCounts == QList<int>({1, 1, 0, 0}));
+                CHECK(reports[0].xusb_report.sThumbLX == 0 && reports[0].xusb_report.sThumbLY == 0);
+                CHECK(reports[1].xusb_report.sThumbLX == -XINPUT_THUMB_MAX && reports[1].xusb_report.sThumbLY == 0);
+                CHECK(QKEYMAPPER_ATOMIC_LOAD_RELAXED(reports[1].ls_input_source) == kbSource);
+                CHECK(reports[1].xusb_report.sThumbRX == joyRx && reports[1].xusb_report.sThumbRY == joyRy);
+                CHECK(QKEYMAPPER_ATOMIC_LOAD_RELAXED(reports[1].rs_input_source) == kbSource);
+                QKeyMapper_Worker::pressedvJoyLStickKeysList[1].clear();
+                worker->onJoystickRemoved(joyDev);
+            }
+
+            // Direction B (mirror): Mouse controls RS -> @0+@1, physical Joy-LS_2vJoyLS drives LS -> @0.
+            {
+                QList<MAP_KEYDATA> coRows{
+                    makeRow(R, R + QStringLiteral("@0+") + R + QStringLiteral("@1"), 200, 200),
+                    makeRow(QStringLiteral("Joy-LS_2vJoyLS"), QStringLiteral("Joy-LS_2vJoyLS@0"), -1, -1),
+                };
+                QKeyMapper::KeyMappingDataList = &coRows;
+                QKeyMapper_Worker::s_Mouse2vJoy_EnableStateMap = QKeyMapper_Worker::buildMouse2vJoyEnableStateMapFromList(coRows);
+                QKeyMapper_Worker::s_Joy2vJoy_EnableStateMap = QKeyMapper_Worker::buildJoy2vJoyEnableStateMapFromList(coRows);
+                QKeyMapper_Worker::s_JoyAxisStateMap.clear();
+                for (int i = 0; i < VIRTUAL_GAMEPAD_NUMBER_MAX; ++i) {
+                    reports[i] = ViGEm_ReportData{};
+                    submitCounts[i] = 0;
+                    targetAvailable[i] = true;
+                }
+
+                // Real Joy2vJoy LS axis write on @0 (keeps ls_input_source == Keyboard).
+                worker->onJoystickAdded(joyDev);
+                worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_LS_HORIZONTAL, -0.75, GameControllerEvent, joyDev});
+                worker->onJoystickAxisEvent(QkmGamepadAxisEvent{JOYSTICK_AXIS_LS_VERTICAL, 0.5, GameControllerEvent, joyDev});
+                const SHORT joyLx = reports[0].xusb_report.sThumbLX;
+                const SHORT joyLy = reports[0].xusb_report.sThumbLY;
+                CHECK(joyLx < -20000 && joyLy < -10000);
+                CHECK(QKEYMAPPER_ATOMIC_LOAD_RELAXED(reports[0].ls_input_source) == kbSource);
+
+                // Mouse moves RS on @0 and @1, then recenter timeout fires.
+                submitCounts = QList<int>{0, 0, 0, 0};
+                worker->onMouseMove(-12, 8, INITIAL_MOUSE_INDEX, ep);
+                CHECK(submitCounts == QList<int>({1, 1, 0, 0}));
+                CHECK(reports[0].xusb_report.sThumbRX == -2400 && reports[1].xusb_report.sThumbRX == -2400);
+                CHECK(reports[0].xusb_report.sThumbLX == joyLx && reports[0].xusb_report.sThumbLY == joyLy);
+
+                // Hold suppresses timeout completely (0 submits).
+                submitCounts = QList<int>{0, 0, 0, 0};
+                QKeyMapper_Worker::s_Mouse2vJoy_Hold = true;
+                worker->onMouse2vJoyResetTimeoutForMap(INITIAL_MOUSE_INDEX);
+                CHECK(submitCounts == QList<int>({0, 0, 0, 0}));
+                QKeyMapper_Worker::s_Mouse2vJoy_Hold = false;
+
+                // Timeout without keyboard direction: RS recenters on @0 & @1; @0 LS value & Keyboard source stay intact!
+                worker->onMouse2vJoyResetTimeoutForMap(INITIAL_MOUSE_INDEX);
+                CHECK(submitCounts == QList<int>({1, 1, 0, 0}));
+                CHECK(reports[0].xusb_report.sThumbRX == 0 && reports[0].xusb_report.sThumbRY == 0);
+                CHECK(reports[1].xusb_report.sThumbRX == 0 && reports[1].xusb_report.sThumbRY == 0);
+                CHECK(QKEYMAPPER_ATOMIC_LOAD_RELAXED(reports[0].rs_input_source) == mouseSource);
+                CHECK(reports[0].xusb_report.sThumbLX == joyLx && reports[0].xusb_report.sThumbLY == joyLy);
+                CHECK(QKEYMAPPER_ATOMIC_LOAD_RELAXED(reports[0].ls_input_source) == kbSource);
+
+                // Timeout WITH keyboard RS-Up held on @0: @0 RS yields to keyboard (32767), @0 LS still intact!
+                submitCounts = QList<int>{0, 0, 0, 0};
+                QKeyMapper_Worker::pressedvJoyRStickKeysList[0].insert(QStringLiteral("RS-Up"), 255);
+                worker->onMouse2vJoyResetTimeoutForMap(INITIAL_MOUSE_INDEX);
+                CHECK(submitCounts == QList<int>({1, 1, 0, 0}));
+                CHECK(reports[0].xusb_report.sThumbRX == 0 && reports[0].xusb_report.sThumbRY == 32767);
+                CHECK(QKEYMAPPER_ATOMIC_LOAD_RELAXED(reports[0].rs_input_source) == kbSource);
+                CHECK(reports[1].xusb_report.sThumbRX == 0 && reports[1].xusb_report.sThumbRY == 0);
+                CHECK(reports[0].xusb_report.sThumbLX == joyLx && reports[0].xusb_report.sThumbLY == joyLy);
+                CHECK(QKEYMAPPER_ATOMIC_LOAD_RELAXED(reports[0].ls_input_source) == kbSource);
+                QKeyMapper_Worker::pressedvJoyRStickKeysList[0].clear();
+                worker->onJoystickRemoved(joyDev);
+            }
+        }
+
+        // 3f. M2V-03 regression: legacy 4-arg ViGEmClient_Mouse2JoystickUpdate filters strictly to targeted stick only
+        {
+            QList<MAP_KEYDATA> splitRows{
+                makeRow(L, L + QStringLiteral("@0"), 200, 200),
+                makeRow(R, R + QStringLiteral("@2"), 200, 200),
+            };
+            QKeyMapper::KeyMappingDataList = &splitRows;
+            QKeyMapper_Worker::s_Mouse2vJoy_EnableStateMap = QKeyMapper_Worker::buildMouse2vJoyEnableStateMapFromList(splitRows);
+            for (int i = 0; i < VIRTUAL_GAMEPAD_NUMBER_MAX; ++i) {
+                reports[i] = ViGEm_ReportData{};
+                submitCounts[i] = 0;
+                targetAvailable[i] = true;
+            }
+            // Targeted @0 must ONLY update LS on @0 (must NOT fall back to writing RS on @0!).
+            worker->ViGEmClient_Mouse2JoystickUpdate(10, -5, INITIAL_MOUSE_INDEX, 0);
+            CHECK(submitCounts == QList<int>({1, 0, 0, 0}));
+            CHECK(reports[0].xusb_report.sThumbLX == 2000 && reports[0].xusb_report.sThumbLY == 1000);
+            CHECK(reports[0].xusb_report.sThumbRX == 0 && reports[0].xusb_report.sThumbRY == 0);
+            // Non-targeted @1 must produce zero submits.
+            worker->ViGEmClient_Mouse2JoystickUpdate(10, -5, INITIAL_MOUSE_INDEX, 1);
+            CHECK(submitCounts == QList<int>({1, 0, 0, 0}));
+        }
     }
 }
 #endif

@@ -11187,6 +11187,22 @@ QJsonObject QkmMappingAdditionTestAccess::mouse2vjoyMultiControl(QKeyMapper *map
                 "Mouse2vJoy Legacy cold reload: dirty Common row isolated and does not disable valid Common row");
         }
 
+        // 4. Cold verify M2V-02: legacy non-NORMAL (SENDTIMING_KEYUP) Mouse2vJoy row with KeyUp=P & comment
+        //    remained completely intact after rejected press-key edits in both main table and QItemSetupDialog.
+        mapper->loadKeyMapSetting(QStringLiteral("Mouse2vJoy_M2V02_NonNormal"), false, true);
+        const int m2v02Normal = QKeyMapper::firstNormalMappingTabIndex();
+        const auto *m2v02Rows = (m2v02Normal >= 0) ? QKeyMapper::s_KeyMappingTabInfoList.at(m2v02Normal).KeyMappingData : nullptr;
+        check(m2v02Rows && m2v02Rows->size() == 2
+            && m2v02Rows->at(0).Original_Key == L
+            && m2v02Rows->at(0).Mapping_Keys == QStringList{L + QStringLiteral("@0")}
+            && m2v02Rows->at(0).MappingKeys_KeyUp == QStringList{QStringLiteral("P")}
+            && m2v02Rows->at(0).Pure_MappingKeys_KeyUp == QStringList{QStringLiteral("P")}
+            && m2v02Rows->at(0).MappingKeys_KeyUp_Comments == QStringList{QStringLiteral("m2v02_legacy_up_note")}
+            && m2v02Rows->at(0).SendTiming == SENDTIMING_KEYUP
+            && m2v02Rows->at(1).Original_Key == QStringLiteral("A")
+            && m2v02Rows->at(1).Mapping_Keys == QStringList{QStringLiteral("D")},
+            "M2V-02 cold reload: legacy non-NORMAL Mouse2vJoy row preserved KeyUp=P, PureKeyUp, comment and SENDTIMING_KEYUP");
+
         return {{QStringLiteral("passed"), passed}, {QStringLiteral("checks"), checks}, {QStringLiteral("cold"), true}};
     }
 
@@ -11643,14 +11659,193 @@ QJsonObject QkmMappingAdditionTestAccess::mouse2vjoyMultiControl(QKeyMapper *map
                         {QStringLiteral("mapping_key"), R + QStringLiteral("@0+A")},
                     }, pBadUp) && !pBadUp.value(QStringLiteral("ok")).toBool();
                 const MAP_KEYDATA &afterMcp = QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData->at(0);
-                check(mcpGoodOk && mcpSensOk && mcpBadRejected
-                    && afterMcp.Mapping_Keys == QStringList{R + QStringLiteral("@0+") + R + QStringLiteral("@2")}
-                    && afterMcp.Mouse2vJoy_XSensitivity == 450 && afterMcp.Mouse2vJoy_YSensitivity == 350,
-                    "MCP Mouse2vJoy: multi-target key update + sensitivity override succeed while invalid mix rejected");
+                const bool mcpPressAndSensPersisted =
+                    afterMcp.Mapping_Keys == QStringList{R + QStringLiteral("@0+") + R + QStringLiteral("@2")}
+                    && afterMcp.Mouse2vJoy_XSensitivity == 450 && afterMcp.Mouse2vJoy_YSensitivity == 350;
+
+                // M2V-04: explicit invalid key_up_mapping_key="P" rejected with invalid_mapping (source row untouched)
+                MAP_KEYDATA mcpKeyUpRow = mapper->createDefaultKeyMappingData(R, R + QStringLiteral("@0"), false);
+                mcpKeyUpRow.SendTiming = SENDTIMING_KEYUP;
+                mcpKeyUpRow.MappingKeys_KeyUp = {R + QStringLiteral("@0")};
+                QKeyMapper::syncMappingRowPureKeys(mcpKeyUpRow);
+                *QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData = {mcpKeyUpRow};
+                mapper->refreshTabsForSourceTabChange(normal);
+                const QString rowRefKeyUp = fetchNormalRowRef();
+                QJsonObject pBadKeyUpExplicit;
+                const bool mcpBadKeyUpRejected = !rowRefKeyUp.isEmpty()
+                    && callMcp(QStringLiteral("qkm_preview_changes"), {
+                        {QStringLiteral("action"), QStringLiteral("mapping.update")},
+                        {QStringLiteral("source_ref"), rowRefKeyUp},
+                        {QStringLiteral("key_up_mapping_key"), QStringLiteral("P")},
+                    }, pBadKeyUpExplicit)
+                    && !pBadKeyUpExplicit.value(QStringLiteral("ok")).toBool()
+                    && pBadKeyUpExplicit.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toString() == QLatin1String("invalid_mapping")
+                    && QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData->at(0) == mcpKeyUpRow;
+
+                check(mcpGoodOk && mcpSensOk && mcpBadRejected && mcpPressAndSensPersisted && mcpBadKeyUpRejected,
+                    "MCP Mouse2vJoy: multi-target key update + sensitivity override succeed while invalid mix & explicit bad key_up_mapping_key rejected");
             } else {
                 check(false, "MCP Mouse2vJoy: in-process pairing failed");
             }
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // 2b. M2V-02 symmetry & controls: legacy non-NORMAL Mouse2vJoy row (KeyUp=P + comment + SENDTIMING_KEYUP)
+    //     rejected identically by BOTH main-table inline edit AND QItemSetupDialog; plus active-switch-to-NORMAL,
+    //     explicit-KeyUp-edit, and valid-same-base-different-mask contrasts; plus cold-reload profile save.
+    // -------------------------------------------------------------------------
+    {
+        auto *table = mapper->m_KeyMappingDataTable;
+        auto *oriEdit = itemDlg->findChild<QLineEdit *>(QStringLiteral("originalKeyLineEdit"));
+        auto *mapEdit = itemDlg->findChild<QLineEdit *>(QStringLiteral("SetupDialog_MappingKeyLineEdit"));
+        auto *upEdit = itemDlg->findChild<QLineEdit *>(QStringLiteral("SetupDialog_MappingKey_KeyUpLineEdit"));
+        auto *timingCombo = itemDlg->findChild<QComboBox *>(QStringLiteral("sendTimingComboBox"));
+        auto *updateBtn = itemDlg->findChild<QPushButton *>(QStringLiteral("updateMappingInfoButton"));
+
+        MAP_KEYDATA legacyNonNormal = mapper->createDefaultKeyMappingData(L, L + QStringLiteral("@0"), false);
+        legacyNonNormal.MappingKeys_KeyUp = {QStringLiteral("P")};
+        legacyNonNormal.MappingKeys_KeyUp_Comments = {QStringLiteral("m2v02_legacy_up_note")};
+        legacyNonNormal.SendTiming = SENDTIMING_KEYUP;
+        QKeyMapper::syncMappingRowPureKeys(legacyNonNormal);
+        MAP_KEYDATA sibRow = mapper->createDefaultKeyMappingData(QStringLiteral("A"), QStringLiteral("B"), false);
+
+        *QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData = {legacyNonNormal, sibRow};
+        *QKeyMapper::s_KeyMappingTabInfoList.at(common).KeyMappingData = {};
+        mapper->forceSwitchKeyMappingTabWidgetIndex(normal);
+        mapper->refreshTabsForSourceTabChange(normal);
+        mapper->clearSaveSettingDirty();
+
+        // Main-table inline edit press key ONLY -> MUST reject and keep source row, comments, pure keys, SendTiming, dirty=false
+        if (table && table->item(0, MAPPING_KEY_COLUMN)) {
+            table->item(0, MAPPING_KEY_COLUMN)->setText(L + QStringLiteral("@0+") + L + QStringLiteral("@1"));
+            QCoreApplication::processEvents();
+        }
+        const MAP_KEYDATA &afterMainReject = QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData->at(0);
+        check(afterMainReject == legacyNonNormal
+            && afterMainReject.MappingKeys_KeyUp == QStringList{QStringLiteral("P")}
+            && afterMainReject.Pure_MappingKeys_KeyUp == QStringList{QStringLiteral("P")}
+            && afterMainReject.MappingKeys_KeyUp_Comments == QStringList{QStringLiteral("m2v02_legacy_up_note")}
+            && afterMainReject.SendTiming == SENDTIMING_KEYUP
+            && !mapper->m_SaveSettingDirty,
+            "M2V-02 main table: rejects press edit on legacy non-NORMAL Mouse2vJoy row preserving KeyUp/Pure/comment/SendTiming/dirty");
+
+        // QItemSetupDialog edit press key ONLY -> MUST ALSO reject symmetrically (NOT treat grayed-out NORMAL display as backfill authorization)
+        if (oriEdit && mapEdit && upEdit && timingCombo && updateBtn) {
+            mapper->showItemSetupDialog(normal, 0);
+            QCoreApplication::processEvents();
+            mapEdit->setText(L + QStringLiteral("@0+") + L + QStringLiteral("@1"));
+            clickMappingButton(updateBtn);
+            QCoreApplication::processEvents();
+            itemDlg->close();
+        }
+        const MAP_KEYDATA &afterDlgReject = QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData->at(0);
+        check(afterDlgReject == legacyNonNormal
+            && afterDlgReject.MappingKeys_KeyUp == QStringList{QStringLiteral("P")}
+            && afterDlgReject.Pure_MappingKeys_KeyUp == QStringList{QStringLiteral("P")}
+            && afterDlgReject.MappingKeys_KeyUp_Comments == QStringList{QStringLiteral("m2v02_legacy_up_note")}
+            && afterDlgReject.SendTiming == SENDTIMING_KEYUP
+            && !mapper->m_SaveSettingDirty,
+            "M2V-02 QItemSetupDialog: symmetrically rejects press edit on legacy non-NORMAL Mouse2vJoy row preserving KeyUp/Pure/comment/SendTiming/dirty");
+
+        // Edit sibling row (A -> D) and save profile for independent cold reload check
+        (*QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData)[1].Mapping_Keys = {QStringLiteral("D")};
+        (*QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData)[1].MappingKeys_KeyUp = {QStringLiteral("D")};
+        QKeyMapper::syncMappingRowPureKeys((*QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData)[1]);
+        check(saveProfileAs(QStringLiteral("Mouse2vJoy_M2V02_NonNormal")), "M2V-02 live: save Mouse2vJoy_M2V02_NonNormal succeeded");
+
+        // Control 1: Active user switch from SENDTIMING_KEYUP -> SENDTIMING_NORMAL on ordinary row (without editing KeyUp) DOES backfill!
+        if (oriEdit && mapEdit && timingCombo && updateBtn) {
+            MAP_KEYDATA ordKeyUp = mapper->createDefaultKeyMappingData(QStringLiteral("Q"), QStringLiteral("P"), false);
+            ordKeyUp.SendTiming = SENDTIMING_KEYUP;
+            ordKeyUp.MappingKeys_KeyUp = {QStringLiteral("P")};
+            QKeyMapper::syncMappingRowPureKeys(ordKeyUp);
+            *QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData = {ordKeyUp};
+            mapper->forceSwitchKeyMappingTabWidgetIndex(normal);
+            mapper->refreshTabsForSourceTabChange(normal);
+            mapper->clearSaveSettingDirty();
+
+            mapper->showItemSetupDialog(normal, 0);
+            QCoreApplication::processEvents();
+            timingCombo->setCurrentIndex(SENDTIMING_NORMAL); // actively updates sourceRow.SendTiming to NORMAL
+            oriEdit->setText(L);
+            mapEdit->setText(L + QStringLiteral("@0+") + L + QStringLiteral("@1"));
+            clickMappingButton(updateBtn);
+            QCoreApplication::processEvents();
+            itemDlg->close();
+
+            const MAP_KEYDATA &afterActiveSwitch = QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData->at(0);
+            check(afterActiveSwitch.Original_Key == L
+                && afterActiveSwitch.Mapping_Keys == QStringList{L + QStringLiteral("@0+") + L + QStringLiteral("@1")}
+                && afterActiveSwitch.MappingKeys_KeyUp == QStringList{L + QStringLiteral("@0+") + L + QStringLiteral("@1")}
+                && afterActiveSwitch.Pure_MappingKeys_KeyUp == afterActiveSwitch.Pure_MappingKeys
+                && afterActiveSwitch.SendTiming == SENDTIMING_NORMAL,
+                "M2V-02 contrast: active user switch KEYUP->NORMAL without KeyUp edit allows auto-backfill on update");
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 2c. M2V-04 same-OriginalKey Common isolation: Common dirty vJoy-Mouse2RS -> down-prefixed vJoy-Mouse2RS@0
+    //     vs enabled Normal valid vJoy-Mouse2RS -> vJoy-Mouse2RS@1 across load, re-attach, active build, and repair-cancel
+    // -------------------------------------------------------------------------
+    {
+        MAP_KEYDATA commDirtySameKey = mapper->createDefaultKeyMappingData(R, QStringLiteral("↓") + R + QStringLiteral("@0"), false);
+        commDirtySameKey.Disabled = false;
+        QKeyMapper::syncMappingRowPureKeys(commDirtySameKey);
+        MAP_KEYDATA normValidSameKey = mapper->createDefaultKeyMappingData(R, R + QStringLiteral("@1"), false);
+        normValidSameKey.Disabled = false;
+        QKeyMapper::syncMappingRowPureKeys(normValidSameKey);
+
+        *QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData = {normValidSameKey};
+        *QKeyMapper::s_KeyMappingTabInfoList.at(common).KeyMappingData = {commDirtySameKey};
+        mapper->forceSwitchKeyMappingTabWidgetIndex(normal);
+        mapper->refreshTabsForSourceTabChange(normal);
+
+        // Reconcile & detach/re-attach Common: dirty Common row MUST NOT disable valid Normal row!
+        (void)mapper->reconcileCommonPriorityConflicts(true);
+        mapper->detachCommonMappingTab();
+        mapper->attachCommonMappingTab();
+        const int reNorm = QKeyMapper::firstNormalMappingTabIndex();
+        const int reComm = QKeyMapper::findCommonMappingTabIndex();
+        const bool normStaysEnabledAfterReattach = (reNorm >= 0 && reComm >= 0)
+            && !QKeyMapper::s_KeyMappingTabInfoList.at(reNorm).KeyMappingData->at(0).Disabled
+            && !QKeyMapper::isSpecialVJoyRowActivatable(QKeyMapper::s_KeyMappingTabInfoList.at(reComm).KeyMappingData->at(0));
+
+        // Active list build uses Normal valid row (R@1), NOT dirty Common row!
+        mapper->forceSwitchKeyMappingTabWidgetIndex(reNorm);
+        mapper->buildActiveKeyMappingDataList();
+        const bool activePickedNormal = (QKeyMapper::s_ActiveKeyMappingDataList.size() == 1)
+            && QKeyMapper::s_ActiveKeyMappingDataList.at(0).Original_Key == R
+            && QKeyMapper::s_ActiveKeyMappingDataList.at(0).Mapping_Keys == QStringList{R + QStringLiteral("@1")};
+        QKeyMapper::KeyMappingDataList = QKeyMapper::s_KeyMappingTabInfoList.at(reNorm).KeyMappingData;
+
+        // Repairing Common dirty row to valid R@0 triggers Common conflict modal -> clicking No cancels cleanly, Normal stays enabled!
+        mapper->forceSwitchKeyMappingTabWidgetIndex(reComm);
+        mapper->refreshTabsForSourceTabChange(reComm);
+        mapper->clearSaveSettingDirty();
+        int modalReplies = 0;
+        QTimer cancelTimer;
+        QObject::connect(&cancelTimer, &QTimer::timeout, mapper, [&]() {
+            auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            if (!box || !box->button(QMessageBox::No)) return;
+            cancelTimer.stop();
+            ++modalReplies;
+            clickMappingButton(box->button(QMessageBox::No));
+        });
+        cancelTimer.start(10);
+        auto *table = mapper->m_KeyMappingDataTable;
+        if (table && table->item(0, MAPPING_KEY_COLUMN)) {
+            table->item(0, MAPPING_KEY_COLUMN)->setText(R + QStringLiteral("@0"));
+            QCoreApplication::processEvents();
+        }
+        cancelTimer.stop();
+        const bool cancelPreservedNormal = (modalReplies == 1)
+            && !QKeyMapper::s_KeyMappingTabInfoList.at(reNorm).KeyMappingData->at(0).Disabled
+            && QKeyMapper::s_KeyMappingTabInfoList.at(reComm).KeyMappingData->at(0).Mapping_Keys == QStringList{QStringLiteral("↓") + R + QStringLiteral("@0")}
+            && !mapper->m_SaveSettingDirty;
+
+        check(normStaysEnabledAfterReattach && activePickedNormal && cancelPreservedNormal,
+            "M2V-04 same-OriginalKey Common isolation: dirty Common row isolated across re-attach, active list, and repair-cancel");
     }
 
     // -------------------------------------------------------------------------

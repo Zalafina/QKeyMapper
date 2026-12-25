@@ -3543,7 +3543,9 @@ void QItemSetupDialog::updateMappingInfoByOrder(int update_order)
     const QStringList candidateKeyUpSeqList = mappingKey_KeyUptoUpdate.isEmpty()
         ? QStringList{}
         : splitMappingKeyString(mappingKey_KeyUptoUpdate, SPLIT_WITH_NEXT);
-    const int effectiveSendTiming = ui->sendTimingComboBox->currentIndex();
+    // Use the actual source row SendTiming at transaction start (not passively grayed-out combobox text)
+    // so dialog and main-table inline edits follow identical hidden KeyUp backfill rules.
+    const int effectiveSendTiming = sourceRow.SendTiming;
     if ((originalKeyChanged || pressKeyChanged) && !keyUpEditedByUser
         && QKeyMapper::shouldAutoBackfillHiddenKeyUp(originalKeytoUpdate,
                                                      candidatePressSeqList,
