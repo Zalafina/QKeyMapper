@@ -145,6 +145,7 @@ public:
     static QJsonObject sequenceRelease150();
     static QJsonObject phase2SequenceHistoryPreview(QKeyMapper *mapper);
     static QJsonObject joy2vjoyMultiControl(QKeyMapper *mapper, bool cold);
+    static QJsonObject mouse2vjoyMultiControl(QKeyMapper *mapper, bool cold);
     static QJsonObject mappingRemovalGui(QKeyMapper *mapper);
     static QJsonObject mappingRemovalShared(QKeyMapper *mapper);
     static QJsonObject commonComments(QKeyMapper *mapper, const QString &mode);
@@ -3713,6 +3714,15 @@ void installLifecycleTest()
         if (guiMode == QStringLiteral("joy2vjoy_multi_control_gui")
             || guiMode == QStringLiteral("joy2vjoy_multi_control_cold")) {
             result->settingsGeneralEvidence = QkmMappingAdditionTestAccess::joy2vjoyMultiControl(
+                QKeyMapper::getInstance(), guiMode.endsWith(QStringLiteral("_cold")));
+            QTimer::singleShot(500, QCoreApplication::instance(), [] {
+                finish(result->settingsGeneralEvidence.value(QStringLiteral("passed")).toBool());
+            });
+            return;
+        }
+        if (guiMode == QStringLiteral("mouse2vjoy_multi_control_gui")
+            || guiMode == QStringLiteral("mouse2vjoy_multi_control_cold")) {
+            result->settingsGeneralEvidence = QkmMappingAdditionTestAccess::mouse2vjoyMultiControl(
                 QKeyMapper::getInstance(), guiMode.endsWith(QStringLiteral("_cold")));
             QTimer::singleShot(500, QCoreApplication::instance(), [] {
                 finish(result->settingsGeneralEvidence.value(QStringLiteral("passed")).toBool());
@@ -9414,6 +9424,8 @@ QJsonObject QkmMappingAdditionTestAccess::joy2vjoyMultiControl(QKeyMapper *mappe
     // =========================================================================
     mapper->m_MappingAdvancedDialog->setCommonMappingTableEnabled(true);
     mapper->updateCommonMappingTabVisibility();
+    mapper->m_MappingAdvancedDialog->setCommonMappingTableEnabled(true);
+    mapper->updateCommonMappingTabVisibility();
     const int normal = QKeyMapper::firstNormalMappingTabIndex();
     const int common = QKeyMapper::findCommonMappingTabIndex();
     if (normal < 0 || common < 0) {
@@ -11071,6 +11083,716 @@ QJsonObject QkmMappingAdditionTestAccess::joy2vjoyMultiControl(QKeyMapper *mappe
             check(pastedUniv == 0 && QKeyMapper::s_UniversalMappingMacroList.size() == univBefore && !mapper->m_SaveSettingDirty,
                 "Macro paste (Universal): rejects invalid Joy macro copy without mutating list or dirty");
         }
+    }
+
+    mapper->clearSaveSettingDirty();
+    return {{QStringLiteral("passed"), passed}, {QStringLiteral("checks"), checks}, {QStringLiteral("cold"), false},
+        {QStringLiteral("formal_mcp"), false}, {QStringLiteral("system_input"), false}};
+}
+
+QJsonObject QkmMappingAdditionTestAccess::mouse2vjoyMultiControl(QKeyMapper *mapper, bool cold)
+{
+    using namespace QKeyMapperConstants;
+    bool passed = true;
+    QJsonArray checks;
+    const auto check = [&](bool value, const char *name) {
+        checks.append(QJsonObject{{QStringLiteral("check"), QString::fromLatin1(name)}, {QStringLiteral("passed"), value}});
+        passed = passed && value;
+    };
+
+    if (!mapper
+        || !QDir::currentPath().contains(QStringLiteral("/out/"))
+        || QDir::currentPath() != QCoreApplication::applicationDirPath()) {
+        return {{QStringLiteral("passed"), false}, {QStringLiteral("cold"), cold}};
+    }
+
+    check(mapper->m_KeyMapStatus == QKeyMapper::KEYMAP_IDLE
+        && QKeyMapper_Worker::s_AtomicHookProcState.loadAcquire() == HOOKPROC_STATE_STOPPED
+        && QkmAutomation::configurationOnlyDemo(),
+        "mouse2vjoy fixture runs in configuration-only mode while mapping remains stopped");
+
+    const QString L = QStringLiteral("vJoy-Mouse2LS");
+    const QString R = QStringLiteral("vJoy-Mouse2RS");
+
+    // =========================================================================
+    // COLD PROCESS VERIFICATION
+    // =========================================================================
+    if (cold) {
+        // 1. Cold verify AC1: passive open/refresh preserved persisted attrs + Mouse2vJoy sensitivity + KeyUp + comments
+        mapper->loadKeyMapSetting(QStringLiteral("Mouse2vJoy_AC1_Passive"), false, true);
+        const int ac1Normal = QKeyMapper::firstNormalMappingTabIndex();
+        const auto *ac1Rows = (ac1Normal >= 0) ? QKeyMapper::s_KeyMappingTabInfoList.at(ac1Normal).KeyMappingData : nullptr;
+        check(ac1Rows && ac1Rows->size() == 2
+            && ac1Rows->at(0).Original_Key == L
+            && ac1Rows->at(0).Mapping_Keys == QStringList{L + QStringLiteral("@0+") + L + QStringLiteral("@1")}
+            && ac1Rows->at(0).MappingKeys_KeyUp == QStringList{L + QStringLiteral("@2")}
+            && ac1Rows->at(0).MappingKeys_KeyUp_Comments == QStringList{QStringLiteral("m2v_ac1_up_comment")}
+            && ac1Rows->at(0).SendTiming == SENDTIMING_KEYUP
+            && ac1Rows->at(0).Burst && ac1Rows->at(0).Lock
+            && ac1Rows->at(0).LockState == LOCK_STATE_LOCKOFF
+            && ac1Rows->at(0).KeySeqHoldDown && ac1Rows->at(0).RepeatMode == REPEAT_MODE_BYTIMES
+            && ac1Rows->at(0).Mouse2vJoy_XSensitivity == 420 && ac1Rows->at(0).Mouse2vJoy_YSensitivity == 380
+            && ac1Rows->at(1).Original_Key == QStringLiteral("A")
+            && ac1Rows->at(1).Mapping_Keys == QStringList{QStringLiteral("C")},
+            "Mouse2vJoy AC1 cold reload: preserved persisted attrs/sensitivity/KeyUp/comments while sibling saved");
+
+        // 2. Cold verify AC2: active copy mirrors press key & normalizes attrs while source retains Up=R@1 & sensitivity
+        mapper->loadKeyMapSetting(QStringLiteral("Mouse2vJoy_AC2_ActiveMirror"), false, true);
+        const int ac2Normal = QKeyMapper::firstNormalMappingTabIndex();
+        const auto *ac2Rows = (ac2Normal >= 0) ? QKeyMapper::s_KeyMappingTabInfoList.at(ac2Normal).KeyMappingData : nullptr;
+        check(ac2Rows && ac2Rows->size() == 1
+            && ac2Rows->at(0).Original_Key == R
+            && ac2Rows->at(0).Mapping_Keys == QStringList{R + QStringLiteral("@0+") + R + QStringLiteral("@2")}
+            && ac2Rows->at(0).MappingKeys_KeyUp == QStringList{R + QStringLiteral("@1")}
+            && ac2Rows->at(0).MappingKeys_KeyUp_Comments == QStringList{QStringLiteral("m2v_ac2_comment")}
+            && ac2Rows->at(0).Mouse2vJoy_XSensitivity == 510 && ac2Rows->at(0).Mouse2vJoy_YSensitivity == 490
+            && ac2Rows->at(0).Burst && ac2Rows->at(0).Lock,
+            "Mouse2vJoy AC2 cold reload: source row keeps Up=R@1, comments, sensitivity, and Burst/Lock");
+
+        mapper->forceSwitchKeyMappingTabWidgetIndex(ac2Normal);
+        mapper->buildActiveKeyMappingDataList();
+        check(QKeyMapper::s_ActiveKeyMappingDataList.size() == 1
+            && QKeyMapper::s_ActiveKeyMappingDataList.at(0).MappingKeys_KeyUp == QStringList{R + QStringLiteral("@0+") + R + QStringLiteral("@2")}
+            && QKeyMapper::s_ActiveKeyMappingDataList.at(0).Pure_MappingKeys_KeyUp == QStringList({R + QStringLiteral("@0"), R + QStringLiteral("@2")})
+            && QKeyMapper::s_ActiveKeyMappingDataList.at(0).SendTiming == SENDTIMING_NORMAL
+            && !QKeyMapper::s_ActiveKeyMappingDataList.at(0).Burst && !QKeyMapper::s_ActiveKeyMappingDataList.at(0).Lock
+            && QKeyMapper::s_ActiveKeyMappingDataList.at(0).Mouse2vJoy_XSensitivity == 510
+            && QKeyMapper::s_ActiveKeyMappingDataList.at(0).Mouse2vJoy_YSensitivity == 490,
+            "Mouse2vJoy AC2 cold reload: active build mirrors press key, normalizes attrs, and keeps sensitivity");
+
+        // 3. Cold verify Legacy INI tightening preservation & row isolation (no whole-table wipe)
+        mapper->loadKeyMapSetting(QStringLiteral("Mouse2vJoy_Legacy_Separate"), false, true);
+        const int legNormal = QKeyMapper::firstNormalMappingTabIndex();
+        const int legCommon = QKeyMapper::findCommonMappingTabIndex();
+        const auto *legNormRows = (legNormal >= 0) ? QKeyMapper::s_KeyMappingTabInfoList.at(legNormal).KeyMappingData : nullptr;
+        const auto *legCommRows = (legCommon >= 0) ? QKeyMapper::s_KeyMappingTabInfoList.at(legCommon).KeyMappingData : nullptr;
+        check(legNormRows && legNormRows->size() == 6 && legCommRows && legCommRows->size() == 2,
+            "Mouse2vJoy Legacy cold reload: all Normal (6) and Common (2) rows survive without whole-table wipe");
+        if (legNormRows && legNormRows->size() == 6 && legCommRows && legCommRows->size() == 2) {
+            for (int i = 0; i < 4; ++i) {
+                check(!QKeyMapper::isSpecialVJoyRowActivatable(legNormRows->at(i)) && !legNormRows->at(i).Disabled,
+                    "Mouse2vJoy Legacy cold reload: tightened Normal dirty row isolated without changing Disabled");
+            }
+            // Row 4: valid L -> L@0 with legacy non-matching KeyUp = P -> D9 activatable and KeyUp preserved
+            check(QKeyMapper::isSpecialVJoyRowActivatable(legNormRows->at(4))
+                && legNormRows->at(4).Original_Key == L
+                && legNormRows->at(4).MappingKeys_KeyUp == QStringList{QStringLiteral("P")},
+                "Mouse2vJoy Legacy cold reload: D9 row preserves legacy KeyUp=P and stays activatable");
+            // Row 5: SendText(L@0) positive control
+            check(QKeyMapper::isSpecialVJoyRowActivatable(legNormRows->at(5)),
+                "Mouse2vJoy Legacy cold reload: SendText(vJoy-Mouse2LS@0) remains activatable");
+            // Common row 0: dirty R⏲500 isolated, does NOT disable Common row 1 (valid R -> R@0+R@1)
+            check(!QKeyMapper::isSpecialVJoyRowActivatable(legCommRows->at(0)) && !legCommRows->at(0).Disabled
+                && QKeyMapper::isSpecialVJoyRowActivatable(legCommRows->at(1)) && !legCommRows->at(1).Disabled,
+                "Mouse2vJoy Legacy cold reload: dirty Common row isolated and does not disable valid Common row");
+        }
+
+        return {{QStringLiteral("passed"), passed}, {QStringLiteral("checks"), checks}, {QStringLiteral("cold"), true}};
+    }
+
+    // =========================================================================
+    // LIVE GUI / KMC1 / MCP / MACRO / LEGACY INI / COLD-SAVE VERIFICATION
+    // =========================================================================
+    auto *itemDlg = mapper->m_ItemSetupDialog;
+    auto *macroDlg = mapper->m_MacroListDialog;
+    auto *nameEdit = mapper->findChild<QLineEdit *>(QStringLiteral("settingNameLineEdit"));
+    if (!itemDlg || !macroDlg || !nameEdit) {
+        return {{QStringLiteral("passed"), false}, {QStringLiteral("checks"), checks}};
+    }
+
+    mapper->m_MappingAdvancedDialog->setCommonMappingTableEnabled(true);
+    mapper->updateCommonMappingTabVisibility();
+    const int normal = QKeyMapper::firstNormalMappingTabIndex();
+    const int common = QKeyMapper::findCommonMappingTabIndex();
+    if (normal < 0 || common < 0) {
+        return {{QStringLiteral("passed"), false}, {QStringLiteral("checks"), checks}};
+    }
+
+    const auto saveProfileAs = [&](const QString &profileName) -> bool {
+        nameEdit->setText(profileName);
+        mapper->markSaveSettingDirty();
+        QKeyMapper::SettingSaveResult saveRes;
+        QPointer<QMessageBox> lastHandledBox;
+        QTimer answer;
+        QObject::connect(&answer, &QTimer::timeout, &answer, [&]() {
+            auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            if (!box || box == lastHandledBox) return;
+            if (box->objectName() == QLatin1String("settingRenameSaveConfirmBox")) {
+                if (auto *saveAs = box->findChild<QPushButton *>(QStringLiteral("saveAsNewButton"))) {
+                    lastHandledBox = box;
+                    clickMappingButton(saveAs);
+                }
+            } else if (auto *yesBtn = box->button(QMessageBox::Yes)) {
+                lastHandledBox = box;
+                clickMappingButton(yesBtn);
+            }
+        });
+        answer.start(10);
+        saveRes = mapper->saveKeyMapSettingWithResult(false);
+        answer.stop();
+        QCoreApplication::processEvents();
+        return saveRes.failure == QKeyMapper::SettingSaveResult::Failure::None
+            && saveRes.diskSaved
+            && !mapper->m_SaveSettingDirty;
+    };
+
+    // -------------------------------------------------------------------------
+    // 1. Screenshot UX regression: Q -> P (KeyUp=P, SendTiming=NORMAL) edited to
+    //    Joy-LS2Mouse / Joy-RS2Mouse / Joy-Gyro2Mouse / Joy-Touchpad2Mouse / vJoy-Mouse2LS@0+vJoy-Mouse2LS@1
+    // -------------------------------------------------------------------------
+    {
+        auto *oriEdit = itemDlg->findChild<QLineEdit *>(QStringLiteral("originalKeyLineEdit"));
+        auto *mapEdit = itemDlg->findChild<QLineEdit *>(QStringLiteral("SetupDialog_MappingKeyLineEdit"));
+        auto *upEdit = itemDlg->findChild<QLineEdit *>(QStringLiteral("SetupDialog_MappingKey_KeyUpLineEdit"));
+        auto *timingCombo = itemDlg->findChild<QComboBox *>(QStringLiteral("sendTimingComboBox"));
+        auto *updateBtn = itemDlg->findChild<QPushButton *>(QStringLiteral("updateMappingInfoButton"));
+        check(oriEdit && mapEdit && upEdit && timingCombo && updateBtn,
+            "QItemSetupDialog exposes required controls for special-key KeyUp backfill tests");
+
+        if (oriEdit && mapEdit && upEdit && timingCombo && updateBtn) {
+            struct BackfillCase {
+                QString newOri;
+                QString newMap;
+                QString expectedUp;
+            };
+            const QList<BackfillCase> casesList{
+                {QStringLiteral("Joy-LS2Mouse"), QStringLiteral("Joy-LS2Mouse"), QStringLiteral("Joy-LS2Mouse")},
+                {QStringLiteral("Joy-RS2Mouse@1"), QStringLiteral("Joy-RS2Mouse"), QStringLiteral("Joy-RS2Mouse")},
+                {QStringLiteral("Joy-Gyro2Mouse"), QStringLiteral("Joy-Gyro2Mouse"), QStringLiteral("Joy-Gyro2Mouse")},
+                {QStringLiteral("Joy-Touchpad2Mouse@0"), QStringLiteral("Joy-Touchpad2Mouse"), QStringLiteral("Joy-Touchpad2Mouse")},
+                {L, L + QStringLiteral("@0+") + L + QStringLiteral("@1"), L + QStringLiteral("@0+") + L + QStringLiteral("@1")},
+            };
+
+            bool allScreenshotCasesOk = true;
+            for (const auto &bc : casesList) {
+                MAP_KEYDATA seed = mapper->createDefaultKeyMappingData(QStringLiteral("Q"), QStringLiteral("P"), false);
+                seed.MappingKeys_KeyUp = {QStringLiteral("P")};
+                seed.MappingKeys_KeyUp_Comments = {QStringLiteral("old_p_comment")};
+                seed.SendTiming = SENDTIMING_NORMAL;
+                QKeyMapper::syncMappingRowPureKeys(seed);
+                *QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData = {seed};
+                *QKeyMapper::s_KeyMappingTabInfoList.at(common).KeyMappingData = {};
+                mapper->forceSwitchKeyMappingTabWidgetIndex(normal);
+                mapper->refreshTabsForSourceTabChange(normal);
+                mapper->clearSaveSettingDirty();
+
+                mapper->showItemSetupDialog(normal, 0);
+                QCoreApplication::processEvents();
+                oriEdit->setText(bc.newOri);
+                mapEdit->setText(bc.newMap);
+                clickMappingButton(updateBtn);
+                QCoreApplication::processEvents();
+
+                const MAP_KEYDATA &after = QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData->at(0);
+                const bool ok = (after.Original_Key == bc.newOri)
+                    && (after.Mapping_Keys == QStringList{bc.newMap})
+                    && (after.MappingKeys_KeyUp == QStringList{bc.expectedUp})
+                    && (after.Pure_MappingKeys_KeyUp == after.Pure_MappingKeys)
+                    && after.MappingKeys_KeyUp_Comments.isEmpty();
+                allScreenshotCasesOk = allScreenshotCasesOk && ok;
+                itemDlg->close();
+            }
+            check(allScreenshotCasesOk,
+                "Screenshot regression: Q->P (hidden KeyUp=P) updated cleanly to all 4 Joy2Mouse keys and multi-target Mouse2vJoy");
+
+            // Negative control 1: Joy-Gyro2Mouse@0 rejected (row untouched)
+            {
+                MAP_KEYDATA seed = mapper->createDefaultKeyMappingData(QStringLiteral("Q"), QStringLiteral("P"), false);
+                *QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData = {seed};
+                mapper->forceSwitchKeyMappingTabWidgetIndex(normal);
+                mapper->refreshTabsForSourceTabChange(normal);
+                mapper->clearSaveSettingDirty();
+                mapper->showItemSetupDialog(normal, 0);
+                QCoreApplication::processEvents();
+                oriEdit->setText(QStringLiteral("Joy-Gyro2Mouse@0"));
+                mapEdit->setText(QStringLiteral("Joy-Gyro2Mouse"));
+                clickMappingButton(updateBtn);
+                QCoreApplication::processEvents();
+                const MAP_KEYDATA &after = QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData->at(0);
+                check(after.Original_Key == QStringLiteral("Q") && after.Mapping_Keys == QStringList{QStringLiteral("P")} && !mapper->m_SaveSettingDirty,
+                    "Negative control: Joy-Gyro2Mouse@0 rejected without mutating source row");
+                itemDlg->close();
+            }
+
+            // Negative control 2: explicit user edit to KeyUp in session (SENDTIMING_KEYUP -> switch to NORMAL) is NOT silently overwritten
+            {
+                MAP_KEYDATA seed = mapper->createDefaultKeyMappingData(QStringLiteral("Q"), QStringLiteral("P"), false);
+                seed.SendTiming = SENDTIMING_KEYUP;
+                seed.MappingKeys_KeyUp = {QStringLiteral("P")};
+                QKeyMapper::syncMappingRowPureKeys(seed);
+                *QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData = {seed};
+                mapper->forceSwitchKeyMappingTabWidgetIndex(normal);
+                mapper->refreshTabsForSourceTabChange(normal);
+                mapper->clearSaveSettingDirty();
+
+                mapper->showItemSetupDialog(normal, 0);
+                QCoreApplication::processEvents();
+                upEdit->setText(QStringLiteral("Z"));
+                timingCombo->setCurrentIndex(SENDTIMING_NORMAL);
+                oriEdit->setText(QStringLiteral("Joy-LS2Mouse"));
+                mapEdit->setText(QStringLiteral("Joy-LS2Mouse"));
+                clickMappingButton(updateBtn);
+                QCoreApplication::processEvents();
+                const MAP_KEYDATA &after = QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData->at(0);
+                check(after.Original_Key == QStringLiteral("Q") && after.MappingKeys_KeyUp == QStringList{QStringLiteral("P")},
+                    "Explicit KeyUp edit in session blocks auto-backfill and rejects mismatched KeyUp");
+                itemDlg->close();
+            }
+
+            // D5 preservation: valid same-base Mouse2vJoy KeyUp (L@2) is preserved when updating press to L@0+L@1
+            {
+                MAP_KEYDATA seed = mapper->createDefaultKeyMappingData(L, L + QStringLiteral("@0"), false);
+                seed.MappingKeys_KeyUp = {L + QStringLiteral("@2")};
+                seed.MappingKeys_KeyUp_Comments = {QStringLiteral("keep_m2v_d5")};
+                seed.SendTiming = SENDTIMING_NORMAL;
+                QKeyMapper::syncMappingRowPureKeys(seed);
+                *QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData = {seed};
+                mapper->forceSwitchKeyMappingTabWidgetIndex(normal);
+                mapper->refreshTabsForSourceTabChange(normal);
+                mapper->clearSaveSettingDirty();
+
+                mapper->showItemSetupDialog(normal, 0);
+                QCoreApplication::processEvents();
+                mapEdit->setText(L + QStringLiteral("@0+") + L + QStringLiteral("@1"));
+                clickMappingButton(updateBtn);
+                QCoreApplication::processEvents();
+                const MAP_KEYDATA &after = QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData->at(0);
+                check(after.Mapping_Keys == QStringList{L + QStringLiteral("@0+") + L + QStringLiteral("@1")}
+                    && after.MappingKeys_KeyUp == QStringList{L + QStringLiteral("@2")}
+                    && after.MappingKeys_KeyUp_Comments == QStringList{QStringLiteral("keep_m2v_d5")},
+                    "D5: valid same-base Mouse2vJoy KeyUp (different target mask) and comments preserved");
+                itemDlg->close();
+            }
+
+            // OriginalKey-only repair: legacy L⏲500 -> L@0 (hidden KeyUp=P, SendTiming=NORMAL) fixed by editing OriginalKey ONLY
+            {
+                MAP_KEYDATA dirtyOri = mapper->createDefaultKeyMappingData(L + QStringLiteral("⏲500"), L + QStringLiteral("@0"), false);
+                dirtyOri.MappingKeys_KeyUp = {QStringLiteral("P")};
+                dirtyOri.SendTiming = SENDTIMING_NORMAL;
+                QKeyMapper::syncMappingRowPureKeys(dirtyOri);
+                *QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData = {dirtyOri};
+                mapper->forceSwitchKeyMappingTabWidgetIndex(normal);
+                mapper->refreshTabsForSourceTabChange(normal);
+                mapper->clearSaveSettingDirty();
+
+                mapper->showItemSetupDialog(normal, 0);
+                QCoreApplication::processEvents();
+                oriEdit->setText(L);
+                clickMappingButton(updateBtn);
+                QCoreApplication::processEvents();
+                const MAP_KEYDATA &after = QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData->at(0);
+                check(after.Original_Key == L
+                    && after.Mapping_Keys == QStringList{L + QStringLiteral("@0")}
+                    && after.MappingKeys_KeyUp == QStringList{L + QStringLiteral("@0")},
+                    "OriginalKey-only fix in dialog auto-backfills hidden invalid KeyUp when SendTiming==NORMAL");
+                itemDlg->close();
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Main-table inline ORIGINAL_KEY_COLUMN repair + Note-only non-backfill + KMC1 + Paste + Macro
+    // -------------------------------------------------------------------------
+    {
+        auto *table = mapper->m_KeyMappingDataTable;
+        MAP_KEYDATA dirtyMain = mapper->createDefaultKeyMappingData(L + QStringLiteral("⏲500"), L + QStringLiteral("@0+") + L + QStringLiteral("@1"), false);
+        dirtyMain.MappingKeys_KeyUp = {QStringLiteral("P")};
+        dirtyMain.SendTiming = SENDTIMING_NORMAL;
+        QKeyMapper::syncMappingRowPureKeys(dirtyMain);
+        *QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData = {dirtyMain};
+        mapper->forceSwitchKeyMappingTabWidgetIndex(normal);
+        mapper->refreshTabsForSourceTabChange(normal);
+        mapper->clearSaveSettingDirty();
+
+        if (table && table->item(0, ORIGINAL_KEY_COLUMN)) {
+            table->item(0, ORIGINAL_KEY_COLUMN)->setText(L);
+            QCoreApplication::processEvents();
+        }
+        const MAP_KEYDATA &fixedMain = QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData->at(0);
+        check(fixedMain.Original_Key == L
+            && fixedMain.MappingKeys_KeyUp == QStringList{L + QStringLiteral("@0+") + L + QStringLiteral("@1")},
+            "Main-table inline OriginalKey edit auto-backfills hidden invalid KeyUp");
+
+        // KMC1: valid multi-target succeeds; explicit invalid KeyUp=P rejected without mutation
+        auto kmcStr = [](const QString &s) -> QString {
+            return QString::fromLatin1(QUrl::toPercentEncoding(s));
+        };
+        auto kmcList = [&](const QStringList &items) -> QString {
+            return kmcStr(QString::fromUtf8(QJsonDocument(QJsonArray::fromStringList(items)).toJson(QJsonDocument::Compact)));
+        };
+        const QString goodKmc = QStringLiteral("KMC1;KeyMapData_OriginalKeys=%1;KeyMapData_MappingKeys=%2;KeyMapData_MappingKeys_KeyUp=%3")
+            .arg(kmcStr(R), kmcList({R + QStringLiteral("@0+") + R + QStringLiteral("@3")}), kmcList({R + QStringLiteral("@0+") + R + QStringLiteral("@3")}));
+        const QString badKeyUpKmc = QStringLiteral("KMC1;KeyMapData_OriginalKeys=%1;KeyMapData_MappingKeys=%2;KeyMapData_MappingKeys_KeyUp=%3")
+            .arg(kmcStr(L), kmcList({L + QStringLiteral("@0+") + L + QStringLiteral("@1")}), kmcList({QStringLiteral("P")}));
+
+        const auto goodKmcRes = mapper->applyMappingCodeToSourceRow(normal, 0, goodKmc);
+        const auto badKmcRes = mapper->applyMappingCodeToSourceRow(normal, 0, badKeyUpKmc);
+        const MAP_KEYDATA &afterKmc = QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData->at(0);
+        check(goodKmcRes.success && !badKmcRes.success
+            && afterKmc.Original_Key == R
+            && afterKmc.Mapping_Keys == QStringList{R + QStringLiteral("@0+") + R + QStringLiteral("@3")},
+            "GUI KMC1: accepts multi-target Mouse2vJoy and strictly rejects explicit invalid KeyUp");
+
+        // Copy/Paste mixed batch containing invalid Mouse2vJoy row rejects whole batch with zero mutation
+        const QList<MAP_KEYDATA> savedCopied = QKeyMapper::s_CopiedMappingData;
+        MAP_KEYDATA okRow = mapper->createDefaultKeyMappingData(QStringLiteral("F5"), QStringLiteral("F6"), false);
+        MAP_KEYDATA badM2v = mapper->createDefaultKeyMappingData(L, L + QStringLiteral("@0+A"), false);
+        QKeyMapper::s_CopiedMappingData = {okRow, badM2v};
+        const int beforeCount = QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData->size();
+        mapper->clearSaveSettingDirty();
+        const int pastedCount = mapper->insertCopiedKeyMappingDataAtTargetRow(normal, beforeCount, nullptr);
+        QKeyMapper::s_CopiedMappingData = savedCopied;
+        check(pastedCount <= 0
+            && QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData->size() == beforeCount
+            && !mapper->m_SaveSettingDirty,
+            "Copy/paste batch: invalid Mouse2vJoy row rejects entire batch with zero mutation");
+
+        // Macro paste rejection for Mouse2vJoy
+        const auto savedMacros = QKeyMapper::s_MappingMacroList;
+        const auto savedCopiedMacros = QMacroListDialog::s_CopiedMacroData;
+        QMacroListDialog::s_CopiedMacroData.clear();
+        MappingMacroData badMacroM2v;
+        badMacroM2v.MappingMacro = L + QStringLiteral("@0+") + L + QStringLiteral("@1");
+        QMacroListDialog::s_CopiedMacroData.insert(QStringLiteral("BadM2vMacro"), badMacroM2v);
+        auto *macroTabs = macroDlg->findChild<QTabWidget *>(QStringLiteral("macroListTabWidget"));
+        if (macroTabs) macroTabs->setCurrentIndex(0);
+        const int macroBefore = QKeyMapper::s_MappingMacroList.size();
+        const int macroPasted = macroDlg->insertMacroDataFromCopiedListAtAbsoluteRow(macroBefore);
+        check(macroPasted == 0 && QKeyMapper::s_MappingMacroList.size() == macroBefore,
+            "Macro paste rejects Mouse2vJoy multi-target macro content");
+        QKeyMapper::s_MappingMacroList = savedMacros;
+        QMacroListDialog::s_CopiedMacroData = savedCopiedMacros;
+
+        // MCP preview/commit for Mouse2vJoy multi-target + sensitivity override + explicit invalid KeyUp rejection
+        {
+            auto *savedMcpDialog = mapper->m_McpControlDialog;
+            auto *isolatedMcpDialog = new QkmAutomation::ControlDialog(
+                QDir::currentPath() + QStringLiteral("/mcp_private_store_m2v"),
+                QByteArray("mouse2vjoy-selftest"),
+                mapper);
+            mapper->m_McpControlDialog = isolatedMcpDialog;
+            auto &mcpServer = isolatedMcpDialog->server();
+            const QString demoCfgName = mapper->m_LoadedMappingSettingGroup.isEmpty()
+                ? QStringLiteral("GlobalKeyMapping")
+                : mapper->m_LoadedMappingSettingGroup;
+            (void)mcpServer.setDemoConfiguration(demoCfgName);
+            mcpServer.setRequestHandler([mapper](QkmAutomation::AutomationRequest request) {
+                mapper->handleAutomationRequest(request);
+            });
+            QString createdPairId;
+            QMetaObject::Connection pairConn;
+            QLocalSocket mcpSocket;
+            QkmAutomation::FrameReader mcpReader(QkmAutomation::MaxFramePayload);
+            quint64 mcpReqSeq = 1;
+            bool mcpPaired = false;
+            auto cleanupMcp = qScopeGuard([&]() {
+                mapper->closeItemSetupDialog();
+                mcpSocket.disconnectFromServer();
+                if (pairConn) QObject::disconnect(pairConn);
+                if (!createdPairId.isEmpty()) mcpServer.revoke(createdPairId);
+                if (mcpServer.isEnabled()) mcpServer.disable();
+                mapper->m_McpControlDialog = savedMcpDialog;
+                isolatedMcpDialog->deleteLater();
+            });
+            (void)mcpServer.enable();
+            auto sendMcpFrame = [&](const QJsonObject &obj, quint32 maxBytes) -> bool {
+                QkmAutomation::FrameError err = QkmAutomation::FrameError::None;
+                const QByteArray bytes = QkmAutomation::encodeFrame(obj, maxBytes, err);
+                return err == QkmAutomation::FrameError::None && mcpSocket.write(bytes) == bytes.size() && mcpSocket.flush();
+            };
+            auto recvMcpFrame = [&](QJsonObject &out) -> bool {
+                QEventLoop loop;
+                QTimer timer;
+                timer.setSingleShot(true);
+                QkmAutomation::FrameReadResult res = QkmAutomation::FrameReadResult::Incomplete;
+                const auto consume = [&]() {
+                    res = mcpReader.read(mcpSocket, out);
+                    if (res != QkmAutomation::FrameReadResult::Incomplete || mcpSocket.state() == QLocalSocket::UnconnectedState) {
+                        loop.quit();
+                    }
+                };
+                QObject::connect(&mcpSocket, &QLocalSocket::readyRead, &loop, consume);
+                QObject::connect(&mcpSocket, &QLocalSocket::disconnected, &loop, &QEventLoop::quit);
+                QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
+                consume();
+                if (res == QkmAutomation::FrameReadResult::Incomplete && mcpSocket.state() != QLocalSocket::UnconnectedState) {
+                    timer.start(3000);
+                    loop.exec();
+                }
+                return res == QkmAutomation::FrameReadResult::Message;
+            };
+            if (mcpServer.isEnabled()) {
+                pairConn = QObject::connect(&mcpServer, &QkmAutomation::AutomationSessionServer::pairingRequested, mapper,
+                    [&mcpServer](const QkmAutomation::PairingRequest &pending) {
+                        mcpServer.approvePairing(pending.requestId, QkmAutomation::Read | QkmAutomation::Configure);
+                    });
+                mcpSocket.connectToServer(mcpServer.pipeName());
+                if (mcpSocket.waitForConnected(3000)) {
+                    const QByteArray clientNonce = QByteArray::fromHex("4455667788990011aabbccddeeff11224455667788990011aabbccddeeff1122");
+                    QJsonObject grant;
+                    if (sendMcpFrame({
+                            {QStringLiteral("type"), QStringLiteral("pair.request")},
+                            {QStringLiteral("version"), QkmAutomation::HandshakeVersion},
+                            {QStringLiteral("instance"), mcpServer.instanceId()},
+                            {QStringLiteral("client_nonce"), QString::fromLatin1(clientNonce.toHex())},
+                            {QStringLiteral("client_name"), QStringLiteral("Mouse2vJoySelfTest")},
+                        }, QkmAutomation::MaxHandshakePayload)
+                        && recvMcpFrame(grant) && grant.value(QStringLiteral("type")) == QStringLiteral("pair.grant")) {
+                        createdPairId = grant.value(QStringLiteral("pair_id")).toString();
+                        const quint64 permEpoch = grant.value(QStringLiteral("epoch")).toString().toULongLong();
+                        const QByteArray serverNonce = QByteArray::fromHex(grant.value(QStringLiteral("server_nonce")).toString().toLatin1());
+                        const QByteArray secret = QByteArray::fromHex(grant.value(QStringLiteral("secret")).toString().toLatin1());
+                        const auto own = QkmAutomation::queryProcessIdentity(GetCurrentProcessId());
+                        QkmAutomation::AuthBinding binding;
+                        binding.instanceId = mcpServer.instanceId();
+                        binding.pairId = createdPairId;
+                        binding.permissionEpoch = permEpoch;
+                        binding.client = own.identity;
+                        binding.server = own.identity;
+                        binding.clientNonce = clientNonce;
+                        const QByteArray confirmProof = QkmAutomation::authenticationProof(
+                            binding, serverNonce, QkmAutomation::ProofRole::PairingConfirmation, secret);
+                        QJsonObject ready;
+                        if (sendMcpFrame({
+                                {QStringLiteral("type"), QStringLiteral("pair.confirm")},
+                                {QStringLiteral("proof"), QString::fromLatin1(confirmProof.toHex())},
+                            }, QkmAutomation::MaxHandshakePayload)
+                            && recvMcpFrame(ready) && ready.value(QStringLiteral("type")) == QStringLiteral("ready")) {
+                            mcpReader = QkmAutomation::FrameReader(QkmAutomation::MaxFramePayload);
+                            mcpSocket.setReadBufferSize(QkmAutomation::MaxFramePayload + 4);
+                            mcpPaired = true;
+                        }
+                    }
+                }
+            }
+            auto callMcp = [&](const QString &method, const QJsonObject &arguments, QJsonObject &replyOut) -> bool {
+                if (!mcpPaired) return false;
+                const QString reqId = QStringLiteral("%1").arg(mcpReqSeq++, 32, 16, QLatin1Char('0'));
+                if (!sendMcpFrame({{QStringLiteral("id"), reqId}, {QStringLiteral("method"), method}, {QStringLiteral("arguments"), arguments}},
+                        QkmAutomation::MaxFramePayload)) {
+                    return false;
+                }
+                return recvMcpFrame(replyOut) && replyOut.value(QStringLiteral("id")) == reqId;
+            };
+            if (mcpPaired) {
+                MAP_KEYDATA mcpSeed = mapper->createDefaultKeyMappingData(R, R + QStringLiteral("@0"), false);
+                *QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData = {mcpSeed};
+                *QKeyMapper::s_KeyMappingTabInfoList.at(common).KeyMappingData = {};
+                mapper->forceSwitchKeyMappingTabWidgetIndex(normal);
+                mapper->refreshTabsForSourceTabChange(normal);
+                mapper->clearSaveSettingDirty();
+
+                auto fetchNormalRowRef = [&]() -> QString {
+                    QJsonObject qSrcResp;
+                    if (!callMcp(QStringLiteral("qkm_query"), {{QStringLiteral("entity"), QStringLiteral("mapping_sources")}}, qSrcResp)
+                        || !qSrcResp.value(QStringLiteral("ok")).toBool()) {
+                        return QString();
+                    }
+                    const QJsonObject resObj = qSrcResp.value(QStringLiteral("result")).toObject();
+                    const QString rev = resObj.value(QStringLiteral("source_snapshot")).toObject().value(QStringLiteral("revision")).toString();
+                    QString normalTabRef;
+                    const QJsonArray items = resObj.value(QStringLiteral("items")).toArray();
+                    for (const QJsonValue &v : items) {
+                        const QJsonObject obj = v.toObject();
+                        if (obj.value(QStringLiteral("kind")).toString() == QLatin1String("normal")) {
+                            normalTabRef = obj.value(QStringLiteral("source_tab_ref")).toString();
+                            break;
+                        }
+                    }
+                    if (normalTabRef.isEmpty() || rev.isEmpty()) return QString();
+                    QJsonObject qRowsResp;
+                    if (!callMcp(QStringLiteral("qkm_query"), {
+                            {QStringLiteral("entity"), QStringLiteral("mappings")},
+                            {QStringLiteral("source_revision"), rev},
+                            {QStringLiteral("source_tab_ref"), normalTabRef},
+                        }, qRowsResp) || !qRowsResp.value(QStringLiteral("ok")).toBool()) {
+                        return QString();
+                    }
+                    const QJsonArray rItems = qRowsResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("items")).toArray();
+                    return rItems.isEmpty() ? QString() : rItems.at(0).toObject().value(QStringLiteral("source_ref")).toString();
+                };
+                const QString rowRef = fetchNormalRowRef();
+                QJsonObject pGood, aGood, pSens, aSens, pBadUp;
+                const bool mcpGoodOk = !rowRef.isEmpty()
+                    && callMcp(QStringLiteral("qkm_preview_changes"), {
+                        {QStringLiteral("action"), QStringLiteral("mapping.update")},
+                        {QStringLiteral("source_ref"), rowRef},
+                        {QStringLiteral("mapping_key"), R + QStringLiteral("@0+") + R + QStringLiteral("@2")},
+                    }, pGood) && pGood.value(QStringLiteral("ok")).toBool()
+                    && callMcp(QStringLiteral("qkm_apply_changes"), {
+                        {QStringLiteral("preview_id"), pGood.value(QStringLiteral("result")).toObject().value(QStringLiteral("preview_id")).toString()},
+                    }, aGood) && aGood.value(QStringLiteral("ok")).toBool();
+                const QString rowRefAfterKey = fetchNormalRowRef();
+                const bool mcpSensOk = mcpGoodOk && !rowRefAfterKey.isEmpty()
+                    && callMcp(QStringLiteral("qkm_preview_changes"), {
+                        {QStringLiteral("action"), QStringLiteral("mapping.update")},
+                        {QStringLiteral("source_ref"), rowRefAfterKey},
+                        {QStringLiteral("row_modes"), QJsonObject{
+                            {QStringLiteral("mouse2vjoy_x_sensitivity"), 450},
+                            {QStringLiteral("mouse2vjoy_y_sensitivity"), 350},
+                        }},
+                    }, pSens) && pSens.value(QStringLiteral("ok")).toBool()
+                    && callMcp(QStringLiteral("qkm_apply_changes"), {
+                        {QStringLiteral("preview_id"), pSens.value(QStringLiteral("result")).toObject().value(QStringLiteral("preview_id")).toString()},
+                    }, aSens) && aSens.value(QStringLiteral("ok")).toBool();
+                const QString rowRefAfterSens = fetchNormalRowRef();
+                const bool mcpBadRejected = !rowRefAfterSens.isEmpty()
+                    && callMcp(QStringLiteral("qkm_preview_changes"), {
+                        {QStringLiteral("action"), QStringLiteral("mapping.update")},
+                        {QStringLiteral("source_ref"), rowRefAfterSens},
+                        {QStringLiteral("mapping_key"), R + QStringLiteral("@0+A")},
+                    }, pBadUp) && !pBadUp.value(QStringLiteral("ok")).toBool();
+                const MAP_KEYDATA &afterMcp = QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData->at(0);
+                check(mcpGoodOk && mcpSensOk && mcpBadRejected
+                    && afterMcp.Mapping_Keys == QStringList{R + QStringLiteral("@0+") + R + QStringLiteral("@2")}
+                    && afterMcp.Mouse2vJoy_XSensitivity == 450 && afterMcp.Mouse2vJoy_YSensitivity == 350,
+                    "MCP Mouse2vJoy: multi-target key update + sensitivity override succeed while invalid mix rejected");
+            } else {
+                check(false, "MCP Mouse2vJoy: in-process pairing failed");
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. Save AC1, AC2, and synthetic Legacy INI profiles for independent Cold Process verification
+    // -------------------------------------------------------------------------
+    {
+        // 3a. AC1 Passive open/refresh + sibling save
+        MAP_KEYDATA m2vAc1 = mapper->createDefaultKeyMappingData(L, L + QStringLiteral("@0+") + L + QStringLiteral("@1"), false);
+        m2vAc1.MappingKeys_KeyUp = {L + QStringLiteral("@2")};
+        m2vAc1.MappingKeys_KeyUp_Comments = {QStringLiteral("m2v_ac1_up_comment")};
+        m2vAc1.SendTiming = SENDTIMING_KEYUP;
+        m2vAc1.Burst = true;
+        m2vAc1.Lock = true;
+        m2vAc1.LockState = LOCK_STATE_LOCKON;
+        m2vAc1.KeySeqHoldDown = true;
+        m2vAc1.RepeatMode = REPEAT_MODE_BYTIMES;
+        m2vAc1.Mouse2vJoy_XSensitivity = 420;
+        m2vAc1.Mouse2vJoy_YSensitivity = 380;
+        QKeyMapper::syncMappingRowPureKeys(m2vAc1);
+        MAP_KEYDATA sib = mapper->createDefaultKeyMappingData(QStringLiteral("A"), QStringLiteral("B"), false);
+
+        *QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData = {m2vAc1, sib};
+        *QKeyMapper::s_KeyMappingTabInfoList.at(common).KeyMappingData = {};
+        mapper->forceSwitchKeyMappingTabWidgetIndex(normal);
+        mapper->refreshTabsForSourceTabChange(normal);
+        mapper->clearSaveSettingDirty();
+
+        mapper->showItemSetupDialog(normal, 0);
+        QCoreApplication::processEvents();
+        itemDlg->refreshOriginalKeyRelatedUI();
+        itemDlg->refreshMappingKeyRelatedUI();
+        itemDlg->refreshAllRelatedUI();
+        itemDlg->close();
+        check(QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData->at(0) == m2vAc1 && !mapper->m_SaveSettingDirty,
+            "Mouse2vJoy AC1 live: passive open & all 3 refresh paths zero-write source row and zero-dirty");
+
+        // Edit sibling row (A -> C) and save
+        (*QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData)[1].Mapping_Keys = {QStringLiteral("C")};
+        (*QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData)[1].MappingKeys_KeyUp = {QStringLiteral("C")};
+        QKeyMapper::syncMappingRowPureKeys((*QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData)[1]);
+        check(saveProfileAs(QStringLiteral("Mouse2vJoy_AC1_Passive")), "Mouse2vJoy AC1 live: save succeeded");
+
+        // 3b. AC2 Active copy mirror (source preserves Up=R@1 + comments + sensitivity + Burst/Lock)
+        MAP_KEYDATA m2vAc2 = mapper->createDefaultKeyMappingData(R, R + QStringLiteral("@0+") + R + QStringLiteral("@2"), false);
+        m2vAc2.MappingKeys_KeyUp = {R + QStringLiteral("@1")};
+        m2vAc2.MappingKeys_KeyUp_Comments = {QStringLiteral("m2v_ac2_comment")};
+        m2vAc2.Mouse2vJoy_XSensitivity = 510;
+        m2vAc2.Mouse2vJoy_YSensitivity = 490;
+        m2vAc2.Burst = true;
+        m2vAc2.Lock = true;
+        QKeyMapper::syncMappingRowPureKeys(m2vAc2);
+        *QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData = {m2vAc2};
+        *QKeyMapper::s_KeyMappingTabInfoList.at(common).KeyMappingData = {};
+        mapper->forceSwitchKeyMappingTabWidgetIndex(normal);
+        mapper->refreshTabsForSourceTabChange(normal);
+
+        mapper->buildActiveKeyMappingDataList();
+        const bool activeMirrorOk = (QKeyMapper::s_ActiveKeyMappingDataList.size() == 1)
+            && QKeyMapper::s_ActiveKeyMappingDataList.at(0).MappingKeys_KeyUp == QStringList{R + QStringLiteral("@0+") + R + QStringLiteral("@2")}
+            && !QKeyMapper::s_ActiveKeyMappingDataList.at(0).Burst && !QKeyMapper::s_ActiveKeyMappingDataList.at(0).Lock
+            && QKeyMapper::s_ActiveKeyMappingDataList.at(0).Mouse2vJoy_XSensitivity == 510;
+        mapper->syncRuntimeKeyMappingStatesToCurrentTab();
+        QKeyMapper::KeyMappingDataList = QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData;
+        check(activeMirrorOk
+            && QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData->at(0).MappingKeys_KeyUp == QStringList{R + QStringLiteral("@1")}
+            && QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData->at(0).Burst
+            && QKeyMapper::s_KeyMappingTabInfoList.at(normal).KeyMappingData->at(0).Lock,
+            "Mouse2vJoy AC2 live: active build mirrors press key & normalizes attrs without mutating source row");
+        check(saveProfileAs(QStringLiteral("Mouse2vJoy_AC2_ActiveMirror")), "Mouse2vJoy AC2 live: save succeeded");
+
+        // 3c. Synthetic legacy INI with tightened Mouse2vJoy rows (verify live load + cold reload)
+        const QString legGroup = QStringLiteral("Mouse2vJoy_Legacy_Separate");
+        {
+            QSettings ini(QString::fromLatin1(CONFIG_FILENAME), QSettings::IniFormat);
+            QKeyMapperQtCompat::setIniCodecUtf8(ini);
+            ini.remove(legGroup);
+            ini.beginGroup(legGroup);
+            ini.setValue(QStringLiteral("MappingTable_Common_Enabled"), true);
+            ini.setValue(QStringLiteral("MappingTable_TabNameList"), QStringList{QStringLiteral("Normal")});
+            ini.setValue(QStringLiteral("MappingTable_TabInternalNameList"), QStringList{QStringLiteral("Normal")});
+            ini.setValue(QStringLiteral("MappingTable_TabIncludeCommonList"), QStringList{QStringLiteral("ON")});
+
+            const QStringList nOri{
+                L + QStringLiteral("⏲500"),
+                L + QStringLiteral("@1"),
+                L + QStringLiteral("@2"),
+                QStringLiteral("A"),
+                L,
+                QStringLiteral("F1"),
+            };
+            const QStringList nMap{
+                L + QStringLiteral("@0"),
+                QStringLiteral("↓") + L + QStringLiteral("@0"),
+                L + QStringLiteral("@0⏱50"),
+                QStringLiteral("Repeat{") + L + QStringLiteral("@0}x2"),
+                L + QStringLiteral("@0"),
+                QStringLiteral("SendText(") + L + QStringLiteral("@0)"),
+            };
+            const QStringList nUp{
+                L + QStringLiteral("@0"),
+                QStringLiteral("↓") + L + QStringLiteral("@0"),
+                L + QStringLiteral("@0⏱50"),
+                QStringLiteral("Repeat{") + L + QStringLiteral("@0}x2"),
+                QStringLiteral("P"),
+                QStringLiteral("SendText(") + L + QStringLiteral("@0)"),
+            };
+            ini.setValue(QStringLiteral("KeyMapData_OriginalKeys"), nOri.join(QStringLiteral("#")));
+            ini.setValue(QStringLiteral("KeyMapData_MappingKeys"), nMap.join(QStringLiteral("#")));
+            ini.setValue(QStringLiteral("KeyMapData_MappingKeys_KeyUp"), nUp.join(QStringLiteral("#")));
+
+            QVariantList commonList;
+            auto makeCommonVarMap = [](const QString &ori, const QString &map) {
+                QVariantMap m;
+                m.insert(QString::fromLatin1(KEYMAPDATA_ORIGINALKEYS), ori);
+                m.insert(QString::fromLatin1(KEYMAPDATA_MAPPINGKEYS), QStringList{map});
+                m.insert(QString::fromLatin1(KEYMAPDATA_MAPPINGKEYS_KEYUP), QStringList{map});
+                m.insert(QString::fromLatin1(KEYMAPDATA_DISABLED), false);
+                return QVariant(m);
+            };
+            commonList.append(makeCommonVarMap(R + QStringLiteral("⏲500"), R + QStringLiteral("@0")));
+            commonList.append(makeCommonVarMap(R, R + QStringLiteral("@0+") + R + QStringLiteral("@1")));
+            ini.setValue(COMMONMAPPINGDATA, commonList);
+            ini.endGroup();
+            ini.sync();
+        }
+        mapper->loadKeyMapSetting(legGroup, false, true);
+        const int loadedN = QKeyMapper::firstNormalMappingTabIndex();
+        const int loadedC = QKeyMapper::findCommonMappingTabIndex();
+        const auto *loadedNRows = (loadedN >= 0) ? QKeyMapper::s_KeyMappingTabInfoList.at(loadedN).KeyMappingData : nullptr;
+        const auto *loadedCRows = (loadedC >= 0) ? QKeyMapper::s_KeyMappingTabInfoList.at(loadedC).KeyMappingData : nullptr;
+        check(loadedNRows && loadedNRows->size() == 6 && loadedCRows && loadedCRows->size() == 2
+            && !QKeyMapper::isSpecialVJoyRowActivatable(loadedNRows->at(0))
+            && !QKeyMapper::isSpecialVJoyRowActivatable(loadedNRows->at(1))
+            && !QKeyMapper::isSpecialVJoyRowActivatable(loadedNRows->at(2))
+            && !QKeyMapper::isSpecialVJoyRowActivatable(loadedNRows->at(3))
+            && QKeyMapper::isSpecialVJoyRowActivatable(loadedNRows->at(4))
+            && loadedNRows->at(4).MappingKeys_KeyUp == QStringList{QStringLiteral("P")}
+            && QKeyMapper::isSpecialVJoyRowActivatable(loadedNRows->at(5))
+            && !QKeyMapper::isSpecialVJoyRowActivatable(loadedCRows->at(0))
+            && QKeyMapper::isSpecialVJoyRowActivatable(loadedCRows->at(1))
+            && !loadedCRows->at(1).Disabled,
+            "Mouse2vJoy Legacy live load: tightened rows isolated without whole-table wipe and D9/Common preserved");
     }
 
     mapper->clearSaveSettingDirty();
@@ -15121,6 +15843,8 @@ int main(int argc, char *argv[])
         QStringLiteral("phase2_sequence_history_preview"),
         QStringLiteral("joy2vjoy_multi_control_gui"),
         QStringLiteral("joy2vjoy_multi_control_cold"),
+        QStringLiteral("mouse2vjoy_multi_control_gui"),
+        QStringLiteral("mouse2vjoy_multi_control_cold"),
         QStringLiteral("demo_management_probe"),
 #ifdef QKM_IBINPUT_OUTPUT_PROBE
         QStringLiteral("burst_stop_epoch_release"),

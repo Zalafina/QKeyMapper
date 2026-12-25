@@ -1194,10 +1194,55 @@ public:
     struct Mouse2vJoyData {
         Mouse2vJoyStates states = MOUSE2VJOY_NONE;
         int gamepad_index = 0;
+        quint8 left_target_mask = 0;
+        quint8 right_target_mask = 0;
         bool hasLeftSensitivity = false;
         bool hasRightSensitivity = false;
         Mouse2vJoySensitivityOverride leftSensitivity;
         Mouse2vJoySensitivityOverride rightSensitivity;
+
+        quint8 effectiveLeftTargetMask() const {
+            if (left_target_mask != 0) {
+                return left_target_mask;
+            }
+            if ((states & MOUSE2VJOY_LEFT) != 0
+                && gamepad_index >= 0
+                && gamepad_index < QKeyMapperConstants::VIRTUAL_GAMEPAD_NUMBER_MAX) {
+                return static_cast<quint8>(1u << gamepad_index);
+            }
+            return 0;
+        }
+
+        quint8 effectiveRightTargetMask() const {
+            if (right_target_mask != 0) {
+                return right_target_mask;
+            }
+            if ((states & MOUSE2VJOY_RIGHT) != 0
+                && gamepad_index >= 0
+                && gamepad_index < QKeyMapperConstants::VIRTUAL_GAMEPAD_NUMBER_MAX) {
+                return static_cast<quint8>(1u << gamepad_index);
+            }
+            return 0;
+        }
+
+        quint8 allTargetMask() const {
+            return static_cast<quint8>(effectiveLeftTargetMask() | effectiveRightTargetMask());
+        }
+
+        Mouse2vJoyStates statesForTarget(int targetIndex) const {
+            if (targetIndex < 0 || targetIndex >= QKeyMapperConstants::VIRTUAL_GAMEPAD_NUMBER_MAX) {
+                return MOUSE2VJOY_NONE;
+            }
+            const quint8 bit = static_cast<quint8>(1u << targetIndex);
+            Mouse2vJoyStates targetStates = MOUSE2VJOY_NONE;
+            if ((effectiveLeftTargetMask() & bit) != 0) {
+                targetStates |= MOUSE2VJOY_LEFT;
+            }
+            if ((effectiveRightTargetMask() & bit) != 0) {
+                targetStates |= MOUSE2VJOY_RIGHT;
+            }
+            return targetStates;
+        }
 
 #ifdef DEBUG_LOGOUT_ON
         friend QDebug operator<<(QDebug debug, const Mouse2vJoyData& data) {
@@ -1205,6 +1250,8 @@ public:
             debug.nospace() << "Mouse2vJoyData("
                             << "gamepad_index:" << data.gamepad_index
                             << ", states:" << data.states
+                            << ", leftMask:0x" << Qt::hex << data.effectiveLeftTargetMask()
+                            << ", rightMask:0x" << data.effectiveRightTargetMask() << Qt::dec
                             << ", leftSens:(" << data.leftSensitivity.xSensitivity << "," << data.leftSensitivity.ySensitivity << ")"
                             << ", rightSens:(" << data.rightSensitivity.xSensitivity << "," << data.rightSensitivity.ySensitivity << ")"
                             << ")";
@@ -1429,14 +1476,22 @@ public:
     };
 
     using Joy2vJoyMappingParseResult = SpecialVJoyMultiTargetParseResult;
+    using Mouse2vJoyMappingParseResult = SpecialVJoyMultiTargetParseResult;
 
     static const QStringList &joy2vJoyBaseKeys(void);
     static bool isJoy2vJoyBaseKey(const QString &key);
+    static const QStringList &mouse2vJoyBaseKeys(void);
+    static bool isMouse2vJoyBaseKey(const QString &key);
+    static const QStringList &specialVJoyBaseKeys(void);
+    static bool isSpecialVJoyBaseKey(const QString &key);
     static bool parseJoy2vJoyOriginalKey(const QString &originalKey, QString *outBaseKey = Q_NULLPTR, int *outPlayerIndex = Q_NULLPTR);
+    static bool parseSpecialVJoyOriginalKey(const QString &originalKey, QString *outBaseKey = Q_NULLPTR);
     static SpecialVJoyMultiTargetParseResult parseSpecialVJoyMultiTargetSegment(const QString &mappingSegment, const QStringList &allowedBaseKeys);
     static Joy2vJoyMappingParseResult parseJoy2vJoyMappingSegment(const QString &mappingSegment);
+    static Mouse2vJoyMappingParseResult parseMouse2vJoyMappingSegment(const QString &mappingSegment);
+    static SpecialVJoyMultiTargetParseResult parseSpecialVJoyMappingSegment(const QString &mappingSegment);
 
-    static bool parseMouse2vJoyOriginalKey(const QString &originalKey, bool *isLeft = Q_NULLPTR, int *mouseIndex = Q_NULLPTR);
+    static bool parseMouse2vJoyOriginalKey(const QString &originalKey, bool *isLeft = Q_NULLPTR, int *mouseIndex = Q_NULLPTR, QString *outBaseKey = Q_NULLPTR);
     static bool isMouse2vJoyOriginalKey(const QString &originalKey);
     static bool rowSupportsMouse2vJoySensitivityOverride(const MAP_KEYDATA &row);
     static bool parseMouse2vJoySpeedParams(const QString &rawParams, Mouse2vJoySpeedSpec *outSpec = Q_NULLPTR);
@@ -1545,7 +1600,7 @@ public:
     // static Mouse2vJoyStates ViGEmClient_checkMouse2JoystickEnableState(void);
     static QHash<int, Mouse2vJoyData> buildMouse2vJoyEnableStateMapFromList(const QList<MAP_KEYDATA> &mappingList);
     static bool resolveMouse2vJoyTargetForMove(const QHash<int, Mouse2vJoyData> &stateMap, int inputMouseIndex, int &resolvedMouseIndex, Mouse2vJoyData &outEntry);
-    static bool computeMouse2vJoyReportUpdate(int delta_x, int delta_y, const Mouse2vJoyData &entry, const Mouse2vJoyMoveConfigSnapshot &config, const Mouse2vJoyDynamicAxisSnapshot &dynamicSnap, ViGEm_ReportData &reportData);
+    static bool computeMouse2vJoyReportUpdate(int delta_x, int delta_y, const Mouse2vJoyData &entry, const Mouse2vJoyMoveConfigSnapshot &config, const Mouse2vJoyDynamicAxisSnapshot &dynamicSnap, ViGEm_ReportData &reportData, Mouse2vJoyStates stickFilter = MOUSE2VJOY_BOTH);
     static void setMouse2vJoyOfflineTestReports(QList<ViGEm_ReportData> *reports);
     static void setViGEmOfflineTestReports(QList<ViGEm_ReportData> *reports,
                                            QList<int> *submitCounts = Q_NULLPTR,
@@ -1557,12 +1612,14 @@ public:
     static void ViGEmClient_UpdateJoy2vJoyTrigger(int autoAdjust, int gamepad_index, const Joystick_AxisState &axisState, QkmGamepadEventType event_type = GameControllerEvent);
     static QHash<int, Mouse2vJoyData> ViGEmClient_checkMouse2JoystickEnableStateMap(void);
     void ViGEmClient_Mouse2JoystickUpdate(int delta_x, int delta_y, int mouse_index, int gamepad_index);
+    void ViGEmClient_Mouse2JoystickUpdateForEntry(int delta_x, int delta_y, int mouse_index, const Mouse2vJoyData &entry);
     void ViGEmClient_Joy2vJoystickUpdate(const Joy2vJoyState &joy2vjoystate, int sticktype, int gamepad_index, int player_index);
     void ViGEmClient_Joy2vJoystickUpdate(const Joy2vJoyState &joy2vjoystate, int sticktype, int gamepad_index, const Joystick_AxisState &axisState, int player_index);
     // void ViGEmClient_GamepadReset(void);
     void ViGEmClient_AllGamepadReset(void);
     static void ViGEmClient_GamepadReset_byIndex(int gamepad_index);
     void ViGEmClient_JoysticksReset(int mouse_index, int gamepad_index);
+    void ViGEmClient_JoysticksResetForTarget(int gamepad_index, Mouse2vJoyStates resetStates);
 
 private:
     static void updateJoy2vJoyTriggerLocked(int autoAdjust, int gamepad_index, const Joystick_AxisState &axisState, QkmGamepadEventType event_type);

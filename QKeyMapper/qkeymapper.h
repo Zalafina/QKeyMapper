@@ -1604,8 +1604,11 @@ public:
 
     enum class HiddenKeyUpAutoBackfillPolicy : quint8 {
         None = 0,
-        Joy2vJoySameBase
+        Joy2vJoySameBase,
+        Mouse2vJoySameBase,
+        ExactPairedSpecialKey
     };
+    static bool parseJoy2MouseOriginalKey(const QString &originalKey, QString *outBaseKey = Q_NULLPTR);
     static HiddenKeyUpAutoBackfillPolicy hiddenKeyUpAutoBackfillPolicyForRow(const QString &originalKey, int sendTiming);
     static bool shouldAutoBackfillHiddenKeyUp(
         const QString &originalKey,
@@ -1614,15 +1617,35 @@ public:
         int sendTiming);
     static void applyKeyUpBackfillFromPressMapping(MAP_KEYDATA &candidateRow);
     static void syncMappingRowPureKeys(MAP_KEYDATA &row);
-    static bool originalKeyTouchesJoy2vJoyChannel(const QString &originalKey);
-    static bool mappingKeysTouchJoy2vJoyChannel(const QStringList &mappingKeys, int nesting_level = 0);
-    static bool rowTouchesJoy2vJoyChannel(
+    static bool originalKeyTouchesSpecialVJoyChannel(const QString &originalKey);
+    static bool mappingKeysTouchSpecialVJoyChannel(const QStringList &mappingKeys, int nesting_level = 0);
+    static bool rowTouchesSpecialVJoyChannel(
         const QString &originalKey,
         const QStringList &mappingKeys,
         const QStringList &mappingKeysKeyUp);
-    static bool isJoy2vJoyRowActivatable(const MAP_KEYDATA &row);
+    static bool isSpecialVJoyRowActivatable(const MAP_KEYDATA &row);
+    static void normalizeSpecialVJoyIneligibleRowAttributes(MAP_KEYDATA &row);
+
+    // Backwards-compatible aliases forwarding to unified 8-channel SpecialVJoy helpers.
+    static bool originalKeyTouchesJoy2vJoyChannel(const QString &originalKey) {
+        return originalKeyTouchesSpecialVJoyChannel(originalKey);
+    }
+    static bool mappingKeysTouchJoy2vJoyChannel(const QStringList &mappingKeys, int nesting_level = 0) {
+        return mappingKeysTouchSpecialVJoyChannel(mappingKeys, nesting_level);
+    }
+    static bool rowTouchesJoy2vJoyChannel(
+        const QString &originalKey,
+        const QStringList &mappingKeys,
+        const QStringList &mappingKeysKeyUp) {
+        return rowTouchesSpecialVJoyChannel(originalKey, mappingKeys, mappingKeysKeyUp);
+    }
+    static bool isJoy2vJoyRowActivatable(const MAP_KEYDATA &row) {
+        return isSpecialVJoyRowActivatable(row);
+    }
     static bool isRowExclusiveGroupEligible(const MAP_KEYDATA &row);
-    static void normalizeJoy2vJoyIneligibleRowAttributes(MAP_KEYDATA &row);
+    static void normalizeJoy2vJoyIneligibleRowAttributes(MAP_KEYDATA &row) {
+        normalizeSpecialVJoyIneligibleRowAttributes(row);
+    }
     static bool shouldRecomputeExclusiveGroupConflict(const MAP_KEYDATA &before, const MAP_KEYDATA &after);
     struct AutomationKeySyntaxAnalysis {
         bool containsDirectRun = false;
@@ -3085,8 +3108,8 @@ public:
     ExclusiveGroupConflictResolutionResult commitCandidateRowWithConflictResolution(int tabindex, int row, MAP_KEYDATA &candidateRow, bool showPopup = true, bool updateTableWidget = true);
 
 private:
-    static ValidationResult validateMappingKeyStringImpl(const QString &mappingkeystr, const QStringList &mappingkeyseqlist, int update_rowindex, const QString &originalkeystr_matched, int nesting_level, bool allowJoy2vJoyRouting);
-    static ValidationResult validateSingleMappingKeyImpl(const QString &mapkey, int nesting_level, bool allowJoy2vJoyRouting);
+    static ValidationResult validateMappingKeyStringImpl(const QString &mappingkeystr, const QStringList &mappingkeyseqlist, int update_rowindex, const QString &originalkeystr_matched, int nesting_level, bool allowSpecialVJoyRouting);
+    static ValidationResult validateSingleMappingKeyImpl(const QString &mapkey, int nesting_level, bool allowSpecialVJoyRouting);
 
     struct OriginalKeyConflictAnalysis {
         bool sourceAvailable = false;

@@ -1976,7 +1976,7 @@ static bool hasDuplicateExclusiveGroupInRows(const QList<MAP_KEYDATA> *mappingDa
             continue;
         }
         // Proposed-to-be-enabled rows may currently be Disabled; check activatable eligibility only.
-        if (!QKeyMapper::isJoy2vJoyRowActivatable(mappingDataList->at(row))) {
+        if (!QKeyMapper::isSpecialVJoyRowActivatable(mappingDataList->at(row))) {
             continue;
         }
 
@@ -2114,8 +2114,8 @@ static void appendActiveKeyMappingRowsFromTab(int tabIndex, QSet<QString> &enabl
 
         enabledGroups.insert(groupKey);
         MAP_KEYDATA activeRow = keymapdata;
-        if (QKeyMapper_Worker::parseJoy2vJoyOriginalKey(activeRow.Original_Key)) {
-            QKeyMapper::normalizeJoy2vJoyIneligibleRowAttributes(activeRow);
+        if (QKeyMapper_Worker::parseSpecialVJoyOriginalKey(activeRow.Original_Key)) {
+            QKeyMapper::normalizeSpecialVJoyIneligibleRowAttributes(activeRow);
             activeRow.MappingKeys_KeyUp = activeRow.Mapping_Keys;
             activeRow.Pure_MappingKeys_KeyUp = activeRow.Pure_MappingKeys;
         }
@@ -2239,7 +2239,7 @@ static void syncRuntimeKeyMappingStateToSourceRow(const ActiveKeyMappingRowSourc
     }
 
     MAP_KEYDATA &tabData = (*mappingDataList)[sourceInfo.SourceRow];
-    if (QKeyMapper_Worker::parseJoy2vJoyOriginalKey(tabData.Original_Key)) {
+    if (QKeyMapper_Worker::parseSpecialVJoyOriginalKey(tabData.Original_Key)) {
         return;
     }
     tabData.Burst = runtimeData.Burst;
@@ -3104,14 +3104,14 @@ int QKeyMapper::applyOriginalKeyTriggerChange(KeyMappingDataTableWidget *mapping
             cand.Original_Key = newOriginalKey;
             syncMappingRowPureKeys(cand);
 
-            if (rowTouchesJoy2vJoyChannel(cand.Original_Key, cand.Mapping_Keys, cand.MappingKeys_KeyUp)) {
+            if (rowTouchesSpecialVJoyChannel(cand.Original_Key, cand.Mapping_Keys, cand.MappingKeys_KeyUp)) {
                 const ValidationResult rowVal = validateCompleteMappingRowKeys(
                     cand.Original_Key, cand.Mapping_Keys, cand.MappingKeys_KeyUp, INITIAL_ROW_INDEX, false);
                 if (!rowVal.isValid) {
                     plan.errorMessage = rowVal.errorMessage;
                     return plan;
                 }
-                normalizeJoy2vJoyIneligibleRowAttributes(cand);
+                normalizeSpecialVJoyIneligibleRowAttributes(cand);
             }
         }
 
@@ -8235,7 +8235,7 @@ ValidationResult QKeyMapper::validateOriginalKeyString(const QString &originalke
             QString orikeyNoIndex = orikey;
             orikeyNoIndex.remove(removeindex_regex);
             if (QKeyMapper_Worker::SpecialOriginalKeysList.contains(orikey)
-                || QKeyMapper_Worker::isJoy2vJoyBaseKey(orikeyNoIndex)
+                || QKeyMapper_Worker::isSpecialVJoyBaseKey(orikeyNoIndex)
                 || QKeyMapper_Worker::SendOnOriginalKeysList.contains(orikey)
                 || vbutton_regex.match(orikey).hasMatch()) {
                 result.isValid = false;
@@ -8271,11 +8271,11 @@ ValidationResult QKeyMapper::validateOriginalKeyString(const QString &originalke
         isLongPress = !longPressTimeString.isEmpty();
         isDoublePress = !doublePressTimeString.isEmpty();
 
-        QString origJoyBase;
-        if (QKeyMapper_Worker::parseJoy2vJoyOriginalKey(key_without_suffix, &origJoyBase)) {
+        QString origSpecialBase;
+        if (QKeyMapper_Worker::parseSpecialVJoyOriginalKey(key_without_suffix, &origSpecialBase)) {
             result.isValid = false;
             result.errorMessage = tr("Original key \"%1\" does not support trigger type \"%2\".")
-                                      .arg(origJoyBase,
+                                      .arg(origSpecialBase,
                                            originalKeyTriggerTypeDisplayName(isLongPress ? OriginalKeyTriggerType::LongPress
                                                                                          : OriginalKeyTriggerType::DoublePress));
             return result;
@@ -8310,30 +8310,30 @@ ValidationResult QKeyMapper::validateOriginalKeyString(const QString &originalke
             mappingkeys = QKeyMapper::KeyMappingDataList->at(update_rowindex).Mapping_Keys;
         }
 
-        QString origJoyBase;
-        const bool origIsJoy2vJoy = (orikeylist.size() == 1)
+        QString origSpecialBase;
+        const bool origIsSpecialVJoy = (orikeylist.size() == 1)
             && !isLongPress && !isDoublePress
-            && QKeyMapper_Worker::parseJoy2vJoyOriginalKey(orikeylist.constFirst(), &origJoyBase);
+            && QKeyMapper_Worker::parseSpecialVJoyOriginalKey(orikeylist.constFirst(), &origSpecialBase);
 
-        if (origIsJoy2vJoy) {
+        if (origIsSpecialVJoy) {
             if (mappingkeys.size() != 1) {
                 result.isValid = false;
                 result.errorMessage = tr("Mappingkey \"%1\" does not match special originalkey \"%2\"")
-                                          .arg(mappingkeys.join(SEPARATOR_NEXTARROW), origJoyBase);
+                                          .arg(mappingkeys.join(SEPARATOR_NEXTARROW), origSpecialBase);
                 return result;
             }
-            const auto parsed = QKeyMapper_Worker::parseJoy2vJoyMappingSegment(mappingkeys.constFirst());
+            const auto parsed = QKeyMapper_Worker::parseSpecialVJoyMappingSegment(mappingkeys.constFirst());
             if (parsed.status != QKeyMapper_Worker::SpecialVJoyParseStatus::Valid
-                || parsed.baseKey != origJoyBase) {
+                || parsed.baseKey != origSpecialBase) {
                 result.isValid = false;
                 result.errorMessage = tr("Mappingkey \"%1\" does not match special originalkey \"%2\"")
-                                          .arg(mappingkeys.constFirst(), origJoyBase);
+                                          .arg(mappingkeys.constFirst(), origSpecialBase);
                 return result;
             }
         }
         else if (!mappingkeys.isEmpty()) {
             if (mappingkeys.size() == 1) {
-                const auto parsed = QKeyMapper_Worker::parseJoy2vJoyMappingSegment(mappingkeys.constFirst());
+                const auto parsed = QKeyMapper_Worker::parseSpecialVJoyMappingSegment(mappingkeys.constFirst());
                 if (parsed.status == QKeyMapper_Worker::SpecialVJoyParseStatus::Valid) {
                     QString orikeyDisplay = key_without_suffix;
                     if (orikeylist.size() == 1) {
@@ -8541,7 +8541,7 @@ ValidationResult QKeyMapper::validateMappingKeyStringImpl(
     int update_rowindex,
     const QString &originalkeystr_matched,
     int nesting_level,
-    bool allowJoy2vJoyRouting)
+    bool allowSpecialVJoyRouting)
 {
     ValidationResult result;
     result.isValid = true;
@@ -8564,10 +8564,10 @@ ValidationResult QKeyMapper::validateMappingKeyStringImpl(
 
     static QRegularExpression removeindex_regex("@\\d$");
 
-    // Step 1: Whole-string empty-segment and Joy2vJoy segment format scan before context/pairing checks.
-    bool hasAnyValidJoy2vJoySegment = false;
-    QString firstValidJoy2vJoySegment;
-    QString firstValidJoy2vJoyBase;
+    // Step 1: Whole-string empty-segment and 8-channel SpecialVJoy (Joy2vJoy + Mouse2vJoy) segment format scan.
+    bool hasAnyValidSpecialVJoySegment = false;
+    QString firstValidSpecialVJoySegment;
+    QString firstValidSpecialVJoyBase;
 
     for (const QString &mappingkeys : mappingkeyseqlist) {
         if (mappingkeys.isEmpty()) {
@@ -8576,41 +8576,41 @@ ValidationResult QKeyMapper::validateMappingKeyStringImpl(
             return result;
         }
 
-        const auto joyParsed = QKeyMapper_Worker::parseJoy2vJoyMappingSegment(mappingkeys);
-        switch (joyParsed.status) {
+        const auto specialParsed = QKeyMapper_Worker::parseSpecialVJoyMappingSegment(mappingkeys);
+        switch (specialParsed.status) {
         case QKeyMapper_Worker::SpecialVJoyParseStatus::NotSpecial:
             break;
         case QKeyMapper_Worker::SpecialVJoyParseStatus::EmptyToken:
             result.isValid = false;
-            result.errorMessage = QKeyMapper::tr("Invalid format \"%1\"").arg(joyParsed.invalidToken);
+            result.errorMessage = QKeyMapper::tr("Invalid format \"%1\"").arg(specialParsed.invalidToken);
             return result;
         case QKeyMapper_Worker::SpecialVJoyParseStatus::InvalidToken:
             result.isValid = false;
-            result.errorMessage = QKeyMapper::tr("Invalid key \"%1\"").arg(joyParsed.invalidToken);
+            result.errorMessage = QKeyMapper::tr("Invalid key \"%1\"").arg(specialParsed.invalidToken);
             return result;
         case QKeyMapper_Worker::SpecialVJoyParseStatus::MixedTokens:
             result.isValid = false;
-            result.errorMessage = QKeyMapper::tr("MappingCombinationKeys contains specialkey \"%1\"").arg(joyParsed.invalidToken);
+            result.errorMessage = QKeyMapper::tr("MappingCombinationKeys contains specialkey \"%1\"").arg(specialParsed.invalidToken);
             return result;
         case QKeyMapper_Worker::SpecialVJoyParseStatus::DuplicateTarget:
             result.isValid = false;
             result.errorMessage = QKeyMapper::tr("MappingKeys contains duplicate key \"%1\"").arg(mappingkeys);
             return result;
         case QKeyMapper_Worker::SpecialVJoyParseStatus::Valid:
-            if (!hasAnyValidJoy2vJoySegment) {
-                hasAnyValidJoy2vJoySegment = true;
-                firstValidJoy2vJoySegment = mappingkeys;
-                firstValidJoy2vJoyBase = joyParsed.baseKey;
+            if (!hasAnyValidSpecialVJoySegment) {
+                hasAnyValidSpecialVJoySegment = true;
+                firstValidSpecialVJoySegment = mappingkeys;
+                firstValidSpecialVJoyBase = specialParsed.baseKey;
             }
             break;
         }
     }
 
-    // Step 2: Context bans (macro/wrapper disallow Joy2vJoy routing; multi-segment sequences disallow Joy2vJoy).
-    if (hasAnyValidJoy2vJoySegment) {
-        if (!allowJoy2vJoyRouting || mappingkeyseqlist.size() > 1) {
+    // Step 2: Context bans (macro/wrapper disallow SpecialVJoy routing; multi-segment sequences disallow SpecialVJoy).
+    if (hasAnyValidSpecialVJoySegment) {
+        if (!allowSpecialVJoyRouting || mappingkeyseqlist.size() > 1) {
             result.isValid = false;
-            result.errorMessage = QKeyMapper::tr("Invalid key \"%1\"").arg(firstValidJoy2vJoySegment);
+            result.errorMessage = QKeyMapper::tr("Invalid key \"%1\"").arg(firstValidSpecialVJoySegment);
             return result;
         }
     }
@@ -8628,8 +8628,8 @@ ValidationResult QKeyMapper::validateMappingKeyStringImpl(
     for (const QString& mappingkeys : mappingkeyseqlist) {
         result.isValid = true;
 
-        // Valid single-segment Joy2vJoy multi-target combination already passed strict validation above.
-        if (hasAnyValidJoy2vJoySegment && mappingkeyseqlist.size() == 1 && allowJoy2vJoyRouting) {
+        // Valid single-segment SpecialVJoy multi-target combination already passed strict validation above.
+        if (hasAnyValidSpecialVJoySegment && mappingkeyseqlist.size() == 1 && allowSpecialVJoyRouting) {
             continue;
         }
 
@@ -8738,7 +8738,7 @@ ValidationResult QKeyMapper::validateMappingKeyStringImpl(
 
             for (const QString& mapkey : std::as_const(Mapping_Keys))
             {
-                result = validateSingleMappingKeyImpl(mapkey, nesting_level, allowJoy2vJoyRouting);
+                result = validateSingleMappingKeyImpl(mapkey, nesting_level, allowSpecialVJoyRouting);
                 if (result.isValid == false) {
                     return result;
                 }
@@ -8752,7 +8752,7 @@ ValidationResult QKeyMapper::validateMappingKeyStringImpl(
                 QString mapkey_noindex = mapkey;
 
                 if (false == orikey_noindex.contains(SEPARATOR_PLUS)
-                    && !QKeyMapper_Worker::parseJoy2vJoyOriginalKey(effectiveOriginalKey)) {
+                    && !QKeyMapper_Worker::parseSpecialVJoyOriginalKey(effectiveOriginalKey)) {
                     orikey_noindex.remove(removeindex_regex);
                     mapkey_noindex.remove(removeindex_regex);
 
@@ -8765,7 +8765,7 @@ ValidationResult QKeyMapper::validateMappingKeyStringImpl(
                 }
             }
 
-            result = validateSingleMappingKeyImpl(mapkey, nesting_level, allowJoy2vJoyRouting);
+            result = validateSingleMappingKeyImpl(mapkey, nesting_level, allowSpecialVJoyRouting);
             if (result.isValid == false) {
                 return result;
             }
@@ -8774,16 +8774,16 @@ ValidationResult QKeyMapper::validateMappingKeyStringImpl(
 
     // Step 3: OriginalKey <-> MappingKey pairing checks (after format & context checks).
     if (!effectiveOriginalKey.isEmpty()) {
-        QString origJoyBase;
-        if (QKeyMapper_Worker::parseJoy2vJoyOriginalKey(effectiveOriginalKey, &origJoyBase)) {
-            if (!hasAnyValidJoy2vJoySegment || mappingkeyseqlist.size() != 1 || firstValidJoy2vJoyBase != origJoyBase) {
+        QString origSpecialBase;
+        if (QKeyMapper_Worker::parseSpecialVJoyOriginalKey(effectiveOriginalKey, &origSpecialBase)) {
+            if (!hasAnyValidSpecialVJoySegment || mappingkeyseqlist.size() != 1 || firstValidSpecialVJoyBase != origSpecialBase) {
                 result.isValid = false;
                 result.errorMessage = QKeyMapper::tr("Mappingkey \"%1\" does not match special originalkey \"%2\"")
-                                          .arg(mappingkeystr, origJoyBase);
+                                          .arg(mappingkeystr, origSpecialBase);
                 return result;
             }
         }
-        else if (hasAnyValidJoy2vJoySegment) {
+        else if (hasAnyValidSpecialVJoySegment) {
             QString origDisplay = QKeyMapper::getOriginalKeyStringWithoutSuffix(effectiveOriginalKey);
             if (origDisplay.isEmpty()) {
                 origDisplay = effectiveOriginalKey;
@@ -8793,7 +8793,7 @@ ValidationResult QKeyMapper::validateMappingKeyStringImpl(
             }
             result.isValid = false;
             result.errorMessage = QKeyMapper::tr("Originalkey \"%1\" does not match special mappingkey \"%2\"")
-                                      .arg(origDisplay, firstValidJoy2vJoyBase);
+                                      .arg(origDisplay, firstValidSpecialVJoyBase);
             return result;
         }
 
@@ -8819,7 +8819,7 @@ ValidationResult QKeyMapper::validateSingleMappingKey(const QString &mapkey, int
     return validateSingleMappingKeyImpl(mapkey, nesting_level, true);
 }
 
-ValidationResult QKeyMapper::validateSingleMappingKeyImpl(const QString &mapkey, int nesting_level, bool allowJoy2vJoyRouting)
+ValidationResult QKeyMapper::validateSingleMappingKeyImpl(const QString &mapkey, int nesting_level, bool allowSpecialVJoyRouting)
 {
     ValidationResult result;
     result.isValid = true;
@@ -8889,15 +8889,16 @@ ValidationResult QKeyMapper::validateSingleMappingKeyImpl(const QString &mapkey,
         return result;
     }
 
-    // Intercept raw Joy2vJoy tokens before prefix/wait-time stripping and whitelist lookup.
-    const auto rawJoyParsed = QKeyMapper_Worker::parseJoy2vJoyMappingSegment(mapkey);
-    if (rawJoyParsed.status != QKeyMapper_Worker::SpecialVJoyParseStatus::NotSpecial) {
-        if (!allowJoy2vJoyRouting) {
+    // Intercept raw SpecialVJoy (Joy2vJoy + Mouse2vJoy) tokens before prefix/wait-time stripping,
+    // whitelist lookup, and generic vjoy_regex matching.
+    const auto rawSpecialParsed = QKeyMapper_Worker::parseSpecialVJoyMappingSegment(mapkey);
+    if (rawSpecialParsed.status != QKeyMapper_Worker::SpecialVJoyParseStatus::NotSpecial) {
+        if (!allowSpecialVJoyRouting) {
             result.isValid = false;
             result.errorMessage = QKeyMapper::tr("Invalid key \"%1\"").arg(mapkey);
             return result;
         }
-        switch (rawJoyParsed.status) {
+        switch (rawSpecialParsed.status) {
         case QKeyMapper_Worker::SpecialVJoyParseStatus::Valid:
             if (mapkey.contains(SEPARATOR_PLUS)) {
                 result.isValid = false;
@@ -8907,7 +8908,7 @@ ValidationResult QKeyMapper::validateSingleMappingKeyImpl(const QString &mapkey,
             return result;
         case QKeyMapper_Worker::SpecialVJoyParseStatus::EmptyToken:
             result.isValid = false;
-            result.errorMessage = QKeyMapper::tr("Invalid format \"%1\"").arg(rawJoyParsed.invalidToken);
+            result.errorMessage = QKeyMapper::tr("Invalid format \"%1\"").arg(rawSpecialParsed.invalidToken);
             return result;
         case QKeyMapper_Worker::SpecialVJoyParseStatus::DuplicateTarget:
             result.isValid = false;
@@ -8915,11 +8916,11 @@ ValidationResult QKeyMapper::validateSingleMappingKeyImpl(const QString &mapkey,
             return result;
         case QKeyMapper_Worker::SpecialVJoyParseStatus::MixedTokens:
             result.isValid = false;
-            result.errorMessage = QKeyMapper::tr("MappingCombinationKeys contains specialkey \"%1\"").arg(rawJoyParsed.invalidToken);
+            result.errorMessage = QKeyMapper::tr("MappingCombinationKeys contains specialkey \"%1\"").arg(rawSpecialParsed.invalidToken);
             return result;
         case QKeyMapper_Worker::SpecialVJoyParseStatus::InvalidToken:
             result.isValid = false;
-            result.errorMessage = QKeyMapper::tr("Invalid key \"%1\"").arg(rawJoyParsed.invalidToken);
+            result.errorMessage = QKeyMapper::tr("Invalid key \"%1\"").arg(rawSpecialParsed.invalidToken);
             return result;
         case QKeyMapper_Worker::SpecialVJoyParseStatus::NotSpecial:
             break;
@@ -9307,7 +9308,7 @@ ValidationResult QKeyMapper::validateSingleMappingKeyImpl(const QString &mapkey,
                     result.errorMessage = tr("Invalid vJoy-Move spec \"%1\".\nValid range is -255~255, and format like [X=-60,Y=100] or [RX=6,RY=10].").arg(mapping_key);
                 }
             }
-            else if (allowJoy2vJoyRouting && joy2vjoy_mapkey_match.hasMatch()) {
+            else if (allowSpecialVJoyRouting && joy2vjoy_mapkey_match.hasMatch()) {
                 result.isValid = true;
             }
             else if (gamepad_touchpad_mapping_key_match.hasMatch()) {
@@ -9744,10 +9745,40 @@ ValidationResult QKeyMapper::validateCompleteMappingRowKeys(
     return result;
 }
 
+bool QKeyMapper::parseJoy2MouseOriginalKey(const QString &originalKey, QString *outBaseKey)
+{
+    if (originalKey == QLatin1String(JOY_GYRO2MOUSE_STR)) {
+        if (outBaseKey != Q_NULLPTR) {
+            *outBaseKey = QString::fromLatin1(JOY_GYRO2MOUSE_STR);
+        }
+        return true;
+    }
+
+    static const QRegularExpression s_joy2mouseOriRegex(
+        QStringLiteral(R"(\A(Joy-(?:LS|RS|Touchpad)2Mouse)(?:@([0-9]))?\z)"));
+    const QRegularExpressionMatch match = s_joy2mouseOriRegex.match(originalKey);
+    if (!match.hasMatch()) {
+        return false;
+    }
+    if (outBaseKey != Q_NULLPTR) {
+        *outBaseKey = match.captured(1);
+    }
+    return true;
+}
+
 QKeyMapper::HiddenKeyUpAutoBackfillPolicy QKeyMapper::hiddenKeyUpAutoBackfillPolicyForRow(const QString &originalKey, int sendTiming)
 {
-    if (sendTiming == SENDTIMING_NORMAL && QKeyMapper_Worker::parseJoy2vJoyOriginalKey(originalKey)) {
+    if (sendTiming != SENDTIMING_NORMAL) {
+        return HiddenKeyUpAutoBackfillPolicy::None;
+    }
+    if (QKeyMapper_Worker::parseJoy2vJoyOriginalKey(originalKey)) {
         return HiddenKeyUpAutoBackfillPolicy::Joy2vJoySameBase;
+    }
+    if (QKeyMapper_Worker::parseMouse2vJoyOriginalKey(originalKey)) {
+        return HiddenKeyUpAutoBackfillPolicy::Mouse2vJoySameBase;
+    }
+    if (parseJoy2MouseOriginalKey(originalKey)) {
+        return HiddenKeyUpAutoBackfillPolicy::ExactPairedSpecialKey;
     }
     return HiddenKeyUpAutoBackfillPolicy::None;
 }
@@ -9758,37 +9789,80 @@ bool QKeyMapper::shouldAutoBackfillHiddenKeyUp(
     const QStringList &candidateKeyUpKeys,
     int sendTiming)
 {
-    if (hiddenKeyUpAutoBackfillPolicyForRow(originalKey, sendTiming) != HiddenKeyUpAutoBackfillPolicy::Joy2vJoySameBase) {
+    const HiddenKeyUpAutoBackfillPolicy policy = hiddenKeyUpAutoBackfillPolicyForRow(originalKey, sendTiming);
+    if (policy == HiddenKeyUpAutoBackfillPolicy::None) {
         return false;
     }
 
-    QString origBase;
-    if (!QKeyMapper_Worker::parseJoy2vJoyOriginalKey(originalKey, &origBase)) {
-        return false;
-    }
-
-    // Candidate press mapping itself must be a valid same-base Joy2vJoy single-segment mapping.
-    if (candidateMappingKeys.size() != 1) {
-        return false;
-    }
-    const auto pressParsed = QKeyMapper_Worker::parseJoy2vJoyMappingSegment(candidateMappingKeys.constFirst());
-    if (pressParsed.status != QKeyMapper_Worker::SpecialVJoyParseStatus::Valid
-        || pressParsed.baseKey != origBase
-        || pressParsed.targetMask == 0) {
-        return false;
-    }
-
-    // Preserve any existing valid same-base Joy2vJoy KeyUp (even with a different target mask).
-    if (candidateKeyUpKeys.size() == 1) {
-        const auto upParsed = QKeyMapper_Worker::parseJoy2vJoyMappingSegment(candidateKeyUpKeys.constFirst());
-        if (upParsed.status == QKeyMapper_Worker::SpecialVJoyParseStatus::Valid
-            && upParsed.baseKey == origBase
-            && upParsed.targetMask != 0) {
+    if (policy == HiddenKeyUpAutoBackfillPolicy::Joy2vJoySameBase) {
+        QString origBase;
+        if (!QKeyMapper_Worker::parseJoy2vJoyOriginalKey(originalKey, &origBase)) {
             return false;
         }
+        if (candidateMappingKeys.size() != 1) {
+            return false;
+        }
+        const auto pressParsed = QKeyMapper_Worker::parseJoy2vJoyMappingSegment(candidateMappingKeys.constFirst());
+        if (pressParsed.status != QKeyMapper_Worker::SpecialVJoyParseStatus::Valid
+            || pressParsed.baseKey != origBase
+            || pressParsed.targetMask == 0) {
+            return false;
+        }
+        // Preserve any existing valid same-base Joy2vJoy KeyUp (even with a different target mask).
+        if (candidateKeyUpKeys.size() == 1) {
+            const auto upParsed = QKeyMapper_Worker::parseJoy2vJoyMappingSegment(candidateKeyUpKeys.constFirst());
+            if (upParsed.status == QKeyMapper_Worker::SpecialVJoyParseStatus::Valid
+                && upParsed.baseKey == origBase
+                && upParsed.targetMask != 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
-    return true;
+    if (policy == HiddenKeyUpAutoBackfillPolicy::Mouse2vJoySameBase) {
+        QString origBase;
+        if (!QKeyMapper_Worker::parseMouse2vJoyOriginalKey(originalKey, Q_NULLPTR, Q_NULLPTR, &origBase)) {
+            return false;
+        }
+        if (candidateMappingKeys.size() != 1) {
+            return false;
+        }
+        const auto pressParsed = QKeyMapper_Worker::parseMouse2vJoyMappingSegment(candidateMappingKeys.constFirst());
+        if (pressParsed.status != QKeyMapper_Worker::SpecialVJoyParseStatus::Valid
+            || pressParsed.baseKey != origBase
+            || pressParsed.targetMask == 0) {
+            return false;
+        }
+        // Preserve any existing valid same-base Mouse2vJoy KeyUp (even with a different target mask).
+        if (candidateKeyUpKeys.size() == 1) {
+            const auto upParsed = QKeyMapper_Worker::parseMouse2vJoyMappingSegment(candidateKeyUpKeys.constFirst());
+            if (upParsed.status == QKeyMapper_Worker::SpecialVJoyParseStatus::Valid
+                && upParsed.baseKey == origBase
+                && upParsed.targetMask != 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    if (policy == HiddenKeyUpAutoBackfillPolicy::ExactPairedSpecialKey) {
+        QString origBase;
+        if (!parseJoy2MouseOriginalKey(originalKey, &origBase)) {
+            return false;
+        }
+        // Candidate press mapping must be the exact paired special key (single segment, no suffix/prefix/wait).
+        if (candidateMappingKeys.size() != 1 || candidateMappingKeys.constFirst() != origBase) {
+            return false;
+        }
+        // Preserve existing valid exact paired KeyUp without disturbing comments.
+        if (candidateKeyUpKeys.size() == 1 && candidateKeyUpKeys.constFirst() == origBase) {
+            return false;
+        }
+        return true;
+    }
+
+    return false;
 }
 
 void QKeyMapper::applyKeyUpBackfillFromPressMapping(MAP_KEYDATA &candidateRow)
@@ -9817,7 +9891,7 @@ void QKeyMapper::syncMappingRowPureKeys(MAP_KEYDATA &row)
     }
 }
 
-bool QKeyMapper::originalKeyTouchesJoy2vJoyChannel(const QString &originalKey)
+bool QKeyMapper::originalKeyTouchesSpecialVJoyChannel(const QString &originalKey)
 {
     if (originalKey.isEmpty()) {
         return false;
@@ -9831,22 +9905,22 @@ bool QKeyMapper::originalKeyTouchesJoy2vJoyChannel(const QString &originalKey)
     }
 
     static const QRegularExpression s_removeAnyAtDigits(QStringLiteral(R"(@\d+\z)"));
-    static const QRegularExpression s_legacyJoyOriRegex(
-        QStringLiteral(R"(\AJoy-(?:LS|RS|Key11\(LT\)|Key12\(RT\))_2vJoy(?:LS|RS|LT|RT)(?:\z|@.*))"));
+    static const QRegularExpression s_legacySpecialOriRegex(
+        QStringLiteral(R"(\A(?:Joy-(?:LS|RS|Key11\(LT\)|Key12\(RT\))_2vJoy(?:LS|RS|LT|RT)|vJoy-Mouse2(?:L|R)S)(?:\z|@.*))"));
 
     const QStringList members = keyWithoutSuffix.split(SEPARATOR_PLUS);
     for (const QString &member : members) {
         QString stripped = member;
         stripped.remove(s_removeAnyAtDigits);
-        if (QKeyMapper_Worker::isJoy2vJoyBaseKey(stripped)
-            || s_legacyJoyOriRegex.match(member).hasMatch()) {
+        if (QKeyMapper_Worker::isSpecialVJoyBaseKey(stripped)
+            || s_legacySpecialOriRegex.match(member).hasMatch()) {
             return true;
         }
     }
     return false;
 }
 
-bool QKeyMapper::mappingKeysTouchJoy2vJoyChannel(const QStringList &mappingKeys, int nesting_level)
+bool QKeyMapper::mappingKeysTouchSpecialVJoyChannel(const QStringList &mappingKeys, int nesting_level)
 {
     if (mappingKeys.isEmpty() || nesting_level > QKeyMapperConstants::WRAPPER_NESTING_LEVEL_MAX) {
         return false;
@@ -9856,8 +9930,8 @@ bool QKeyMapper::mappingKeysTouchJoy2vJoyChannel(const QStringList &mappingKeys,
     static const QRegularExpression s_macroRegex(QString::fromUtf8(REGEX_PATTERN_MACRO));
     static const QRegularExpression s_repeatRegex(QString::fromUtf8(REGEX_PATTERN_REPEAT));
     static const QRegularExpression s_onlyOnceRegex(QString::fromUtf8(REGEX_PATTERN_ONLYONCE));
-    static const QRegularExpression s_legacyJoyMapRegex(
-        QStringLiteral(R"(\A[↓↑↕⇧⇳⇵！]*Joy-(?:LS|RS|Key11\(LT\)|Key12\(RT\))_2vJoy(?:LS|RS|LT|RT)(?:\z|[@⏱\[\s][\s\S]*))"));
+    static const QRegularExpression s_legacySpecialMapRegex(
+        QStringLiteral(R"(\A[↓↑↕⇧⇳⇵！]*(?:Joy-(?:LS|RS|Key11\(LT\)|Key12\(RT\))_2vJoy(?:LS|RS|LT|RT)|vJoy-Mouse2(?:L|R)S)(?:\z|[@⏱\[\s][\s\S]*))"));
 
     for (const QString &segment : mappingKeys) {
         if (segment.isEmpty()) {
@@ -9876,7 +9950,7 @@ bool QKeyMapper::mappingKeysTouchJoy2vJoyChannel(const QStringList &mappingKeys,
             const QRegularExpressionMatch repeatMatch = s_repeatRegex.match(token);
             if (repeatMatch.hasMatch()) {
                 const QStringList innerSegs = splitMappingKeyString(repeatMatch.captured(1), SPLIT_WITH_NEXT, false);
-                if (mappingKeysTouchJoy2vJoyChannel(innerSegs, nesting_level + 1)) {
+                if (mappingKeysTouchSpecialVJoyChannel(innerSegs, nesting_level + 1)) {
                     return true;
                 }
                 continue;
@@ -9884,13 +9958,13 @@ bool QKeyMapper::mappingKeysTouchJoy2vJoyChannel(const QStringList &mappingKeys,
             const QRegularExpressionMatch onlyOnceMatch = s_onlyOnceRegex.match(token);
             if (onlyOnceMatch.hasMatch()) {
                 const QStringList innerSegs = splitMappingKeyString(onlyOnceMatch.captured(1), SPLIT_WITH_NEXT, false);
-                if (mappingKeysTouchJoy2vJoyChannel(innerSegs, nesting_level + 1)) {
+                if (mappingKeysTouchSpecialVJoyChannel(innerSegs, nesting_level + 1)) {
                     return true;
                 }
                 continue;
             }
-            if (QKeyMapper_Worker::parseJoy2vJoyMappingSegment(token).status != QKeyMapper_Worker::SpecialVJoyParseStatus::NotSpecial
-                || s_legacyJoyMapRegex.match(token).hasMatch()) {
+            if (QKeyMapper_Worker::parseSpecialVJoyMappingSegment(token).status != QKeyMapper_Worker::SpecialVJoyParseStatus::NotSpecial
+                || s_legacySpecialMapRegex.match(token).hasMatch()) {
                 return true;
             }
         }
@@ -9898,31 +9972,31 @@ bool QKeyMapper::mappingKeysTouchJoy2vJoyChannel(const QStringList &mappingKeys,
     return false;
 }
 
-bool QKeyMapper::rowTouchesJoy2vJoyChannel(
+bool QKeyMapper::rowTouchesSpecialVJoyChannel(
     const QString &originalKey,
     const QStringList &mappingKeys,
     const QStringList &mappingKeysKeyUp)
 {
-    return originalKeyTouchesJoy2vJoyChannel(originalKey)
-        || mappingKeysTouchJoy2vJoyChannel(mappingKeys)
-        || (!mappingKeysKeyUp.isEmpty() && mappingKeysTouchJoy2vJoyChannel(mappingKeysKeyUp));
+    return originalKeyTouchesSpecialVJoyChannel(originalKey)
+        || mappingKeysTouchSpecialVJoyChannel(mappingKeys)
+        || (!mappingKeysKeyUp.isEmpty() && mappingKeysTouchSpecialVJoyChannel(mappingKeysKeyUp));
 }
 
-bool QKeyMapper::isJoy2vJoyRowActivatable(const MAP_KEYDATA &row)
+bool QKeyMapper::isSpecialVJoyRowActivatable(const MAP_KEYDATA &row)
 {
-    if (!rowTouchesJoy2vJoyChannel(row.Original_Key, row.Mapping_Keys, row.MappingKeys_KeyUp)) {
+    if (!rowTouchesSpecialVJoyChannel(row.Original_Key, row.Mapping_Keys, row.MappingKeys_KeyUp)) {
         return true;
     }
 
-    // D9 press-only activation applies strictly to true 6-channel Joy rows with valid paired press keys.
+    // D9 press-only activation applies strictly to true 8-channel SpecialVJoy rows with valid paired press keys.
     QString origBase;
-    if (!QKeyMapper_Worker::parseJoy2vJoyOriginalKey(row.Original_Key, &origBase)) {
+    if (!QKeyMapper_Worker::parseSpecialVJoyOriginalKey(row.Original_Key, &origBase)) {
         return false;
     }
     if (row.Mapping_Keys.size() != 1) {
         return false;
     }
-    const auto parsed = QKeyMapper_Worker::parseJoy2vJoyMappingSegment(row.Mapping_Keys.constFirst());
+    const auto parsed = QKeyMapper_Worker::parseSpecialVJoyMappingSegment(row.Mapping_Keys.constFirst());
     return parsed.status == QKeyMapper_Worker::SpecialVJoyParseStatus::Valid
         && parsed.baseKey == origBase
         && parsed.targetMask != 0;
@@ -9930,12 +10004,12 @@ bool QKeyMapper::isJoy2vJoyRowActivatable(const MAP_KEYDATA &row)
 
 bool QKeyMapper::isRowExclusiveGroupEligible(const MAP_KEYDATA &row)
 {
-    return !row.Disabled && isJoy2vJoyRowActivatable(row);
+    return !row.Disabled && isSpecialVJoyRowActivatable(row);
 }
 
-void QKeyMapper::normalizeJoy2vJoyIneligibleRowAttributes(MAP_KEYDATA &row)
+void QKeyMapper::normalizeSpecialVJoyIneligibleRowAttributes(MAP_KEYDATA &row)
 {
-    if (!QKeyMapper_Worker::parseJoy2vJoyOriginalKey(row.Original_Key)) {
+    if (!QKeyMapper_Worker::parseSpecialVJoyOriginalKey(row.Original_Key)) {
         return;
     }
     row.SendTiming = SENDTIMING_NORMAL;
@@ -9948,14 +10022,14 @@ void QKeyMapper::normalizeJoy2vJoyIneligibleRowAttributes(MAP_KEYDATA &row)
 
 bool QKeyMapper::shouldRecomputeExclusiveGroupConflict(const MAP_KEYDATA &before, const MAP_KEYDATA &after)
 {
-    if (after.Disabled || !isJoy2vJoyRowActivatable(after)) {
+    if (after.Disabled || !isSpecialVJoyRowActivatable(after)) {
         return false;
     }
     const QString beforeGroup = normalizeOriginalKeyForExclusiveGroup(before.Original_Key);
     const QString afterGroup = normalizeOriginalKeyForExclusiveGroup(after.Original_Key);
     return (beforeGroup != afterGroup)
         || before.Disabled
-        || !isJoy2vJoyRowActivatable(before);
+        || !isSpecialVJoyRowActivatable(before);
 }
 
 bool QKeyMapper::isAutomationSendOnOriginalKey(const QString &originalKey)
@@ -12196,7 +12270,7 @@ QKeyMapper::MappingCodeApplyResult QKeyMapper::applyMappingCodeToSourceRow(int s
         }
     }
 
-    normalizeJoy2vJoyIneligibleRowAttributes(updatedData);
+    normalizeSpecialVJoyIneligibleRowAttributes(updatedData);
     syncMappingRowPureKeys(updatedData);
 
     const ExclusiveGroupConflictResolutionResult conflictResult = commitCandidateRowWithConflictResolution(
@@ -13595,7 +13669,7 @@ void QKeyMapper::syncRuntimeKeyMappingStateToCurrentTab(int rowindex, const MAP_
 #endif
 
     MAP_KEYDATA &tabData = (*currentTabData)[rowindex];
-    if (QKeyMapper_Worker::parseJoy2vJoyOriginalKey(tabData.Original_Key)) {
+    if (QKeyMapper_Worker::parseSpecialVJoyOriginalKey(tabData.Original_Key)) {
         return;
     }
     tabData.Burst = runtimeData.Burst;
@@ -16510,7 +16584,7 @@ static MappingTableImportRows decodeMappingTableRows(const QVariantMap &keyMappi
                 }
 
                 const bool keyUpWasExplicitNonEmpty = !replaceKeyUpList && !rawKeyUpStr.isEmpty();
-                const bool touchesJoy = QKeyMapper::rowTouchesJoy2vJoyChannel(
+                const bool touchesSpecialVJoy = QKeyMapper::rowTouchesSpecialVJoyChannel(
                     ori_key,
                     rawMapSegs,
                     keyUpWasExplicitNonEmpty ? rawUpSegs : QStringList());
@@ -16518,7 +16592,7 @@ static MappingTableImportRows decodeMappingTableRows(const QVariantMap &keyMappi
                 bool rowAccepted = false;
                 bool keyUpFallback = replaceKeyUpList;
 
-                if (touchesJoy) {
+                if (touchesSpecialVJoy) {
                     if (keyUpWasExplicitNonEmpty) {
                         // Equal-length explicit non-empty KeyUp: validate original 3 fields without fallback overwrite.
                         const ValidationResult val = QKeyMapper::validateCompleteMappingRowKeys(
@@ -16637,8 +16711,8 @@ static MappingTableImportRows decodeMappingTableRows(const QVariantMap &keyMappi
                     if (loadindex < mappingKeysKeyUpCommentsList.size()) {
                         loadedData.MappingKeys_KeyUp_Comments = mappingKeysKeyUpCommentsList.at(loadindex);
                     }
-                    if (touchesJoy) {
-                        QKeyMapper::normalizeJoy2vJoyIneligibleRowAttributes(loadedData);
+                    if (touchesSpecialVJoy) {
+                        QKeyMapper::normalizeSpecialVJoyIneligibleRowAttributes(loadedData);
                     }
                 }
 
@@ -22220,7 +22294,7 @@ static bool validateCopiedMappingBatchForNewWrite(
 
     for (int i = 0; i < sourceRows.size(); ++i) {
         MAP_KEYDATA candidate = sourceRows.at(i);
-        if (QKeyMapper::rowTouchesJoy2vJoyChannel(candidate.Original_Key, candidate.Mapping_Keys, candidate.MappingKeys_KeyUp)) {
+        if (QKeyMapper::rowTouchesSpecialVJoyChannel(candidate.Original_Key, candidate.Mapping_Keys, candidate.MappingKeys_KeyUp)) {
             const ValidationResult val = QKeyMapper::validateCompleteMappingRowKeys(
                 candidate.Original_Key,
                 candidate.Mapping_Keys,
@@ -22236,7 +22310,7 @@ static bool validateCopiedMappingBatchForNewWrite(
                 }
                 continue;
             }
-            QKeyMapper::normalizeJoy2vJoyIneligibleRowAttributes(candidate);
+            QKeyMapper::normalizeSpecialVJoyIneligibleRowAttributes(candidate);
             QKeyMapper::syncMappingRowPureKeys(candidate);
         }
         preparedRowsOut.append(candidate);
@@ -23019,12 +23093,15 @@ void QKeyMapper::cellChanged_slot(int row, int col)
                 if (note_new != mapdata_note && update_withnote) {
                     candidate.Note = note_new;
                 }
+                if (shouldAutoBackfillHiddenKeyUp(candidate.Original_Key, candidate.Mapping_Keys, candidate.MappingKeys_KeyUp, candidate.SendTiming)) {
+                    applyKeyUpBackfillFromPressMapping(candidate);
+                }
                 syncMappingRowPureKeys(candidate);
 
                 const ValidationResult rowVal = validateCompleteMappingRowKeys(
                     candidate.Original_Key, candidate.Mapping_Keys, candidate.MappingKeys_KeyUp, INITIAL_ROW_INDEX, true);
                 if (rowVal.isValid) {
-                    normalizeJoy2vJoyIneligibleRowAttributes(candidate);
+                    normalizeSpecialVJoyIneligibleRowAttributes(candidate);
                     {
                         bool burstEnabled = false;
                         bool lockEnabled = false;
@@ -23108,7 +23185,7 @@ void QKeyMapper::cellChanged_slot(int row, int col)
             const ValidationResult rowVal = validateCompleteMappingRowKeys(
                 candidate.Original_Key, candidate.Mapping_Keys, candidate.MappingKeys_KeyUp, INITIAL_ROW_INDEX, true);
             if (rowVal.isValid) {
-                normalizeJoy2vJoyIneligibleRowAttributes(candidate);
+                normalizeSpecialVJoyIneligibleRowAttributes(candidate);
                 {
                     bool burstEnabled = false;
                     bool lockEnabled = false;
@@ -23292,7 +23369,7 @@ QKeyMapper::OriginalKeyConflictAnalysis QKeyMapper::analyzeOriginalKeyConflict(i
     const auto *rows = candidateRows ? candidateRows : s_KeyMappingTabInfoList.at(tabindex).KeyMappingData;
     if (!rows || row < 0 || row >= rows->size()) return analysis;
     analysis.sourceAvailable = true;
-    if (disabled || !isJoy2vJoyRowActivatable(rows->at(row))) {
+    if (disabled || !isSpecialVJoyRowActivatable(rows->at(row))) {
         return analysis;
     }
     const QString group = normalizeOriginalKeyForExclusiveGroup(originalKey);
@@ -23316,7 +23393,7 @@ QKeyMapper::OriginalKeyConflictAnalysis QKeyMapper::analyzeExclusiveEnableConfli
     if (!rows || row < 0 || row >= rows->size()) return analysis;
     analysis.sourceAvailable = true;
     // Proposed-to-be-enabled source row may still be Disabled in live table; check activatable eligibility only.
-    if (!isJoy2vJoyRowActivatable(rows->at(row))) {
+    if (!isSpecialVJoyRowActivatable(rows->at(row))) {
         return analysis;
     }
     const QString &originalKey = rows->at(row).Original_Key;
@@ -25273,7 +25350,7 @@ QList<MAP_KEYDATA> QKeyMapper::collectMappingRowsForSave(int tabIndex) const
         if (data.Original_Key.isEmpty() || source.SourceTabIndex != tabIndex
             || source.SourceRow < 0 || source.SourceRow >= rows.size()) continue;
         auto &row = rows[source.SourceRow];
-        if (QKeyMapper_Worker::parseJoy2vJoyOriginalKey(row.Original_Key)) continue;
+        if (QKeyMapper_Worker::parseSpecialVJoyOriginalKey(row.Original_Key)) continue;
         row.Burst = data.Burst;
         row.Lock = data.Lock;
         row.LockState = data.LockState;
@@ -31387,7 +31464,7 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
                             floatingbutton_syncgroupidList.append(syncGroupId);
                         }
 
-                        auto checkOriginalKeyLegacyForJoyTightening = [](const QString &oriKey) -> bool {
+                        auto checkOriginalKeyLegacyForSpecialVJoyTightening = [](const QString &oriKey) -> bool {
                             if (oriKey.isEmpty()) {
                                 return false;
                             }
@@ -31437,10 +31514,10 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
                                 return true;
                             }
                             static const QRegularExpression mapKeyRegex(QString::fromUtf8(REGEX_PATTERN_MAPKEY));
-                            static const QRegularExpression legacyJoyRegex(
-                                QStringLiteral(R"(\A(Joy-(?:LS|RS|Key11\(LT\)|Key12\(RT\))_2vJoy(?:LS|RS|LT|RT))(?:@([0-3]))?\z)"));
+                            static const QRegularExpression legacySpecialVJoyRegex(
+                                QStringLiteral(R"(\A(Joy-(?:LS|RS|Key11\(LT\)|Key12\(RT\))_2vJoy(?:LS|RS|LT|RT)|vJoy-Mouse2(?:L|R)S)(?:@([0-3]))?\z)"));
                             const QRegularExpressionMatch mkMatch = mapKeyRegex.match(token);
-                            if (!mkMatch.hasMatch() || !legacyJoyRegex.match(mkMatch.captured(2)).hasMatch()) {
+                            if (!mkMatch.hasMatch() || !legacySpecialVJoyRegex.match(mkMatch.captured(2)).hasMatch()) {
                                 return false;
                             }
                             const QString minStr = mkMatch.captured(3);
@@ -31467,10 +31544,10 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
                             return true;
                         };
 
-                        std::function<bool(const QString &, int)> checkMappingKeyLegacyForJoyTightening;
-                        checkMappingKeyLegacyForJoyTightening = [&](const QString &mapStr, int depth) -> bool {
-                            // Faithfully mirror pre-tightening (96b99872) validateMappingKeyString semantics so legacy
-                            // normal INI rows that previously loaded are preserved without accepting previously invalid
+                        std::function<bool(const QString &, int)> checkMappingKeyLegacyForSpecialVJoyTightening;
+                        checkMappingKeyLegacyForSpecialVJoyTightening = [&](const QString &mapStr, int depth) -> bool {
+                            // Faithfully mirror pre-tightening validateMappingKeyString semantics for the 8 SpecialVJoy channels
+                            // so legacy normal INI rows that previously loaded are preserved without accepting previously invalid
                             // strings such as multi-segment override-prefix sequences.
                             if (mapStr.isEmpty() || depth > WRAPPER_NESTING_LEVEL_MAX) {
                                 return false;
@@ -31501,7 +31578,7 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
                                         || depth >= WRAPPER_NESTING_LEVEL_MAX) {
                                         return false;
                                     }
-                                    if (!checkMappingKeyLegacyForJoyTightening(repMatch.captured(1), depth + 1)) {
+                                    if (!checkMappingKeyLegacyForSpecialVJoyTightening(repMatch.captured(1), depth + 1)) {
                                         return false;
                                     }
                                     continue;
@@ -31518,7 +31595,7 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
                                         }
                                     }
                                     if (depth >= WRAPPER_NESTING_LEVEL_MAX
-                                        || !checkMappingKeyLegacyForJoyTightening(onceMatch.captured(1), depth + 1)) {
+                                        || !checkMappingKeyLegacyForSpecialVJoyTightening(onceMatch.captured(1), depth + 1)) {
                                         return false;
                                     }
                                     continue;
@@ -31532,7 +31609,7 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
                                     return false;
                                 }
                                 if (parts.size() > 1) {
-                                    // Match 96b99872 combination rules: strip trailing @\d only (not send prefixes)
+                                    // Match pre-tightening combination rules: strip trailing @\d only (not send prefixes)
                                     // before checking special key lists, then validate each token individually.
                                     for (const QString &part : std::as_const(parts)) {
                                         QString partNoIndex = part;
@@ -31564,6 +31641,17 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
                             return true;
                         };
 
+                        const auto specialVJoyChannelLogLabel = [](const QString &ori, const QString &map, const QString &up) -> const char * {
+                            const bool mentionsMouse2vJoy = ori.contains(QLatin1String("vJoy-Mouse2"))
+                                || map.contains(QLatin1String("vJoy-Mouse2"))
+                                || up.contains(QLatin1String("vJoy-Mouse2"));
+                            const bool mentionsJoy2vJoy = ori.contains(QLatin1String("_2vJoy"))
+                                || map.contains(QLatin1String("_2vJoy"))
+                                || up.contains(QLatin1String("_2vJoy"));
+                            return (mentionsMouse2vJoy && !mentionsJoy2vJoy) ? "Mouse2vJoy" : "Joy2vJoy";
+                        };
+                        Q_UNUSED(specialVJoyChannelLogLabel);
+
                         int loadindex = 0;
                         for (const QString &ori_key_nochange : std::as_const(original_keys)){
                             QString ori_key = ori_key_nochange;
@@ -31587,16 +31675,18 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
 
                             const QStringList pressSegs = splitMappingKeyString(unescaped_mapping_keys, SPLIT_WITH_NEXT);
                             const QStringList keyUpSegs = splitMappingKeyString(unescaped_mappingkeys_keyup, SPLIT_WITH_NEXT);
-                            const bool rowTouchesJoy = QKeyMapper::rowTouchesJoy2vJoyChannel(ori_key, pressSegs, keyUpSegs);
+                            const bool rowTouchesSpecial = QKeyMapper::rowTouchesSpecialVJoyChannel(ori_key, pressSegs, keyUpSegs);
 
                             bool preservedLegacyTighteningKeyUp = false;
                             if (!checkmapping_keyupstr) {
                                 if (!rawKeyUpWasEmpty
-                                    && rowTouchesJoy
-                                    && checkMappingKeyLegacyForJoyTightening(unescaped_mappingkeys_keyup, 0)) {
-                                    // Preserve original non-empty legacy KeyUp that only failed due to 6-channel tightening.
+                                    && rowTouchesSpecial
+                                    && checkMappingKeyLegacyForSpecialVJoyTightening(unescaped_mappingkeys_keyup, 0)) {
+                                    // Preserve original non-empty legacy KeyUp that only failed due to 8-channel tightening.
                                     preservedLegacyTighteningKeyUp = true;
-                                    qWarning().nospace() << "[loadKeyMapSetting] Preserved legacy Joy2vJoy KeyUp (tab="
+                                    qWarning().nospace() << "[loadKeyMapSetting] Preserved legacy "
+                                                         << specialVJoyChannelLogLabel(ori_key, unescaped_mapping_keys, unescaped_mappingkeys_keyup)
+                                                         << " KeyUp (tab="
                                                          << index << ", row=" << loadindex
                                                          << ", OriKey=" << ori_key
                                                          << ", KeyUp=" << unescaped_mappingkeys_keyup << ")";
@@ -31608,16 +31698,18 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
                             }
 
                             bool legacyTighteningOrigOrMapExempt = false;
-                            if ((!checkoriginalstr || !checkmappingstr) && rowTouchesJoy) {
+                            if ((!checkoriginalstr || !checkmappingstr) && rowTouchesSpecial) {
                                 const bool origOkOrLegacy = checkoriginalstr
-                                    || (QKeyMapper::originalKeyTouchesJoy2vJoyChannel(ori_key)
-                                        && checkOriginalKeyLegacyForJoyTightening(ori_key));
+                                    || (QKeyMapper::originalKeyTouchesSpecialVJoyChannel(ori_key)
+                                        && checkOriginalKeyLegacyForSpecialVJoyTightening(ori_key));
                                 const bool mapOkOrLegacy = checkmappingstr
-                                    || (QKeyMapper::mappingKeysTouchJoy2vJoyChannel(pressSegs)
-                                        && checkMappingKeyLegacyForJoyTightening(unescaped_mapping_keys, 0));
+                                    || (QKeyMapper::mappingKeysTouchSpecialVJoyChannel(pressSegs)
+                                        && checkMappingKeyLegacyForSpecialVJoyTightening(unescaped_mapping_keys, 0));
                                 if (origOkOrLegacy && mapOkOrLegacy) {
                                     legacyTighteningOrigOrMapExempt = true;
-                                    qWarning().nospace() << "[loadKeyMapSetting] Preserved legacy Joy2vJoy tightened row (tab="
+                                    qWarning().nospace() << "[loadKeyMapSetting] Preserved legacy "
+                                                         << specialVJoyChannelLogLabel(ori_key, unescaped_mapping_keys, unescaped_mappingkeys_keyup)
+                                                         << " tightened row (tab="
                                                          << index << ", row=" << loadindex
                                                          << ", OriKey=" << ori_key
                                                          << ", MapKeys=" << unescaped_mapping_keys << ")";
@@ -31714,18 +31806,22 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
                                 }
 
                                 if (!legacyTighteningOrigOrMapExempt && !preservedLegacyTighteningKeyUp
-                                    && !QKeyMapper::isJoy2vJoyRowActivatable(loadedData)) {
-                                    qWarning().nospace() << "[loadKeyMapSetting] Isolated incompatible Joy2vJoy row (tab="
+                                    && !QKeyMapper::isSpecialVJoyRowActivatable(loadedData)) {
+                                    qWarning().nospace() << "[loadKeyMapSetting] Isolated incompatible "
+                                                         << specialVJoyChannelLogLabel(ori_key, unescaped_mapping_keys, unescaped_mappingkeys_keyup)
+                                                         << " row (tab="
                                                          << index << ", row=" << loadindex
                                                          << ", OriKey=" << loadedData.Original_Key
                                                          << ", MapKeys=" << loadedData.Mapping_Keys
                                                          << ", KeyUp=" << loadedData.MappingKeys_KeyUp << ")";
                                 }
                                 else if (!legacyTighteningOrigOrMapExempt && !preservedLegacyTighteningKeyUp
-                                         && QKeyMapper_Worker::parseJoy2vJoyOriginalKey(loadedData.Original_Key)
+                                         && QKeyMapper_Worker::parseSpecialVJoyOriginalKey(loadedData.Original_Key)
                                          && !QKeyMapper::validateCompleteMappingRowKeys(
                                                 loadedData.Original_Key, loadedData.Mapping_Keys, loadedData.MappingKeys_KeyUp, INITIAL_ROW_INDEX, false).isValid) {
-                                    qWarning().nospace() << "[loadKeyMapSetting] Preserved legacy Joy2vJoy KeyUp (tab="
+                                    qWarning().nospace() << "[loadKeyMapSetting] Preserved legacy "
+                                                         << specialVJoyChannelLogLabel(ori_key, unescaped_mapping_keys, unescaped_mappingkeys_keyup)
+                                                         << " KeyUp (tab="
                                                          << index << ", row=" << loadindex
                                                          << ", OriKey=" << loadedData.Original_Key
                                                          << ", KeyUp=" << loadedData.MappingKeys_KeyUp << ")";
@@ -32901,17 +32997,29 @@ QString QKeyMapper::loadKeyMapSetting(const QString &settingtext, bool load_all,
                     continue;
                 }
                 refreshMappingDerivedKeys(d);
-                if (!QKeyMapper::isJoy2vJoyRowActivatable(d)) {
-                    qWarning().nospace() << "[loadKeyMapSetting] Isolated incompatible Common Joy2vJoy row (row="
+                const auto commonChannelLogLabel = [&d]() -> const char * {
+                    const QString mapJoined = d.Mapping_Keys.join(SEPARATOR_NEXTARROW);
+                    const QString upJoined = d.MappingKeys_KeyUp.join(SEPARATOR_NEXTARROW);
+                    const bool mentionsMouse2vJoy = d.Original_Key.contains(QLatin1String("vJoy-Mouse2"))
+                        || mapJoined.contains(QLatin1String("vJoy-Mouse2"))
+                        || upJoined.contains(QLatin1String("vJoy-Mouse2"));
+                    const bool mentionsJoy2vJoy = d.Original_Key.contains(QLatin1String("_2vJoy"))
+                        || mapJoined.contains(QLatin1String("_2vJoy"))
+                        || upJoined.contains(QLatin1String("_2vJoy"));
+                    return (mentionsMouse2vJoy && !mentionsJoy2vJoy) ? "Mouse2vJoy" : "Joy2vJoy";
+                };
+                Q_UNUSED(commonChannelLogLabel);
+                if (!QKeyMapper::isSpecialVJoyRowActivatable(d)) {
+                    qWarning().nospace() << "[loadKeyMapSetting] Isolated incompatible Common " << commonChannelLogLabel() << " row (row="
                                          << m_CommonMappingData.size()
                                          << ", OriKey=" << d.Original_Key
                                          << ", MapKeys=" << d.Mapping_Keys
                                          << ", KeyUp=" << d.MappingKeys_KeyUp << ")";
                 }
-                else if (QKeyMapper_Worker::parseJoy2vJoyOriginalKey(d.Original_Key)
+                else if (QKeyMapper_Worker::parseSpecialVJoyOriginalKey(d.Original_Key)
                          && !QKeyMapper::validateCompleteMappingRowKeys(
                                 d.Original_Key, d.Mapping_Keys, d.MappingKeys_KeyUp, INITIAL_ROW_INDEX, false).isValid) {
-                    qWarning().nospace() << "[loadKeyMapSetting] Preserved legacy Common Joy2vJoy KeyUp (row="
+                    qWarning().nospace() << "[loadKeyMapSetting] Preserved legacy Common " << commonChannelLogLabel() << " KeyUp (row="
                                          << m_CommonMappingData.size()
                                          << ", OriKey=" << d.Original_Key
                                          << ", KeyUp=" << d.MappingKeys_KeyUp << ")";
@@ -48618,14 +48726,14 @@ void QKeyMapper::handleAutomationMappingChange(const QkmAutomation::AutomationRe
                 }
                 candidates[row].Original_Key = buildOriginalKeyTriggerString(original.baseKey, triggerType, triggerTime);
                 syncMappingRowPureKeys(candidates[row]);
-                if (rowTouchesJoy2vJoyChannel(candidates[row].Original_Key, candidates[row].Mapping_Keys, candidates[row].MappingKeys_KeyUp)) {
+                if (rowTouchesSpecialVJoyChannel(candidates[row].Original_Key, candidates[row].Mapping_Keys, candidates[row].MappingKeys_KeyUp)) {
                     const auto rowVal = validateCompleteMappingRowKeys(
                         candidates[row].Original_Key, candidates[row].Mapping_Keys, candidates[row].MappingKeys_KeyUp, INITIAL_ROW_INDEX, false);
                     if (!rowVal.isValid) {
                         reject(QStringLiteral("invalid_mapping"), rowVal.errorMessage);
                         return;
                     }
-                    normalizeJoy2vJoyIneligibleRowAttributes(candidates[row]);
+                    normalizeSpecialVJoyIneligibleRowAttributes(candidates[row]);
                 }
             }
             const auto refs = target.value(QStringLiteral("source_refs")).toArray();

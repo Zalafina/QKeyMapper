@@ -3870,7 +3870,7 @@ void QKeyMapper_Worker::onMouseMove(int delta_x, int delta_y, int mouse_index, q
         qDebug() << "[onMouseMove]" << "Mouse Move -> Delta X =" << delta_x << ", Delta Y =" << delta_y << ", MouseIndex =" << resolvedMouseIndex;
 #endif
         if (delta_x != 0 || delta_y != 0) {
-            ViGEmClient_Mouse2JoystickUpdate(delta_x, delta_y, resolvedMouseIndex, resolvedEntry.gamepad_index);
+            ViGEmClient_Mouse2JoystickUpdateForEntry(delta_x, delta_y, resolvedMouseIndex, resolvedEntry);
         }
     }
 }
@@ -3903,24 +3903,49 @@ void QKeyMapper_Worker::onMouse2vJoyResetTimeoutForMap(int mouse_index)
     qDebug() << "[onMouse2vJoyResetTimeoutForMap]" << "Mouse Index =" << mouse_index;
 #endif
 
-    if (s_Mouse2vJoy_EnableStateMap.contains(mouse_index)) {
-        if (s_Mouse2vJoy_Hold) {
-#ifdef DEBUG_LOGOUT_ON
-            qDebug() << "[onMouse2vJoyResetTimeoutForMap]" << "Skip Mouse2vJoyReset for Mouse2vJoy_Hold is KEY_DOWN State, MouseIndex =" << mouse_index;
-#endif
-            return;
-        }
-    }
-
-    if (!s_Mouse2vJoy_EnableStateMap.contains(mouse_index)) {
+    const auto it = s_Mouse2vJoy_EnableStateMap.constFind(mouse_index);
+    if (it == s_Mouse2vJoy_EnableStateMap.constEnd()) {
         return;
     }
 
-    int gamepad_index = s_Mouse2vJoy_EnableStateMap.value(mouse_index).gamepad_index;
-    ViGEmClient_JoysticksReset(mouse_index, gamepad_index);
+    if (s_Mouse2vJoy_Hold) {
+#ifdef DEBUG_LOGOUT_ON
+        qDebug() << "[onMouse2vJoyResetTimeoutForMap]" << "Skip Mouse2vJoyReset for Mouse2vJoy_Hold is KEY_DOWN State, MouseIndex =" << mouse_index;
+#endif
+        return;
+    }
+
+    const Mouse2vJoyData entry = it.value();
+    const quint8 allMask = entry.allTargetMask();
+    if (allMask == 0) {
+        return;
+    }
+
+    // Fast path for single-target Mouse2vJoy.
+    if ((allMask & static_cast<quint8>(allMask - 1u)) == 0) {
+        const int gp = (allMask == 0x01u) ? 0 : (allMask == 0x02u) ? 1 : (allMask == 0x04u) ? 2 : 3;
+        const Mouse2vJoyStates resetStates = entry.statesForTarget(gp);
+        if (resetStates != MOUSE2VJOY_NONE) {
+            ViGEmClient_JoysticksResetForTarget(gp, resetStates);
+        }
+#ifdef DEBUG_LOGOUT_ON
+        qDebug() << "[onMouse2vJoyResetTimeoutForMap]" << "Reset the VirtualJoysticks to Release Center State, MouseIndex =" << mouse_index << ", VirtualGamepadIndex =" << gp;
+#endif
+        return;
+    }
+
+    for (int gp = 0; gp < VIRTUAL_GAMEPAD_NUMBER_MAX; ++gp) {
+        if ((allMask & static_cast<quint8>(1u << gp)) == 0) {
+            continue;
+        }
+        const Mouse2vJoyStates resetStates = entry.statesForTarget(gp);
+        if (resetStates != MOUSE2VJOY_NONE) {
+            ViGEmClient_JoysticksResetForTarget(gp, resetStates);
+        }
+    }
 
 #ifdef DEBUG_LOGOUT_ON
-    qDebug() << "[onMouse2vJoyResetTimeoutForMap]" << "Reset the VirtualJoysticks to Release Center State, MouseIndex =" << mouse_index << ", VirtualGamepadIndex =" << gamepad_index;
+    qDebug() << "[onMouse2vJoyResetTimeoutForMap]" << "Reset the VirtualJoysticks to Release Center State, MouseIndex =" << mouse_index << ", TargetMask = 0x" << Qt::hex << allMask << Qt::dec;
 #endif
 }
 
@@ -4179,6 +4204,40 @@ bool QKeyMapper_Worker::isJoy2vJoyBaseKey(const QString &key)
     return joy2vJoyBaseKeys().contains(key);
 }
 
+const QStringList &QKeyMapper_Worker::mouse2vJoyBaseKeys()
+{
+    static const QStringList s_mouseBaseKeys = {
+        QStringLiteral("vJoy-Mouse2LS"),
+        QStringLiteral("vJoy-Mouse2RS")
+    };
+    return s_mouseBaseKeys;
+}
+
+bool QKeyMapper_Worker::isMouse2vJoyBaseKey(const QString &key)
+{
+    return mouse2vJoyBaseKeys().contains(key);
+}
+
+const QStringList &QKeyMapper_Worker::specialVJoyBaseKeys()
+{
+    static const QStringList s_allSpecialBaseKeys = {
+        QStringLiteral("Joy-LS_2vJoyLS"),
+        QStringLiteral("Joy-RS_2vJoyRS"),
+        QStringLiteral("Joy-LS_2vJoyRS"),
+        QStringLiteral("Joy-RS_2vJoyLS"),
+        QStringLiteral("Joy-Key11(LT)_2vJoyLT"),
+        QStringLiteral("Joy-Key12(RT)_2vJoyRT"),
+        QStringLiteral("vJoy-Mouse2LS"),
+        QStringLiteral("vJoy-Mouse2RS")
+    };
+    return s_allSpecialBaseKeys;
+}
+
+bool QKeyMapper_Worker::isSpecialVJoyBaseKey(const QString &key)
+{
+    return isJoy2vJoyBaseKey(key) || isMouse2vJoyBaseKey(key);
+}
+
 bool QKeyMapper_Worker::parseJoy2vJoyOriginalKey(const QString &originalKey, QString *outBaseKey, int *outPlayerIndex)
 {
     static const QRegularExpression s_joy2vjoyOriRegex(
@@ -4195,6 +4254,14 @@ bool QKeyMapper_Worker::parseJoy2vJoyOriginalKey(const QString &originalKey, QSt
         *outPlayerIndex = idxText.isEmpty() ? INITIAL_PLAYER_INDEX : idxText.toInt();
     }
     return true;
+}
+
+bool QKeyMapper_Worker::parseSpecialVJoyOriginalKey(const QString &originalKey, QString *outBaseKey)
+{
+    if (parseJoy2vJoyOriginalKey(originalKey, outBaseKey, Q_NULLPTR)) {
+        return true;
+    }
+    return parseMouse2vJoyOriginalKey(originalKey, Q_NULLPTR, Q_NULLPTR, outBaseKey);
 }
 
 QKeyMapper_Worker::SpecialVJoyMultiTargetParseResult QKeyMapper_Worker::parseSpecialVJoyMultiTargetSegment(
@@ -4241,6 +4308,22 @@ QKeyMapper_Worker::SpecialVJoyMultiTargetParseResult QKeyMapper_Worker::parseSpe
             QStringLiteral(R"(\A[↓↑↕⇧⇳⇵！]*(Joy-LS_2vJoyLS|Joy-RS_2vJoyRS|Joy-LS_2vJoyRS|Joy-RS_2vJoyLS|Joy-Key11\(LT\)_2vJoyLT|Joy-Key12\(RT\)_2vJoyRT)(?:\z|[@⏱\[\s][\s\S]*))"));
         strictRegexPtr = &s_joyStrictRegex;
         suspectedRegexPtr = &s_joySuspectedRegex;
+    }
+    else if (allowedBaseKeys == mouse2vJoyBaseKeys()) {
+        static const QRegularExpression s_mouseStrictRegex(
+            QStringLiteral(R"(\A(vJoy-Mouse2(?:L|R)S)(?:@([0-3]))?\z)"));
+        static const QRegularExpression s_mouseSuspectedRegex(
+            QStringLiteral(R"(\A[↓↑↕⇧⇳⇵！]*(vJoy-Mouse2(?:L|R)S)(?:\z|[@⏱\[\s][\s\S]*))"));
+        strictRegexPtr = &s_mouseStrictRegex;
+        suspectedRegexPtr = &s_mouseSuspectedRegex;
+    }
+    else if (allowedBaseKeys == specialVJoyBaseKeys()) {
+        static const QRegularExpression s_specialStrictRegex(
+            QStringLiteral(R"(\A(Joy-LS_2vJoyLS|Joy-RS_2vJoyRS|Joy-LS_2vJoyRS|Joy-RS_2vJoyLS|Joy-Key11\(LT\)_2vJoyLT|Joy-Key12\(RT\)_2vJoyRT|vJoy-Mouse2LS|vJoy-Mouse2RS)(?:@([0-3]))?\z)"));
+        static const QRegularExpression s_specialSuspectedRegex(
+            QStringLiteral(R"(\A[↓↑↕⇧⇳⇵！]*(Joy-LS_2vJoyLS|Joy-RS_2vJoyRS|Joy-LS_2vJoyRS|Joy-RS_2vJoyLS|Joy-Key11\(LT\)_2vJoyLT|Joy-Key12\(RT\)_2vJoyRT|vJoy-Mouse2LS|vJoy-Mouse2RS)(?:\z|[@⏱\[\s][\s\S]*))"));
+        strictRegexPtr = &s_specialStrictRegex;
+        suspectedRegexPtr = &s_specialSuspectedRegex;
     }
     else {
         if (!buildPatternRegexes(allowedBaseKeys, customStrictRegex, customSuspectedRegex)) {
@@ -4382,18 +4465,31 @@ QKeyMapper_Worker::Joy2vJoyMappingParseResult QKeyMapper_Worker::parseJoy2vJoyMa
     return parseSpecialVJoyMultiTargetSegment(mappingSegment, joy2vJoyBaseKeys());
 }
 
-bool QKeyMapper_Worker::parseMouse2vJoyOriginalKey(const QString &originalKey, bool *isLeft, int *mouseIndex)
+QKeyMapper_Worker::Mouse2vJoyMappingParseResult QKeyMapper_Worker::parseMouse2vJoyMappingSegment(const QString &mappingSegment)
 {
-    static const QRegularExpression mouse2vjoy_regex(QStringLiteral(R"(^vJoy-Mouse2(L|R)S(?:@([0-9]))?$)"));
+    return parseSpecialVJoyMultiTargetSegment(mappingSegment, mouse2vJoyBaseKeys());
+}
+
+QKeyMapper_Worker::SpecialVJoyMultiTargetParseResult QKeyMapper_Worker::parseSpecialVJoyMappingSegment(const QString &mappingSegment)
+{
+    return parseSpecialVJoyMultiTargetSegment(mappingSegment, specialVJoyBaseKeys());
+}
+
+bool QKeyMapper_Worker::parseMouse2vJoyOriginalKey(const QString &originalKey, bool *isLeft, int *mouseIndex, QString *outBaseKey)
+{
+    static const QRegularExpression mouse2vjoy_regex(QStringLiteral(R"(\A(vJoy-Mouse2(L|R)S)(?:@([0-9]))?\z)"));
     const QRegularExpressionMatch match = mouse2vjoy_regex.match(originalKey);
     if (!match.hasMatch()) {
         return false;
     }
+    if (outBaseKey != Q_NULLPTR) {
+        *outBaseKey = match.captured(1);
+    }
     if (isLeft != Q_NULLPTR) {
-        *isLeft = (match.captured(1) == QLatin1String("L"));
+        *isLeft = (match.captured(2) == QLatin1String("L"));
     }
     if (mouseIndex != Q_NULLPTR) {
-        const QString idxText = match.captured(2);
+        const QString idxText = match.captured(3);
         *mouseIndex = idxText.isEmpty() ? INITIAL_MOUSE_INDEX : idxText.toInt();
     }
     return true;
@@ -4401,7 +4497,7 @@ bool QKeyMapper_Worker::parseMouse2vJoyOriginalKey(const QString &originalKey, b
 
 bool QKeyMapper_Worker::isMouse2vJoyOriginalKey(const QString &originalKey)
 {
-    return parseMouse2vJoyOriginalKey(originalKey, Q_NULLPTR, Q_NULLPTR);
+    return parseMouse2vJoyOriginalKey(originalKey, Q_NULLPTR, Q_NULLPTR, Q_NULLPTR);
 }
 
 bool QKeyMapper_Worker::rowSupportsMouse2vJoySensitivityOverride(const MAP_KEYDATA &row)
@@ -11656,7 +11752,6 @@ QKeyMapper_Worker::Mouse2vJoyStates QKeyMapper_Worker::ViGEmClient_checkMouse2Jo
 QHash<int, QKeyMapper_Worker::Mouse2vJoyData> QKeyMapper_Worker::buildMouse2vJoyEnableStateMapFromList(const QList<MAP_KEYDATA> &mappingList)
 {
     QHash<int, Mouse2vJoyData> Mouse2vJoy_EnableStateMap;
-    static const QRegularExpression mapkey_regex(QStringLiteral("vJoy-Mouse2(L|R)S@([0-3])$"));
 
     for (const MAP_KEYDATA &keymapdata : mappingList) {
         if (keymapdata.Disabled) {
@@ -11664,7 +11759,19 @@ QHash<int, QKeyMapper_Worker::Mouse2vJoyData> QKeyMapper_Worker::buildMouse2vJoy
         }
         bool isLeft = false;
         int mouseIndex = INITIAL_MOUSE_INDEX;
-        if (!parseMouse2vJoyOriginalKey(keymapdata.Original_Key, &isLeft, &mouseIndex)) {
+        QString origBase;
+        if (!parseMouse2vJoyOriginalKey(keymapdata.Original_Key, &isLeft, &mouseIndex, &origBase)) {
+            continue;
+        }
+
+        // Strict single-segment same-base press validation (defense-in-depth for isolated/legacy rows).
+        if (keymapdata.Mapping_Keys.size() != 1) {
+            continue;
+        }
+        const auto parsed = parseMouse2vJoyMappingSegment(keymapdata.Mapping_Keys.constFirst());
+        if (parsed.status != SpecialVJoyParseStatus::Valid
+            || parsed.baseKey != origBase
+            || parsed.targetMask == 0) {
             continue;
         }
 
@@ -11672,30 +11779,28 @@ QHash<int, QKeyMapper_Worker::Mouse2vJoyData> QKeyMapper_Worker::buildMouse2vJoy
         const Mouse2vJoySensitivityOverride rowOverride = sanitizeMouse2vJoySensitivityOverride(
             keymapdata.Mouse2vJoy_XSensitivity, keymapdata.Mouse2vJoy_YSensitivity);
         if (isLeft) {
-            entry.states |= MOUSE2VJOY_LEFT;
-            if (!entry.hasLeftSensitivity) {
+            if (entry.left_target_mask == 0) {
+                entry.left_target_mask = parsed.targetMask;
+                entry.states |= MOUSE2VJOY_LEFT;
                 entry.leftSensitivity = rowOverride;
                 entry.hasLeftSensitivity = true;
             }
         }
         else {
-            entry.states |= MOUSE2VJOY_RIGHT;
-            if (!entry.hasRightSensitivity) {
+            if (entry.right_target_mask == 0) {
+                entry.right_target_mask = parsed.targetMask;
+                entry.states |= MOUSE2VJOY_RIGHT;
                 entry.rightSensitivity = rowOverride;
                 entry.hasRightSensitivity = true;
             }
         }
 
-        int gamepad_index = 0;
-        if (!keymapdata.Mapping_Keys.isEmpty()) {
-            const QString &mappingkey = keymapdata.Mapping_Keys.constFirst();
-            const QRegularExpressionMatch mapkey_match = mapkey_regex.match(mappingkey);
-            if (mapkey_match.hasMatch()) {
-                gamepad_index = mapkey_match.captured(2).toInt();
+        const quint8 allMask = entry.allTargetMask();
+        for (int gp = 0; gp < VIRTUAL_GAMEPAD_NUMBER_MAX; ++gp) {
+            if ((allMask & static_cast<quint8>(1u << gp)) != 0) {
+                entry.gamepad_index = gp;
+                break;
             }
-        }
-        if (gamepad_index > 0 && entry.gamepad_index == 0) {
-            entry.gamepad_index = gamepad_index;
         }
     }
 
@@ -11727,10 +11832,11 @@ bool QKeyMapper_Worker::computeMouse2vJoyReportUpdate(
     const Mouse2vJoyData &entry,
     const Mouse2vJoyMoveConfigSnapshot &config,
     const Mouse2vJoyDynamicAxisSnapshot &dynamicSnap,
-    ViGEm_ReportData &reportData)
+    ViGEm_ReportData &reportData,
+    Mouse2vJoyStates stickFilter)
 {
-    const bool leftEnabled = (entry.states & MOUSE2VJOY_LEFT) != 0;
-    const bool rightEnabled = (entry.states & MOUSE2VJOY_RIGHT) != 0;
+    const bool leftEnabled = ((entry.states & MOUSE2VJOY_LEFT) != 0) && ((stickFilter & MOUSE2VJOY_LEFT) != 0);
+    const bool rightEnabled = ((entry.states & MOUSE2VJOY_RIGHT) != 0) && ((stickFilter & MOUSE2VJOY_RIGHT) != 0);
     if (!leftEnabled && !rightEnabled) {
         return false;
     }
@@ -12094,69 +12200,266 @@ QHash<int, QKeyMapper_Worker::Mouse2vJoyData> QKeyMapper_Worker::ViGEmClient_che
 
 void QKeyMapper_Worker::ViGEmClient_Mouse2JoystickUpdate(int delta_x, int delta_y, int mouse_index, int gamepad_index)
 {
-    const bool offlineTestMode = (s_Mouse2vJoyOfflineTestReports != Q_NULLPTR);
-    QList<ViGEm_ReportData> &reportList = activeViGEmReportList();
-    PVIGEM_TARGET ViGEmTarget = Q_NULLPTR;
-
-    if (!offlineTestMode) {
-        if (s_ViGEmClient_ConnectState != VIGEMCLIENT_CONNECT_SUCCESS) {
-            return;
-        }
-
-        if (s_ViGEmClient == Q_NULLPTR) {
-            return;
-        }
-
-        int gamepad_count = s_ViGEmTargetList.size();
-        int gamepad_report_count = reportList.size();
-
-        if (gamepad_index < 0 || gamepad_index >= gamepad_count || gamepad_index >= gamepad_report_count) {
+    if (gamepad_index < 0 || gamepad_index >= VIRTUAL_GAMEPAD_NUMBER_MAX) {
 #ifdef DEBUG_LOGOUT_ON
-            qWarning() << "[ViGEmClient_Mouse2JoystickUpdate]" << "VirtualGamepad Index Error! ->" << gamepad_index;
+        qWarning() << "[ViGEmClient_Mouse2JoystickUpdate]" << "VirtualGamepad Index Error! ->" << gamepad_index;
 #endif
-            return;
-        }
-
-        ViGEmTarget = s_ViGEmTargetList.at(gamepad_index);
-        if (ViGEmTarget == Q_NULLPTR || vigem_target_is_attached(ViGEmTarget) != TRUE) {
-            return;
-        }
-    }
-    else {
-        if (gamepad_index < 0 || gamepad_index >= reportList.size()) {
-            return;
-        }
-    }
-
-    if (!s_Mouse2vJoy_EnableStateMap.contains(mouse_index)) {
         return;
     }
 
-    const Mouse2vJoyData entry = s_Mouse2vJoy_EnableStateMap.value(mouse_index);
-    if ((entry.states & (MOUSE2VJOY_LEFT | MOUSE2VJOY_RIGHT)) == 0) {
+    const auto it = s_Mouse2vJoy_EnableStateMap.constFind(mouse_index);
+    if (it == s_Mouse2vJoy_EnableStateMap.constEnd()) {
         return;
     }
 
+    Mouse2vJoyData filteredEntry = it.value();
+    const quint8 targetBit = static_cast<quint8>(1u << gamepad_index);
+    filteredEntry.left_target_mask = static_cast<quint8>(filteredEntry.effectiveLeftTargetMask() & targetBit);
+    filteredEntry.right_target_mask = static_cast<quint8>(filteredEntry.effectiveRightTargetMask() & targetBit);
+    filteredEntry.states = filteredEntry.statesForTarget(gamepad_index);
+    filteredEntry.gamepad_index = gamepad_index;
+    ViGEmClient_Mouse2JoystickUpdateForEntry(delta_x, delta_y, mouse_index, filteredEntry);
+}
+
+void QKeyMapper_Worker::ViGEmClient_Mouse2JoystickUpdateForEntry(int delta_x, int delta_y, int mouse_index, const Mouse2vJoyData &entry)
+{
+    const quint8 leftMask = entry.effectiveLeftTargetMask();
+    const quint8 rightMask = entry.effectiveRightTargetMask();
+    if ((leftMask | rightMask) == 0) {
+        return;
+    }
+
+    // Snapshot runtime config and dynamic sensitivity ONCE per mouse move (outside any target loop).
     const GamepadRuntimeConfig runtimeCfg = gamepadRuntimeConfigSnapshot();
-    Mouse2vJoyMoveConfigSnapshot moveConfig;
-    moveConfig.profileXSensitivity = runtimeCfg.mouse2vJoyXSensitivity;
-    moveConfig.profileYSensitivity = runtimeCfg.mouse2vJoyYSensitivity;
-    moveConfig.invertX = runtimeCfg.mouse2vJoyInvertX;
-    moveConfig.invertY = runtimeCfg.mouse2vJoyInvertY;
-    moveConfig.directMode = runtimeCfg.mouse2vJoyDirectMode;
-    moveConfig.recenterTimeoutMs = runtimeCfg.mouse2vJoyRecenterTimeoutMs;
-
     const Mouse2vJoyDynamicAxisSnapshot dynamicSnap = snapshotMouse2vJoyDynamicAxisOverride();
-    ViGEm_ReportData &reportData = reportList[gamepad_index];
-    if (!computeMouse2vJoyReportUpdate(delta_x, delta_y, entry, moveConfig, dynamicSnap, reportData)) {
+
+    const int profileX = qBound(VIRTUAL_JOYSTICK_SENSITIVITY_MIN, runtimeCfg.mouse2vJoyXSensitivity, VIRTUAL_JOYSTICK_SENSITIVITY_MAX);
+    const int profileY = qBound(VIRTUAL_JOYSTICK_SENSITIVITY_MIN, runtimeCfg.mouse2vJoyYSensitivity, VIRTUAL_JOYSTICK_SENSITIVITY_MAX);
+    const auto resolveAxis = [](int dynamicVal, int rowVal, int profileVal) -> int {
+        if (dynamicVal >= VIRTUAL_JOYSTICK_SENSITIVITY_MIN && dynamicVal <= VIRTUAL_JOYSTICK_SENSITIVITY_MAX) {
+            return dynamicVal;
+        }
+        if (rowVal >= VIRTUAL_JOYSTICK_SENSITIVITY_MIN && rowVal <= VIRTUAL_JOYSTICK_SENSITIVITY_MAX) {
+            return rowVal;
+        }
+        return profileVal;
+    };
+
+    const int effLeftX = (leftMask != 0)
+        ? resolveAxis(dynamicSnap.xSensitivity, entry.leftSensitivity.xSensitivity, profileX)
+        : 0;
+    const int effLeftY = (leftMask != 0)
+        ? resolveAxis(dynamicSnap.ySensitivity, entry.leftSensitivity.ySensitivity, profileY)
+        : 0;
+    const int effRightX = (rightMask != 0)
+        ? resolveAxis(dynamicSnap.xSensitivity, entry.rightSensitivity.xSensitivity, profileX)
+        : 0;
+    const int effRightY = (rightMask != 0)
+        ? resolveAxis(dynamicSnap.ySensitivity, entry.rightSensitivity.ySensitivity, profileY)
+        : 0;
+
+    const quint8 activeLeftMask = (effLeftX > 0 || effLeftY > 0) ? leftMask : 0;
+    const quint8 activeRightMask = (effRightX > 0 || effRightY > 0) ? rightMask : 0;
+    const quint8 activeAllMask = static_cast<quint8>(activeLeftMask | activeRightMask);
+    if (activeAllMask == 0) {
         return;
     }
 
-    if (!offlineTestMode) {
+    if (runtimeCfg.mouse2vJoyInvertX) {
+        delta_x = -delta_x;
+    }
+    if (runtimeCfg.mouse2vJoyInvertY) {
+        delta_y = -delta_y;
+    }
+
+    const bool directMode = runtimeCfg.mouse2vJoyDirectMode;
+
+    // Precompute Non-Direct Mode std::exp() ONCE per active stick across all targets.
+    short rawLeftX = 0;
+    short rawLeftY = 0;
+    short rawRightX = 0;
+    short rawRightY = 0;
+    bool hasDefaultLeftThumb = false;
+    short defaultLeftX = 0;
+    short defaultLeftY = 0;
+    bool hasDefaultRightThumb = false;
+    short defaultRightX = 0;
+    short defaultRightY = 0;
+
+    if (!directMode) {
+        const auto computeNonDirectRaw = [&](int sensX, int sensY, short &outX, short &outY) {
+            qreal x = 0.0;
+            qreal y = 0.0;
+            if (sensX > 0) {
+                const int adjustedXSensitivity = VIRTUAL_JOYSTICK_SENSITIVITY_MAX / sensX;
+                x = -std::exp((-1.0 / adjustedXSensitivity) * std::abs(delta_x)) + 1.0;
+                x *= sign(delta_x);
+            }
+            if (sensY > 0) {
+                const int adjustedYSensitivity = VIRTUAL_JOYSTICK_SENSITIVITY_MAX / sensY;
+                y = -std::exp((-1.0 / adjustedYSensitivity) * std::abs(delta_y)) + 1.0;
+                y *= -sign(delta_y);
+            }
+            outX = static_cast<short>(32767.0 * x);
+            outY = static_cast<short>(32767.0 * y);
+        };
+        if (activeLeftMask != 0) {
+            computeNonDirectRaw(effLeftX, effLeftY, rawLeftX, rawLeftY);
+        }
+        if (activeRightMask != 0) {
+            computeNonDirectRaw(effRightX, effRightY, rawRightX, rawRightY);
+        }
+    }
+
+    const auto applyStickToReport = [&](ViGEm_ReportData &reportData,
+                                        bool isLeft,
+                                        int sensX,
+                                        int sensY,
+                                        short precomputedRawX,
+                                        short precomputedRawY,
+                                        bool &hasDefaultThumb,
+                                        short &defaultThumbX,
+                                        short &defaultThumbY) {
         XUSB_REPORT &ViGEmTarget_Report = reportData.xusb_report;
-        VIGEM_ERROR error;
+        short outX = 0;
+        short outY = 0;
+
+        uint radius_up = VJOY_STICK_RADIUS_MAX;
+        uint radius_down = VJOY_STICK_RADIUS_MAX;
+        uint radius_left = VJOY_STICK_RADIUS_MAX;
+        uint radius_right = VJOY_STICK_RADIUS_MAX;
+        getVJoyRadiusLimits(reportData, isLeft, radius_up, radius_down, radius_left, radius_right);
+
+        if (directMode) {
+            qint64 direct_x = isLeft ? ViGEmTarget_Report.sThumbLX : ViGEmTarget_Report.sThumbRX;
+            qint64 direct_y = isLeft ? ViGEmTarget_Report.sThumbLY : ViGEmTarget_Report.sThumbRY;
+            if (sensX > 0) {
+                direct_x += static_cast<qint64>(delta_x) * static_cast<qint64>(sensX);
+            }
+            if (sensY > 0) {
+                direct_y -= static_cast<qint64>(delta_y) * static_cast<qint64>(sensY);
+            }
+            if (direct_x > 32767) {
+                direct_x = 32767;
+            }
+            else if (direct_x < -32767) {
+                direct_x = -32767;
+            }
+            if (direct_y > 32767) {
+                direct_y = 32767;
+            }
+            else if (direct_y < -32767) {
+                direct_y = -32767;
+            }
+            outX = static_cast<short>(direct_x);
+            outY = static_cast<short>(direct_y);
+            ViGEmClient_CalculateThumbValue(&outX, &outY, radius_up, radius_down, radius_left, radius_right);
+        }
+        else if (radius_up == VJOY_STICK_RADIUS_MAX
+                 && radius_down == VJOY_STICK_RADIUS_MAX
+                 && radius_left == VJOY_STICK_RADIUS_MAX
+                 && radius_right == VJOY_STICK_RADIUS_MAX) {
+            if (!hasDefaultThumb) {
+                defaultThumbX = precomputedRawX;
+                defaultThumbY = precomputedRawY;
+                ViGEmClient_CalculateThumbValue(&defaultThumbX, &defaultThumbY,
+                                                VJOY_STICK_RADIUS_MAX, VJOY_STICK_RADIUS_MAX,
+                                                VJOY_STICK_RADIUS_MAX, VJOY_STICK_RADIUS_MAX);
+                hasDefaultThumb = true;
+            }
+            outX = defaultThumbX;
+            outY = defaultThumbY;
+        }
+        else {
+            outX = precomputedRawX;
+            outY = precomputedRawY;
+            ViGEmClient_CalculateThumbValue(&outX, &outY, radius_up, radius_down, radius_left, radius_right);
+        }
+
+        if (isLeft) {
+            ViGEmTarget_Report.sThumbLX = outX;
+            ViGEmTarget_Report.sThumbLY = outY;
+            QKEYMAPPER_ATOMIC_STORE_RELAXED(reportData.ls_input_source, static_cast<int>(VJoyStickInputSource::Mouse));
+        }
+        else {
+            ViGEmTarget_Report.sThumbRX = outX;
+            ViGEmTarget_Report.sThumbRY = outY;
+            QKEYMAPPER_ATOMIC_STORE_RELAXED(reportData.rs_input_source, static_cast<int>(VJoyStickInputSource::Mouse));
+        }
+    };
+
+    const auto updateSingleTarget = [&](int gamepad_index) -> bool {
+        const quint8 bit = static_cast<quint8>(1u << gamepad_index);
+        const bool doLeft = (activeLeftMask & bit) != 0;
+        const bool doRight = (activeRightMask & bit) != 0;
+        if (!doLeft && !doRight) {
+            return false;
+        }
+
+        VIGEM_ERROR error = VIGEM_ERROR_NONE;
+        bool submittedReal = false;
+        XUSB_REPORT logSnapshot{};
+
         {
             QMutexLocker locker(&s_ViGEmClient_Mutex);
+
+            if (s_Mouse2vJoyOfflineTestReports != Q_NULLPTR) {
+                if (gamepad_index >= s_Mouse2vJoyOfflineTestReports->size()) {
+                    return false;
+                }
+                if (s_ViGEmOfflineTargetAvailable != Q_NULLPTR
+                    && (gamepad_index >= s_ViGEmOfflineTargetAvailable->size()
+                        || !s_ViGEmOfflineTargetAvailable->at(gamepad_index))) {
+                    return false;
+                }
+                ViGEm_ReportData &reportData = (*s_Mouse2vJoyOfflineTestReports)[gamepad_index];
+                if (doLeft) {
+                    applyStickToReport(reportData, true, effLeftX, effLeftY,
+                                       rawLeftX, rawLeftY,
+                                       hasDefaultLeftThumb, defaultLeftX, defaultLeftY);
+                }
+                if (doRight) {
+                    applyStickToReport(reportData, false, effRightX, effRightY,
+                                       rawRightX, rawRightY,
+                                       hasDefaultRightThumb, defaultRightX, defaultRightY);
+                }
+                if (s_ViGEmOfflineSubmitCounts != Q_NULLPTR && gamepad_index < s_ViGEmOfflineSubmitCounts->size()) {
+                    ++(*s_ViGEmOfflineSubmitCounts)[gamepad_index];
+                }
+                return true;
+            }
+
+            if (s_ViGEmClient_ConnectState != VIGEMCLIENT_CONNECT_SUCCESS || s_ViGEmClient == Q_NULLPTR) {
+                return false;
+            }
+
+            const int gamepad_count = s_ViGEmTargetList.size();
+            const int gamepad_report_count = s_ViGEmTarget_ReportList.size();
+            if (gamepad_index >= gamepad_count || gamepad_index >= gamepad_report_count) {
+#ifdef DEBUG_LOGOUT_ON
+                qWarning() << "[ViGEmClient_Mouse2JoystickUpdate]" << "VirtualGamepad Index Error! ->" << gamepad_index;
+#endif
+                return false;
+            }
+
+            PVIGEM_TARGET ViGEmTarget = s_ViGEmTargetList.at(gamepad_index);
+            if (ViGEmTarget == Q_NULLPTR || vigem_target_is_attached(ViGEmTarget) != TRUE) {
+                return false;
+            }
+
+            ViGEm_ReportData &reportData = s_ViGEmTarget_ReportList[gamepad_index];
+            if (doLeft) {
+                applyStickToReport(reportData, true, effLeftX, effLeftY,
+                                   rawLeftX, rawLeftY,
+                                   hasDefaultLeftThumb, defaultLeftX, defaultLeftY);
+            }
+            if (doRight) {
+                applyStickToReport(reportData, false, effRightX, effRightY,
+                                   rawRightX, rawRightY,
+                                   hasDefaultRightThumb, defaultRightX, defaultRightY);
+            }
+
+            XUSB_REPORT &ViGEmTarget_Report = reportData.xusb_report;
             if (DualShock4Wired == vigem_target_get_type(ViGEmTarget)) {
                 DS4_REPORT ds4_report;
                 DS4_REPORT_INIT(&ds4_report);
@@ -12166,24 +12469,49 @@ void QKeyMapper_Worker::ViGEmClient_Mouse2JoystickUpdate(int delta_x, int delta_
             else {
                 error = vigem_target_x360_update(s_ViGEmClient, ViGEmTarget, ViGEmTarget_Report);
             }
+            logSnapshot = ViGEmTarget_Report;
+            submittedReal = true;
         }
+
         Q_UNUSED(error);
+        Q_UNUSED(submittedReal);
+        Q_UNUSED(logSnapshot);
 #ifdef DEBUG_LOGOUT_ON
-        if (error != VIGEM_ERROR_NONE) {
-            qDebug("[ViGEmClient_Mouse2JoystickUpdate](%d) Mouse2Joystick Update ErrorCode: 0x%08X", gamepad_index, error);
-        }
-        else {
+        if (submittedReal) {
+            if (error != VIGEM_ERROR_NONE) {
+                qDebug("[ViGEmClient_Mouse2JoystickUpdate](%d) Mouse2Joystick Update ErrorCode: 0x%08X", gamepad_index, error);
+            }
+            else {
 #ifdef JOYSTICK_VERBOSE_LOG
-            qDebug("[ViGEmClient_Mouse2JoystickUpdate](%d) Current ThumbLX[%d], ThumbLY[%d], ThumbRX[%d], ThumbRY[%d]", gamepad_index, ViGEmTarget_Report.sThumbLX, ViGEmTarget_Report.sThumbLY, ViGEmTarget_Report.sThumbRX, ViGEmTarget_Report.sThumbRY);
+                qDebug("[ViGEmClient_Mouse2JoystickUpdate](%d) Current ThumbLX[%d], ThumbLY[%d], ThumbRX[%d], ThumbRY[%d]", gamepad_index, logSnapshot.sThumbLX, logSnapshot.sThumbLY, logSnapshot.sThumbRX, logSnapshot.sThumbRY);
 #endif
+            }
         }
 #endif
+        return submittedReal;
+    };
+
+    bool anyUpdated = false;
+    // Zero-loop fast path for single-target Mouse2vJoy.
+    if ((activeAllMask & static_cast<quint8>(activeAllMask - 1u)) == 0) {
+        const int gp = (activeAllMask == 0x01u) ? 0 : (activeAllMask == 0x02u) ? 1 : (activeAllMask == 0x04u) ? 2 : 3;
+        anyUpdated = updateSingleTarget(gp);
+    }
+    else {
+        for (int gp = 0; gp < VIRTUAL_GAMEPAD_NUMBER_MAX; ++gp) {
+            if ((activeAllMask & static_cast<quint8>(1u << gp)) == 0) {
+                continue;
+            }
+            if (updateSingleTarget(gp)) {
+                anyUpdated = true;
+            }
+        }
     }
 
-    if (false == s_Mouse2vJoy_Hold) {
-        if (moveConfig.recenterTimeoutMs > 0) {
+    if (anyUpdated && false == s_Mouse2vJoy_Hold) {
+        if (runtimeCfg.mouse2vJoyRecenterTimeoutMs > 0) {
             if (QTimer *resetTimer = m_Mouse2vJoyResetTimerMap.value(mouse_index, Q_NULLPTR)) {
-                resetTimer->start(moveConfig.recenterTimeoutMs);
+                resetTimer->start(runtimeCfg.mouse2vJoyRecenterTimeoutMs);
             }
         }
     }
@@ -12408,78 +12736,94 @@ void QKeyMapper_Worker::ViGEmClient_GamepadReset_byIndex(int gamepad_index)
 
 void QKeyMapper_Worker::ViGEmClient_JoysticksReset(int mouse_index, int gamepad_index)
 {
-    // if (MOUSE2VJOY_NONE == s_Mouse2vJoy_EnableState) {
-    if (!s_Mouse2vJoy_EnableStateMap.contains(mouse_index)) {
+    const auto it = s_Mouse2vJoy_EnableStateMap.constFind(mouse_index);
+    if (it == s_Mouse2vJoy_EnableStateMap.constEnd()) {
         return;
     }
 
-    const bool offlineTestMode = (s_Mouse2vJoyOfflineTestReports != Q_NULLPTR);
-    QList<ViGEm_ReportData> &reportList = activeViGEmReportList();
-    PVIGEM_TARGET ViGEmTarget = Q_NULLPTR;
+    const Mouse2vJoyStates resetStates = it.value().statesForTarget(gamepad_index);
+    if (resetStates == MOUSE2VJOY_NONE) {
+        return;
+    }
 
-    if (!offlineTestMode) {
-        if (gamepad_index < 0
-            || s_ViGEmTargetList.size() <= gamepad_index
-            || reportList.size() <= gamepad_index
-            || s_ViGEmTargetList.size() != reportList.size()) {
+    ViGEmClient_JoysticksResetForTarget(gamepad_index, resetStates);
+}
+
+void QKeyMapper_Worker::ViGEmClient_JoysticksResetForTarget(int gamepad_index, Mouse2vJoyStates resetStates)
+{
+    if (gamepad_index < 0 || gamepad_index >= VIRTUAL_GAMEPAD_NUMBER_MAX || resetStates == MOUSE2VJOY_NONE) {
+        return;
+    }
+
+    VIGEM_ERROR error = VIGEM_ERROR_NONE;
+    bool submittedReal = false;
+    XUSB_REPORT logSnapshot{};
+
+    {
+        QMutexLocker locker(&s_ViGEmClient_Mutex);
+
+        if (s_Mouse2vJoyOfflineTestReports != Q_NULLPTR) {
+            if (gamepad_index >= s_Mouse2vJoyOfflineTestReports->size()) {
+                return;
+            }
+            if (s_ViGEmOfflineTargetAvailable != Q_NULLPTR
+                && (gamepad_index >= s_ViGEmOfflineTargetAvailable->size()
+                    || !s_ViGEmOfflineTargetAvailable->at(gamepad_index))) {
+                return;
+            }
+
+            ViGEm_ReportData &reportData = (*s_Mouse2vJoyOfflineTestReports)[gamepad_index];
+            XUSB_REPORT &ViGEmTarget_Report = reportData.xusb_report;
+            if ((resetStates & MOUSE2VJOY_LEFT) != 0) {
+                ViGEmTarget_Report.sThumbLX = 0;
+                ViGEmTarget_Report.sThumbLY = 0;
+                QKEYMAPPER_ATOMIC_STORE_RELAXED(reportData.ls_input_source, static_cast<int>(VJoyStickInputSource::Mouse));
+            }
+            if ((resetStates & MOUSE2VJOY_RIGHT) != 0) {
+                ViGEmTarget_Report.sThumbRX = 0;
+                ViGEmTarget_Report.sThumbRY = 0;
+                QKEYMAPPER_ATOMIC_STORE_RELAXED(reportData.rs_input_source, static_cast<int>(VJoyStickInputSource::Mouse));
+            }
+            ViGEmClient_CheckJoysticksReportData(gamepad_index);
+            if (s_ViGEmOfflineSubmitCounts != Q_NULLPTR && gamepad_index < s_ViGEmOfflineSubmitCounts->size()) {
+                ++(*s_ViGEmOfflineSubmitCounts)[gamepad_index];
+            }
+            return;
+        }
+
+        if (s_ViGEmClient_ConnectState != VIGEMCLIENT_CONNECT_SUCCESS || s_ViGEmClient == Q_NULLPTR) {
+            return;
+        }
+
+        if (s_ViGEmTargetList.size() <= gamepad_index
+            || s_ViGEmTarget_ReportList.size() <= gamepad_index
+            || s_ViGEmTargetList.size() != s_ViGEmTarget_ReportList.size()) {
 #ifdef DEBUG_LOGOUT_ON
-            qWarning("[ViGEmClient_JoysticksReset] Size error！ VirtualGamepadIndex = %d, s_ViGEmTargetList.size = %d, s_ViGEmTarget_ReportList.size = %d", gamepad_index, s_ViGEmTargetList.size(), reportList.size());
+            qWarning("[ViGEmClient_JoysticksReset] Size error！ VirtualGamepadIndex = %d, s_ViGEmTargetList.size = %d, s_ViGEmTarget_ReportList.size = %d", gamepad_index, s_ViGEmTargetList.size(), s_ViGEmTarget_ReportList.size());
 #endif
             return;
         }
 
-        ViGEmTarget = s_ViGEmTargetList.at(gamepad_index);
-
-        if (s_ViGEmClient_ConnectState != VIGEMCLIENT_CONNECT_SUCCESS) {
+        PVIGEM_TARGET ViGEmTarget = s_ViGEmTargetList.at(gamepad_index);
+        if (ViGEmTarget == Q_NULLPTR || vigem_target_is_attached(ViGEmTarget) != TRUE) {
             return;
         }
 
-        if (s_ViGEmClient == Q_NULLPTR) {
-            return;
+        ViGEm_ReportData &reportData = s_ViGEmTarget_ReportList[gamepad_index];
+        XUSB_REPORT &ViGEmTarget_Report = reportData.xusb_report;
+        if ((resetStates & MOUSE2VJOY_LEFT) != 0) {
+            ViGEmTarget_Report.sThumbLX = 0;
+            ViGEmTarget_Report.sThumbLY = 0;
+            QKEYMAPPER_ATOMIC_STORE_RELAXED(reportData.ls_input_source, static_cast<int>(VJoyStickInputSource::Mouse));
+        }
+        if ((resetStates & MOUSE2VJOY_RIGHT) != 0) {
+            ViGEmTarget_Report.sThumbRX = 0;
+            ViGEmTarget_Report.sThumbRY = 0;
+            QKEYMAPPER_ATOMIC_STORE_RELAXED(reportData.rs_input_source, static_cast<int>(VJoyStickInputSource::Mouse));
         }
 
-        if (ViGEmTarget == Q_NULLPTR) {
-            return;
-        }
+        ViGEmClient_CheckJoysticksReportData(gamepad_index);
 
-        if (vigem_target_is_attached(ViGEmTarget) != TRUE) {
-            return;
-        }
-    }
-    else {
-        if (gamepad_index < 0 || reportList.size() <= gamepad_index) {
-            return;
-        }
-    }
-
-    ViGEm_ReportData& reportData = reportList[gamepad_index];
-    XUSB_REPORT& ViGEmTarget_Report = reportData.xusb_report;
-    Mouse2vJoyStates Mouse2vJoy_EnableState = s_Mouse2vJoy_EnableStateMap.value(mouse_index).states;
-    if (MOUSE2VJOY_LEFT == Mouse2vJoy_EnableState) {
-        ViGEmTarget_Report.sThumbLX = 0;
-        ViGEmTarget_Report.sThumbLY = 0;
-        QKEYMAPPER_ATOMIC_STORE_RELAXED(reportData.ls_input_source, static_cast<int>(VJoyStickInputSource::Mouse));
-    }
-    else if (MOUSE2VJOY_RIGHT == Mouse2vJoy_EnableState) {
-        ViGEmTarget_Report.sThumbRX = 0;
-        ViGEmTarget_Report.sThumbRY = 0;
-        QKEYMAPPER_ATOMIC_STORE_RELAXED(reportData.rs_input_source, static_cast<int>(VJoyStickInputSource::Mouse));
-    }
-    else {
-        ViGEmTarget_Report.sThumbLX = 0;
-        ViGEmTarget_Report.sThumbLY = 0;
-        ViGEmTarget_Report.sThumbRX = 0;
-        ViGEmTarget_Report.sThumbRY = 0;
-        QKEYMAPPER_ATOMIC_STORE_RELAXED(reportData.ls_input_source, static_cast<int>(VJoyStickInputSource::Mouse));
-        QKEYMAPPER_ATOMIC_STORE_RELAXED(reportData.rs_input_source, static_cast<int>(VJoyStickInputSource::Mouse));
-    }
-
-    ViGEmClient_CheckJoysticksReportData(gamepad_index);
-
-    if (!offlineTestMode) {
-        VIGEM_ERROR error;
-        {
-        QMutexLocker locker(&s_ViGEmClient_Mutex);
 #ifdef DEBUG_LOGOUT_ON
         QElapsedTimer vigemSubmitTimer;
         vigemSubmitTimer.start();
@@ -12496,19 +12840,25 @@ void QKeyMapper_Worker::ViGEmClient_JoysticksReset(int mouse_index, int gamepad_
 #ifdef DEBUG_LOGOUT_ON
         recordViGEmSubmitUs(static_cast<quint64>(qMax<qint64>(0, vigemSubmitTimer.nsecsElapsed() / 1000)));
 #endif
-        }
-        Q_UNUSED(error);
+        logSnapshot = ViGEmTarget_Report;
+        submittedReal = true;
+    }
+
+    Q_UNUSED(error);
+    Q_UNUSED(submittedReal);
+    Q_UNUSED(logSnapshot);
 #ifdef DEBUG_LOGOUT_ON
+    if (submittedReal) {
         if (error != VIGEM_ERROR_NONE) {
             qDebug("[ViGEmClient_GamepadReset] GamepadReset Update ErrorCode: 0x%08X", error);
         }
         else {
 #ifdef JOYSTICK_VERBOSE_LOG
-            qDebug("[ViGEmClient_JoysticksReset](%d) Current ThumbLX[%d], ThumbLY[%d], ThumbRX[%d], ThumbRY[%d]", gamepad_index, ViGEmTarget_Report.sThumbLX, ViGEmTarget_Report.sThumbLY, ViGEmTarget_Report.sThumbRX, ViGEmTarget_Report.sThumbRY);
+            qDebug("[ViGEmClient_JoysticksReset](%d) Current ThumbLX[%d], ThumbLY[%d], ThumbRX[%d], ThumbRY[%d]", gamepad_index, logSnapshot.sThumbLX, logSnapshot.sThumbLY, logSnapshot.sThumbRX, logSnapshot.sThumbRY);
 #endif
         }
-#endif
     }
+#endif
 }
 #endif
 

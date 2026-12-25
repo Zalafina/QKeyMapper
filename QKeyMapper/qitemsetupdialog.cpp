@@ -1809,10 +1809,10 @@ void QItemSetupDialog::showEvent(QShowEvent *event)
         });
 
         const MAP_KEYDATA &sourceRow = QKeyMapper::KeyMappingDataList->at(m_ItemRow);
-        const bool isJoy2vJoySource = QKeyMapper_Worker::parseJoy2vJoyOriginalKey(sourceRow.Original_Key);
+        const bool isSpecialVJoySource = QKeyMapper_Worker::parseSpecialVJoyOriginalKey(sourceRow.Original_Key);
         MAP_KEYDATA keymapdata = sourceRow;
-        if (isJoy2vJoySource) {
-            QKeyMapper::normalizeJoy2vJoyIneligibleRowAttributes(keymapdata);
+        if (isSpecialVJoySource) {
+            QKeyMapper::normalizeSpecialVJoyIneligibleRowAttributes(keymapdata);
         }
 #ifdef DEBUG_LOGOUT_ON
         qDebug().nospace().noquote() << "[QItemSetupDialog::showEvent]" << "Load Key Mapping Data[" << m_ItemRow << "] ->" << keymapdata;
@@ -1965,7 +1965,7 @@ void QItemSetupDialog::showEvent(QShowEvent *event)
 
         bool isSendTimingValid = QKeyMapper::validateSendTimingByKeyMapData(keymapdata);
         if (!isSendTimingValid) {
-            if (!isJoy2vJoySource) {
+            if (!isSpecialVJoySource) {
                 (*QKeyMapper::KeyMappingDataList)[m_ItemRow].SendTiming = SENDTIMING_NORMAL;
             }
             keymapdata.SendTiming = SENDTIMING_NORMAL;
@@ -1979,7 +1979,7 @@ void QItemSetupDialog::showEvent(QShowEvent *event)
         updateKeyUpMappingEnabledState();
 
         /* Only SENDTIMING_NORMAL enable KeySeqHoldDown */
-        if (!isJoy2vJoySource && SENDTIMING_NORMAL == keymapdata.SendTiming) {
+        if (!isSpecialVJoySource && SENDTIMING_NORMAL == keymapdata.SendTiming) {
             if (isKeySequence(keymapdata.Mapping_Keys)) {
                 ui->keySeqHoldDownCheckBox->setEnabled(true);
             }
@@ -1992,7 +1992,7 @@ void QItemSetupDialog::showEvent(QShowEvent *event)
         else {
             ui->keySeqHoldDownCheckBox->setEnabled(false);
             keymapdata.KeySeqHoldDown = false;
-            if (!isJoy2vJoySource) {
+            if (!isSpecialVJoySource) {
                 (*QKeyMapper::KeyMappingDataList)[m_ItemRow].KeySeqHoldDown = false;
             }
         }
@@ -2100,7 +2100,7 @@ void QItemSetupDialog::showEvent(QShowEvent *event)
             ui->disableOriginalKeyUnlockCheckBox->setEnabled(false);
         }
 
-        if (!isJoy2vJoySource && isKeySequence(keymapdata.Mapping_Keys)) {
+        if (!isSpecialVJoySource && isKeySequence(keymapdata.Mapping_Keys)) {
             ui->repeatByKeyCheckBox->setEnabled(true);
             ui->repeatByTimesCheckBox->setEnabled(true);
             ui->repeatTimesSpinBox->setEnabled(true);
@@ -2350,10 +2350,10 @@ void QItemSetupDialog::refreshOriginalKeyRelatedUI()
         });
 
         const MAP_KEYDATA previousKeymapData = QKeyMapper::KeyMappingDataList->at(m_ItemRow);
-        const bool isJoy2vJoySource = QKeyMapper_Worker::parseJoy2vJoyOriginalKey(previousKeymapData.Original_Key);
+        const bool isSpecialVJoySource = QKeyMapper_Worker::parseSpecialVJoyOriginalKey(previousKeymapData.Original_Key);
         MAP_KEYDATA keymapdata = previousKeymapData;
-        if (isJoy2vJoySource) {
-            QKeyMapper::normalizeJoy2vJoyIneligibleRowAttributes(keymapdata);
+        if (isSpecialVJoySource) {
+            QKeyMapper::normalizeSpecialVJoyIneligibleRowAttributes(keymapdata);
         }
 #ifdef DEBUG_LOGOUT_ON
         qDebug().nospace().noquote() << "[QItemSetupDialog::refreshOriginalKeyRelatedUI]" << "Load Key Mapping Data[" << m_ItemRow << "] ->" << keymapdata;
@@ -2482,7 +2482,7 @@ void QItemSetupDialog::refreshOriginalKeyRelatedUI()
 
         bool isSendTimingValid = QKeyMapper::validateSendTimingByKeyMapData(keymapdata);
         if (!isSendTimingValid) {
-            if (!isJoy2vJoySource) {
+            if (!isSpecialVJoySource) {
                 (*QKeyMapper::KeyMappingDataList)[m_ItemRow].SendTiming = SENDTIMING_NORMAL;
             }
             keymapdata.SendTiming = SENDTIMING_NORMAL;
@@ -2496,7 +2496,7 @@ void QItemSetupDialog::refreshOriginalKeyRelatedUI()
         updateKeyUpMappingEnabledState();
 
         /* Only SENDTIMING_NORMAL enable KeySeqHoldDown */
-        if (!isJoy2vJoySource && SENDTIMING_NORMAL == keymapdata.SendTiming) {
+        if (!isSpecialVJoySource && SENDTIMING_NORMAL == keymapdata.SendTiming) {
             if (isKeySequence(keymapdata.Mapping_Keys)) {
                 ui->keySeqHoldDownCheckBox->setEnabled(true);
             }
@@ -2509,7 +2509,7 @@ void QItemSetupDialog::refreshOriginalKeyRelatedUI()
         else {
             ui->keySeqHoldDownCheckBox->setEnabled(false);
             keymapdata.KeySeqHoldDown = false;
-            if (!isJoy2vJoySource) {
+            if (!isSpecialVJoySource) {
                 (*QKeyMapper::KeyMappingDataList)[m_ItemRow].KeySeqHoldDown = false;
             }
         }
@@ -2610,7 +2610,7 @@ void QItemSetupDialog::refreshOriginalKeyRelatedUI()
             ui->disableOriginalKeyUnlockCheckBox->setEnabled(false);
         }
 
-        if (!isJoy2vJoySource && isKeySequence(keymapdata.Mapping_Keys)) {
+        if (!isSpecialVJoySource && isKeySequence(keymapdata.Mapping_Keys)) {
             ui->repeatByKeyCheckBox->setEnabled(true);
             ui->repeatByTimesCheckBox->setEnabled(true);
             ui->repeatTimesSpinBox->setEnabled(true);
@@ -2627,7 +2627,7 @@ void QItemSetupDialog::refreshOriginalKeyRelatedUI()
             ui->repeatTimesSpinBox->setEnabled(false);
         }
 
-        if (!isJoy2vJoySource && !(QKeyMapper::KeyMappingDataList->at(m_ItemRow) == previousKeymapData)) {
+        if (!isSpecialVJoySource && !(QKeyMapper::KeyMappingDataList->at(m_ItemRow) == previousKeymapData)) {
             notifySaveSettingDirty();
         }
     }
@@ -2643,10 +2643,10 @@ bool QItemSetupDialog::refreshMappingKeyRelatedUI()
         });
 
         const MAP_KEYDATA previousKeymapData = QKeyMapper::KeyMappingDataList->at(m_ItemRow);
-        const bool isJoy2vJoySource = QKeyMapper_Worker::parseJoy2vJoyOriginalKey(previousKeymapData.Original_Key);
+        const bool isSpecialVJoySource = QKeyMapper_Worker::parseSpecialVJoyOriginalKey(previousKeymapData.Original_Key);
         MAP_KEYDATA keymapdata = previousKeymapData;
-        if (isJoy2vJoySource) {
-            QKeyMapper::normalizeJoy2vJoyIneligibleRowAttributes(keymapdata);
+        if (isSpecialVJoySource) {
+            QKeyMapper::normalizeSpecialVJoyIneligibleRowAttributes(keymapdata);
         }
 #ifdef DEBUG_LOGOUT_ON
         qDebug().nospace().noquote() << "[QItemSetupDialog::refreshMappingKeyRelatedUI]" << "Load Key Mapping Data[" << m_ItemRow << "] ->" << keymapdata;
@@ -2666,7 +2666,7 @@ bool QItemSetupDialog::refreshMappingKeyRelatedUI()
             ui->burstreleaseSpinBox->setEnabled(true);
         }
         else {
-            if (!isJoy2vJoySource && keymapdata.Burst) {
+            if (!isSpecialVJoySource && keymapdata.Burst) {
                 (*QKeyMapper::KeyMappingDataList)[m_ItemRow].Burst = false;
                 keymapdata.Burst = false;
                 value_changed = true;
@@ -2680,7 +2680,7 @@ bool QItemSetupDialog::refreshMappingKeyRelatedUI()
             ui->lockCheckBox->setEnabled(true);
         }
         else {
-            if (!isJoy2vJoySource && keymapdata.Lock) {
+            if (!isSpecialVJoySource && keymapdata.Lock) {
                 (*QKeyMapper::KeyMappingDataList)[m_ItemRow].Lock = false;
                 (*QKeyMapper::KeyMappingDataList)[m_ItemRow].LockState = LOCK_STATE_LOCKOFF;
                 keymapdata.Lock = false;
@@ -2691,19 +2691,19 @@ bool QItemSetupDialog::refreshMappingKeyRelatedUI()
             ui->disableOriginalKeyUnlockCheckBox->setEnabled(false);
         }
 
-        if (!isJoy2vJoySource && isKeySequence(keymapdata.Mapping_Keys)) {
+        if (!isSpecialVJoySource && isKeySequence(keymapdata.Mapping_Keys)) {
             ui->keySeqHoldDownCheckBox->setEnabled(true);
             ui->repeatByKeyCheckBox->setEnabled(true);
             ui->repeatByTimesCheckBox->setEnabled(true);
             ui->repeatTimesSpinBox->setEnabled(true);
         }
         else {
-            if (!isJoy2vJoySource && keymapdata.RepeatMode != REPEAT_MODE_NONE) {
+            if (!isSpecialVJoySource && keymapdata.RepeatMode != REPEAT_MODE_NONE) {
                 (*QKeyMapper::KeyMappingDataList)[m_ItemRow].RepeatMode = REPEAT_MODE_NONE;
                 keymapdata.RepeatMode = REPEAT_MODE_NONE;
                 value_changed = true;
             }
-            if (!isJoy2vJoySource && keymapdata.KeySeqHoldDown) {
+            if (!isSpecialVJoySource && keymapdata.KeySeqHoldDown) {
                 (*QKeyMapper::KeyMappingDataList)[m_ItemRow].KeySeqHoldDown = false;
                 keymapdata.KeySeqHoldDown = false;
                 value_changed = true;
@@ -2715,7 +2715,7 @@ bool QItemSetupDialog::refreshMappingKeyRelatedUI()
         }
 
         if (keymapdata.KeySeqHoldDown) {
-            if (!isJoy2vJoySource && keymapdata.RepeatMode != REPEAT_MODE_NONE) {
+            if (!isSpecialVJoySource && keymapdata.RepeatMode != REPEAT_MODE_NONE) {
                 (*QKeyMapper::KeyMappingDataList)[m_ItemRow].RepeatMode = REPEAT_MODE_NONE;
                 keymapdata.RepeatMode = REPEAT_MODE_NONE;
                 value_changed = true;
@@ -2726,7 +2726,7 @@ bool QItemSetupDialog::refreshMappingKeyRelatedUI()
         }
 
         Q_UNUSED(value_changed);
-        if (!isJoy2vJoySource) {
+        if (!isSpecialVJoySource) {
             keymapdata = QKeyMapper::KeyMappingDataList->at(m_ItemRow);
         }
 
@@ -2866,7 +2866,7 @@ bool QItemSetupDialog::refreshMappingKeyRelatedUI()
 
         bool isSendTimingValid = QKeyMapper::validateSendTimingByKeyMapData(keymapdata);
         if (!isSendTimingValid) {
-            if (!isJoy2vJoySource) {
+            if (!isSpecialVJoySource) {
                 (*QKeyMapper::KeyMappingDataList)[m_ItemRow].SendTiming = SENDTIMING_NORMAL;
             }
             keymapdata.SendTiming = SENDTIMING_NORMAL;
@@ -2880,7 +2880,7 @@ bool QItemSetupDialog::refreshMappingKeyRelatedUI()
         updateKeyUpMappingEnabledState();
 
         /* Only SENDTIMING_NORMAL enable KeySeqHoldDown */
-        if (!isJoy2vJoySource && SENDTIMING_NORMAL == keymapdata.SendTiming) {
+        if (!isSpecialVJoySource && SENDTIMING_NORMAL == keymapdata.SendTiming) {
             if (isKeySequence(keymapdata.Mapping_Keys)) {
                 ui->keySeqHoldDownCheckBox->setEnabled(true);
             }
@@ -2893,7 +2893,7 @@ bool QItemSetupDialog::refreshMappingKeyRelatedUI()
         else {
             ui->keySeqHoldDownCheckBox->setEnabled(false);
             keymapdata.KeySeqHoldDown = false;
-            if (!isJoy2vJoySource) {
+            if (!isSpecialVJoySource) {
                 (*QKeyMapper::KeyMappingDataList)[m_ItemRow].KeySeqHoldDown = false;
             }
         }
@@ -2966,7 +2966,7 @@ bool QItemSetupDialog::refreshMappingKeyRelatedUI()
 // #endif
 //         }
 
-        value_changed = !isJoy2vJoySource && !(QKeyMapper::KeyMappingDataList->at(m_ItemRow) == previousKeymapData);
+        value_changed = !isSpecialVJoySource && !(QKeyMapper::KeyMappingDataList->at(m_ItemRow) == previousKeymapData);
         if (value_changed) {
             notifySaveSettingDirty();
         }
@@ -3046,10 +3046,10 @@ void QItemSetupDialog::refreshAllRelatedUI()
     });
 
     const MAP_KEYDATA previousKeymapData = QKeyMapper::KeyMappingDataList->at(m_ItemRow);
-    const bool isJoy2vJoySource = QKeyMapper_Worker::parseJoy2vJoyOriginalKey(previousKeymapData.Original_Key);
+    const bool isSpecialVJoySource = QKeyMapper_Worker::parseSpecialVJoyOriginalKey(previousKeymapData.Original_Key);
     MAP_KEYDATA keymapdata = previousKeymapData;
-    if (isJoy2vJoySource) {
-        QKeyMapper::normalizeJoy2vJoyIneligibleRowAttributes(keymapdata);
+    if (isSpecialVJoySource) {
+        QKeyMapper::normalizeSpecialVJoyIneligibleRowAttributes(keymapdata);
     }
 #ifdef DEBUG_LOGOUT_ON
     qDebug().nospace().noquote() << "[QItemSetupDialog::refreshAllRelatedUI]" << "Load Key Mapping Data[" << m_ItemRow << "] ->" << keymapdata;
@@ -3087,7 +3087,7 @@ void QItemSetupDialog::refreshAllRelatedUI()
         ui->burstreleaseSpinBox->setEnabled(true);
     }
     else {
-        if (!isJoy2vJoySource && keymapdata.Burst) {
+        if (!isSpecialVJoySource && keymapdata.Burst) {
             (*QKeyMapper::KeyMappingDataList)[m_ItemRow].Burst = false;
             keymapdata.Burst = false;
             refreshItemSourceCellOrAffectedTabs(m_TabIndex, m_ItemRow, BURST_MODE_COLUMN);
@@ -3101,7 +3101,7 @@ void QItemSetupDialog::refreshAllRelatedUI()
         ui->lockCheckBox->setEnabled(true);
     }
     else {
-        if (!isJoy2vJoySource && keymapdata.Lock) {
+        if (!isSpecialVJoySource && keymapdata.Lock) {
             (*QKeyMapper::KeyMappingDataList)[m_ItemRow].Lock = false;
             (*QKeyMapper::KeyMappingDataList)[m_ItemRow].LockState = LOCK_STATE_LOCKOFF;
             keymapdata.Lock = false;
@@ -3112,18 +3112,18 @@ void QItemSetupDialog::refreshAllRelatedUI()
         ui->disableOriginalKeyUnlockCheckBox->setEnabled(false);
     }
 
-    if (!isJoy2vJoySource && isKeySequence(keymapdata.Mapping_Keys)) {
+    if (!isSpecialVJoySource && isKeySequence(keymapdata.Mapping_Keys)) {
         ui->keySeqHoldDownCheckBox->setEnabled(true);
         ui->repeatByKeyCheckBox->setEnabled(true);
         ui->repeatByTimesCheckBox->setEnabled(true);
         ui->repeatTimesSpinBox->setEnabled(true);
     }
     else {
-        if (!isJoy2vJoySource && keymapdata.RepeatMode != REPEAT_MODE_NONE) {
+        if (!isSpecialVJoySource && keymapdata.RepeatMode != REPEAT_MODE_NONE) {
             (*QKeyMapper::KeyMappingDataList)[m_ItemRow].RepeatMode = REPEAT_MODE_NONE;
             keymapdata.RepeatMode = REPEAT_MODE_NONE;
         }
-        if (!isJoy2vJoySource && keymapdata.KeySeqHoldDown) {
+        if (!isSpecialVJoySource && keymapdata.KeySeqHoldDown) {
             (*QKeyMapper::KeyMappingDataList)[m_ItemRow].KeySeqHoldDown = false;
             keymapdata.KeySeqHoldDown = false;
         }
@@ -3134,7 +3134,7 @@ void QItemSetupDialog::refreshAllRelatedUI()
     }
 
     if (keymapdata.KeySeqHoldDown) {
-        if (!isJoy2vJoySource && keymapdata.RepeatMode != REPEAT_MODE_NONE) {
+        if (!isSpecialVJoySource && keymapdata.RepeatMode != REPEAT_MODE_NONE) {
             (*QKeyMapper::KeyMappingDataList)[m_ItemRow].RepeatMode = REPEAT_MODE_NONE;
             keymapdata.RepeatMode = REPEAT_MODE_NONE;
         }
@@ -3143,7 +3143,7 @@ void QItemSetupDialog::refreshAllRelatedUI()
         ui->repeatTimesSpinBox->setEnabled(false);
     }
 
-    if (!isJoy2vJoySource) {
+    if (!isSpecialVJoySource) {
         keymapdata = QKeyMapper::KeyMappingDataList->at(m_ItemRow);
     }
 
@@ -3267,7 +3267,7 @@ void QItemSetupDialog::refreshAllRelatedUI()
 
     bool isSendTimingValid = QKeyMapper::validateSendTimingByKeyMapData(keymapdata);
     if (!isSendTimingValid) {
-        if (!isJoy2vJoySource) {
+        if (!isSpecialVJoySource) {
             (*QKeyMapper::KeyMappingDataList)[m_ItemRow].SendTiming = SENDTIMING_NORMAL;
         }
         keymapdata.SendTiming = SENDTIMING_NORMAL;
@@ -3281,7 +3281,7 @@ void QItemSetupDialog::refreshAllRelatedUI()
     updateKeyUpMappingEnabledState();
 
     /* Only SENDTIMING_NORMAL enable KeySeqHoldDown */
-    if (!isJoy2vJoySource && SENDTIMING_NORMAL == keymapdata.SendTiming) {
+    if (!isSpecialVJoySource && SENDTIMING_NORMAL == keymapdata.SendTiming) {
         if (isKeySequence(keymapdata.Mapping_Keys)) {
             ui->keySeqHoldDownCheckBox->setEnabled(true);
         }
@@ -3294,7 +3294,7 @@ void QItemSetupDialog::refreshAllRelatedUI()
     else {
         ui->keySeqHoldDownCheckBox->setEnabled(false);
         keymapdata.KeySeqHoldDown = false;
-        if (!isJoy2vJoySource) {
+        if (!isSpecialVJoySource) {
             (*QKeyMapper::KeyMappingDataList)[m_ItemRow].KeySeqHoldDown = false;
         }
     }
@@ -3359,7 +3359,7 @@ void QItemSetupDialog::refreshAllRelatedUI()
         ui->repeatTimesSpinBox->setValue(REPEAT_TIMES_DEFAULT);
     }
 
-    if (!isJoy2vJoySource && !(QKeyMapper::KeyMappingDataList->at(m_ItemRow) == previousKeymapData)) {
+    if (!isSpecialVJoySource && !(QKeyMapper::KeyMappingDataList->at(m_ItemRow) == previousKeymapData)) {
         notifySaveSettingDirty();
     }
 
@@ -3544,7 +3544,7 @@ void QItemSetupDialog::updateMappingInfoByOrder(int update_order)
         ? QStringList{}
         : splitMappingKeyString(mappingKey_KeyUptoUpdate, SPLIT_WITH_NEXT);
     const int effectiveSendTiming = ui->sendTimingComboBox->currentIndex();
-    if (pressKeyChanged && !keyUpEditedByUser
+    if ((originalKeyChanged || pressKeyChanged) && !keyUpEditedByUser
         && QKeyMapper::shouldAutoBackfillHiddenKeyUp(originalKeytoUpdate,
                                                      candidatePressSeqList,
                                                      candidateKeyUpSeqList,
@@ -3777,8 +3777,8 @@ int QItemSetupDialog::updateAllMappingInfoFinally(const QString &originalKey, co
         return static_cast<int>(QKeyMapper::ExclusiveGroupConflictResolutionResult::ChangeCancelled);
     }
 
-    if (QKeyMapper_Worker::parseJoy2vJoyOriginalKey(candidate.Original_Key)) {
-        QKeyMapper::normalizeJoy2vJoyIneligibleRowAttributes(candidate);
+    if (QKeyMapper_Worker::parseSpecialVJoyOriginalKey(candidate.Original_Key)) {
+        QKeyMapper::normalizeSpecialVJoyIneligibleRowAttributes(candidate);
     }
 
     // Candidate-aware atomic commit: live table stays untouched until modal confirmation passes.
@@ -3834,10 +3834,10 @@ void QItemSetupDialog::keyMappingTableItemCheckStateChanged(int row, int col, bo
     });
 
     const MAP_KEYDATA &sourceRow = QKeyMapper::KeyMappingDataList->at(m_ItemRow);
-    const bool isJoy2vJoySource = QKeyMapper_Worker::parseJoy2vJoyOriginalKey(sourceRow.Original_Key);
+    const bool isSpecialVJoySource = QKeyMapper_Worker::parseSpecialVJoyOriginalKey(sourceRow.Original_Key);
 
     if (col == BURST_MODE_COLUMN) {
-        const bool displayedBurst = isJoy2vJoySource ? false : sourceRow.Burst;
+        const bool displayedBurst = isSpecialVJoySource ? false : sourceRow.Burst;
         bool burst = ui->burstCheckBox->isChecked();
         if (burst != displayedBurst) {
             ui->burstCheckBox->setChecked(displayedBurst);
@@ -3848,7 +3848,7 @@ void QItemSetupDialog::keyMappingTableItemCheckStateChanged(int row, int col, bo
         }
     }
     else if (col == LOCK_COLUMN) {
-        const bool displayedLock = isJoy2vJoySource ? false : sourceRow.Lock;
+        const bool displayedLock = isSpecialVJoySource ? false : sourceRow.Lock;
         bool lock = ui->lockCheckBox->isChecked();
         if (lock != displayedLock) {
             ui->lockCheckBox->setChecked(displayedLock);
