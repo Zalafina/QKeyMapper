@@ -145,6 +145,9 @@ If the **QKeyMapper** key mapping software has been helpful to you, please give 
 
 ---
 ### 🎯 New features list (sorted in descending order of update time)
+* v1.5.0 (Build 20261230)
+    * Added multi-virtual-gamepad sync for physical gamepad direct channels: all 6 `Joy-*_2vJoy*` channels now support combining multiple virtual gamepad targets with `+` in the Mapped Key field (e.g., `Joy-RS_2vJoyRS@0+Joy-RS_2vJoyRS@1`, `Joy-Key11(LT)_2vJoyLT@0+Joy-Key11(LT)_2vJoyLT@1`; `@0~@3`, omitting the suffix defaults to `0`; see the user manual section "15 物理手柄与输入 → 物理转虚拟手柄").
+    * Added multi-virtual-gamepad sync for mouse-to-virtual-stick channels: `vJoy-Mouse2LS`/`vJoy-Mouse2RS` now support combining multiple virtual gamepad targets with `+` in the Mapped Key field (e.g., `vJoy-Mouse2LS@0+vJoy-Mouse2LS@1`), with independent target masks for left and right sticks (see the user manual section "17 虚拟手柄与参数 → 鼠标转摇杆").
 * v1.5.0 (Build 20261220)
     * Upgraded physical gamepad input detection to **SDL3**, improving gamepad input responsiveness and stability, and added custom mapping extension for unrecognized controllers via `gamepad/gamecontrollerdb.txt` (see the user manual for details; Switch Pro / Joy-Con now follow standard physical button positions, so existing configs may need A/B and X/Y bindings checked).
     * Added direct setting renaming: after editing the "Setting Name" of an existing setting and clicking "Save Settings" (or pressing **Ctrl+S**), you can choose "Rename & Save" (default) or "Save as New"; you can also rename any saved setting in place from the setting dropdown list via right-click → "Rename Setting" or **F2** (preserving its sort order and any unsaved edits, while saving a new setting from "(Empty)" continues without prompting).
