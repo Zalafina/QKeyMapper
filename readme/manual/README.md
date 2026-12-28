@@ -1,6 +1,10 @@
 # 中文使用手册维护说明
 
-当前手册：v1.3（正式版），核对日期 `2026-12-19`（源码核对基线 `master@e345a69a`，`v1.5.0.20261018 + IbInput + MCP + SDL3 + 鼠标／虚拟摇杆独立调速`）。本次在 [chapters.html](chapters.html) 的 `#mcp-troubleshooting` 补充在线自动升级因 AI 客户端占用 `qkeymapper_mcp.exe` 导致 ZipUpdater 提示“复制文件到目标路径失败！”的排查条目（含旧版关闭／重启客户端重试与新版更名热替换说明、`update_files\zipupdater_error.log` 入口及 `复制文件到目标路径失败`／`zipupdater`／`自动升级` 检索词），预览文件 `out/user_manual/release/QKeyMapper使用手册.html` 已生成（`2,208,268` 字节、`SHA256` 前 8 位 `5AE56559`、34 章、288 个唯一锚点、59 处内嵌 PNG / 57 唯一、8 处内联 SVG、零外部依赖），Chrome `159.0.8154.60` 与 Edge `159.0.4402.70` 离线检查 `#mcp-troubleshooting`／`mcp` 深浅主题、390px 窄屏、3 组检索词首位命中、图片放大与返回按钮均通过（页面错误与外部请求 0），待用户审阅批准后更新正式发布副本 [QKeyMapper使用手册.html](../QKeyMapper使用手册.html) 并本地提交（不推送）。
+当前手册：v1.3（正式版），核对日期 `2026-12-28`（源码核对基线 `master@8f607ad8`，`v1.5.0.20261018 + IbInput + MCP + SDL3 + 鼠标／虚拟摇杆独立调速 + 多虚拟手柄同步`）。本次围绕 `joy2vjoy_multi`（`11d1fc2f..d07c1f6c`）与 `mouse2vjoy_multi`（`abeb7a3c..8f607ad8`）在 [chapters.html](chapters.html) 做简明进阶用法补充：在 `#gamepad-virtual` 与 `#mouse-virtual-stick` 分别新增“进阶用法：同步控制多台虚拟手柄”提示框（含可一键复制的摇杆／扳机／鼠标转摇杆 `+` 组合示例与同名、禁重复目标、禁前缀／`⏱`／序列、独立掩码与归中边界），并同步更新 `#virtual-special-names`、`#virtual-targets`、`#mouse2vjoy-sensitivity-override`（修正旧“单鼠标共享规则”表述）与 `#format-virtual` 速查入口及检索词。同步更新 [build.py](build.py) 核对基线与日期；保留全部既有 288 个稳定 ID、既有 59 处内嵌 PNG 与 8 处内联 SVG（零新截图、零外部依赖）。预览文件 `out/user_manual/release/QKeyMapper使用手册.html` 已生成（`2,211,498` 字节、`SHA256` 前 8 位 `30C7CF32`）；Chrome `159.0.8154.113` 与 Edge `159.0.4402.78` 经 `out/tools/playwright/node_modules/playwright-core` 完成 6 处受改节深浅主题、390px 窄屏、5 组检索词落点验证、图片放大／Esc、返回按钮与行内复制替身检查（页面错误与外部请求均为 0），代表渲染图已自主审阅。待用户审阅批准后更新正式发布副本 [QKeyMapper使用手册.html](../QKeyMapper使用手册.html) 并本地提交（不推送）。
+
+## 此前 MCP 在线自动升级占用排错补充（2026-12-19，已发布）
+
+配合 `976fc2dd` 在 [chapters.html](chapters.html) 的 `#mcp-troubleshooting` 补充在线自动升级因 AI 客户端占用 `qkeymapper_mcp.exe` 导致 ZipUpdater 提示“复制文件到目标路径失败！”的排查条目（含旧版关闭／重启客户端重试与新版更名热替换说明、`update_files\zipupdater_error.log` 入口及 `复制文件到目标路径失败`／`zipupdater`／`自动升级` 检索词），预览文件 `out/user_manual/release/QKeyMapper使用手册.html` 当时为 `2,208,268` 字节、`SHA256` 前 8 位 `5AE56559`、34 章、288 个唯一锚点、59 处内嵌 PNG / 57 唯一、8 处内联 SVG、零外部依赖，Chrome `159.0.8154.60` 与 Edge `159.0.4402.70` 离线检查通过。
 
 ## 此前虚拟手柄摇杆灵敏度独立覆盖与动态调速同步（2026-12-19，已发布）
 

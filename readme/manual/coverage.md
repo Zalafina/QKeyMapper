@@ -1,6 +1,8 @@
 # 手册功能覆盖表
 
-当前新增范围：v1.3（正式版，2026-12-19，源码基线 `master@e345a69a`，`v1.5.0.20261018 + IbInput + MCP + SDL3 + 鼠标／虚拟摇杆独立调速`）。当前预览为 `out/user_manual/release/QKeyMapper使用手册.html`（`2,208,268` 字节、`SHA256` 前 8 位 `5AE56559`、34 章、288 个唯一锚点、59 处内嵌 PNG / 57 唯一、8 处内联 SVG，待审阅批准后同步生成发布副本 `readme/QKeyMapper使用手册.html` 并本地提交，不推送）。状态只描述文档覆盖，未改原有各功能的产品／硬件验收结论。
+当前新增范围：v1.3（正式版，2026-12-28，源码基线 `master@8f607ad8`，`v1.5.0.20261018 + IbInput + MCP + SDL3 + 鼠标／虚拟摇杆独立调速 + 多虚拟手柄同步`）。当前预览为 `out/user_manual/release/QKeyMapper使用手册.html`（`2,211,498` 字节、`SHA256` 前 8 位 `30C7CF32`、34 章、288 个唯一锚点、59 处内嵌 PNG / 57 唯一、8 处内联 SVG，待审阅批准后同步生成发布副本 `readme/QKeyMapper使用手册.html` 并本地提交，不推送）。状态只描述文档覆盖，未改原有各功能的产品／硬件验收结论。
+
+- **2026-12-28 多虚拟手柄同步进阶用法补充（`joy2vjoy_multi`、`mouse2vjoy_multi`）**：在 `#gamepad-virtual` 与 `#mouse-virtual-stick` 分别增加简洁的“进阶用法：同步控制多台虚拟手柄”提示框（覆盖 6 个 `Joy-*_2vJoy*` 通道与 2 个 `vJoy-Mouse2LS/RS` 入口的 `+` 组合多目标语法、同名／禁重复／禁前缀及 `⏱` 与序列限制、独立目标掩码、中间目标不可用不阻塞与归中／断开释放边界，并提供一键复制示例）；同步更新 `#virtual-special-names`、`#virtual-targets`、`#mouse2vjoy-sensitivity-override`（修正旧单鼠标共享规则表述）及 `#format-virtual` 速查与检索词。Chrome `159.0.8154.113` 与 Edge `159.0.4402.78` 离线检查 6 处受改节深浅主题、390px 窄屏、5 组检索词落点、灯箱放大／Esc、返回按钮与行内复制替身均通过（页面错误与外部请求 0），代表渲染图已自主审阅。
 
 - **2026-12-19 MCP 在线自动升级占用排错补充**：在 `#mcp-troubleshooting` 补充在线自动升级因 AI 客户端占用 `qkeymapper_mcp.exe` 导致 ZipUpdater 提示“复制文件到目标路径失败！”的排查条目与检索词（覆盖旧版关闭／重启客户端或手动解压覆盖、新版更名热替换与 `update_files\zipupdater_error.log`）；Chrome `159.0.8154.60` 与 Edge `159.0.4402.70` 离线检查 `#mcp-troubleshooting`／`mcp` 深浅主题、390px 窄屏及 3 组新检索词首位落点均通过（页面错误与外部请求 0）。
 
